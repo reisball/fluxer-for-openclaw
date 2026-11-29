@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { configurationError, createLogger, createQueue, dispatchInbound, inboundTrigger, normalizeTarget, resolveAccount } from "../src/channel.ts";
+import { configurationError, createLogger, createQueue, dispatchInbound, inboundTrigger, normalizeTarget, resolveAccount, resolveChannelAccount } from "../src/channel.ts";
 import type { FluxerMessage } from "../src/transport.ts";
 
 const config = { channels: { fluxer: { enabled: true, origin: "https://fluxer.example", guildId: "11", channelId: "22", agentId: "example-agent" } } };
@@ -112,4 +112,15 @@ test("success and failure logs are parseable, gated and omit secrets", () => {
   assert.deepEqual(fields.map(e => [e.level, e.event]), [["info", "gateway_ready"], ["warn", "transport_event_failed"]]);
   assert.ok(fields.every(e => Number.isFinite(Date.parse(e.timestamp))));
   assert.ok(!lines.join("").includes("fixture.token"));
+});
+
+test("SDK account resolution uses the environment, not its positional account ID", () => {
+  const prior = process.env.FLUXER_BOT_TOKEN;
+  process.env.FLUXER_BOT_TOKEN = "fixture.token";
+  try {
+    assert.equal(configurationError(resolveChannelAccount(config, "default")), undefined);
+  } finally {
+    if (prior === undefined) delete process.env.FLUXER_BOT_TOKEN;
+    else process.env.FLUXER_BOT_TOKEN = prior;
+  }
 });

@@ -3,7 +3,7 @@ import { createTransport } from "./transport.ts";
 import type { Transport } from "./transport.ts";
 import {
   accountId, channel, configurationError, createLogger, createQueue, dispatchInbound,
-  inboundTrigger, isId, normalizeTarget, resolveAccount, textChunkLimit,
+  inboundTrigger, isId, normalizeTarget, resolveAccount, resolveChannelAccount, textChunkLimit,
 } from "./channel.ts";
 
 const liveAccounts = new Map<string, Transport>();
@@ -19,7 +19,7 @@ export const plugin = {
   config: {
     listAccountIds: () => [accountId],
     defaultAccountId: () => accountId,
-    resolveAccount,
+    resolveAccount: resolveChannelAccount,
     isEnabled: (account: ReturnType<typeof resolveAccount>) => account.enabled,
     isConfigured: (account: ReturnType<typeof resolveAccount>) => !configurationError(account),
     describeAccount: (account: ReturnType<typeof resolveAccount>) => ({
