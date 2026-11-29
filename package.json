@@ -1,0 +1,42 @@
+{
+  "name": "@reisball/fluxer",
+  "version": "0.1.0",
+  "description": "Native Fluxer messaging channel for OpenClaw",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "files": [
+    "dist",
+    "docs",
+    "openclaw.plugin.json"
+  ],
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/index.js",
+    "test": "node --test test/*.test.ts",
+    "verify:package": "node scripts/verify-package.mjs"
+  },
+  "dependencies": {
+    "@fluxerjs/core": "3.3.0",
+    "@fluxerjs/ws": "3.1.0"
+  },
+  "peerDependencies": {
+    "openclaw": ">=2026.11.12"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.1"
+  },
+  "openclaw": {
+    "extensions": [
+      "./dist/index.js"
+    ],
+    "channel": {
+      "id": "fluxer",
+      "label": "Fluxer",
+      "selectionLabel": "Fluxer",
+      "docsPath": "/channels/fluxer",
+      "blurb": "Fluxer community text messages."
+    }
+  }
+}
