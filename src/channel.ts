@@ -24,6 +24,11 @@ export function resolveAccount(cfg: any, env = process.env) {
   };
 }
 
+// OpenClaw passes accountId as the second positional argument, never an environment.
+export function resolveChannelAccount(cfg: unknown, _accountId?: string) {
+  return resolveAccount(cfg);
+}
+
 export type Account = ReturnType<typeof resolveAccount>;
 
 export function configurationError(account: Account) {
