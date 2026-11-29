@@ -24,6 +24,7 @@ export interface FluxerMessage {
 
 export interface Transport {
   botId: string;
+  inGuild(channelId: string, guildId: string): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string): Promise<string>;
   typing(channelId: string): Promise<void>;
   stop(): Promise<void>;
@@ -286,6 +287,14 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
     }
     return {
       botId: id,
+      async inGuild(channelId, guildId) {
+        requireActive();
+        if (!snowflake(channelId) || !snowflake(guildId)) return false;
+        const result = await request(api + "/channels/" + channelId,
+          AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]), token);
+        const channel = record(result.data);
+        return result.status === 200 && channel?.id === channelId && channel.guild_id === guildId;
+      },
       async send(channelId, text, replyToId) {
         requireActive();
         if (!snowflake(channelId) || (replyToId !== undefined && !snowflake(replyToId))) {

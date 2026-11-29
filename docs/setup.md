@@ -12,7 +12,6 @@
       "enabled": true,
       "origin": "https://fluxer.example",
       "guildId": "123456789012345678",
-      "channelId": "123456789012345679",
       "agentId": "example-agent"
     }
   },
@@ -22,14 +21,14 @@
       "match": {
         "channel": "fluxer",
         "accountId": "default",
-        "peer": { "kind": "channel", "id": "123456789012345679" }
+        "guildId": "123456789012345678"
       }
     }
   ]
 }
 ```
 
-Use the full HTTPS discovery origin (no path). On self-hosted instances, discovery must advertise the API and WebSocket on that same host and port; the official Fluxer cloud endpoints are also supported. Use the actual numeric IDs as strings, and the ID of an existing agent in both places. The expected agent is a fail-closed check, not a separate agent configuration. Messages from the selected channel share the native OpenClaw conversation by default; the sender is separate on every turn. Anyone who can post in that channel can address the agent; configure its permissions for that audience. The integration does not mark Fluxer users as OpenClaw operators or authorize OpenClaw chat commands.
+Use the full HTTPS discovery origin (no path). On self-hosted instances, discovery must advertise the API and WebSocket on that same host and port; the official Fluxer cloud endpoints are also supported. Use actual numeric IDs as strings, and the ID of an existing agent in both places. The expected agent is a fail-closed check, not a separate agent configuration. Messages from each channel share the native OpenClaw conversation by default; the sender is separate on every turn. Anyone who can post in an enabled channel can address the agent; configure its permissions for that audience. The integration does not mark Fluxer users as OpenClaw operators or authorize OpenClaw chat commands.
 
 After applying the config with your normal Gateway workflow, use `openclaw channels status` and check the Gateway logs. The plugin writes JSON events through the Gateway logger, with UTC timestamp, level, service, account and event. `channels.fluxer.logLevel` accepts `debug`, `info` (default), `warn` and `error`. Example:
 
@@ -39,14 +38,23 @@ After applying the config with your normal Gateway workflow, use `openclaw chann
 
 `channel_start_failed`, `agent_binding_missing_or_mismatched` and `reply_delivery_failed` distinguish the main failure stages. Logs do not contain tokens, raw payloads, or usernames.
 
+## Community and bot policy
+
+- `requireMention`: defaults to `false` for community-wide configurations. Set `true` to require a mention or reply to the bot from humans.
+- `channels`: optional allowlist keyed by Fluxer channel ID. Each entry can override `requireMention` for humans. Omitting the map allows every accessible channel in the configured community; an empty map allows none.
+- Legacy `channelId`: retains single-channel behavior and defaults to requiring a mention. Do not combine it with `channels`. To migrate to community-wide defaults, remove it and change the binding from the channel peer to the configured `guildId`.
+- `botAllowFrom`: exact Fluxer bot IDs, empty by default. Self messages and webhooks never trigger a response.
+- `botRequireMention`: defaults to `true` independently of the human policy. An allowed bot can mention Friday or reply to it. Set `false` to accept its unaddressed messages as well.
+- `botLoop`: optional `maxEvents` (12), `windowSeconds` (60) and `cooldownSeconds` (60) per source bot and channel. Over-budget messages are dropped during cooldown.
+
 ## Parallel acceptance
 
 Leave the existing integration enabled and connect the test bot to a different channel. Then:
 
 1. Mention the test bot; verify that typing appears and that the reply references this exact message.
-2. Reply to the bot without a mention; check that the reply references your new message. Reply to a human without a mention; check that the bot stays silent.
+2. Reply to the bot without a mention; check that the reply references your new message. With the defaults, send a new human message without a mention and verify a linked reply.
 3. Have two human users send different messages close together. Verify the actual author IDs in the native inbound context and that both reply references stay correct.
-4. Send text explicitly through the OpenClaw `message` tool; verify the configured channel is the only accepted destination. Do not expect a threaded reply unless an original message ID is supplied.
+4. Send text explicitly through the OpenClaw `message` tool; verify destinations outside the configured community or optional channel allowlist are rejected. Do not expect a threaded reply unless an original message ID is supplied.
 5. Verify the old bot still works only on its original route. Avoid sharing a token and channel across consumers; it can cause double replies.
 
 These checks establish live behavior separately from local package and routing tests.

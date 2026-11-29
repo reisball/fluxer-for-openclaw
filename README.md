@@ -2,8 +2,8 @@
 
 A native, text-only OpenClaw channel for Fluxer communities. It connects through the Fluxer gateway, routes to an existing OpenClaw agent with a standard binding, and sends linked replies without a separate bridge process.
 
-- One explicitly configured community and channel, on hosted or self-hosted Fluxer.
-- Human bot mentions and replies to the bot trigger a turn. Other messages and DMs do not.
+- One configured community, all accessible channels by default, on hosted or self-hosted Fluxer.
+- Human text starts a turn without a mention by default. Channel restrictions and mention requirements are configurable. Other bots must be explicitly allowed; DMs are not supported.
 - Stable Fluxer author IDs and native message references reach OpenClaw independently of the display name.
 - Automatic replies reference the triggering message, with typing signals while the turn is running. The OpenClaw `message` tool can send text to the configured channel.
 

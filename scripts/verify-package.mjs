@@ -18,8 +18,9 @@ try {
   assert.deepEqual(pkg.openclaw.extensions, ["./dist/index.js"]);
   const cfg = manifest.channelConfigs.fluxer;
   assert.equal(cfg.schema.additionalProperties, false);
-  assert.deepEqual(cfg.schema.allOf[0].then.required, ["origin", "guildId", "channelId", "agentId"]);
-  assert.ok(Object.hasOwn(cfg.uiHints, "channelId"));
+  assert.deepEqual(cfg.schema.allOf[0].then.required, ["origin", "guildId", "agentId"]);
+  assert.ok(Object.hasOwn(cfg.uiHints, "botAllowFrom"));
+  assert.ok(Object.hasOwn(cfg.schema.properties, "requireMention"));
   assert.ok(!Object.hasOwn(cfg.schema.properties, "token"));
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/channel-core/);
   console.log(`Package verified: ${result.filename} (${result.integrity})`);
