@@ -1,0 +1,91 @@
+{
+  "id": "fluxer",
+  "name": "Fluxer",
+  "description": "Native Fluxer messaging channel for OpenClaw",
+  "channels": [
+    "fluxer"
+  ],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "channelConfigs": {
+    "fluxer": {
+      "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "origin": {
+            "type": "string",
+            "pattern": "^https://[^/?#@]+/?$"
+          },
+          "guildId": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,19}$"
+          },
+          "channelId": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,19}$"
+          },
+          "agentId": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+          },
+          "logLevel": {
+            "type": "string",
+            "enum": [
+              "debug",
+              "info",
+              "warn",
+              "error"
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "enabled"
+              ],
+              "properties": {
+                "enabled": {
+                  "const": true
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "origin",
+                "guildId",
+                "channelId",
+                "agentId"
+              ]
+            }
+          }
+        ]
+      },
+      "uiHints": {
+        "origin": {
+          "label": "Fluxer origin",
+          "placeholder": "https://fluxer.example"
+        },
+        "guildId": {
+          "label": "Community ID"
+        },
+        "channelId": {
+          "label": "Channel ID"
+        },
+        "agentId": {
+          "label": "Expected OpenClaw agent ID"
+        },
+        "logLevel": {
+          "label": "Log level"
+        }
+      }
+    }
+  }
+}

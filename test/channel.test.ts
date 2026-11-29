@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { configurationError, createLogger, createQueue, dispatchInbound, inboundTrigger, normalizeTarget, resolveAccount } from "../src/channel.ts";
+import type { FluxerMessage } from "../src/transport.ts";
+
+const config = { channels: { fluxer: { enabled: true, origin: "https://fluxer.example", guildId: "11", channelId: "22", agentId: "example-agent" } } };
+const account = resolveAccount(config, { FLUXER_BOT_TOKEN: "fixture.token" });
+const message: FluxerMessage = {
+  id: "101", guildId: "11", channelId: "22", senderId: "33", senderName: "Example", senderIsBot: false,
+  text: "<@44> One", mentionedIds: ["44"],
+};
+
+test("only scoped human mentions or verified bot replies trigger", () => {
+  assert.deepEqual(inboundTrigger(message, account, "44"), { body: "One", mention: true, reply: false });
+  assert.deepEqual(inboundTrigger({ ...message, text: "Two", mentionedIds: [], referenceId: "99", referencedAuthorId: "44" }, account, "44"),
+    { body: "Two", mention: false, reply: true });
+  for (const patch of [
+    { guildId: undefined }, { guildId: "99" }, { channelId: "99" }, { senderId: "44" },
+    { senderIsBot: true }, { senderIsBot: undefined }, { mentionedIds: [] },
+    { mentionedIds: [], referenceId: "99", referencedAuthorId: "77" },
+    { mentionedIds: [], referencedAuthorId: "44" }, { text: "<@44>" },
+  ]) assert.equal(inboundTrigger({ ...message, ...patch } as FluxerMessage, account, "44"), undefined);
+});
+
+test("configuration rejects unsafe origins, missing tokens and nonnumeric targets", () => {
+  assert.equal(configurationError(account), undefined);
+  for (const origin of ["http://fluxer.example", "https://u:p@fluxer.example", "https://fluxer.example/api",
+    "https://fluxer.example?b", "https://fluxer.example/#a"]) {
+    assert.match(configurationError({ ...account, origin })!, /^origin/);
+  }
+  assert.match(configurationError({ ...account, token: undefined })!, /^FLUXER_BOT_TOKEN/);
+  assert.equal(normalizeTarget("fluxer:22"), "22");
+  assert.equal(normalizeTarget("matrix:22"), undefined);
+});
+
+test("two near-simultaneous authors keep native identities and reply targets in order", async () => {
+  const sent: unknown[][] = [];
+  const contexts: any[] = [];
+  const binding = { agentId: account.agentId, sessionKey: "agent:example-agent:fluxer:channel:22", matchedBy: "binding.peer" };
+  let dispatchedSecond!: () => void;
+  const second = new Promise<void>(resolve => dispatchedSecond = resolve);
+  let typingCount = 0;
+  const transport = { botId: "44", typing: async () => { typingCount++; }, stop: async () => {},
+    send: async (...args: unknown[]) => { sent.push(args); return "999"; } };
+  const ctx = {
+    account, cfg: config, abortSignal: new AbortController().signal,
+    channelRuntime: {
+      routing: { resolveAgentRoute: (input: any) => {
+        assert.deepEqual(input.peer, { kind: "channel", id: "22" });
+        assert.equal(input.guildId, "11");
+        return binding;
+      } },
+      inbound: {
+        buildContext: (facts: any) => (contexts.push(facts), facts),
+        dispatch: async (params: any) => {
+          assert.equal(params.route.sessionKey, binding.sessionKey);
+          await setImmediate();
+          await params.delivery.deliver({ text: "Reply for " + params.ctxPayload.sender.id });
+          if (params.ctxPayload.messageId === "102") dispatchedSecond();
+        },
+      },
+      text: { chunkText: (text: string) => [text] },
+    },
+  };
+  const reports: string[] = [];
+  const log = (_level: string, event: string) => { reports.push(event); };
+  const queue = createQueue(ctx.abortSignal, msg => dispatchInbound(ctx, transport, msg, log), log);
+  queue(message);
+  queue(message);
+  queue({ ...message, id: "102", senderId: "55", text: "Follow-up", mentionedIds: [], referenceId: "91", referencedAuthorId: "44" });
+  await second;
+  assert.deepEqual(sent, [["22", "Reply for 33", "101"], ["22", "Reply for 55", "102"]]);
+  assert.deepEqual(contexts.map(f => f.sender.id), ["33", "55"]);
+  assert.ok(contexts.every(f => f.access.commands.authorized === false));
+  assert.equal(contexts[1].reply.replyToId, "91");
+  assert.equal(typingCount, 2);
+  assert.ok(!reports.includes("inbound_dispatch_failed"));
+});
+
+test("missing or mismatched bindings fail closed before context, typing or dispatch", async () => {
+  for (const route of [{ agentId: "example-agent", matchedBy: "default" }, { agentId: "other", matchedBy: "binding.peer" }]) {
+    const failures: string[] = [];
+    const ctx = { account, abortSignal: new AbortController().signal,
+      channelRuntime: { routing: { resolveAgentRoute: () => route } } };
+    await dispatchInbound(ctx, { botId: "44" } as any, message, (_level, event) => failures.push(event));
+    assert.deepEqual(failures, ["agent_binding_missing_or_mismatched"]);
+  }
+});
+
+test("queue bounds work and drops pending deliveries on abort", async () => {
+  const ctl = new AbortController();
+  const ran: string[] = [];
+  const events: string[] = [];
+  let done!: () => void;
+  const pending = new Promise<void>(resolve => done = resolve);
+  const queue = createQueue(ctl.signal, async m => { ran.push(m.id); await pending; }, (_level, event) => events.push(event));
+  for (let n = 200; n < 235; n++) queue({ ...message, id: String(n) });
+  assert.deepEqual(events, ["inbound_queue_full", "inbound_queue_full"]);
+  ctl.abort();
+  done();
+  await setImmediate();
+  assert.deepEqual(ran, ["200"]);
+});
+
+test("success and failure logs are parseable, gated and omit secrets", () => {
+  const lines: string[] = [];
+  const capture = (line: string) => { lines.push(line); };
+  const log = createLogger({ account, log: { info: capture, warn: capture, debug: capture } });
+  log("debug", "test_hidden"); log("info", "gateway_ready"); log("warn", "transport_event_failed");
+  const fields = lines.map(line => JSON.parse(line));
+  assert.deepEqual(fields.map(e => [e.level, e.event]), [["info", "gateway_ready"], ["warn", "transport_event_failed"]]);
+  assert.ok(fields.every(e => Number.isFinite(Date.parse(e.timestamp))));
+  assert.ok(!lines.join("").includes("fixture.token"));
+});

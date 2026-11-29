@@ -1,0 +1,329 @@
+import {
+  DEFAULT_INSTANCE_ENDPOINTS,
+  GatewayOpcodes,
+  INSTANCE_DISCOVERY_PATH,
+  MessageFlags,
+  MessageReferenceType,
+  MessageType,
+  Routes,
+} from "@fluxerjs/core";
+import { GatewayCloseCodes, WebSocketManager, shouldReconnectOnClose } from "@fluxerjs/ws";
+
+export interface FluxerMessage {
+  id: string;
+  guildId?: string;
+  channelId: string;
+  senderId: string;
+  senderName?: string;
+  senderIsBot: boolean;
+  text: string;
+  mentionedIds: string[];
+  referencedAuthorId?: string;
+  referenceId?: string;
+}
+
+export interface Transport {
+  botId: string;
+  send(channelId: string, text: string, replyToId?: string): Promise<string>;
+  typing(channelId: string): Promise<void>;
+  stop(): Promise<void>;
+}
+
+interface TransportOptions {
+  origin: string;
+  token: string;
+  signal: AbortSignal;
+  onMessage: (message: FluxerMessage) => void;
+  onReady: () => void;
+  onError: (event: string) => void;
+}
+
+class TransportError extends Error {}
+
+const SNOWFLAKE = /^[0-9]{1,20}$/;
+const snowflake = (value: unknown): value is string =>
+  typeof value === "string" && SNOWFLAKE.test(value);
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
+function wireUser(value: unknown) {
+  const user = record(value);
+  if (!user || !snowflake(user.id)) return;
+  // Wire users may omit bot/system for human users. Don't let the SDK coerce a
+  // malformed value or reuse a hydrated user's cached bot flag.
+  if (user.bot !== undefined && typeof user.bot !== "boolean") return;
+  if (user.system !== undefined && typeof user.system !== "boolean") return;
+  if (user.system === true) return;
+  return { id: user.id, bot: user.bot === true, name: user.global_name ?? user.username };
+}
+
+function normalizeMessage(value: unknown): FluxerMessage | undefined {
+  const data = record(value);
+  if (!data || (data.type !== MessageType.Default && data.type !== MessageType.Reply)) return;
+  if (!snowflake(data.id) || !snowflake(data.channel_id) || data.webhook_id != null) return;
+  if (typeof data.content !== "string" || !Array.isArray(data.mentions)) return;
+  const guildId = data.guild_id ?? undefined;
+  if (guildId !== undefined && !snowflake(guildId)) return;
+  const author = wireUser(data.author);
+  if (!author) return;
+
+  const mentionedIds = new Set<string>();
+  for (const mention of data.mentions) {
+    const id = record(mention)?.id;
+    if (!snowflake(id)) return;
+    mentionedIds.add(id);
+  }
+
+  let referenceId: string | undefined;
+  let referencedAuthorId: string | undefined;
+  if (data.type === MessageType.Reply) {
+    const reference = record(data.message_reference);
+    if (!reference || !snowflake(reference.message_id) || reference.channel_id !== data.channel_id ||
+        (reference.guild_id != null && reference.guild_id !== guildId) ||
+        (reference.type !== undefined && reference.type !== MessageReferenceType.Default)) return;
+    referenceId = reference.message_id;
+    if (data.referenced_message != null) {
+      const original = record(data.referenced_message);
+      if (!original || original.id !== referenceId || original.channel_id !== data.channel_id ||
+          (original.guild_id != null && original.guild_id !== guildId) || original.webhook_id != null) return;
+      const originalAuthor = wireUser(original.author);
+      if (!originalAuthor) return;
+      referencedAuthorId = originalAuthor.id;
+    }
+  }
+
+  const senderName = typeof author.name === "string"
+    ? author.name.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, 128).replace(/[\uD800-\uDBFF]$/, "")
+    : "";
+  return {
+    id: data.id, ...(guildId === undefined ? {} : { guildId }), channelId: data.channel_id,
+    senderId: author.id, ...(senderName ? { senderName } : {}), senderIsBot: author.bot,
+    text: data.content, mentionedIds: [...mentionedIds],
+    ...(referenceId === undefined ? {} : { referenceId }),
+    ...(referencedAuthorId === undefined ? {} : { referencedAuthorId }),
+  };
+}
+
+function endpoint(value: unknown, protocol: "https:" | "wss:") {
+  if (typeof value !== "string" || !/^\w+:\/\/[^/]/.test(value) ||
+      /[?#@\\\s\p{Cc}]/u.test(value)) return;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === protocol && !parsed.username && !parsed.password) return parsed;
+  } catch { /* Invalid endpoint. */ }
+}
+
+function validatedDiscovery(value: unknown, origin: string) {
+  const endpoints = record(record(value)?.endpoints);
+  const api = endpoint(endpoints?.api_public, "https:");
+  const gateway = endpoint(endpoints?.gateway, "wss:");
+  const official = origin === DEFAULT_INSTANCE_ENDPOINTS.marketing;
+  // The official service explicitly uses split hosts; self-hosts must proxy
+  // both endpoints on the configured authority. Never trust arbitrary discovery origins.
+  if (!api || !gateway ||
+      (api.origin !== origin && !(official && api.origin === DEFAULT_INSTANCE_ENDPOINTS.api_public)) ||
+      (gateway.origin !== origin.replace(/^https:/, "wss:") &&
+       !(official && gateway.origin === DEFAULT_INSTANCE_ENDPOINTS.gateway))) {
+    throw new TransportError("fluxer_discovery_endpoint_rejected");
+  }
+  return { apiBase: api.href.replace(/\/+$/, "").replace(/\/v\d+$/i, ""), gateway: gateway.href };
+}
+
+async function request(url: string, signal: AbortSignal, token?: string, method = "GET", body?: object) {
+  try {
+    const response = await fetch(url, {
+      method, signal, redirect: "error",
+      headers: {
+        Accept: "application/json",
+        ...(token ? { Authorization: `Bot ${token}` } : {}),
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    if (response.ok) {
+      const text = await response.text();
+      return { status: response.status, data: text ? JSON.parse(text) as unknown : undefined };
+    }
+    // Don't expose bodies, endpoint URLs, SDK errors or abort reasons to callers.
+    await response.body?.cancel();
+    return { status: response.status, data: undefined };
+  } catch {
+    if (signal.aborted) throw new TransportError("fluxer_request_aborted");
+    throw new TransportError("fluxer_request_failed");
+  }
+}
+
+export async function createTransport({ origin, token, signal, onMessage, onReady, onError }: TransportOptions): Promise<Transport> {
+  const bootstrap = endpoint(origin, "https:");
+  if (!bootstrap || !/^https:\/\/[^/]+\/?$/i.test(origin)) {
+    throw new TransportError("fluxer_origin_invalid");
+  }
+  if (typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)) throw new TransportError("fluxer_token_invalid");
+  if (signal.aborted) throw new TransportError("fluxer_startup_aborted");
+
+  const lifetime = new AbortController();
+  const startupTimeout = AbortSignal.timeout(30_000);
+  const startup = AbortSignal.any([lifetime.signal, startupTimeout]);
+  let gateway: WebSocketManager | undefined;
+  let startupComplete = false;
+  let readyResolve: ((id: string) => void) | undefined;
+  let readyReject: ((reason: Error) => void) | undefined;
+  const abortStartup = () => readyReject?.(new TransportError(
+    lifetime.signal.aborted ? "fluxer_startup_aborted" : "fluxer_startup_timeout",
+  ));
+  function stopNow() {
+    if (lifetime.signal.aborted) return;
+    lifetime.abort();
+    signal.removeEventListener("abort", stopNow);
+    gateway?.destroy();
+  }
+  signal.addEventListener("abort", stopNow, { once: true });
+
+  try {
+    const discovered = await request(bootstrap.origin + INSTANCE_DISCOVERY_PATH, startup);
+    const { apiBase, gateway: gatewayUrl } = validatedDiscovery(discovered.data, bootstrap.origin);
+    const api = apiBase + "/v1";
+    const info = await request(api + "/gateway/bot", startup, token);
+    if (info.status === 401 || info.status === 403) throw new TransportError("fluxer_gateway_auth_failed");
+    const registration = record(info.data);
+    const gatewayEndpoint = endpoint(registration?.url, "wss:");
+    if (!gatewayEndpoint || gatewayEndpoint.href !== gatewayUrl) {
+      throw new TransportError("fluxer_gateway_endpoint_rejected");
+    }
+    const shards = registration?.shards;
+    if (typeof shards !== "number" || !Number.isSafeInteger(shards) || shards < 1) {
+      throw new TransportError("fluxer_gateway_registration_invalid");
+    }
+    if (startup.aborted) throw new TransportError("fluxer_startup_aborted");
+
+    // Use the SDK's wire manager for reconnect, heartbeats and RESUME. The core
+    // Client hydrates/caches identities and REST automatically follows redirects;
+    // a fixed gateway registration and redirect-free fetch keep both boundaries explicit.
+    gateway = new WebSocketManager({
+      token, debug: false, version: "1",
+      rest: { get: async () => ({ url: gatewayUrl, shards }) },
+    });
+    const ready = new Promise<string>((resolve, reject) => {
+      readyResolve = resolve;
+      readyReject = reject;
+    });
+    startup.addEventListener("abort", abortStartup, { once: true });
+    let botId: string | undefined;
+    // Keep known shard identities during a reconnect: the gateway can replay
+    // MESSAGE_CREATE before RESUMED. No shard delivers until it has sent READY.
+    const identified = new Set<number>();
+    const online = new Set<number>();
+
+    const report = (event: string) => {
+      try { onError(event); } catch { /* Observer errors must not leak or escape the SDK. */ }
+    };
+    const fail = (event: string) => {
+      readyReject?.(new TransportError(event));
+      stopNow();
+      if (startupComplete) report(event);
+    };
+    const markOnline = (shardId: number) => {
+      const recovering = startupComplete && online.size < shards;
+      online.add(shardId);
+      if (online.size !== shards || !botId) return;
+      if (!startupComplete) readyResolve?.(botId);
+      else if (recovering) notifyReady();
+    };
+    function notifyReady() {
+      try { onReady(); } catch { report("fluxer_ready_handler_failed"); }
+    }
+
+    gateway.on("ready", ({ shardId, data }: { shardId: number; data: unknown }) => {
+      if (lifetime.signal.aborted) return;
+      const payload = record(data);
+      const user = wireUser(payload?.user);
+      if (!user?.bot || typeof payload?.session_id !== "string" || !payload.session_id ||
+          (botId && botId !== user.id)) {
+        fail("fluxer_gateway_identity_invalid");
+        return;
+      }
+      botId = user.id;
+      identified.add(shardId);
+      markOnline(shardId);
+    });
+    gateway.on("resumed", (shardId: number) => {
+      if (!lifetime.signal.aborted && identified.has(shardId)) markOnline(shardId);
+    });
+    gateway.on("close", ({ shardId, code }: { shardId: number; code: number }) => {
+      if (lifetime.signal.aborted) return;
+      online.delete(shardId);
+      if (!shouldReconnectOnClose(code)) {
+        fail(code === GatewayCloseCodes.AuthenticationFailed
+          ? "fluxer_gateway_auth_failed" : "fluxer_gateway_closed");
+      } else if (startupComplete) {
+        report("fluxer_gateway_disconnected");
+      }
+    });
+    gateway.on("error", () => {
+      if (!lifetime.signal.aborted && startupComplete) report("fluxer_gateway_error");
+    });
+    gateway.on("dispatch", ({ shardId, payload }: { shardId: number; payload: unknown }) => {
+      if (lifetime.signal.aborted || !identified.has(shardId)) return;
+      const frame = record(payload);
+      if (frame?.op !== GatewayOpcodes.Dispatch || frame.t !== "MESSAGE_CREATE") return;
+      const message = normalizeMessage(frame.d);
+      if (!message) return;
+      try { onMessage(message); } catch { report("fluxer_message_handler_failed"); }
+    });
+
+    const [, id] = await Promise.all([gateway.connect(), ready]);
+    if (startup.aborted) throw new TransportError("fluxer_startup_aborted");
+    startupComplete = true;
+
+    notifyReady();
+
+    const post = (route: string, timeout: number, body?: object) =>
+      request(api + route, AbortSignal.any([lifetime.signal, AbortSignal.timeout(timeout)]), token, "POST", body);
+    function requireActive() {
+      if (lifetime.signal.aborted) throw new TransportError("fluxer_transport_stopped");
+    }
+    return {
+      botId: id,
+      async send(channelId, text, replyToId) {
+        requireActive();
+        if (!snowflake(channelId) || (replyToId !== undefined && !snowflake(replyToId))) {
+          throw new TransportError("fluxer_message_target_invalid");
+        }
+        if (typeof text !== "string" || !text.trim() || text.length > 2000) {
+          throw new TransportError("fluxer_message_text_invalid");
+        }
+        const result = await post(Routes.channelMessages(channelId), 10_000, {
+          content: text,
+          flags: MessageFlags.SuppressEmbeds,
+          allowed_mentions: { parse: [], replied_user: false },
+          ...(replyToId === undefined ? {} : { message_reference: { channel_id: channelId, message_id: replyToId } }),
+        });
+        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+        const messageId = record(result.data)?.id;
+        if (!snowflake(messageId)) throw new TransportError("fluxer_send_unconfirmed");
+        return messageId;
+      },
+      async typing(channelId) {
+        requireActive();
+        if (!snowflake(channelId)) throw new TransportError("fluxer_message_target_invalid");
+        const result = await post(Routes.channelTyping(channelId), 3_000);
+        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+        if (result.status < 200 || result.status >= 300) throw new TransportError("fluxer_typing_unconfirmed");
+      },
+      async stop() { stopNow(); },
+    };
+  } catch (error) {
+    stopNow();
+    // Only return events created above; never propagate SDK details.
+    if (signal.aborted) throw new TransportError("fluxer_startup_aborted");
+    if (startupTimeout.aborted) throw new TransportError("fluxer_startup_timeout");
+    if (error instanceof TransportError) throw error;
+    throw new TransportError("fluxer_startup_failed");
+  } finally {
+    startup.removeEventListener("abort", abortStartup);
+    readyResolve = undefined;
+    readyReject = undefined;
+  }
+}
