@@ -18,6 +18,11 @@ export function resolveAccount(cfg: any, env = process.env) {
     origin: raw?.origin,
     guildId: raw?.guildId,
     channelId: raw?.channelId,
+    channels: raw?.channels as Record<string, { requireMention?: boolean }> | undefined,
+    requireMention: raw?.requireMention ?? (raw?.channelId !== undefined),
+    botAllowFrom: (raw?.botAllowFrom ?? []) as string[],
+    botRequireMention: raw?.botRequireMention ?? true,
+    botLoop: raw?.botLoop,
     agentId: raw?.agentId,
     logLevel: levels.includes(raw?.logLevel) ? raw.logLevel : "info",
     token: env.FLUXER_BOT_TOKEN?.trim(),
@@ -40,7 +45,18 @@ export function configurationError(account: Account) {
   } catch {
     return "origin must be an HTTPS origin without credentials or path";
   }
-  if (!isId(account.guildId) || !isId(account.channelId)) return "guildId and channelId are required";
+  if (!isId(account.guildId)) return "guildId is required";
+  if (account.channelId !== undefined && !isId(account.channelId)) return "channelId is invalid";
+  if (account.channels !== undefined && (account.channelId !== undefined || !account.channels ||
+      Array.isArray(account.channels) || typeof account.channels !== "object" ||
+      !Object.entries(account.channels).every(([id, value]) => isId(id) && value &&
+        typeof value === "object" && (value.requireMention === undefined || typeof value.requireMention === "boolean")))) {
+    return "channels must be a channel map and cannot be combined with channelId";
+  }
+  if (!Array.isArray(account.botAllowFrom) || !account.botAllowFrom.every(isId) ||
+      typeof account.botRequireMention !== "boolean" || typeof account.requireMention !== "boolean") {
+    return "invalid mention or bot policy";
+  }
   if (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId)) {
     return "agentId must name the intended OpenClaw agent";
   }
@@ -55,15 +71,23 @@ export function createLogger(ctx: any) {
   };
 }
 
+export function acceptsChannel(account: Account, id: string) {
+  return isId(id) && (account.channelId === undefined || id === account.channelId) &&
+    (account.channels === undefined || Object.hasOwn(account.channels, id));
+}
+
 export function inboundTrigger(message: FluxerMessage, account: Account, botId: string) {
   if (!isId(botId) || !isId(message.id) || !isId(message.senderId) ||
-      message.senderIsBot !== false || message.senderId === botId ||
-      message.guildId !== account.guildId || message.channelId !== account.channelId) return;
+      typeof message.senderIsBot !== "boolean" || message.senderId === botId ||
+      (message.senderIsBot && !account.botAllowFrom.includes(message.senderId)) ||
+      message.guildId !== account.guildId || !acceptsChannel(account, message.channelId)) return;
   const mention = message.mentionedIds.includes(botId);
   const reply = isId(message.referenceId) && message.referencedAuthorId === botId;
-  if (!mention && !reply) return;
+  const requireMention = message.senderIsBot ? account.botRequireMention :
+    account.channels?.[message.channelId]?.requireMention ?? account.requireMention;
+  if (requireMention && !mention && !reply) return;
   const body = message.text.replaceAll(`<@${botId}>`, "").replaceAll(`<@!${botId}>`, "").trim();
-  return body ? { body, mention, reply } : undefined;
+  return body ? { body, mention, reply, requireMention } : undefined;
 }
 
 export function createQueue(
@@ -121,7 +145,7 @@ export function startTyping(transport: Transport, target: string, log: ReturnTyp
   return () => clearInterval(timer);
 }
 
-export async function dispatchInbound(ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>) {
+export async function dispatchInbound(ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>, allowBot?: (channelId: string, senderId: string) => boolean) {
   const { account, channelRuntime: runtime, cfg, abortSignal } = ctx;
   const trigger = inboundTrigger(message, account, transport.botId);
   if (!trigger || abortSignal.aborted) return;
@@ -134,9 +158,13 @@ export async function dispatchInbound(ctx: any, transport: Transport, message: F
     log("warn", "agent_binding_missing_or_mismatched");
     return;
   }
+  if (message.senderIsBot && !allowBot?.(message.channelId, message.senderId)) {
+    log("debug", "bot_loop_guard_blocked");
+    return;
+  }
   const ctxPayload = await runtime.inbound.buildContext({
     channel, accountId, messageId: message.id, from: address,
-    sender: { id: message.senderId, name: message.senderName, isBot: false, isSelf: false },
+    sender: { id: message.senderId, name: message.senderName, isBot: message.senderIsBot, isSelf: false },
     conversation: { ...peer, nativeChannelId: message.channelId, spaceId: message.guildId, routePeer: peer },
     route: { agentId: route.agentId, accountId, routeSessionKey: route.sessionKey },
     reply: { to: address, originatingTo: address, nativeChannelId: message.channelId, replyToId: message.referenceId },
@@ -144,7 +172,7 @@ export async function dispatchInbound(ctx: any, transport: Transport, message: F
     access: {
       commands: { authorized: false },
       mentions: {
-        canDetectMention: true, wasMentioned: true, requireMention: true,
+        canDetectMention: true, wasMentioned: trigger.mention || trigger.reply, requireMention: trigger.requireMention,
         explicitlyMentionedBot: trigger.mention, mentionedUserIds: message.mentionedIds,
         implicitMentionKinds: trigger.reply ? ["reply_to_bot"] : [],
       },

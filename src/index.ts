@@ -1,8 +1,9 @@
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
+import { createBotLoopGuard } from "./bot-loop.ts";
 import { createTransport } from "./transport.ts";
 import type { Transport } from "./transport.ts";
 import {
-  accountId, channel, configurationError, createLogger, createQueue, dispatchInbound,
+  acceptsChannel, accountId, channel, configurationError, createLogger, createQueue, dispatchInbound,
   inboundTrigger, isId, normalizeTarget, resolveAccount, resolveChannelAccount, textChunkLimit,
 } from "./channel.ts";
 
@@ -55,8 +56,9 @@ export const plugin = {
       const finished = new Promise<boolean>((resolve) => { finish = resolve; });
       const onAbort = () => finish(false);
       ctx.abortSignal.addEventListener("abort", onAbort, { once: true });
+      const allowBot = createBotLoopGuard(ctx.account.botLoop);
       const queue = createQueue(ctx.abortSignal, async (msg) => {
-        if (transport) await dispatchInbound(ctx, transport, msg, log);
+        if (transport) await dispatchInbound(ctx, transport, msg, log, allowBot);
       }, log);
       starting = true;
       log("info", "channel_starting");
@@ -115,13 +117,14 @@ export const plugin = {
     async sendText(ctx: any) {
       const account = resolveAccount(ctx.cfg);
       const target = normalizeTarget(ctx.to);
-      if (!account.enabled || configurationError(account) || target !== account.channelId ||
-          (ctx.accountId && ctx.accountId !== accountId) || !target) {
+      if (!account.enabled || configurationError(account) || !target || !acceptsChannel(account, target) ||
+          (ctx.accountId && ctx.accountId !== accountId)) {
         throw new Error("Fluxer target outside configured channel");
       }
       if (ctx.replyToId != null && !isId(ctx.replyToId)) throw new Error("Invalid Fluxer reply ID");
       const transport = liveAccounts.get(accountId);
       if (!transport) throw new Error("Fluxer account is not connected");
+      if (!await transport.inGuild(target, account.guildId)) throw new Error("Fluxer target outside configured community or inaccessible");
       const messageId = await transport.send(target, ctx.text, ctx.replyToId);
       return { channel, messageId, chatId: target };
     },

@@ -43,6 +43,58 @@
               "warn",
               "error"
             ]
+          },
+          "requireMention": {
+            "type": "boolean"
+          },
+          "botRequireMention": {
+            "type": "boolean"
+          },
+          "botAllowFrom": {
+            "type": "array",
+            "uniqueItems": true,
+            "maxItems": 256,
+            "items": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,19}$"
+            }
+          },
+          "channels": {
+            "type": "object",
+            "maxProperties": 256,
+            "propertyNames": {
+              "pattern": "^[1-9][0-9]{0,19}$"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "requireMention": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "botLoop": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "maxEvents": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 120
+              },
+              "windowSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 600
+              },
+              "cooldownSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3600
+              }
+            }
           }
         },
         "allOf": [
@@ -61,8 +113,15 @@
               "required": [
                 "origin",
                 "guildId",
-                "channelId",
                 "agentId"
+              ]
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "channelId",
+                "channels"
               ]
             }
           }
@@ -84,6 +143,21 @@
         },
         "logLevel": {
           "label": "Log level"
+        },
+        "channels": {
+          "label": "Optional channel allowlist"
+        },
+        "requireMention": {
+          "label": "Require human mentions"
+        },
+        "botAllowFrom": {
+          "label": "Allowed bot IDs"
+        },
+        "botRequireMention": {
+          "label": "Require bot mentions"
+        },
+        "botLoop": {
+          "label": "Bot loop limits"
         }
       }
     }

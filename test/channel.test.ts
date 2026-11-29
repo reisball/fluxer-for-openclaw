@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { configurationError, createLogger, createQueue, dispatchInbound, inboundTrigger, normalizeTarget, resolveAccount, resolveChannelAccount } from "../src/channel.ts";
+import { acceptsChannel, configurationError, createLogger, createQueue, dispatchInbound, inboundTrigger, normalizeTarget, resolveAccount, resolveChannelAccount } from "../src/channel.ts";
 import type { FluxerMessage } from "../src/transport.ts";
 
 const config = { channels: { fluxer: { enabled: true, origin: "https://fluxer.example", guildId: "11", channelId: "22", agentId: "example-agent" } } };
@@ -12,9 +12,9 @@ const message: FluxerMessage = {
 };
 
 test("only scoped human mentions or verified bot replies trigger", () => {
-  assert.deepEqual(inboundTrigger(message, account, "44"), { body: "One", mention: true, reply: false });
+  assert.deepEqual(inboundTrigger(message, account, "44"), { body: "One", mention: true, reply: false, requireMention: true });
   assert.deepEqual(inboundTrigger({ ...message, text: "Two", mentionedIds: [], referenceId: "99", referencedAuthorId: "44" }, account, "44"),
-    { body: "Two", mention: false, reply: true });
+    { body: "Two", mention: false, reply: true, requireMention: true });
   for (const patch of [
     { guildId: undefined }, { guildId: "99" }, { channelId: "99" }, { senderId: "44" },
     { senderIsBot: true }, { senderIsBot: undefined }, { mentionedIds: [] },
@@ -123,4 +123,26 @@ test("SDK account resolution uses the environment, not its positional account ID
     if (prior === undefined) delete process.env.FLUXER_BOT_TOKEN;
     else process.env.FLUXER_BOT_TOKEN = prior;
   }
+});
+
+test("community defaults accept humans in any channel without a mention", () => {
+  const wide = { ...account, channelId: undefined, requireMention: false };
+  const plain = { ...message, channelId: "100", text: "hello", mentionedIds: [] };
+  assert.ok(inboundTrigger(plain, wide, "44"));
+  assert.equal(inboundTrigger({ ...plain, guildId: "400" }, wide, "44"), undefined);
+  const limited = { ...wide, channels: { "100": { requireMention: true } } };
+  assert.equal(inboundTrigger(plain, limited, "44"), undefined);
+  assert.equal(acceptsChannel(limited, "200"), false);
+  assert.equal(acceptsChannel({ ...wide, channels: {} }, "100"), false);
+});
+
+test("bots require exact IDs and have an independent mention policy", () => {
+  const bot = { ...message, senderIsBot: true, text: "hello", mentionedIds: [] };
+  const wide = { ...account, channelId: undefined, requireMention: false };
+  assert.equal(inboundTrigger(bot, wide, "44"), undefined);
+  const admitted = { ...wide, botAllowFrom: ["33", "44"] };
+  assert.equal(inboundTrigger(bot, admitted, "44"), undefined);
+  assert.ok(inboundTrigger({ ...bot, mentionedIds: ["44"] }, admitted, "44"));
+  assert.ok(inboundTrigger(bot, { ...admitted, botRequireMention: false }, "44"));
+  assert.equal(inboundTrigger({ ...bot, senderId: "44" }, { ...admitted, botRequireMention: false }, "44"), undefined);
 });

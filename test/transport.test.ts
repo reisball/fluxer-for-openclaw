@@ -68,6 +68,12 @@ function setup(t: TestContext, overrides: {
         status: overrides.gatewayStatus ?? 200,
       });
     }
+    if (request === api.replace(/\/$/, "") + "/v1/channels/20") {
+      return Response.json({ id: "20", guild_id: "30" });
+    }
+    if (request === api.replace(/\/$/, "") + "/v1/channels/21") {
+      return new Response(null, { status: 403 });
+    }
     if (request === api.replace(/\/$/, "") + "/v1/channels/20/messages") {
       if (overrides.hangOnSend) {
         return new Promise((_, reject) => {
@@ -290,4 +296,17 @@ test("reconnect resumes the identified shard and preserves replayed messages", a
   resumed.dispatch("RESUMED", null);
   assert.equal(messages[0]?.id, "10");
   assert.deepEqual(events, ["ready", "fluxer_gateway_disconnected", "ready"]);
+});
+
+
+test("explicit outbound requires the live Fluxer guild and accessible channel", async (t) => {
+  const { calls, promise } = setup(t);
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  assert.equal(await transport.inGuild("20", "30"), true);
+  assert.equal(await transport.inGuild("20", "31"), false);
+  assert.equal(await transport.inGuild("21", "30"), false);
+  assert.equal(await transport.inGuild("20?bad", "30"), false);
+  assert.equal(calls.length, 5);
 });
