@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { after, before, test, type TestContext } from "node:test";
 import { createTransport, type FluxerMessage } from "../src/transport.ts";
+import { dispatchInbound, resolveAccount } from "../src/channel.ts";
 
 const origin = "https://instance.invalid:8443";
 const gatewayUrl = "wss://instance.invalid:8443/ws";
@@ -49,6 +50,7 @@ function setup(t: TestContext, overrides: {
   gatewayStatus?: number;
   sendStatus?: number;
   hangOnSend?: boolean;
+  media?: (url: string) => Response;
 } = {}) {
   const startupOrigin = overrides.origin ?? origin;
   const api = overrides.api ?? origin + "/api";
@@ -83,6 +85,7 @@ function setup(t: TestContext, overrides: {
       return Response.json({ id: "101" }, { status: overrides.sendStatus ?? 200 });
     }
     if (request === api.replace(/\/$/, "") + "/v1/channels/20/typing") return new Response(null, { status: 204 });
+    if (request.startsWith(startupOrigin + "/media/attachments/") && overrides.media) return overrides.media(request);
     throw new Error("Unexpected URL (no network fallback)");
   });
   t.after(() => controller.abort());
@@ -309,4 +312,103 @@ test("explicit outbound requires the live Fluxer guild and accessible channel", 
   assert.equal(await transport.inGuild("21", "30"), false);
   assert.equal(await transport.inGuild("20?bad", "30"), false);
   assert.equal(calls.length, 5);
+});
+
+test("verified current images reach stock SDK media facts only after all inbound gates", async (t) => {
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNgYPgPAAEDAQA2dBFAAAAAAElFTkSuQmCC", "base64");
+  const attachment = {
+    id: "55", filename: "photo.png", size: png.length, content_type: "image/png",
+    url: origin + "/media/attachments/20/55/photo.png",
+  };
+  let mediaAvailable = true;
+  let saveAvailable = true;
+  const { calls, messages, promise, controller } = setup(t, {
+    media: () => mediaAvailable ? new Response(png, { headers: { "Content-Type": "image/png" } }) :
+      new Response(null, { status: 404 }),
+  });
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  const transport = await promise;
+  const cfg = { channels: { fluxer: { enabled: true, origin, guildId: "30", channelId: "20",
+    agentId: "fixture", botAllowFrom: ["40"] } } };
+  const account = resolveAccount(cfg, { FLUXER_BOT_TOKEN: token });
+  let matchedBy = "binding.peer";
+  const contexts: any[] = [];
+  const logs: string[] = [];
+  let saveAttempts = 0;
+  const ctx = {
+    account, cfg, abortSignal: controller.signal,
+    channelRuntime: {
+      routing: { resolveAgentRoute: () => ({ agentId: "fixture", sessionKey: "fixture-session", matchedBy }) },
+      media: {
+        saveMediaBuffer: async (bytes: Buffer, mime: string, dir: string, maxBytes: number, fileName: string) => {
+          saveAttempts++;
+          if (!saveAvailable) throw new Error("private SDK error");
+          assert.deepEqual(bytes, png);
+          assert.equal(mime, "image/png");
+          assert.equal(dir, "inbound");
+          assert.equal(maxBytes, 5 * 1024 * 1024);
+          assert.equal(fileName, "photo.png");
+          return { path: "/mock/inbound/photo.png" };
+        },
+      },
+      inbound: {
+        buildContext: (facts: any) => facts,
+        dispatch: async ({ ctxPayload }: any) => { contexts.push(ctxPayload); },
+      },
+    },
+  };
+  async function dispatch(patch: Record<string, unknown>, allowBot = false) {
+    socket.dispatch("MESSAGE_CREATE", { ...message, content: "", attachments: [attachment], ...patch });
+    const inbound = messages.at(-1)!;
+    await dispatchInbound(ctx, transport, inbound, (_level, event) => logs.push(event), () => allowBot);
+  }
+  const startCalls = calls.length;
+  for (const patch of [
+    { guild_id: "35" }, { channel_id: "21" }, { mentions: [] }, { author: { id: "99", bot: true } },
+    { author: { id: "40", bot: true } }, { author: { id: "41", bot: true } },
+  ]) await dispatch(patch);
+  matchedBy = "default";
+  await dispatch({});
+  matchedBy = "binding.peer";
+
+  const reference = { channel_id: "20", message_id: "18", guild_id: "30" };
+  const original = { id: "18", channel_id: "20", guild_id: "30", author: { id: "99", bot: true }, attachments: [attachment] };
+  await dispatch({ attachments: [], embeds: [{ image: { url: attachment.url } }], message_snapshots: [{ attachments: [attachment] }] });
+  await dispatch({ attachments: [], type: 19, mentions: [], message_reference: reference, referenced_message: original });
+  await dispatch({ attachments: [{ ...attachment, url: origin + "/api/v1/channels/20/attachments/55/photo.png?mid=10" }] });
+  assert.equal(calls.length, startCalls);
+  assert.equal(saveAttempts, 0);
+  assert.deepEqual(contexts, []);
+
+  await dispatch({ type: 19, mentions: [], message_reference: reference, referenced_message: original });
+  await dispatch({ content: "<@99> Caption with <https://example.invalid>" });
+  const media = [{ path: "/mock/inbound/photo.png", contentType: "image/png", fileName: "photo.png", kind: "image" }];
+  assert.deepEqual(contexts[0].media, media);
+  assert.deepEqual(contexts[0].message, { body: "[image attached]", bodyForAgent: "[image attached]", rawBody: "" });
+  assert.equal(contexts[0].reply.replyToId, "18");
+  assert.equal(contexts[0].access.mentions.wasMentioned, true);
+  assert.deepEqual(contexts[1].media, media);
+  assert.equal(contexts[1].message.body, "Caption with <https://example.invalid>");
+
+  mediaAvailable = false;
+  await dispatch({});
+  assert.equal(contexts.length, 2);
+  await dispatch({ content: "<@99> Still deliver this caption" });
+  assert.equal(Object.hasOwn(contexts[2], "media"), false);
+  assert.equal(contexts[2].message.body, "Still deliver this caption");
+  mediaAvailable = true;
+  saveAvailable = false;
+  await dispatch({});
+  assert.equal(contexts.length, 3);
+  assert.equal(saveAttempts, 3);
+
+  const fetches = calls.slice(startCalls).filter(({ url }) => !url.endsWith("/typing"));
+  assert.equal(fetches.length, 5);
+  assert.ok(fetches.every(({ url, init }) => url === attachment.url &&
+    init.redirect === "error" && init.credentials === "omit" && !new Headers(init.headers).has("Authorization")));
+  assert.equal(JSON.stringify(contexts).includes(attachment.url), false);
+  assert.ok(logs.includes("inbound_images_skipped"));
+  assert.equal(logs.join("").includes("private SDK error"), false);
 });

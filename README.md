@@ -1,6 +1,6 @@
 # OpenClaw Fluxer
 
-A native, text-only OpenClaw channel for Fluxer communities. It connects through the Fluxer gateway, routes to an existing OpenClaw agent with a standard binding, and sends linked replies without a separate bridge process.
+A native OpenClaw channel for Fluxer communities. It connects through the Fluxer gateway, routes to an existing OpenClaw agent with a standard binding, and sends linked replies without a separate bridge process.
 
 - One configured community, all accessible channels by default, on hosted or self-hosted Fluxer.
 - Human text starts a turn without a mention by default. Channel restrictions and mention requirements are configurable. Other bots must be explicitly allowed; DMs are not supported.
@@ -18,4 +18,4 @@ npm run build
 npm pack
 ```
 
-See the [setup and parallel test guide](docs/setup.md) for configuration, target binding, logging, and live acceptance. This is an initial candidate; live interoperability and future OpenClaw releases are not guaranteed. Attachments, DMs, message edits, and reactions are not supported.
+See the [setup and parallel test guide](docs/setup.md) for configuration, target binding, logging, and live acceptance. This is an initial candidate; live interoperability and future OpenClaw releases are not guaranteed. Outbound attachments, non-image inbound attachments, DMs, message edits, and reactions are not supported.

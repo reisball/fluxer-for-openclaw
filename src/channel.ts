@@ -1,4 +1,6 @@
 import type { FluxerMessage, Transport } from "./transport.ts";
+import { MAX_IMAGE_BYTES } from "./inbound-images.ts";
+import type { DownloadedImage } from "./inbound-images.ts";
 
 export const channel = "fluxer";
 export const accountId = "default";
@@ -87,7 +89,7 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
     account.channels?.[message.channelId]?.requireMention ?? account.requireMention;
   if (requireMention && !mention && !reply) return;
   const body = message.text.replaceAll(`<@${botId}>`, "").replaceAll(`<@!${botId}>`, "").trim();
-  return body ? { body, mention, reply, requireMention } : undefined;
+  return body || message.imageAttachments?.length ? { body, mention, reply, requireMention } : undefined;
 }
 
 export function createQueue(
@@ -162,13 +164,31 @@ export async function dispatchInbound(ctx: any, transport: Transport, message: F
     log("debug", "bot_loop_guard_blocked");
     return;
   }
+  const media: { path: string; contentType: DownloadedImage["contentType"]; fileName: string; kind: "image" }[] = [];
+  if (message.imageAttachments?.length && !abortSignal.aborted) {
+    const images = await transport.downloadImages(message);
+    for (const { bytes, fileName, contentType } of images) {
+      if (abortSignal.aborted) return;
+      try {
+        const saved = await runtime.media.saveMediaBuffer(bytes, contentType, "inbound", MAX_IMAGE_BYTES, fileName,
+          undefined, { assertCommitAllowed: () => abortSignal.throwIfAborted() });
+        media.push({ path: saved.path, contentType, fileName, kind: "image" });
+      } catch {
+        // SDK error details can contain paths. Other images and captions still proceed.
+      }
+    }
+    if (!abortSignal.aborted && media.length < message.imageAttachments.length) log("debug", "inbound_images_skipped");
+  }
+  if (abortSignal.aborted || (!trigger.body && media.length === 0)) return;
+  const body = trigger.body || "[image attached]";
   const ctxPayload = await runtime.inbound.buildContext({
     channel, accountId, messageId: message.id, from: address,
     sender: { id: message.senderId, name: message.senderName, isBot: message.senderIsBot, isSelf: false },
     conversation: { ...peer, nativeChannelId: message.channelId, spaceId: message.guildId, routePeer: peer },
     route: { agentId: route.agentId, accountId, routeSessionKey: route.sessionKey },
     reply: { to: address, originatingTo: address, nativeChannelId: message.channelId, replyToId: message.referenceId },
-    message: { body: trigger.body, bodyForAgent: trigger.body, rawBody: trigger.body },
+    message: { body, bodyForAgent: body, rawBody: trigger.body },
+    ...(media.length ? { media } : {}),
     access: {
       commands: { authorized: false },
       mentions: {
