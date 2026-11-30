@@ -38,18 +38,6 @@ After applying the config with your normal Gateway workflow, use `openclaw chann
 
 `channel_start_failed`, `agent_binding_missing_or_mismatched` and `reply_delivery_failed` distinguish the main failure stages. Logs do not contain tokens, raw payloads, or usernames.
 
-## Migrating from the old ID
-
-This is a breaking identity change from the earlier private candidate (`@reisball/fluxer`, plugin and channel ID `fluxer`). There is no alias or automatic migration. Fresh installs can skip this section.
-
-1. Back up your OpenClaw configuration and session state. Keep the old package available for rollback. Use your normal maintenance workflow to keep the old integration inactive during the cutover; do not connect both versions with the same bot token.
-2. Remove the old plugin using the plugin-management workflow that installed it (or update its managed source), and install the new archive shown above. Replace the old ID in `plugins.entries` and any `plugins.allow` / `plugins.deny` entries that apply to it. Let the installer manage the new install record rather than copying the old one.
-3. Move `channels.fluxer` to `channels.fluxer-for-openclaw`. Change the relevant `bindings[].match.channel` values to `fluxer-for-openclaw`; keep the same account (`default`), agent, and guild/peer IDs and preserve the existing scope and policies. Leave `FLUXER_BOT_TOKEN` and the Fluxer bot, origin, community, and channel IDs unchanged.
-4. Update any saved delivery channel names and explicit targets in automations, scripts or tools: `fluxer:<channel-id>` becomes `fluxer-for-openclaw:<channel-id>`. A bare numeric target still works when the send already selects the new channel. Review any channel-scoped rules (for example `tools.media.audio.scope`), and update log filters for the new `service` value (`fluxer-for-openclaw`).
-5. After applying the new config, verify the connection, one inbound turn routed to the intended agent, and one explicit send to the expected channel. If rolling back, restore the old package and its matching config, bindings and target references together, with the new integration inactive.
-
-The same Fluxer channel now routes to a **different OpenClaw session key**. For example, the default group route changes from `agent:example-agent:fluxer:channel:123456789012345678` to `agent:example-agent:fluxer-for-openclaw:channel:123456789012345678`. Prior OpenClaw transcripts are not copied or resumed by the new route; this does not delete past transcripts or change message history on Fluxer. Plan how to bring needed context into the new conversation, and check saved references to the old sessions before switching. Do not rewrite session stores as part of the plugin upgrade.
-
 ## Community and bot policy
 
 - `requireMention`: defaults to `false` for community-wide configurations. Set `true` to require a mention or reply to the bot from humans.
