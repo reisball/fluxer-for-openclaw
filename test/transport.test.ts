@@ -586,3 +586,61 @@ for (const stage of ["session admission", "reply execution"] as const) {
     assert.equal(outcome, stage === "session admission" ? signal?.reason : "completed");
   });
 }
+
+test("sends one native multipart voice POST with a scoped, unpinged reply", async (t) => {
+  const { calls, promise } = setup(t);
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const bytes = nativeWav();
+  const waveform = Buffer.alloc(10).toString("base64");
+  assert.equal(await transport.sendVoice("20", bytes, { duration: 1, waveform }, "10"), "101");
+  const [post] = calls.filter(({ init }) => init.method === "POST");
+  assert.equal(post.url, origin + "/api/v1/channels/20/messages");
+  assert.equal(post.init.redirect, "error");
+  const headers = new Headers(post.init.headers);
+  assert.equal(headers.get("Authorization"), "Bot " + token);
+  assert.equal(headers.get("Content-Type"), null); // fetch owns the multipart boundary
+  const form = post.init.body as FormData;
+  assert.deepEqual([...form.keys()], ["payload_json", "files[0]"]);
+  assert.deepEqual(JSON.parse(form.get("payload_json") as string), {
+    flags: 8192,
+    allowed_mentions: { parse: [], replied_user: false },
+    message_reference: { channel_id: "20", message_id: "10" },
+    attachments: [{ id: 0, filename: "voice.wav", duration: 1, waveform }],
+  });
+  const file = form.get("files[0]") as File;
+  assert.equal(file.name, "voice.wav");
+  assert.equal(file.type, "audio/wav");
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), bytes);
+});
+
+test("voice POST rejection and ambiguous timeout make no fallback or retry", async (t) => {
+  for (const [sendStatus, code] of [
+    [403, "fluxer_voice_permission_denied"], [413, "fluxer_voice_size_exceeded"], [429, "fluxer_rate_limited"],
+  ] as const) {
+    await t.test(String(sendStatus), async (sub) => {
+      const { promise, calls } = setup(sub, { sendStatus });
+      await nextTurn();
+      Socket.sockets[0].ready();
+      const transport = await promise;
+      await assert.rejects(transport.sendVoice("20", nativeWav(), { duration: 1, waveform: "AA==" }), { message: code });
+      assert.equal(calls.filter(({ init }) => init.method === "POST").length, 1);
+    });
+  }
+  await t.test("timeout", async (sub) => {
+    const { promise, calls } = setup(sub, { hangOnSend: true });
+    await nextTurn();
+    Socket.sockets[0].ready();
+    const transport = await promise;
+    const timeout = new AbortController();
+    sub.mock.method(AbortSignal, "timeout", (ms: number) => {
+      assert.equal(ms, 10_000);
+      return timeout.signal;
+    });
+    const pending = transport.sendVoice("20", nativeWav(), { duration: 1, waveform: "AA==" });
+    timeout.abort(new DOMException("Timed out", "TimeoutError"));
+    await assert.rejects(pending, { message: "fluxer_request_aborted" });
+    assert.equal(calls.filter(({ init }) => init.method === "POST").length, 1);
+  });
+});

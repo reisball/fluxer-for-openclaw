@@ -3,6 +3,7 @@ import { MAX_IMAGE_BYTES } from "./inbound-images.ts";
 import type { DownloadedImage } from "./inbound-images.ts";
 import { transcribeVoice } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
+import { deliverVoicePayload, voiceMediaOptions, type VoicePayload } from "./outbound-voice.ts";
 
 export const channel = "fluxer";
 export const accountId = "default";
@@ -232,8 +233,32 @@ export async function dispatchInbound(
       cfg, channel, accountId, route: { agentId: route.agentId, sessionKey: route.sessionKey }, ctxPayload,
       delivery: {
         durable: false,
-        deliver: async (payload: { text?: string }) => {
-          if (abortSignal.aborted || !payload.text?.trim()) return;
+        deliver: async (payload: VoicePayload) => {
+          if (abortSignal.aborted) return;
+          if (payload.audioAsVoice === true) {
+            const { createAcceptedChannelDeliveryResult, createChannelPartialDeliveryError } =
+              await import("openclaw/plugin-sdk/channel-inbound");
+            const results: { messageId: string }[] = [];
+            const content: string[] = [];
+            const accepted = () => createAcceptedChannelDeliveryResult({
+              results, replyToId: message.id, content: content.join("\n"),
+            });
+            try {
+              await deliverVoicePayload({
+                transport, target: message.channelId, payload, replyToId: message.id,
+                media: await voiceMediaOptions(cfg), signal: abortSignal,
+                textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
+                afterSend: (messageId, text) => {
+                  results.push({ messageId });
+                  if (text) content.push(text);
+                },
+              });
+            } catch (error) {
+              throw results.length ? createChannelPartialDeliveryError(error, accepted()) : error;
+            }
+            return accepted();
+          }
+          if (!payload.text?.trim()) return;
           for (const chunk of runtime.text.chunkText(payload.text, textChunkLimit)) {
             if (abortSignal.aborted) return;
             await transport.send(message.channelId, chunk, message.id);

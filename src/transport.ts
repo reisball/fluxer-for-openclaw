@@ -12,6 +12,7 @@ import { downloadImages, normalizeImageAttachments } from "./inbound-images.ts";
 import type { DownloadedImage, ImageAttachment } from "./inbound-images.ts";
 import { downloadVoice, normalizeVoiceAttachment } from "./inbound-voice.ts";
 import type { DownloadedVoice, VoiceAttachment, VoiceEndpoints } from "./inbound-voice.ts";
+import { voiceLimitsFromDiscovery, type VoiceLimits } from "./outbound-voice.ts";
 
 export interface FluxerMessage {
   id: string;
@@ -28,11 +29,16 @@ export interface FluxerMessage {
   voiceMessage?: { attachment?: VoiceAttachment };
 }
 
+export interface SendOptions { signal?: AbortSignal; silent?: boolean }
+
 export interface Transport {
   readonly signal: AbortSignal;
   botId: string;
   inGuild(channelId: string, guildId: string): Promise<boolean>;
-  send(channelId: string, text: string, replyToId?: string): Promise<string>;
+  send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
+  readonly voiceLimits: VoiceLimits;
+  sendVoice(channelId: string, bytes: Buffer, metadata: { duration: number; waveform: string },
+    replyToId?: string, options?: SendOptions): Promise<string>;
   typing(channelId: string): Promise<void>;
   downloadImages(message: FluxerMessage): Promise<DownloadedImage[]>;
   downloadVoice(message: FluxerMessage): Promise<DownloadedVoice | undefined>;
@@ -164,14 +170,15 @@ function validatedDiscovery(value: unknown, origin: string) {
 
 async function request(url: string, signal: AbortSignal, token?: string, method = "GET", body?: object) {
   try {
+    const multipart = body instanceof FormData;
     const response = await fetch(url, {
       method, signal, redirect: "error",
       headers: {
         Accept: "application/json",
         ...(token ? { Authorization: `Bot ${token}` } : {}),
-        ...(body ? { "Content-Type": "application/json" } : {}),
+        ...(body && !multipart ? { "Content-Type": "application/json" } : {}),
       },
-      ...(body ? { body: JSON.stringify(body) } : {}),
+      ...(body ? { body: multipart ? body : JSON.stringify(body) } : {}),
     });
     if (response.ok) {
       const text = await response.text();
@@ -310,8 +317,26 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
 
     notifyReady();
 
-    const post = (route: string, timeout: number, body?: object) =>
-      request(api + route, AbortSignal.any([lifetime.signal, AbortSignal.timeout(timeout)]), token, "POST", body);
+    const voiceLimits = voiceLimitsFromDiscovery(discovered.data);
+    const post = (route: string, timeout: number, body?: object, signal?: AbortSignal) =>
+      request(api + route, AbortSignal.any([lifetime.signal, AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]),
+        token, "POST", body);
+    function messageEnvelope(channelId: string, replyToId?: string) {
+      requireActive();
+      if (!snowflake(channelId) || (replyToId !== undefined && !snowflake(replyToId))) {
+        throw new TransportError("fluxer_message_target_invalid");
+      }
+      return {
+        allowed_mentions: { parse: [], replied_user: false },
+        ...(replyToId === undefined ? {} : { message_reference: { channel_id: channelId, message_id: replyToId } }),
+      };
+    }
+    function confirmedId(result: Awaited<ReturnType<typeof request>>) {
+      if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+      const messageId = record(result.data)?.id;
+      if (!snowflake(messageId)) throw new TransportError("fluxer_send_unconfirmed");
+      return messageId;
+    }
     function requireActive() {
       if (lifetime.signal.aborted) throw new TransportError("fluxer_transport_stopped");
     }
@@ -326,24 +351,32 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
         const channel = record(result.data);
         return result.status === 200 && channel?.id === channelId && channel.guild_id === guildId;
       },
-      async send(channelId, text, replyToId) {
-        requireActive();
-        if (!snowflake(channelId) || (replyToId !== undefined && !snowflake(replyToId))) {
-          throw new TransportError("fluxer_message_target_invalid");
-        }
+      async send(channelId, text, replyToId, options) {
+        const envelope = messageEnvelope(channelId, replyToId);
         if (typeof text !== "string" || !text.trim() || text.length > 2000) {
           throw new TransportError("fluxer_message_text_invalid");
         }
-        const result = await post(Routes.channelMessages(channelId), 10_000, {
+        return confirmedId(await post(Routes.channelMessages(channelId), 10_000, {
+          ...envelope,
           content: text,
-          flags: MessageFlags.SuppressEmbeds,
-          allowed_mentions: { parse: [], replied_user: false },
-          ...(replyToId === undefined ? {} : { message_reference: { channel_id: channelId, message_id: replyToId } }),
-        });
-        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
-        const messageId = record(result.data)?.id;
-        if (!snowflake(messageId)) throw new TransportError("fluxer_send_unconfirmed");
-        return messageId;
+          flags: MessageFlags.SuppressEmbeds | (options?.silent ? MessageFlags.SuppressNotifications : 0),
+        }, options?.signal));
+      },
+      voiceLimits,
+      async sendVoice(channelId, bytes, metadata, replyToId, options) {
+        const envelope = messageEnvelope(channelId, replyToId);
+        const filename = "voice.wav";
+        const form = new FormData();
+        form.set("payload_json", JSON.stringify({
+          ...envelope,
+          flags: MessageFlags.VoiceMessage | (options?.silent ? MessageFlags.SuppressNotifications : 0),
+          attachments: [{ id: 0, filename, ...metadata }],
+        }));
+        form.set("files[0]", new Blob([bytes], { type: "audio/wav" }), filename);
+        const result = await post(Routes.channelMessages(channelId), 10_000, form, options?.signal);
+        if (result.status === 403) throw new TransportError("fluxer_voice_permission_denied");
+        if (result.status === 413) throw new TransportError("fluxer_voice_size_exceeded");
+        return confirmedId(result);
       },
       async typing(channelId) {
         requireActive();
