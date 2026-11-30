@@ -55,7 +55,7 @@ test("two near-simultaneous authors keep native identities and reply targets in 
   let typingCount = 0;
   const controller = new AbortController();
   const transport = { botId: "44", signal: controller.signal, downloadVoice: async () => undefined, typing: async () => { typingCount++; }, stop: async () => {},
-    inGuild: async () => true, downloadImages: async () => [],
+    inGuild: async () => true, downloadAttachments: async () => [],
     send: async (...args: unknown[]) => { sent.push(args); return "999"; } };
   const ctx = {
     account, cfg: config,

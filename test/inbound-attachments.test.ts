@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { downloadImages, MAX_IMAGE_BYTES, normalizeImageAttachments } from "../src/inbound-images.ts";
+import { downloadAttachments, MAX_ATTACHMENT_BYTES, normalizeAttachments } from "../src/inbound-attachments.ts";
 
+import { fixturePdf, textBytes } from "./fixtures/documents.ts";
 const origin = "https://fluxer.invalid:8443";
 const channelId = "22";
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNgYPgPAAEDAQA2dBFAAAAAAElFTkSuQmCC", "base64");
@@ -14,15 +15,19 @@ function wire(id = "31", filename = "photo.png", size = png.length, content_type
   return { id, filename, size, content_type, url: base + id + "/" + encodeURIComponent(filename), expires_at: null };
 }
 
+function normalizeImageAttachments(raw: unknown, origin: string, channelId: string) {
+  return normalizeAttachments(raw, origin, channelId).attachments;
+}
+
 function run(raw: unknown, signal = new AbortController().signal) {
-  return downloadImages(normalizeImageAttachments(raw, origin, channelId), origin, channelId, signal);
+  return downloadAttachments(normalizeImageAttachments(raw, origin, channelId), origin, channelId, signal);
 }
 
 test("only same-origin exact current-channel CDN attachments with valid metadata normalize", () => {
   const item = wire();
   for (const bad of [
     { id: 31 }, { id: "0" }, { filename: "/" }, { filename: "im\u0000age.png" }, { filename: "extra.png" },
-    { size: MAX_IMAGE_BYTES + 1 }, { size: 0 }, { size: 1.5 }, { size: "1" }, { size: Infinity },
+    { size: MAX_ATTACHMENT_BYTES + 1 }, { size: 0 }, { size: 1.5 }, { size: "1" }, { size: Infinity },
     { content_type: "image/gif" }, { content_type: "image/svg+xml" }, { content_type: null },
     { expired: true }, { expired: "false" }, { expires_at: "yesterday" }, { expires_at: "2000-01-01T00:00:00Z" },
     { url: null, proxy_url: item.url }, { url: item.url + "#" }, { url: item.url.replace("https:", "http:") },
@@ -64,7 +69,7 @@ test("downloads genuine PNG, JPEG and WebP in order, without credentials or redi
     return new Response(bytes, { headers: { "Content-Type": candidate.content_type, "Content-Length": String(bytes.length) } });
   });
   assert.deepEqual(await run(candidates), candidates.slice(0, 3).map((item, i) => ({
-    fileName: item.filename, contentType: item.content_type, bytes: fixtures[i],
+    kind: "image", fileName: item.filename, contentType: item.content_type, bytes: fixtures[i],
   })));
   assert.equal(fetch.mock.callCount(), 3);
   assert.equal(fetch.mock.calls[0].arguments[1].signal, fetch.mock.calls[2].arguments[1].signal);
@@ -98,8 +103,8 @@ test("bad MIME, bytes, size, redirects and unavailable responses are never retur
 
 test("shared transfer cap counts bytes even for rejected downloads and rejects oversized streams", async t => {
   const fetch = t.mock.method(globalThis, "fetch", async () =>
-    new Response(Buffer.alloc(MAX_IMAGE_BYTES), { headers: { "Content-Type": "image/png" } }));
-  assert.deepEqual(await run([wire("31", "a.png", MAX_IMAGE_BYTES), wire("32", "b.png", MAX_IMAGE_BYTES), wire("33")]), []);
+    new Response(Buffer.alloc(MAX_ATTACHMENT_BYTES), { headers: { "Content-Type": "image/png" } }));
+  assert.deepEqual(await run([wire("31", "a.png", MAX_ATTACHMENT_BYTES), wire("32", "b.png", MAX_ATTACHMENT_BYTES), wire("33")]), []);
   assert.equal(fetch.mock.callCount(), 2);
 
   let cancelled = false;
@@ -127,4 +132,67 @@ test("one ten-second deadline covers headers and body; lifetime abort prevents s
   lifetime.abort();
   assert.deepEqual(await run([wire()], lifetime.signal), []);
   assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("PDF and UTF-8 documents share admission with images; failures are bounded and reason-specific", () => {
+  const mixed = normalizeAttachments([
+    wire("31", "café report.PDF", 700, "application/pdf"),
+    wire("32"),
+    wire("33", "résumé.TXT", 24, "text/plain; charset=UTF-8"),
+    wire("34", "fourth.pdf", 700, "application/pdf"),
+    wire("35", "unsupported.docx", 12, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+  ], origin, channelId);
+  assert.deepEqual(mixed.attachments.map(({ kind, fileName }) => [kind, fileName]),
+    [["document", "café report.PDF"], ["image", "photo.png"], ["document", "résumé.TXT"]]);
+  assert.equal(mixed.unsupportedDocument, true);
+  assert.equal(mixed.unavailableDocument, true);
+  for (const bad of [
+    { ...wire("34", "../a.pdf", 700, "application/pdf") },
+    { ...wire("34", "a.pdf", MAX_ATTACHMENT_BYTES + 1, "application/pdf") },
+    { ...wire("34", "a.pdf", 700, "application/pdf"), expired: true },
+    { ...wire("34", "a.pdf", 700, "application/pdf"), url: "https://other.invalid/a.pdf" },
+  ]) assert.deepEqual(normalizeAttachments([bad], origin, channelId),
+    { attachments: [], unsupportedDocument: false, unavailableDocument: true });
+  assert.equal(normalizeAttachments([wire("34", "a.pdf", 700, "image/png")], origin, channelId).unsupportedDocument, true);
+});
+
+test("good document and image siblings survive malformed documents without accepting spoofed bytes", async t => {
+  const pdf = fixturePdf();
+  const candidates = [
+    wire("31", "broken.pdf", 18, "application/pdf"),
+    wire("32", "café.PDF", pdf.length, "application/pdf"),
+    wire("33"),
+  ];
+  const fixtures = [Buffer.from("%PDF-1.7\ntruncated"), pdf, png];
+  let index = 0;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const candidate = candidates[index], body = fixtures[index++];
+    assert.equal(url, candidate.url);
+    assert.equal(init.redirect, "error");
+    assert.equal(init.credentials, "omit");
+    return new Response(body, { headers: { "Content-Type": candidate.content_type } });
+  });
+  assert.deepEqual((await run(candidates)).map(({ fileName, bytes }) => [fileName, bytes]),
+    [[candidates[1].filename, pdf], ["photo.png", png]]);
+});
+
+test("text bytes must be UTF-8 and free of binary controls; rejected document bytes count toward the shared budget", async t => {
+  const invalid = [Buffer.from([0xc3, 0x28]), Buffer.from("text\u0000fixture"), fixturePdf()];
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    new Response(textBytes, { headers: { "Content-Type": "text/plain; charset=UTF-8" } }));
+  for (const bytes of invalid) {
+    fetch.mock.mockImplementationOnce(async () => new Response(bytes, { headers: { "Content-Type": "text/plain" } }));
+    assert.deepEqual(await run([wire("31", "spoof.txt", bytes.length, "text/plain")]), []);
+  }
+  for (const [index, mime] of ["application/pdf", "image/png"].entries()) {
+    fetch.mock.mockImplementationOnce(async () => new Response(Buffer.alloc(MAX_ATTACHMENT_BYTES), { headers: { "Content-Type": mime } }), fetch.mock.callCount() + index);
+  }
+  assert.deepEqual(await run([
+    wire("31", "spoof.pdf", MAX_ATTACHMENT_BYTES, "application/pdf"),
+    wire("32", "spoof.png", MAX_ATTACHMENT_BYTES),
+    wire("33", "café.TXT", textBytes.length, "text/plain"),
+  ]), []);
+  assert.equal(fetch.mock.callCount(), invalid.length + 2);
+  assert.deepEqual(await run([wire("33", "café.TXT", textBytes.length, "text/plain")]),
+    [{ kind: "document", contentType: "text/plain", fileName: "café.TXT", bytes: textBytes }]);
 });

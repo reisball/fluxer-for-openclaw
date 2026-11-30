@@ -5,7 +5,7 @@ import { createBotLoopGuard } from "./bot-loop.ts";
 import { createTransport } from "./transport.ts";
 import type { Transport } from "./transport.ts";
 import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
-import { deliverImagePayload, imageMediaOptions, imageSources } from "./outbound-images.ts";
+import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import {
   acceptsChannel, accountId, configurationError, createLogger, createQueue, dispatchInbound,
   inboundTrigger, isId, normalizeTarget, resolveAccount, resolveChannelAccount, textChunkLimit,
@@ -149,7 +149,7 @@ export const plugin = {
     async sendPayload(ctx: any) {
       const payload = ctx.payload;
       const voice = payload.audioAsVoice === true;
-      const sources = voice ? [] : imageSources(payload);
+      const sources = voice ? [] : attachmentSources(payload);
       if (!voice && !sources.length) {
         return plugin.outbound.sendText({ ...ctx, text: payload.text ?? "" });
       }
@@ -166,7 +166,7 @@ export const plugin = {
       };
       const id = voice
         ? await deliverVoicePayload({ ...send, payload, media: await voiceMediaOptions(ctx.cfg, ctx) })
-        : await deliverImagePayload({ ...send, sources, text: payload.text, media: await imageMediaOptions(ctx.cfg, ctx) });
+        : await deliverAttachmentPayload({ ...send, sources, text: payload.text, media: await attachmentMediaOptions(ctx.cfg, ctx) });
       return result(id);
     },
   },

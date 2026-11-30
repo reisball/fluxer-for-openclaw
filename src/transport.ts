@@ -8,12 +8,12 @@ import {
   Routes,
 } from "@fluxerjs/core";
 import { GatewayCloseCodes, WebSocketManager, shouldReconnectOnClose } from "@fluxerjs/ws";
-import { downloadImages, normalizeImageAttachments } from "./inbound-images.ts";
-import type { DownloadedImage, ImageAttachment } from "./inbound-images.ts";
+import { downloadAttachments, normalizeAttachments } from "./inbound-attachments.ts";
+import type { DownloadedAttachment } from "./inbound-attachments.ts";
 import { downloadVoice, normalizeVoiceAttachment } from "./inbound-voice.ts";
 import type { DownloadedVoice, VoiceAttachment, VoiceEndpoints } from "./inbound-voice.ts";
 import { voiceLimitsFromDiscovery, type VoiceLimits } from "./outbound-voice.ts";
-import type { OutboundImage } from "./outbound-images.ts";
+import type { OutboundAttachment } from "./outbound-attachments.ts";
 
 export interface FluxerMessage {
   id: string;
@@ -26,7 +26,7 @@ export interface FluxerMessage {
   mentionedIds: string[];
   referencedAuthorId?: string;
   referenceId?: string;
-  imageAttachments?: ImageAttachment[];
+  inboundAttachments?: ReturnType<typeof normalizeAttachments>;
   voiceMessage?: { attachment?: VoiceAttachment };
 }
 
@@ -42,13 +42,13 @@ export interface Transport {
   editText(channelId: string, messageId: string, text: string): Promise<void>;
   deleteMessage(channelId: string, messageId: string): Promise<void>;
   readonly attachmentMaxBytes: number;
-  sendImages(channelId: string, images: readonly OutboundImage[], caption?: string,
+  sendAttachments(channelId: string, attachments: readonly OutboundAttachment[], caption?: string,
     replyToId?: string, options?: SendOptions): Promise<string>;
   readonly voiceLimits: VoiceLimits;
   sendVoice(channelId: string, bytes: Buffer, metadata: { duration: number; waveform: string },
     replyToId?: string, options?: SendOptions): Promise<string>;
   typing(channelId: string): Promise<void>;
-  downloadImages(message: FluxerMessage): Promise<DownloadedImage[]>;
+  downloadAttachments(message: FluxerMessage): Promise<DownloadedAttachment[]>;
   downloadVoice(message: FluxerMessage): Promise<DownloadedVoice | undefined>;
   stop(): Promise<void>;
 }
@@ -129,14 +129,15 @@ function normalizeMessage(value: unknown, origin: string, voiceEndpoints: VoiceE
   const attachment = voice && Array.isArray(data.attachments) && data.attachments.length === 1
     ? normalizeVoiceAttachment(data.attachments[0], voiceEndpoints, { channelId: data.channel_id, messageId: data.id })
     : undefined;
-  const imageAttachments = voice ? [] : normalizeImageAttachments(data.attachments, origin, data.channel_id);
+  const inboundAttachments = voice ? undefined : normalizeAttachments(data.attachments, origin, data.channel_id);
   return {
     id: data.id, ...(guildId === undefined ? {} : { guildId }), channelId: data.channel_id,
     senderId: author.id, ...(senderName ? { senderName } : {}), senderIsBot: author.bot,
     text: data.content, mentionedIds: [...mentionedIds],
     ...(referenceId === undefined ? {} : { referenceId }),
     ...(referencedAuthorId === undefined ? {} : { referencedAuthorId }),
-    ...(imageAttachments.length ? { imageAttachments } : {}),
+    ...(inboundAttachments && (inboundAttachments.attachments.length ||
+      inboundAttachments.unsupportedDocument || inboundAttachments.unavailableDocument) ? { inboundAttachments } : {}),
     ...(voice ? { voiceMessage: attachment ? { attachment } : {} } : {}),
   };
 }
@@ -395,7 +396,7 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
         if (result.status !== 204) throw new TransportError("fluxer_delete_unconfirmed");
       },
       attachmentMaxBytes: voiceLimits.maxBytes,
-      async sendImages(channelId, images, caption, replyToId, options) {
+      async sendAttachments(channelId, attachments, caption, replyToId, options) {
         const envelope = messageEnvelope(channelId, replyToId);
         if (caption !== undefined) validateText(caption);
         const form = new FormData();
@@ -403,14 +404,15 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
           ...envelope,
           content: caption,
           flags: MessageFlags.SuppressEmbeds | (options?.silent ? MessageFlags.SuppressNotifications : 0),
-          attachments: images.map(({ filename, contentType }, id) => ({ id, filename, content_type: contentType })),
+          attachments: attachments.map(({ filename, contentType }, id) => ({ id, filename, content_type: contentType })),
         }));
-        images.forEach(({ bytes, contentType, filename }, id) => {
+        attachments.forEach(({ bytes, contentType, filename }, id) => {
           form.set(`files[${id}]`, new Blob([bytes], { type: contentType }), filename);
         });
         const result = await post(Routes.channelMessages(channelId), 10_000, form, options?.signal);
-        if (result.status === 403) throw new TransportError("fluxer_image_permission_denied");
-        if (result.status === 413) throw new TransportError("fluxer_image_size_exceeded");
+        if (result.status === 403) throw new TransportError("fluxer_attachment_permission_denied");
+        if (result.status === 413) throw new TransportError("fluxer_attachment_size_exceeded");
+        if (result.status === 400) throw new TransportError("fluxer_attachment_rejected_by_instance");
         return confirmedId(result);
       },
       voiceLimits,
@@ -436,8 +438,8 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
         if (result.status === 429) throw new TransportError("fluxer_rate_limited");
         if (result.status < 200 || result.status >= 300) throw new TransportError("fluxer_typing_unconfirmed");
       },
-      downloadImages(message) {
-        return downloadImages(message.imageAttachments ?? [], bootstrap.origin, message.channelId, lifetime.signal);
+      downloadAttachments(message) {
+        return downloadAttachments(message.inboundAttachments?.attachments ?? [], bootstrap.origin, message.channelId, lifetime.signal);
       },
       async downloadVoice(message) {
         if (message.voiceMessage?.attachment) {
