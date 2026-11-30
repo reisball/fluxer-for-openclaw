@@ -14,7 +14,8 @@ process.env.FLUXER_BOT_TOKEN = "fixture-token-not-a-secret";
 const sdkPath = join(staged, "node_modules/openclaw");
 assert.equal(JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8")).version, "2026.11.12");
 const { getMediaDir } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/media-runtime.js")));
-const { dispatchChannelInboundTurn } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-inbound.js")));
+const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-inbound.js")));
+const { resolveAgentRoute } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/routing.js")));
 const mediaDir = getMediaDir();
 assert.equal(mediaDir, join(stateDir, "media"));
 const voiceDir = join(mediaDir, "tool-speech-synthesis");
@@ -87,13 +88,32 @@ globalThis.fetch = async (url, init) => {
       assert.fail("Unexpected network destination");
   }
 };
-const { plugin } = await import(pathToFileURL(join(staged, "dist/index.js")));
+const { default: entry, plugin } = await import(pathToFileURL(join(staged, "dist/index.js")));
+const channel = "fluxer-for-openclaw";
+assert.equal(entry.id, channel);
+assert.equal(entry.name, "Fluxer for OpenClaw");
+assert.equal(plugin.id, channel);
+assert.deepEqual(plugin.meta, JSON.parse(await readFile(join(staged, "package.json"), "utf8")).openclaw.channel);
+assert.equal(plugin.messaging.targetResolver.hint, "fluxer-for-openclaw:<channel-id>");
 assert.equal(plugin.capabilities.media, false);
 assert.deepEqual(plugin.capabilities.tts.voice, {
   synthesisTarget: "audio-file", audioFileFormats: ["wav"], captionedFinalText: false,
 });
 assert.equal(plugin.outbound.sendMedia, undefined);
-const cfg = { channels: { fluxer: { enabled: true, origin, guildId: "30", channelId: "20", agentId: "fixture" } } };
+const cfg = {
+  channels: { [channel]: { enabled: true, origin, guildId: "30", channelId: "20", agentId: "fixture" } },
+  bindings: [{ agentId: "fixture", match: { channel, accountId: "default", guildId: "30" } }],
+};
+const routeInput = { cfg, channel, accountId: "default", peer: { kind: "channel", id: "20" }, guildId: "30" };
+const route = resolveAgentRoute(routeInput);
+assert.equal(route.matchedBy, "binding.guild");
+assert.equal(route.sessionKey, "agent:fixture:fluxer-for-openclaw:channel:20");
+assert.equal(resolveAgentRoute({ ...routeInput, channel: "fluxer" }).matchedBy, "default");
+const oldRoute = resolveAgentRoute({ ...routeInput, channel: "fluxer", cfg: {
+  bindings: [{ agentId: "fixture", match: { ...cfg.bindings[0].match, channel: "fluxer" } }],
+} });
+assert.equal(oldRoute.sessionKey, "agent:fixture:fluxer:channel:20");
+assert.notEqual(oldRoute.sessionKey, route.sessionKey);
 const controller = new AbortController();
 let status = {};
 const inbound = Promise.withResolvers();
@@ -108,13 +128,19 @@ const started = plugin.gateway.startAccount({
   cfg, account: resolved, abortSignal: controller.signal,
   getStatus: () => status, setStatus: (s) => { status = s; },
   channelRuntime: {
-    routing: { resolveAgentRoute: () => ({ agentId: "fixture", sessionKey: "agent:fixture:fluxer:channel:20", matchedBy: "binding.peer" }) },
+    routing: { resolveAgentRoute },
     text: { chunkText: (text) => text === "Normal final reply" ? ["Normal final", "reply"] : [text] }, media: { saveMediaBuffer: () => assert.fail("Not inbound media") },
     inbound: {
-      buildContext: (facts) => facts,
+      buildContext: buildChannelInboundEventContext,
       async dispatch(params) {
         const { delivery, ctxPayload, replyOptions } = params;
-        if (ctxPayload.messageId === "11" || ctxPayload.messageId === "12") {
+        assert.equal(params.channel, channel);
+        assert.equal(ctxPayload.Provider, channel);
+        assert.equal(ctxPayload.Surface, channel);
+        assert.equal(ctxPayload.From, "fluxer-for-openclaw:20");
+        assert.equal(ctxPayload.To, "fluxer-for-openclaw:20");
+        assert.equal(ctxPayload.SessionKey, route.sessionKey);
+        if (ctxPayload.MessageSid === "11" || ctxPayload.MessageSid === "12") {
           replyOptions.onPreparedAgentRunStart({ runId: "fixture", transcriptStart: null });
           replyOptions.onItemEvent({ kind: "tool", toolCallId: "alpha", phase: "update", name: "web_search",
             status: "running", progressText: "Checking sources", meta: "private search arguments" });
@@ -127,9 +153,6 @@ const started = plugin.gateway.startAccount({
           replyOptions.onAgentRunTerminalOutcome("completed");
           return dispatchChannelInboundTurn({
             ...params,
-            ctxPayload: { Body: "Hello", From: "fluxer:20", To: "fluxer:20", SessionKey: params.route.sessionKey,
-              AccountId: "default", Provider: "fluxer", Surface: "fluxer", ChatType: "channel",
-              MessageSid: ctxPayload.messageId, SenderId: "40" },
             dispatchReplyFromConfig: async ({ dispatcher }) => {
               const queuedFinal = dispatcher.sendFinalReply({ text: "Normal final reply" });
               return { queuedFinal, counts: dispatcher.getQueuedCounts() };
@@ -169,7 +192,7 @@ try {
   assert.equal(JSON.parse(posts[2]).flags, 4);
 
   const explicit = {
-    cfg, to: "fluxer:20", replyToId: "10",
+    cfg, to: "fluxer-for-openclaw:20", replyToId: "10",
     payload: { mediaUrl: explicitWav, audioAsVoice: true, text: "Explicit caption" },
     mediaAccess: { localRoots: [stateDir] },
   };
@@ -181,7 +204,7 @@ try {
     assertDirectAdapterHandoff: () => handoffs.push("assert"),
     onDeliveryResult: (result) => reportedIds.push(result.messageId),
   });
-  assert.equal(result.messageId, "103");
+  assert.deepEqual(result, { channel, messageId: "103", chatId: "20" });
   assert.deepEqual(reportedIds, ["103", "104"]);
   assert.deepEqual(handoffs, ["dispatch", "assert", "dispatch", "assert"]);
   const fields = voiceJson(posts[3]);
@@ -195,7 +218,8 @@ try {
 
   await assert.rejects(plugin.outbound.sendPayload({ ...explicit, mediaAccess: { localRoots: [voiceDir] } }),
     /fluxer_voice_media_load_rejected/);
-  await assert.rejects(plugin.outbound.sendPayload({ ...explicit, to: "fluxer:21" }), /outside configured channel/);
+  await assert.rejects(plugin.outbound.sendPayload({ ...explicit, to: "fluxer-for-openclaw:21" }), /outside configured channel/);
+  await assert.rejects(plugin.outbound.sendPayload({ ...explicit, to: "fluxer:20" }), /outside configured channel/);
   assert.equal(posts.length, 5);
   failVoice = true;
   await assert.rejects(plugin.outbound.sendPayload(explicit), /fluxer_request_failed/);
@@ -246,4 +270,4 @@ try {
   controller.abort();
   await started;
 }
-console.log("OpenClaw 2026.11.12 packaged status-card lifecycle, voice callback and explicit adapter smoke passed (mock Fluxer)");
+console.log("OpenClaw 2026.11.12 packaged identity, routing, status-card lifecycle, voice callback and explicit adapter smoke passed (mock Fluxer)");

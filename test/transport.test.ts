@@ -342,7 +342,7 @@ test("verified current images reach stock SDK media facts only after all inbound
   const [socket] = Socket.sockets;
   socket.ready();
   const transport = await promise;
-  const cfg = { channels: { fluxer: { enabled: true, origin, guildId: "30", channelId: "20",
+  const cfg = { channels: { "fluxer-for-openclaw": { enabled: true, origin, guildId: "30", channelId: "20",
     agentId: "fixture", botAllowFrom: ["40"] } } };
   const account = resolveAccount(cfg, { FLUXER_BOT_TOKEN: token });
   let matchedBy = "binding.peer";
@@ -446,7 +446,7 @@ test("voice gateway detection needs the native flag and empty text; approved dow
   socket.dispatch("MESSAGE_CREATE", { ...raw, id: "54", flags: 8192, attachments: [audio, audio] });
   socket.dispatch("MESSAGE_CREATE", { ...raw, id: "55", flags: 8192, attachments: [{ ...audio,
     url: clientBase + "/channels/20/attachments/55/voice.wav?mid=55" }] });
-  const account = resolveAccount({ channels: { fluxer: { guildId: "30" } } });
+  const account = resolveAccount({ channels: { "fluxer-for-openclaw": { guildId: "30" } } });
   assert.deepEqual(messages.map(msg => [msg.id, !!msg.voiceMessage, !!msg.voiceMessage?.attachment,
     !!inboundTrigger(msg, account, transport.botId)]), [
     ["50", false, false, false], ["51", false, false, false], ["52", false, false, true],
@@ -505,7 +505,7 @@ test("terminal socket closure cancels voice ingress without waiting for the host
     attachments: [{ id: "55", filename: "voice.wav", size: wav.length, content_type: "audio/wav",
       url: origin + "/media/attachments/20/55/voice.wav" }],
   });
-  const cfg = { channels: { fluxer: { enabled: true, origin, guildId: "30", agentId: "fixture" } } };
+  const cfg = { channels: { "fluxer-for-openclaw": { enabled: true, origin, guildId: "30", agentId: "fixture" } } };
   const entered = Promise.withResolvers<void>();
   const provider = Promise.withResolvers<{ text: string }>();
   let scratch!: string;
@@ -550,7 +550,7 @@ for (const stage of ["session admission", "reply execution"] as const) {
     socket.ready();
     const transport = await promise;
     socket.dispatch("MESSAGE_CREATE", message);
-    const cfg = { channels: { fluxer: { enabled: true, origin, guildId: "30", agentId: "fixture" } } };
+    const cfg = { channels: { "fluxer-for-openclaw": { enabled: true, origin, guildId: "30", agentId: "fixture" } } };
     const entered = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
     const effects: string[] = [];

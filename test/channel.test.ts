@@ -6,7 +6,7 @@ import { acceptsChannel, configurationError, createLogger, createQueue, dispatch
 import type { FluxerMessage } from "../src/transport.ts";
 import { nativeWav } from "./fixtures/voice.ts";
 
-const config = { channels: { fluxer: { enabled: true, origin: "https://fluxer.example", guildId: "11", channelId: "22", agentId: "example-agent" } } };
+const config = { channels: { "fluxer-for-openclaw": { enabled: true, origin: "https://fluxer.example", guildId: "11", channelId: "22", agentId: "example-agent" } } };
 const account = resolveAccount(config, { FLUXER_BOT_TOKEN: "fixture.token" });
 const message: FluxerMessage = {
   id: "101", guildId: "11", channelId: "22", senderId: "33", senderName: "Example", senderIsBot: false,
@@ -32,14 +32,24 @@ test("configuration rejects unsafe origins, missing tokens and nonnumeric target
     assert.match(configurationError({ ...account, origin })!, /^origin/);
   }
   assert.match(configurationError({ ...account, token: undefined })!, /^FLUXER_BOT_TOKEN/);
-  assert.equal(normalizeTarget("fluxer:22"), "22");
+  assert.equal(normalizeTarget("22"), "22");
+  assert.equal(normalizeTarget("fluxer-for-openclaw:22"), "22");
+  assert.equal(normalizeTarget("fluxer:22"), undefined);
+  assert.equal(normalizeTarget("fluxer-for-openclaw:fluxer-for-openclaw:22"), undefined);
   assert.equal(normalizeTarget("matrix:22"), undefined);
+});
+
+test("the legacy configuration key does not enable the renamed channel", () => {
+  const legacyOnly = { channels: { fluxer: config.channels["fluxer-for-openclaw"] } };
+  const legacy = resolveAccount(legacyOnly, { FLUXER_BOT_TOKEN: "fixture.token" });
+  assert.equal(legacy.enabled, false);
+  assert.equal(legacy.guildId, undefined);
 });
 
 test("two near-simultaneous authors keep native identities and reply targets in order", async () => {
   const sent: unknown[][] = [];
   const contexts: any[] = [];
-  const binding = { agentId: account.agentId, sessionKey: "agent:example-agent:fluxer:channel:22", matchedBy: "binding.peer" };
+  const binding = { agentId: account.agentId, sessionKey: "agent:example-agent:fluxer-for-openclaw:channel:22", matchedBy: "binding.peer" };
   let dispatchedSecond!: () => void;
   const second = new Promise<void>(resolve => dispatchedSecond = resolve);
   let typingCount = 0;
@@ -51,6 +61,7 @@ test("two near-simultaneous authors keep native identities and reply targets in 
     account, cfg: config,
     channelRuntime: {
       routing: { resolveAgentRoute: (input: any) => {
+        assert.equal(input.channel, "fluxer-for-openclaw");
         assert.deepEqual(input.peer, { kind: "channel", id: "22" });
         assert.equal(input.guildId, "11");
         return binding;
@@ -78,6 +89,12 @@ test("two near-simultaneous authors keep native identities and reply targets in 
   assert.deepEqual(contexts.map(f => f.sender.id), ["33", "55"]);
   assert.ok(contexts.every(f => f.access.commands.authorized === false));
   assert.equal(contexts[1].reply.replyToId, "91");
+  for (const context of contexts) {
+    assert.equal(context.channel, "fluxer-for-openclaw");
+    assert.equal(context.from, "fluxer-for-openclaw:22");
+    assert.equal(context.reply.to, context.from);
+    assert.equal(context.reply.originatingTo, context.from);
+  }
   assert.equal(typingCount, 2);
   assert.ok(!reports.includes("inbound_dispatch_failed"));
 });
@@ -115,6 +132,7 @@ test("success and failure logs are parseable, gated and omit secrets", () => {
   const fields = lines.map(line => JSON.parse(line));
   assert.deepEqual(fields.map(e => [e.level, e.event]), [["info", "gateway_ready"], ["warn", "transport_event_failed"]]);
   assert.ok(fields.every(e => Number.isFinite(Date.parse(e.timestamp))));
+  assert.ok(fields.every(e => e.service === "fluxer-for-openclaw"));
   assert.ok(!lines.join("").includes("fixture.token"));
 });
 
@@ -156,7 +174,7 @@ test("status options default off and reject invalid account settings", () => {
   assert.equal(account.statusCardRecap, false);
   assert.equal(account.statusCardMaxToolRows, 5);
   const withLimit = (limit: unknown) => resolveAccount({
-    channels: { fluxer: { ...config.channels.fluxer, statusCardMaxToolRows: limit } },
+    channels: { "fluxer-for-openclaw": { ...config.channels["fluxer-for-openclaw"], statusCardMaxToolRows: limit } },
   }, { FLUXER_BOT_TOKEN: "fixture-token" });
   for (const limit of [1, 8, 12]) {
     assert.equal(withLimit(limit).statusCardMaxToolRows, limit);
@@ -172,7 +190,7 @@ test("status options default off and reject invalid account settings", () => {
   assert.equal(account.statusCardSummaryPlacement, "append");
   for (const placement of ["append", "reply", null, "invalid", true]) {
     const configured = resolveAccount({
-      channels: { fluxer: { ...config.channels.fluxer, statusCardSummaryPlacement: placement } },
+      channels: { "fluxer-for-openclaw": { ...config.channels["fluxer-for-openclaw"], statusCardSummaryPlacement: placement } },
     }, { FLUXER_BOT_TOKEN: "fixture.token" });
     assert.equal(configured.statusCardSummaryPlacement, placement);
     if (placement === "append" || placement === "reply") assert.equal(configurationError(configured), undefined);

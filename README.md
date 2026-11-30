@@ -1,4 +1,4 @@
-# OpenClaw Fluxer
+# Fluxer for OpenClaw
 
 A native OpenClaw channel for Fluxer communities. It connects through the Fluxer gateway, routes to an existing OpenClaw agent with a standard binding, and sends linked replies without a separate bridge process.
 
@@ -8,6 +8,8 @@ A native OpenClaw channel for Fluxer communities. It connects through the Fluxer
 - Automatic replies reference the triggering message, with typing signals while the turn is running. The OpenClaw `message` tool can send text to the configured channel.
 
 ## Getting started
+
+Package: `@reisball/fluxer-for-openclaw`. OpenClaw plugin and channel ID: `fluxer-for-openclaw`.
 
 Requires Node.js 22.16+ and an OpenClaw SDK compatible with 2026.11.12. Build and test with Node.js 24:
 

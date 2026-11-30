@@ -1,11 +1,12 @@
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
 import { buildChannelProgressDraftLine } from "openclaw/plugin-sdk/channel-outbound";
+import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.ts";
 import { createBotLoopGuard } from "./bot-loop.ts";
 import { createTransport } from "./transport.ts";
 import type { Transport } from "./transport.ts";
 import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import {
-  acceptsChannel, accountId, channel, configurationError, createLogger, createQueue, dispatchInbound,
+  acceptsChannel, accountId, configurationError, createLogger, createQueue, dispatchInbound,
   inboundTrigger, isId, normalizeTarget, resolveAccount, resolveChannelAccount, textChunkLimit,
 } from "./channel.ts";
 
@@ -23,7 +24,7 @@ let starting = false;
 export const plugin = {
   id: channel,
   meta: {
-    id: channel, label: "Fluxer", selectionLabel: "Fluxer", docsPath: "/channels/fluxer",
+    id: channel, label: displayName, selectionLabel: displayName, docsPath: channelDocsPath,
     blurb: "Fluxer community text messages.",
   },
   capabilities: {
@@ -43,7 +44,7 @@ export const plugin = {
   },
   messaging: {
     normalizeTarget,
-    targetResolver: { looksLikeId: (to: string) => !!normalizeTarget(to), hint: "fluxer:<channel-id>" },
+    targetResolver: { looksLikeId: (to: string) => !!normalizeTarget(to), hint: `${targetPrefix}<channel-id>` },
   },
   status: {
     defaultRuntime: { accountId, running: false, connected: false },
@@ -179,5 +180,5 @@ async function resolveOutboundTarget(ctx: any) {
 }
 
 export default defineChannelPluginEntry({
-  id: channel, name: "Fluxer", description: "Native Fluxer messaging channel for OpenClaw", plugin,
+  id: channel, name: displayName, description: "Native Fluxer messaging channel for OpenClaw", plugin,
 });
