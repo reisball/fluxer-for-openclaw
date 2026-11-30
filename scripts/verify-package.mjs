@@ -27,7 +27,7 @@ try {
   });
   assert.deepEqual(cfg.schema.properties.statusCardSummary, { type: "boolean", default: true });
   assert.deepEqual(cfg.schema.properties.statusCardSummaryPlacement, {
-    type: "string", enum: ["reply", "append"], default: "reply",
+    type: "string", enum: ["reply", "append"], default: "append",
   });
   assert.ok(cfg.uiHints.statusCardSummaryPlacement.help);
   assert.deepEqual(cfg.schema.properties.statusCardRecap, { type: "boolean", default: false });

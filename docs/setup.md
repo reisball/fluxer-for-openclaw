@@ -75,7 +75,7 @@ With cards enabled, two independent settings control what appears after the answ
 | Setting | Default | Includes |
 | --- | --- | --- |
 | `channels.fluxer.statusCardSummary` | `true` | Elapsed time and observed tool-call count (including zero). |
-| `channels.fluxer.statusCardSummaryPlacement` | `"reply"` | `"reply"` posts the compact summary as a separate silent reply; `"append"` adds it below a blank line in the last confirmed normal text chunk. |
+| `channels.fluxer.statusCardSummaryPlacement` | `"append"` | `"reply"` posts the compact summary as a separate silent reply; `"append"` adds it below a blank line in the last confirmed normal text chunk. |
 | `channels.fluxer.statusCardRecap` | `false` | Observed tool names grouped by outcome and count, when any are available. |
 
 In `"reply"` mode, enabled sections share one silent reply. In `"append"` mode, only the compact summary is appended. Voice replies (including any caption) and chunks that would exceed Fluxer's 2,000-character limit use a separate silent summary reply instead. If enabled and nonempty, the grouped tool recap is a separate silent reply in `"append"` mode. If both sections are off, nothing follows the answer. Separate messages reply to the last chunk of the last confirmed normal final reply, not to the triggering message. Queued, transport-pending, partial or failed delivery, and turns without a confirmed normal final reply do not produce a recap. Elapsed time is measured locally from SDK dispatch to the SDK's run terminal callback, or to dispatch settlement if the callback is unavailable. It can include time before the agent starts and is not exact agent runtime.

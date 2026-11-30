@@ -87,7 +87,7 @@
           "statusCardSummaryPlacement": {
             "type": "string",
             "enum": ["reply", "append"],
-            "default": "reply"
+            "default": "append"
           },
           "statusCardRecap": {
             "type": "boolean",
@@ -190,7 +190,7 @@
         },
         "statusCardSummaryPlacement": {
           "label": "Status card summary placement",
-          "help": "Reply separately (default), or append the compact summary to the last confirmed text chunk when it fits. Voice replies and oversized text use a separate reply."
+          "help": "Append the compact summary to the last confirmed text chunk when it fits (default), or reply separately. Voice replies and oversized text use a separate reply."
         },
         "statusCardRecap": {
           "label": "Status card tool recap",

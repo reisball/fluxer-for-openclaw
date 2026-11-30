@@ -169,7 +169,7 @@ test("status options default off and reject invalid account settings", () => {
   assert.match(configurationError({ ...account, statusCard: null })!, /status card/);
   assert.match(configurationError({ ...account, statusCard: "other" })!, /status card/);
   assert.equal(account.statusCardSummary, true);
-  assert.equal(account.statusCardSummaryPlacement, "reply");
+  assert.equal(account.statusCardSummaryPlacement, "append");
   for (const placement of ["append", "reply", null, "invalid", true]) {
     const configured = resolveAccount({
       channels: { fluxer: { ...config.channels.fluxer, statusCardSummaryPlacement: placement } },
@@ -337,7 +337,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
       const ctx = {
         account: { ...account, statusCard: "icons",
           statusCardSummary: !["details only", "neither", "append without summary"].includes(scenario),
-          statusCardSummaryPlacement: append ? "append" : account.statusCardSummaryPlacement,
+          statusCardSummaryPlacement: scenario === "append" ? account.statusCardSummaryPlacement : append ? "append" : "reply",
           statusCardRecap: ["both", "details only", "append and recap", "append ambiguous edit"].includes(scenario) },
         cfg: config,
         channelRuntime: {
