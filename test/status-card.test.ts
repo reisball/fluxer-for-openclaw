@@ -83,8 +83,8 @@ test("Working header displays elapsed time and refreshes in place until terminal
     tick(30000);
     await setImmediate();
     assert.equal(card.operations.length, 3);
-    await card.close("300");
-    await card.close("300");
+    await card.close({ id: "300" });
+    await card.close({ id: "300" });
     assert.deepEqual(card.operations.map(e => [e.method, e.target, e.id]), [
       ["POST", "22", "10"], ["PATCH", "22", "99"], ["PATCH", "22", "99"], ["DELETE", "22", "99"], ["RECAP", "22", "300"],
     ]);
@@ -149,7 +149,7 @@ test("row caps preserve running priority; recap counts all distinct observed cal
       const live = card.operations[1].text!;
       assert.deepEqual([...live.matchAll(/Label (\w+)/g)].map(m => m[1]),
         ["active", "9", "9", "8", "7", "6", "5", "4"].slice(0, capped));
-      await card.close("300");
+      await card.close({ id: "300" });
       assert.match(card.operations.at(-1)!.text!, /11 calls|Observed tool calls: 11/);
       assert.match(card.operations.at(-1)!.text!, /Label 9 ×2/);
       assert.doesNotMatch(card.operations.at(-1)!.text!, /Label 11/);
@@ -171,7 +171,7 @@ test("no card before prepared tool work; a queued, replaced, or aborted run cann
     card.tool("after", "running");
     tick(20000);
     await setImmediate();
-    await card.close("300");
+    await card.close({ id: "300" });
     assert.deepEqual(card.operations.map(e => e.method), stop === "abort" ? ["POST"] : ["POST", "DELETE"]);
     assert.equal(card.operations[0].text, "Working · 00:00\n\nRunning: Label read");
   }
@@ -201,7 +201,7 @@ test("late create receipt and in-flight edit each serialize before exact deletio
       await setImmediate();
     }
     card.end("completed");
-    const close = card.close("300");
+    const close = card.close({ id: "300" });
     card.tool("late", "completed");
     await setImmediate();
     const before = mode === "edit" ? ["POST", "PATCH"] : ["POST"];
@@ -227,8 +227,8 @@ test("ambiguous create, failed edit, failed deletion and failed recap each fail 
       tick(20000);
       await setImmediate();
     }
-    await card.close("300");
-    await card.close("300");
+    await card.close({ id: "300" });
+    await card.close({ id: "300" });
     const event = fail === "delete" ? "status_card_delete_failed" :
       fail === "recap" ? "status_card_recap_failed" : "status_card_delivery_failed";
     assert.deepEqual(card.errors, [event]);
@@ -255,7 +255,7 @@ test("only detailed mode shows channel-safe progressText and only while the tool
     tick(1250);
     await setImmediate();
     assert.doesNotMatch(card.operations.at(-1)!.text!, /Checking /);
-    await card.close("300");
+    await card.close({ id: "300" });
     assert.doesNotMatch(card.operations.at(-1)!.text!, /Checking |Elapsed |calls/);
     for (const { text } of card.operations) assert.doesNotMatch(text ?? "", /private |not a live update/);
   }
@@ -281,7 +281,7 @@ test("retractions before create and after public detail neither leak nor leave a
   card.tool("read", "running", { phase: "update", progressText: "Cannot resurrect" });
   await setImmediate();
   assert.equal(card.operations[1].text, "⏳ Working · 00:01");
-  await card.close("300");
+  await card.close({ id: "300" });
   assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "DELETE", "RECAP"]);
   assert.match(card.operations.at(-1)!.text!, /0 calls$/);
 });
@@ -295,7 +295,7 @@ test("long escaped details and grouped recap stay within the text limit", async 
   });
   await setImmediate();
   tick(1250);
-  await card.close("300");
+  await card.close({ id: "300" });
   const live = card.operations[0].text!;
   const recap = card.operations.at(-1)!.text!;
   assert.equal(live.split("\n").length, 14);

@@ -4,6 +4,7 @@ import { registerHooks } from "node:module";
 import { setImmediate } from "node:timers/promises";
 import { acceptsChannel, configurationError, createLogger, createQueue, dispatchInbound, inboundTrigger, normalizeTarget, resolveAccount, resolveChannelAccount } from "../src/channel.ts";
 import type { FluxerMessage } from "../src/transport.ts";
+import { nativeWav } from "./fixtures/voice.ts";
 
 const config = { channels: { fluxer: { enabled: true, origin: "https://fluxer.example", guildId: "11", channelId: "22", agentId: "example-agent" } } };
 const account = resolveAccount(config, { FLUXER_BOT_TOKEN: "fixture.token" });
@@ -168,6 +169,15 @@ test("status options default off and reject invalid account settings", () => {
   assert.match(configurationError({ ...account, statusCard: null })!, /status card/);
   assert.match(configurationError({ ...account, statusCard: "other" })!, /status card/);
   assert.equal(account.statusCardSummary, true);
+  assert.equal(account.statusCardSummaryPlacement, "reply");
+  for (const placement of ["append", "reply", null, "invalid", true]) {
+    const configured = resolveAccount({
+      channels: { fluxer: { ...config.channels.fluxer, statusCardSummaryPlacement: placement } },
+    }, { FLUXER_BOT_TOKEN: "fixture.token" });
+    assert.equal(configured.statusCardSummaryPlacement, placement);
+    if (placement === "append" || placement === "reply") assert.equal(configurationError(configured), undefined);
+    else assert.match(configurationError(configured)!, /invalid status card summary placement/);
+  }
   assert.equal(account.statusCardRecap, false);
   assert.match(configurationError({ ...account, statusCardSummary: "false" })!, /status card/);
   assert.match(configurationError({ ...account, statusCardRecap: "true" })!, /status card/);
@@ -249,9 +259,16 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
     },
   });
   t.after(() => hooks.deregister());
+  const wavUrl = "data:application/octet-stream;base64," + nativeWav().toString("base64");
+  fixtures["openclaw/plugin-sdk/outbound-media"] = `
+    export function resolveOutboundMediaAccessForConfig() { return { localRoots: ["/fixture"] }; }
+    export async function loadOutboundMediaFromUrl(url) { return { buffer: Buffer.from(url.split(",")[1], "base64") }; }
+  `;
   for (const scenario of [
     "default", "both", "details only", "neither", "no progress", "pending", "queued", "no final", "notice only",
     "empty", "partial final", "failed final", "missing settled receipt", "dispatch throws", "delete fails",
+    "append", "append and recap", "append without summary", "append exact limit", "append overflow",
+    "append ambiguous edit", "append mismatched receipt", "append voice", "append voice with caption",
   ] as const) {
     await t.test(scenario, async () => {
       const actions: string[] = [];
@@ -261,10 +278,36 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
       let summaryText: string | undefined;
       let summaryReplyTo: string | undefined;
       let postedId = 0;
+      const edits: { id: string; text: string }[] = [];
+      const append = scenario.startsWith("append") || ["pending", "queued", "partial final", "failed final",
+        "missing settled receipt", "dispatch throws"].includes(scenario);
+      const voice = scenario === "append voice" || scenario === "append voice with caption";
+      const fits = scenario === "append exact limit";
+      const overflows = scenario === "append overflow";
+      const summaryLineLength = "⏱️ 00:00 · 1 call".length;
+      const last = fits || overflows ? "x".repeat(2000 - 2 - summaryLineLength + Number(overflows)) :
+        voice ? "caption" : " last ";
       const final = { delivered: 0, failedBeforeSend: 0, failedAfterSend: 0 };
       const controller = new AbortController();
       const transport = {
         botId: "44", signal: controller.signal, typing: async () => {},
+        voiceLimits: { maxBytes: 1_000_000, maxSeconds: 30 },
+        async sendVoice(target: string, _bytes: Buffer, _metadata: unknown, replyTo: string) {
+          assert.equal(target, "22");
+          assert.equal(replyTo, message.id);
+          actions.push("voice");
+          if (scenario === "append voice") {
+            enteredLastSend.resolve();
+            await response.promise;
+          }
+          return String(300 + ++postedId);
+        },
+        async editText(target: string, id: string, text: string) {
+          assert.equal(target, "22");
+          edits.push({ id, text });
+          actions.push("edit final");
+          if (scenario === "append ambiguous edit") throw new Error("unconfirmed edit");
+        },
         async send(_target: string, text: string, replyTo: string, options?: { silent?: boolean }) {
           if (options?.silent) {
             if (/^(?:⏳ Working ·|✅|🛠️)/.test(text)) {
@@ -278,7 +321,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
             return "202";
           }
           actions.push(text);
-          if (text === "last") {
+          if (text === last) {
             enteredLastSend.resolve();
             await response.promise;
             if (scenario === "partial final" || scenario === "failed final") throw new Error("fixture delivery failure");
@@ -293,8 +336,9 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
       } as any;
       const ctx = {
         account: { ...account, statusCard: "icons",
-          statusCardSummary: scenario !== "details only" && scenario !== "neither",
-          statusCardRecap: scenario === "both" || scenario === "details only" },
+          statusCardSummary: !["details only", "neither", "append without summary"].includes(scenario),
+          statusCardSummaryPlacement: append ? "append" : account.statusCardSummaryPlacement,
+          statusCardRecap: ["both", "details only", "append and recap", "append ambiguous edit"].includes(scenario) },
         cfg: config,
         channelRuntime: {
           routing: { resolveAgentRoute: () => ({
@@ -312,11 +356,15 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
               }
               if (scenario === "queued") replyOptions.onQueuedFollowupAdmitted();
               replyOptions.onAgentRunTerminalOutcome("completed");
-              const deliver = async (kind: string, payload: { text?: string; fixtureNotice?: boolean }) => {
+              const deliver = async (kind: string, payload: {
+                text?: string; fixtureNotice?: boolean; mediaUrl?: string; audioAsVoice?: boolean;
+              }) => {
                 const info = { kind };
                 try {
                   const result = await delivery.deliver(payload, info);
-                  await delivery.onDelivered?.(payload, info, result);
+                  const observerResult = scenario === "append mismatched receipt" && payload.text?.endsWith(last)
+                    ? { ...result, messageIds: [result.messageIds[0]] } : result;
+                  await delivery.onDelivered?.(payload, info, observerResult);
                   if (kind === "final" && result?.visibleReplySent !== false) final.delivered++;
                 } catch (error: any) {
                   if (error.deliveryResult) {
@@ -334,7 +382,9 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
               else if (scenario === "empty") await deliver("final", {});
               else if (scenario !== "notice only") {
                 await deliver("final", { text: "first final" });
-                await deliver("final", { text: scenario === "failed final" ? "last" : "first chunk|last" });
+                await deliver("final", voice ? {
+                  text: scenario === "append voice with caption" ? last : undefined, mediaUrl: wavUrl, audioAsVoice: true,
+                } : { text: scenario === "failed final" ? last : "first chunk|" + last });
                 await deliver("final", { text: "trailing notice", fixtureNotice: true });
               }
               if (scenario === "dispatch throws") throw new Error("fixture dispatch failure");
@@ -350,24 +400,42 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
       const expectsFinal = !["no final", "notice only", "empty"].includes(scenario);
       if (expectsFinal) {
         await enteredLastSend.promise;
-        assert.ok(!actions.includes("delete card") && !actions.includes("summary"));
+        assert.ok(!actions.includes("delete card") && !actions.includes("summary") && !actions.includes("edit final"));
         response.resolve();
       }
       if (scenario === "dispatch throws") await assert.rejects(run, /dispatch failure/);
       else await run;
-      const shouldSummarize = ["default", "both", "details only", "no progress", "delete fails"].includes(scenario);
+      const shouldEdit = ["append", "append and recap", "append exact limit", "append ambiguous edit"].includes(scenario);
+      assert.equal(edits.length, Number(shouldEdit));
+      if (shouldEdit) {
+        assert.equal(edits[0].id, "304"); // the actual last regular text chunk, not a notice or an earlier chunk
+        assert.match(edits[0].text.slice(last.length), /^\n\n⏱️ [0-9:]+ · 1 call$/);
+        assert.equal(edits[0].text.slice(0, last.length), last);
+        assert.equal(actions.indexOf("edit final"), actions.indexOf("delete card") + 1);
+        if (fits) assert.equal(edits[0].text.length, 2000);
+      }
+      const recapOnly = ["append and recap", "append ambiguous edit"].includes(scenario);
+      const appendFallback = voice || overflows || scenario === "append mismatched receipt";
+      const shouldSummarize = recapOnly || appendFallback ||
+        ["default", "both", "details only", "no progress", "delete fails"].includes(scenario);
       assert.equal(actions.filter(x => x === "summary").length, Number(shouldSummarize));
       assert.equal(actions.filter(x => x === "delete card").length, Number(scenario !== "no progress"));
       if (shouldSummarize) {
         assert.equal(actions.at(-1), "summary");
-        assert.equal(summaryReplyTo, "304"); // last chunk, not inbound, first final, or trailing notice
+        // ID 303 is the voice-only receipt, or the receipt narrowed by the SDK fixture to the first chunk.
+        assert.equal(summaryReplyTo, scenario === "append voice" || scenario === "append mismatched receipt" ? "303" : "304");
       }
       if (scenario === "default" || scenario === "both" || scenario === "no progress") {
         assert.match(summaryText!, scenario === "no progress" ? /0 calls/ : /1 call\b/);
       }
       if (scenario === "both" || scenario === "details only") assert.match(summaryText!, /✅ Read ×1/);
       if (scenario === "default") assert.doesNotMatch(summaryText!, /Tool recap|Read/);
-      if (scenario === "details only") assert.doesNotMatch(summaryText!, /⏱️|calls/);
+      if (scenario === "details only" || recapOnly) assert.doesNotMatch(summaryText!, /⏱️|calls/);
+      if (recapOnly) assert.match(summaryText!, /^📋 Tool recap\n.*✅ Read ×1/);
+      if (appendFallback) assert.match(summaryText!, /^⏱️ [0-9:]+ · 1 call$/);
+      if (scenario === "append ambiguous edit") {
+        assert.deepEqual(reports, ["inbound_dispatched", "status_card_summary_edit_failed"]);
+      }
       if (scenario === "partial final") assert.equal(final.failedAfterSend, 1);
       if (scenario === "failed final") assert.equal(final.failedBeforeSend, 1);
       if (scenario === "delete fails") assert.deepEqual(reports, ["inbound_dispatched", "status_card_delete_failed"]);

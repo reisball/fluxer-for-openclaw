@@ -29,6 +29,8 @@ export interface FluxerMessage {
   voiceMessage?: { attachment?: VoiceAttachment };
 }
 
+export const messageTextLimit = 2_000;
+
 export interface SendOptions { signal?: AbortSignal; silent?: boolean }
 
 export interface Transport {
@@ -343,7 +345,7 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
       if (lifetime.signal.aborted) throw new TransportError("fluxer_transport_stopped");
     }
     function validateText(text: string) {
-      if (typeof text !== "string" || !text.trim() || text.length > 2000) {
+      if (typeof text !== "string" || !text.trim() || text.length > messageTextLimit) {
         throw new TransportError("fluxer_message_text_invalid");
       }
     }
