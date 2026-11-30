@@ -78,13 +78,26 @@ export function normalizeVoiceAttachment(raw: unknown, endpoints: VoiceEndpoints
 // Verify the PCM shape produced by Fluxer's WAV encoder, not just RIFF magic.
 function isNativeWav(bytes: Buffer) {
   if (bytes.length <= 44 || bytes.toString("latin1", 0, 4) !== "RIFF" ||
-      bytes.readUInt32LE(4) !== bytes.length - 8 || bytes.toString("latin1", 8, 16) !== "WAVEfmt " ||
-      bytes.readUInt32LE(16) !== 16 || bytes.readUInt16LE(20) !== 1 || bytes.readUInt16LE(22) !== 1 ||
-      bytes.readUInt16LE(32) !== 2 || bytes.readUInt16LE(34) !== 16 ||
-      bytes.toString("latin1", 36, 40) !== "data" || bytes.readUInt32LE(40) !== bytes.length - 44 ||
-      bytes.length % 2 !== 0) return false;
+      bytes.readUInt32LE(4) !== bytes.length - 8 || bytes.toString("latin1", 8, 12) !== "WAVE" ||
+      bytes.toString("latin1", 12, 16) !== "fmt " || bytes.readUInt32LE(16) !== 16 ||
+      bytes.readUInt16LE(20) !== 1 || bytes.readUInt16LE(22) !== 1 ||
+      bytes.readUInt16LE(32) !== 2 || bytes.readUInt16LE(34) !== 16) return false;
   const sampleRate = bytes.readUInt32LE(24);
-  return sampleRate >= 8000 && sampleRate <= 192000 && bytes.readUInt32LE(28) === sampleRate * 2;
+  if (sampleRate < 8000 || sampleRate > 192000 || bytes.readUInt32LE(28) !== sampleRate * 2) return false;
+  let offset = 36;
+  let data = false;
+  for (let i = 0; i < 128 && offset < bytes.length; i++) {
+    if (bytes.length - offset < 8) return false;
+    const kind = bytes.toString("latin1", offset, offset + 4);
+    const size = bytes.readUInt32LE(offset + 4);
+    offset += 8 + size + (size % 2);
+    if (offset > bytes.length) return false;
+    if (kind === "data") {
+      if (data || size === 0 || size % 2 !== 0) return false;
+      data = true;
+    } else if (kind !== "LIST" && kind !== "JUNK") return false;
+  }
+  return data && offset === bytes.length;
 }
 
 // Bounded ISO BMFF container check: require an audio-only track and media
