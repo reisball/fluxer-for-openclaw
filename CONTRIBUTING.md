@@ -1,7 +1,18 @@
 # Contributing
 
-- Check the existing issues before opening a new one. For bugs, include the plugin and OpenClaw versions, steps to reproduce, and what you expected to happen. For features, describe the problem and the behavior you want.
-- Keep each pull request focused and link the related issue, if there is one. Add or update tests and docs where behavior changes.
+## Issues
+
+Check for duplicates. Use a short, specific title and keep each issue to one topic.
+
+| Type | Label | Body sections |
+| --- | --- | --- |
+| Bug | `bug` | Summary; Plugin version and OpenClaw version; Steps to reproduce; Expected behavior; Actual behavior |
+| Feature | `enhancement` | Problem; Proposed behavior; Acceptance criteria |
+| Docs | `documentation` | Page or section; What needs to change |
+
+## Pull requests
+
+Keep each pull request focused and link the related issue, if there is one. Add or update tests and docs where behavior changes.
 
 Run these checks before opening a pull request:
 
