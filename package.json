@@ -37,6 +37,17 @@
       "selectionLabel": "Fluxer for OpenClaw",
       "docsPath": "/channels/fluxer-for-openclaw",
       "blurb": "Fluxer community text messages."
+    },
+    "compat": {
+      "pluginApi": ">=2026.11.12"
+    },
+    "build": {
+      "openclawVersion": "2026.11.12"
     }
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/reisball/fluxer-for-openclaw.git"
   }
 }

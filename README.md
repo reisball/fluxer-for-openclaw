@@ -1,23 +1,34 @@
 # Fluxer for OpenClaw
 
-A native OpenClaw channel for Fluxer communities. It connects through the Fluxer gateway, routes to an existing OpenClaw agent with a standard binding, and sends linked replies without a separate bridge process.
+An unofficial community plugin that connects an OpenClaw agent to a hosted or self-hosted Fluxer community. It runs in the OpenClaw Gateway; no separate bridge is required.
 
-- One configured community, all accessible channels by default, on hosted or self-hosted Fluxer.
-- Human text starts a turn without a mention by default. Channel restrictions and mention requirements are configurable. Other bots must be explicitly allowed; DMs are not supported.
-- Stable Fluxer author IDs and native message references reach OpenClaw independently of the display name.
-- Automatic replies reference the triggering message, with typing signals while the turn is running. The OpenClaw `message` tool can send text to the configured channel.
+- Send and receive text in community channels, with linked replies and typing indicators.
+- Receive PNG, JPEG, and WebP images. Receive and transcribe native voice messages, or send native voice using PCM WAV.
+- Optionally show live tool activity in a temporary status card and append a short turn summary.
+- Limit access to selected channels, require mentions, or allow specific bots. Direct messages and ordinary outbound attachments are not supported.
 
 ## Getting started
 
-Package: `@reisball/fluxer-for-openclaw`. OpenClaw plugin and channel ID: `fluxer-for-openclaw`.
+Requires Node.js 22.16+ and OpenClaw 2026.11.12 or a compatible newer version. The package is `@reisball/fluxer-for-openclaw`; the plugin and channel ID is `fluxer-for-openclaw`.
 
-Requires Node.js 22.16+ and an OpenClaw SDK compatible with 2026.11.12. Build and test with Node.js 24:
+To install a built archive:
+
+```sh
+openclaw plugins install ./reisball-fluxer-for-openclaw-0.1.0.tgz
+```
+
+Follow the [setup guide](docs/setup.md) to create the bot, bind your agent, and test the connection. It also covers voice, image limits, and optional status cards.
+
+## Build from source
 
 ```sh
 npm ci --legacy-peer-deps
 npm test
 npm run build
+npm run verify:package
 npm pack
 ```
 
-See the [setup and parallel test guide](docs/setup.md) for configuration, target binding, logging, and live acceptance. This is an initial candidate; live interoperability and future OpenClaw releases are not guaranteed. Incoming images and native voice messages are supported. Outbound native voice has a PCM WAV candidate path; verify native playback on your Fluxer instance before rollout. Opt-in live status cards show elapsed time and tool rows in one temporary message, then delete it at turn settlement. The compact summary appends to eligible text by default or can reply separately to the last confirmed final message; grouped recaps stay in a separate message from the answer. Ordinary outbound attachments (including audio files), DMs, general-purpose message edits, and reactions are not supported.
+## License
+
+[Apache License 2.0](LICENSE).
