@@ -92,13 +92,13 @@ export function createStatusCard(params: {
     visible.push(...rows.filter(row => row.status !== "Running")
       .sort((a, b) => b.order - a.order).slice(0, toolRowLimit - visible.length));
     const header = (icons ? "⏳ " : "") + "Working · " + formatElapsed(now - startedAt);
-    const lines = [header, ...visible.map(row => renderTool(row))];
+    const lines = visible.length ? [header, "", ...visible.map(row => renderTool(row))] : [header];
     const detailCount = visible.filter(row => row.detail).length;
     if (detailCount) {
       const detailLimit = Math.floor((cardTextLimit - lines.join("\n").length) / detailCount) - 3;
       if (detailLimit > 0) {
         visible.forEach((row, index) => {
-          if (row.detail) lines[index + 1] += " · " + clipLiteral(row.detail, detailLimit);
+          if (row.detail) lines[index + 2] += " · " + clipLiteral(row.detail, detailLimit);
         });
       }
     }
