@@ -77,7 +77,7 @@
           },
           "statusCard": {
             "type": "string",
-            "enum": ["off", "plain", "icons"],
+            "enum": ["off", "plain", "icons", "detailed"],
             "default": "off"
           },
           "statusCardRecap": {
@@ -173,11 +173,11 @@
         },
         "statusCard": {
           "label": "Live status card",
-          "help": "Edit one status message for an inbound turn: off, plain text, or icons."
+          "help": "Edit one status message for an inbound turn: off, plain text, compact icons, or icons with channel-public SDK tool updates."
         },
         "statusCardRecap": {
           "label": "Status card tool recap",
-          "help": "Show elapsed time since dispatch and group visible tool outcomes on the final card."
+          "help": "Group observed tool outcomes on the final card."
         },
         "statusCardMaxToolRows": {
           "label": "Maximum status card tool rows",

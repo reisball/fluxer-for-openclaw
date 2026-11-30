@@ -67,9 +67,10 @@ globalThis.fetch = async (url, init) => {
       return Response.json({ id: String(100 + n) });
     }
     case origin + "/api/v1/channels/20/messages/106":
+    case origin + "/api/v1/channels/20/messages/108":
       assert.equal(init.method, "PATCH");
       patches.push(JSON.parse(init.body));
-      return Response.json({ id: "106", channel_id: "20" });
+      return Response.json({ id: url.split("/").at(-1), channel_id: "20" });
     default:
       assert.fail("Unexpected network destination");
   }
@@ -96,10 +97,10 @@ const started = plugin.gateway.startAccount({
     inbound: {
       buildContext: (facts) => facts,
       async dispatch({ delivery, ctxPayload, replyOptions }) {
-        if (ctxPayload.messageId === "11") {
+        if (ctxPayload.messageId === "11" || ctxPayload.messageId === "12") {
           replyOptions.onPreparedAgentRunStart({ runId: "fixture", transcriptStart: null });
-          replyOptions.onItemEvent({ kind: "tool", toolCallId: "alpha", phase: "start", name: "web_search",
-            status: "running", meta: "private search arguments" });
+          replyOptions.onItemEvent({ kind: "tool", toolCallId: "alpha", phase: "update", name: "web_search",
+            status: "running", progressText: "Checking sources", meta: "private search arguments" });
           for (let i = 0; i < 7; i++) {
             replyOptions.onItemEvent({ kind: "tool", toolCallId: "extra-" + i,
               phase: "start", name: "web_search", status: "running" });
@@ -185,15 +186,25 @@ try {
   await waitFor(() => posts.length === 8 && patches.length === 1);
   const card = JSON.parse(posts[6]);
   assert.equal(card.message_reference.message_id, "11");
-  assert.match(card.content, /▶️ Running: Web Search/);
-  assert.match(card.content, /Elapsed since dispatch: [0-9:]+ · 🛠️ Visible tool calls: 1/);
-  assert.doesNotMatch(card.content, /private search arguments/);
+  assert.match(card.content, /🔎 ⏳ Web Search/);
+  assert.match(card.content, /⏱️ [0-9:]+ · 8 calls$/);
+  assert.doesNotMatch(card.content, /private search arguments|Checking sources|Running:/);
   assert.equal(JSON.parse(posts[7]).content, "Normal final reply");
-  assert.match(patches[0].content, /✅ Succeeded: Web Search ×1/);
-  assert.match(patches[0].content, /Tool recap · ⏱️ Elapsed since dispatch: [0-9:]+/);
-  assert.match(patches[0].content, /Visible tool calls: 8/);
-  assert.equal(patches[0].content.split("\n\n")[1].split("\n").length - 1, 8);
+  assert.match(patches[0].content, /🔎 ✅ Web Search ×1/);
+  assert.match(patches[0].content, /📋 Tool recap/);
+  assert.match(patches[0].content, /8 calls/);
+  assert.equal(patches[0].content.split("\n\n")[1].split("\n").length, 8);
   assert.deepEqual(patches[0].allowed_mentions, { parse: [], replied_user: false });
+
+  resolved.statusCard = "detailed";
+  socket.message("12");
+  await waitFor(() => posts.length === 10 && patches.length === 2);
+  const detailed = JSON.parse(posts[8]);
+  assert.equal(detailed.message_reference.message_id, "12");
+  assert.match(detailed.content, /🔎 ⏳ Web Search · Checking sources/);
+  assert.doesNotMatch(detailed.content, /private search arguments/);
+  assert.equal(JSON.parse(posts[9]).content, "Normal final reply");
+  assert.doesNotMatch(patches[1].content, /Checking sources|private search arguments/);
 } finally {
   controller.abort();
   await started;

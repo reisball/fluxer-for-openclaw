@@ -10,10 +10,12 @@ import {
 } from "./channel.ts";
 
 // The public SDK formatter can include sensitive argument-derived details.
-// Pass only a tool identifier and take only the display label.
-const statusToolLabel = (name: string) => /^[a-zA-Z0-9_.:-]{1,128}$/.test(name)
-  ? buildChannelProgressDraftLine({ event: "item", itemKind: "tool", name })?.label
-  : undefined;
+// Pass only a tool identifier and take only the display label and glyph.
+function statusToolPresentation(name: string) {
+  if (!/^[a-zA-Z0-9_.:-]{1,128}$/.test(name)) return;
+  const line = buildChannelProgressDraftLine({ event: "item", itemKind: "tool", name }, { toolIcons: true });
+  if (line) return { label: line.label, icon: line.icon };
+}
 
 const liveAccounts = new Map<string, Transport>();
 let starting = false;
@@ -101,7 +103,7 @@ export const plugin = {
         if (ctx.abortSignal.aborted) return;
         const run = transport;
         enqueue = createQueue(run.signal, (msg) =>
-          dispatchInbound(ctx, run, msg, log, allowBot, undefined, statusToolLabel), log);
+          dispatchInbound(ctx, run, msg, log, allowBot, undefined, statusToolPresentation), log);
         liveAccounts.set(accountId, run);
         if (ready) setConnected(true);
         if (await finished) throw new Error("Fluxer gateway disconnected permanently");

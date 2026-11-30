@@ -4,7 +4,7 @@ import type { DownloadedImage } from "./inbound-images.ts";
 import { transcribeVoice } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
 import { deliverVoicePayload, voiceMediaOptions, type VoicePayload } from "./outbound-voice.ts";
-import { createStatusCard, statusCardModes, statusCardToolRows } from "./status-card.ts";
+import { createStatusCard, statusCardModes, statusCardToolRows, type StatusToolPresentation } from "./status-card.ts";
 
 export const channel = "fluxer";
 export const accountId = "default";
@@ -164,7 +164,7 @@ export function startTyping(transport: Transport, target: string, log: ReturnTyp
 export async function dispatchInbound(
   ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
   allowBot?: (channelId: string, senderId: string) => boolean, transcriber?: VoiceTranscriber,
-  toolLabel?: (name: string) => string | undefined,
+  toolPresentation?: (name: string) => StatusToolPresentation | undefined,
 ) {
   const { account, channelRuntime: runtime, cfg } = ctx;
   const abortSignal = transport.signal;
@@ -239,10 +239,10 @@ export async function dispatchInbound(
   if (abortSignal.aborted) return;
   // The card measures from here, after inbound preparation and just before SDK dispatch.
   const cardMode = account.statusCard;
-  const card = toolLabel && (cardMode === "plain" || cardMode === "icons")
+  const card = toolPresentation && (cardMode === "plain" || cardMode === "icons" || cardMode === "detailed")
     ? createStatusCard({
       mode: cardMode, recap: account.statusCardRecap === true, transport,
-      target: message.channelId, replyTo: message.id, toolLabel,
+      target: message.channelId, replyTo: message.id, toolPresentation,
       toolRowLimit: account.statusCardMaxToolRows,
       onError: () => log("warn", "status_card_delivery_failed"),
     })
