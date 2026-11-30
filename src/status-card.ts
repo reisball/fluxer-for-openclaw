@@ -5,24 +5,14 @@ export const statusCardModes = ["off", "plain", "icons", "detailed"] as const;
 export const statusCardToolRows = { default: 5, minimum: 1, maximum: 12 } as const;
 type StatusCardMode = typeof statusCardModes[number];
 type Item = Parameters<NonNullable<GetReplyOptions["onItemEvent"]>>[0];
-type Plan = NonNullable<Parameters<NonNullable<GetReplyOptions["onPlanUpdate"]>>[0]["steps"]>;
 type ToolStatus = "Running" | "Succeeded" | "Failed" | "Blocked" | "Skipped" | "Cancelled" | "Unknown";
-type RunStatus = "Running" | "Completed" | "Failed" | "Outcome unavailable";
 export type StatusToolPresentation = { label: string; icon?: string };
 type ToolRow = StatusToolPresentation & { detail?: string; status: ToolStatus; order: number };
 
 const toolIcons: Record<ToolStatus, string> = {
   Running: "⏳", Succeeded: "✅", Failed: "❌", Blocked: "⏸️", Skipped: "⏭️", Cancelled: "⏹️", Unknown: "❔",
 };
-const runIcons: Record<RunStatus, string> = {
-  Running: "🔄", Completed: "✅", Failed: "❌", "Outcome unavailable": "❔",
-};
-const planMarkers = {
-  pending: ["Pending", "⏳"], in_progress: ["In progress", "⏳"], completed: ["Completed", "✅"],
-} as const;
-
 const minEditIntervalMs = 1_250;
-const clockRefreshMs = 10_000;
 const cardTextLimit = 1_900;
 
 function literal(text: string, limit: number) {
@@ -63,80 +53,75 @@ function readToolStatus(item: Item): ToolStatus | undefined {
 
 export function createStatusCard(params: {
   mode: Exclude<StatusCardMode, "off">;
+  summary: boolean;
   recap: boolean;
   toolRowLimit?: number;
-  transport: Pick<Transport, "send" | "editText" | "signal">;
+  transport: Pick<Transport, "send" | "editText" | "deleteMessage" | "signal">;
   target: string;
   replyTo: string;
   toolPresentation: (name: string) => StatusToolPresentation | undefined;
-  onError: () => void;
+  onError: (event: "status_card_delivery_failed" | "status_card_delete_failed" | "status_card_recap_failed") => void;
 }) {
-  const { mode, recap, transport, target, replyTo, toolRowLimit = statusCardToolRows.default } = params;
+  const { mode, summary, recap, transport, target, replyTo, toolRowLimit = statusCardToolRows.default } = params;
   const startedAt = performance.now();
   const tools = new Map<string, ToolRow>();
   // A privacy retraction can follow a public start; don't resurrect that call.
   const hidden = new Set<string>();
-  let plan: string[] = [];
   let order = 0;
   let preparedRunId: string | undefined;
-  let runStatus: RunStatus = "Running";
-  let closed = false;
+  let runEndedAt: number | undefined;
+  let stopped = false;
   let broken = false;
   let messageId: string | undefined;
   let lastText: string | undefined;
   let pending: Promise<void> | undefined;
+  let closing: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let nextEdit = 0;
-  let lastRenderedAt: number | undefined;
-  let settledAt: number | undefined;
   let dirty = false;
   const icons = mode !== "plain";
-  const show = (label: string, icon: string) => icons ? `${icon} ${label}` : label;
-  const renderTool = (row: ToolRow) => icons
-    ? `${row.icon ?? "🛠️"} ${toolIcons[row.status]} ${row.label}`
-    : `${row.status}: ${row.label}`;
-  const acceptsProgress = () =>
-    !closed && !broken && !transport.signal.aborted && !!preparedRunId && runStatus === "Running";
+  const renderTool = (row: ToolRow, status = row.status) => icons
+    ? `${row.icon ?? "🛠️"} ${toolIcons[status]} ${row.label}`
+    : `${status}: ${row.label}`;
 
-  function render(now: number) {
-    const elapsed = formatElapsed((settledAt ?? now) - startedAt);
+  function render() {
     const rows = [...tools.values()];
-    // The plan and tool caps and escaped label widths keep the fixed sections
-    // within the text budget at the maximum configured row limit.
     const visible = rows.filter(row => row.status === "Running").slice(0, toolRowLimit);
     visible.push(...rows.filter(row => row.status !== "Running")
       .sort((a, b) => b.order - a.order).slice(0, toolRowLimit - visible.length));
-    const lines = [`OpenClaw · ${show(runStatus, runIcons[runStatus])}`, ...plan];
-    if (visible.length) {
-      lines.push("");
-      if (!icons) lines.push("Tools");
-    }
-    const firstToolLine = lines.length;
-    lines.push(...visible.map(renderTool));
-    const duration = "Elapsed since dispatch: " + elapsed;
-    lines.push("", icons ? `⏱️ ${elapsed} · ${tools.size} ${tools.size === 1 ? "call" : "calls"}`
-      : duration + " · Visible tool calls: " + tools.size);
-    // Budget live detail separately so it cannot displace existing rows or the footer.
+    const lines = visible.map(row => renderTool(row));
     const detailCount = visible.filter(row => row.detail).length;
     if (detailCount) {
       const detailLimit = Math.floor((cardTextLimit - lines.join("\n").length) / detailCount) - 3;
       if (detailLimit > 0) {
         visible.forEach((row, index) => {
-          if (row.detail) lines[firstToolLine + index] += " · " + clipLiteral(row.detail, detailLimit);
+          if (row.detail) lines[index] += " · " + clipLiteral(row.detail, detailLimit);
         });
       }
     }
-    if (recap && runStatus !== "Running") {
+    // A last-row retraction must erase that row without an empty Fluxer message
+    // or deleting the card before settlement. A later public row can reuse it.
+    return lines.join("\n") || "—";
+  }
+
+  function renderRecap(endedAt: number) {
+    const lines: string[] = [];
+    if (summary) {
+      const elapsed = formatElapsed(endedAt - startedAt);
+      lines.push(icons ? `⏱️ ${elapsed} · ${tools.size} ${tools.size === 1 ? "call" : "calls"}`
+        : `Elapsed since dispatch: ${elapsed} · Observed tool calls: ${tools.size}`);
+    }
+    if (recap && tools.size) {
       const groups = new Map<string, number>();
-      for (const row of rows) {
-        const key = renderTool(row);
+      for (const row of tools.values()) {
+        const key = renderTool(row, row.status === "Running" ? "Unknown" : row.status);
         groups.set(key, (groups.get(key) ?? 0) + 1);
       }
-      lines.push("", icons ? "📋 Tool recap" : "Tool recap · " + duration);
+      if (lines.length) lines.push("");
+      lines.push(icons ? "📋 Tool recap" : "Tool recap");
       let length = lines.join("\n").length;
       for (const [label, count] of groups) {
         const line = `${label} ×${count}`;
-        // Preserve whole rows and leave space for an omission marker.
         if (length + 1 + line.length + 2 > cardTextLimit) {
           lines.push("…");
           break;
@@ -148,61 +133,42 @@ export function createStatusCard(params: {
     return lines.join("\n");
   }
 
-  function clearTimer() {
+  function stopObserving() {
+    stopped = true;
     clearTimeout(timer);
-    timer = undefined;
+    transport.signal.removeEventListener("abort", stopObserving);
   }
 
-  function flush(now = performance.now()) {
-    if (pending || broken || transport.signal.aborted) return;
+  function flush() {
     dirty = false;
-    if (!lastText && !plan.length && !tools.size) return;
-    // Off-screen changes must not turn into clock-only edits at the progress throttle rate.
-    if (lastRenderedAt !== undefined && now < lastRenderedAt + clockRefreshMs && render(lastRenderedAt) === lastText) {
-      schedule();
-      return;
-    }
-    // One bounded request at a time. An ambiguous create is never retried.
+    // One bounded request at a time. Never retry an ambiguous create.
     pending = Promise.resolve().then(async () => {
-      if (transport.signal.aborted) return;
-      // Reconcile any retractions received before invoking the transport.
+      if (stopped || transport.signal.aborted || (!messageId && (!tools.size || runEndedAt !== undefined))) return;
       dirty = false;
-      if (!messageId && !plan.length && !tools.size) return;
-      const content = render(now);
+      const content = render();
       if (content === lastText) return;
-      lastRenderedAt = now;
       lastText = content;
-      nextEdit = now + minEditIntervalMs;
+      nextEdit = performance.now() + minEditIntervalMs;
       if (messageId) await transport.editText(target, messageId, content);
       else messageId = await transport.send(target, content, replyTo, {
         silent: true, signal: AbortSignal.timeout(3_000),
       });
     }).catch(() => {
       broken = true;
-      clearTimer();
-      transport.signal.removeEventListener("abort", stopObserving);
-      if (!transport.signal.aborted) params.onError();
+      if (!transport.signal.aborted) params.onError("status_card_delivery_failed");
     }).finally(() => {
       pending = undefined;
-      if (!closed) schedule();
+      schedule();
     });
   }
 
   function schedule() {
-    clearTimer();
-    if (closed || pending || broken || transport.signal.aborted) return;
-    if (runStatus !== "Running") {
-      if (dirty) flush();
-      return;
-    }
-    // Clock-only updates never create a card; wait for a confirmed message ID.
-    const clockDeadline = messageId && lastRenderedAt !== undefined ? lastRenderedAt + clockRefreshMs : Infinity;
-    const deadline = Math.min(dirty ? nextEdit : Infinity, clockDeadline);
-    if (!Number.isFinite(deadline)) return;
-    const now = performance.now();
-    if (deadline <= now) flush(now);
+    clearTimeout(timer);
+    if (stopped || pending || broken || transport.signal.aborted || !dirty) return;
+    const delay = nextEdit - performance.now();
+    if (delay <= 0) flush();
     else {
-      timer = setTimeout(schedule, Math.ceil(deadline - now));
+      timer = setTimeout(schedule, Math.ceil(delay));
       timer.unref?.();
     }
   }
@@ -212,23 +178,6 @@ export function createStatusCard(params: {
     schedule();
   }
 
-  function stopObserving() {
-    closed = true;
-    settle("Outcome unavailable");
-  }
-
-  function settle(status: RunStatus) {
-    if (runStatus !== "Running") return;
-    runStatus = status;
-    settledAt = performance.now();
-    for (const row of tools.values()) {
-      if (row.status === "Running") row.status = "Unknown";
-      row.detail = undefined;
-    }
-    clearTimer();
-    transport.signal.removeEventListener("abort", stopObserving);
-  }
-
   const options = {
     // Let the SDK replace standalone tool progress with structured progress;
     // don't opt into optional/silent or suppressed source delivery.
@@ -236,7 +185,7 @@ export function createStatusCard(params: {
     progressRequiresReply: true,
     preserveProgressCallbackStartOrder: true,
     onPreparedAgentRunStart({ runId }) {
-      if (closed) return;
+      if (stopped) return;
       if (!preparedRunId) preparedRunId = runId;
       else if (preparedRunId !== runId) stopObserving();
       // Never claim the host's completion/delivery ownership.
@@ -247,12 +196,13 @@ export function createStatusCard(params: {
       stopObserving();
     },
     onAgentRunTerminalOutcome(outcome) {
-      if (!acceptsProgress() || (outcome !== "completed" && outcome !== "failed")) return;
-      settle(outcome === "completed" ? "Completed" : "Failed");
-      requestUpdate();
+      if (stopped || !preparedRunId || runEndedAt !== undefined || (outcome !== "completed" && outcome !== "failed")) return;
+      runEndedAt = performance.now();
+      dirty = false;
+      clearTimeout(timer);
     },
     onItemEvent(item) {
-      if (!acceptsProgress() || (item.kind !== "tool" && !item.toolCallId)) return false;
+      if (stopped || !preparedRunId || transport.signal.aborted || (item.kind !== "tool" && !item.toolCallId)) return false;
       const fallback = item.itemId?.startsWith("tool:") ? item.itemId.slice(5) : undefined;
       const id = item.toolCallId || fallback;
       if (!id) return false;
@@ -261,7 +211,7 @@ export function createStatusCard(params: {
         if (tools.delete(id)) requestUpdate();
         return false;
       }
-      if (item.kind !== "tool" || hidden.has(id)) return false;
+      if (runEndedAt !== undefined || item.kind !== "tool" || hidden.has(id)) return false;
       const before = tools.get(id);
       const status = readToolStatus(item);
       if (!status || (before && before.status !== "Running" && status === "Running")) return false;
@@ -281,28 +231,37 @@ export function createStatusCard(params: {
       // A scheduled write is not an SDK visibility receipt.
       return false;
     },
-    onPlanUpdate({ phase, steps }) {
-      if (!acceptsProgress() || phase !== "update") return false;
-      plan = (steps ?? []).slice(0, 5).flatMap(({ step, status }: Plan[number]) => {
-        if (!Object.hasOwn(planMarkers, status)) return [];
-        const label = literal(step, 75);
-        const [word, icon] = planMarkers[status];
-        return label ? [`${show(word, icon)}: ${label}`] : [];
-      });
-      requestUpdate();
-      return false;
-    },
   } satisfies Partial<GetReplyOptions>;
 
   if (!transport.signal.aborted) transport.signal.addEventListener("abort", stopObserving, { once: true });
 
   return {
     options,
-    async close() {
+    close(finalReplyConfirmed = false) {
+      if (closing) return closing;
+      const recapText = !stopped && preparedRunId && finalReplyConfirmed
+        ? renderRecap(runEndedAt ?? performance.now()) : "";
       stopObserving();
-      await pending;
-      flush();
-      await pending;
+      closing = (async () => {
+        // Wait for an in-flight POST/PATCH so a late POST receipt cannot orphan
+        // a known card and no edit can race the deletion.
+        await pending;
+        if (messageId && !transport.signal.aborted) {
+          try {
+            await transport.deleteMessage(target, messageId);
+          } catch {
+            if (!transport.signal.aborted) params.onError("status_card_delete_failed");
+          }
+        }
+        if (recapText && !transport.signal.aborted) {
+          try {
+            await transport.send(target, recapText, replyTo, { silent: true, signal: AbortSignal.timeout(3_000) });
+          } catch {
+            if (!transport.signal.aborted) params.onError("status_card_recap_failed");
+          }
+        }
+      })();
+      return closing;
     },
   };
 }

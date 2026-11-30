@@ -54,6 +54,7 @@ function setup(t: TestContext, overrides: {
   gatewayStatus?: number;
   sendStatus?: number;
   editStatus?: number;
+  deleteStatus?: number;
   editResult?: object;
   hangOnSend?: boolean;
   media?: (url: string) => Response;
@@ -91,6 +92,7 @@ function setup(t: TestContext, overrides: {
       return Response.json({ id: "101" }, { status: overrides.sendStatus ?? 200 });
     }
     if (request === api.replace(/\/$/, "") + "/v1/channels/20/messages/101") {
+      if (init.method === "DELETE") return new Response(null, { status: overrides.deleteStatus ?? 204 });
       return Response.json(overrides.editResult ?? { id: "101", channel_id: "20" }, { status: overrides.editStatus ?? 200 });
     }
     if (request === api.replace(/\/$/, "") + "/v1/channels/20/typing") return new Response(null, { status: 204 });
@@ -685,6 +687,31 @@ test("PATCH rejects rate limits, missing ownership confirmation and permission f
       const transport = await promise;
       await assert.rejects(transport.editText("20", "101", "Updated"), error);
       assert.equal(calls.filter(c => c.init.method === "PATCH").length, 1);
+    });
+  }
+});
+
+test("native DELETE targets only the returned message ID, without a body, redirect or retry", async t => {
+  for (const status of [204, 403, 404, 429] as const) {
+    await t.test(String(status), async t => {
+      const { calls, promise, controller } = setup(t, { deleteStatus: status });
+      await nextTurn();
+      Socket.sockets[0].ready();
+      const transport = await promise;
+      const id = await transport.send("20", "Temporary card", "10", { silent: true });
+      await assert.rejects(transport.deleteMessage("20", "../10"), /target_invalid/);
+      const deletion = transport.deleteMessage("20", id);
+      if (status === 204) await deletion;
+      else await assert.rejects(deletion, status === 429 ? /rate_limited/ : /delete_unconfirmed/);
+      const deletes = calls.filter(({ init }) => init.method === "DELETE");
+      assert.equal(deletes.length, 1);
+      assert.equal(deletes[0].url, origin + "/api/v1/channels/20/messages/101");
+      assert.equal(deletes[0].init.redirect, "error");
+      assert.equal(deletes[0].init.body, undefined);
+      assert.equal(new Headers(deletes[0].init.headers).get("Authorization"), "Bot " + token);
+      controller.abort();
+      await assert.rejects(transport.deleteMessage("20", id), /transport_stopped/);
+      assert.equal(calls.filter(({ init }) => init.method === "DELETE").length, 1);
     });
   }
 });

@@ -80,6 +80,10 @@
             "enum": ["off", "plain", "icons", "detailed"],
             "default": "off"
           },
+          "statusCardSummary": {
+            "type": "boolean",
+            "default": true
+          },
           "statusCardRecap": {
             "type": "boolean",
             "default": false
@@ -173,11 +177,15 @@
         },
         "statusCard": {
           "label": "Live status card",
-          "help": "Edit one status message for an inbound turn: off, plain text, compact icons, or icons with channel-public SDK tool updates."
+          "help": "Show a temporary tool list for an inbound turn: off, plain text, compact icons, or icons with channel-public SDK tool updates."
+        },
+        "statusCardSummary": {
+          "label": "Elapsed time and observed tool count",
+          "help": "With live cards enabled, show elapsed time and observed tool count after the confirmed final reply (on by default)."
         },
         "statusCardRecap": {
           "label": "Status card tool recap",
-          "help": "Group observed tool outcomes on the final card."
+          "help": "Include grouped observed tool outcomes in the message after the confirmed final reply (off by default)."
         },
         "statusCardMaxToolRows": {
           "label": "Maximum status card tool rows",

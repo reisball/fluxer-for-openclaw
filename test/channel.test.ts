@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { registerHooks } from "node:module";
 import { setImmediate } from "node:timers/promises";
 import { acceptsChannel, configurationError, createLogger, createQueue, dispatchInbound, inboundTrigger, normalizeTarget, resolveAccount, resolveChannelAccount } from "../src/channel.ts";
 import type { FluxerMessage } from "../src/transport.ts";
@@ -166,24 +167,27 @@ test("status options default off and reject invalid account settings", () => {
   assert.equal(configurationError({ ...account, statusCard: "detailed" }), undefined);
   assert.match(configurationError({ ...account, statusCard: null })!, /status card/);
   assert.match(configurationError({ ...account, statusCard: "other" })!, /status card/);
+  assert.equal(account.statusCardSummary, true);
+  assert.equal(account.statusCardRecap, false);
+  assert.match(configurationError({ ...account, statusCardSummary: "false" })!, /status card/);
   assert.match(configurationError({ ...account, statusCardRecap: "true" })!, /status card/);
 });
 
 test("inbound status writes stay bound to their own destination and never block ordinary replies on failure", async () => {
   const sent: string[][] = [];
-  const edited: string[][] = [];
+  const deleted: string[][] = [];
   const reports: string[] = [];
   const transport = {
     botId: "44", signal: new AbortController().signal, typing: async () => {},
-    async send(target: string, text: string, reply: string) {
+    async send(target: string, text: string, reply: string, options?: { silent: boolean }) {
       sent.push([target, text, reply]);
-      if (target === "23" && text.startsWith("OpenClaw")) throw new Error("fixture private info");
+      if (target === "23" && options?.silent) throw new Error("fixture private info");
       return target === "22" ? "202" : "203";
     },
-    async editText(...args: string[]) { edited.push(args); },
+    async deleteMessage(...args: string[]) { deleted.push(args); },
   } as any;
   const makeContext = (statusCard: string) => ({
-    account: { ...account, statusCard, channelId: undefined }, cfg: config,
+    account: { ...account, statusCard, statusCardSummary: false, channelId: undefined }, cfg: config,
     channelRuntime: {
       routing: { resolveAgentRoute: ({ peer }: any) => ({
         agentId: account.agentId, matchedBy: "binding.peer", sessionKey: "fixture:" + peer.id,
@@ -213,13 +217,153 @@ test("inbound status writes stay bound to their own destination and never block 
   assert.deepEqual(sent.filter(e => e[1].startsWith("Reply")).sort(), [
     ["22", "Reply 101", "101"], ["23", "Reply 102", "102"], ["24", "Reply 103", "103"],
   ]);
-  assert.deepEqual(sent.filter(e => e[1].startsWith("OpenClaw")).map(([target, , reply]) => [target, reply]).sort(), [
+  assert.deepEqual(sent.filter(e => !e[1].startsWith("Reply")).map(([target, , reply]) => [target, reply]).sort(), [
     ["22", "101"], ["23", "102"],
   ]);
-  assert.equal(edited.length, 1);
-  assert.deepEqual(edited[0].slice(0, 2), ["22", "202"]);
-  assert.match(edited[0][2], /101/);
-  assert.doesNotMatch(edited[0][2], /102/);
+  assert.deepEqual(deleted, [["22", "202"]]);
   assert.equal(reports.filter(e => e === "status_card_delivery_failed").length, 1);
   assert.ok(!reports.includes("reply_delivery_failed"));
+});
+
+test("summary follows the last SDK-confirmed final and only includes enabled sections", async t => {
+  // Tests run without the OpenClaw peer installed. These fixture modules model
+  // the public adapter result and classification signatures; release package
+  // verification uses the actual 2026.11.12 SDK.
+  const fixtures: Record<string, string> = {
+    "openclaw/plugin-sdk/channel-inbound": `
+      export function createAcceptedChannelDeliveryResult({ results, content }) {
+        return { visibleReplySent: true, messageIds: results.map(r => r.messageId), content };
+      }
+      export function createChannelPartialDeliveryError(error, deliveryResult) {
+        return Object.assign(error, { deliveryResult });
+      }`,
+    "openclaw/plugin-sdk/reply-payload": `
+      export function isReplyPayloadTerminalContent(payload) {
+        return !payload.isReasoning && !payload.isCommentary && !payload.fixtureNotice;
+      }`,
+  };
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (!Object.hasOwn(fixtures, specifier)) return next(specifier, context);
+      return { url: "data:text/javascript," + encodeURIComponent(fixtures[specifier]), shortCircuit: true };
+    },
+  });
+  t.after(() => hooks.deregister());
+  for (const scenario of [
+    "default", "both", "details only", "neither", "no progress", "pending", "queued", "no final", "notice only",
+    "empty", "partial final", "failed final", "missing settled receipt", "dispatch throws", "delete fails",
+  ] as const) {
+    await t.test(scenario, async () => {
+      const actions: string[] = [];
+      const reports: string[] = [];
+      const response = Promise.withResolvers<void>();
+      const enteredLastSend = Promise.withResolvers<void>();
+      let summaryText: string | undefined;
+      let postedId = 0;
+      const final = { delivered: 0, failedBeforeSend: 0, failedAfterSend: 0 };
+      const controller = new AbortController();
+      const transport = {
+        botId: "44", signal: controller.signal, typing: async () => {},
+        async send(_target: string, text: string, _replyTo: string, options?: { silent?: boolean }) {
+          if (options?.silent) {
+            if (text.startsWith("✅") || text.startsWith("🛠️")) {
+              actions.push("card");
+              return "201";
+            }
+            summaryText = text;
+            actions.push("summary");
+            return "202";
+          }
+          actions.push(text);
+          if (text === "last") {
+            enteredLastSend.resolve();
+            await response.promise;
+            if (scenario === "partial final" || scenario === "failed final") throw new Error("fixture delivery failure");
+          }
+          return String(300 + ++postedId);
+        },
+        async deleteMessage(target: string, id: string) {
+          assert.deepEqual([target, id], ["22", "201"]);
+          actions.push("delete card");
+          if (scenario === "delete fails") throw new Error("fixture deletion failure");
+        },
+      } as any;
+      const ctx = {
+        account: { ...account, statusCard: "icons",
+          statusCardSummary: scenario !== "details only" && scenario !== "neither",
+          statusCardRecap: scenario === "both" || scenario === "details only" },
+        cfg: config,
+        channelRuntime: {
+          routing: { resolveAgentRoute: () => ({
+            agentId: account.agentId, sessionKey: "fixture", matchedBy: "binding.peer",
+          }) },
+          text: { chunkText: (text: string) => text.split("|") },
+          inbound: {
+            buildContext: (facts: unknown) => facts,
+            async dispatch({ replyOptions, delivery }: any) {
+              replyOptions.onPreparedAgentRunStart({ runId: "fixture", transcriptStart: null });
+              if (scenario !== "no progress") {
+                replyOptions.onItemEvent({ kind: "tool", toolCallId: "fixture-tool", name: "Read",
+                  phase: "end", status: "completed" });
+                await setImmediate();
+              }
+              if (scenario === "queued") replyOptions.onQueuedFollowupAdmitted();
+              replyOptions.onAgentRunTerminalOutcome("completed");
+              const deliver = async (kind: string, payload: { text?: string; fixtureNotice?: boolean }) => {
+                const info = { kind };
+                try {
+                  const result = await delivery.deliver(payload, info);
+                  await delivery.onDelivered?.(payload, info, result);
+                  if (kind === "final" && result?.visibleReplySent !== false) final.delivered++;
+                } catch (error: any) {
+                  if (error.deliveryResult) {
+                    assert.equal(error.deliveryResult.messageIds.length, 1);
+                    final.failedAfterSend++;
+                  } else {
+                    final.failedBeforeSend++;
+                  }
+                  delivery.onError(error, info);
+                }
+              };
+              // The SDK can deliver a supplemental notice in its final lane.
+              await deliver("final", { text: "notice", fixtureNotice: true });
+              if (scenario === "no final") await deliver("block", { text: "not a final" });
+              else if (scenario === "empty") await deliver("final", {});
+              else if (scenario !== "notice only") {
+                await deliver("final", { text: "first final" });
+                await deliver("final", { text: scenario === "failed final" ? "last" : "first chunk|last" });
+              }
+              if (scenario === "dispatch throws") throw new Error("fixture dispatch failure");
+              if (scenario === "missing settled receipt") return { dispatchResult: { counts: { final: 3 }, queuedFinal: true } };
+              return { dispatchResult: { queuedFinal: true,
+                settledReceipt: { counts: { final }, hasPendingDelivery: scenario === "pending" } } };
+            },
+          },
+        },
+      };
+      const run = dispatchInbound(ctx, transport, message, (_level, event) => reports.push(event),
+        undefined, undefined, name => ({ label: name }));
+      const expectsFinal = !["no final", "notice only", "empty"].includes(scenario);
+      if (expectsFinal) {
+        await enteredLastSend.promise;
+        assert.ok(!actions.includes("delete card") && !actions.includes("summary"));
+        response.resolve();
+      }
+      if (scenario === "dispatch throws") await assert.rejects(run, /dispatch failure/);
+      else await run;
+      const shouldSummarize = ["default", "both", "details only", "no progress", "delete fails"].includes(scenario);
+      assert.equal(actions.filter(x => x === "summary").length, Number(shouldSummarize));
+      assert.equal(actions.filter(x => x === "delete card").length, Number(scenario !== "no progress"));
+      if (shouldSummarize) assert.equal(actions.at(-1), "summary");
+      if (scenario === "default" || scenario === "both" || scenario === "no progress") {
+        assert.match(summaryText!, scenario === "no progress" ? /0 calls/ : /1 call\b/);
+      }
+      if (scenario === "both" || scenario === "details only") assert.match(summaryText!, /✅ Read ×1/);
+      if (scenario === "default") assert.doesNotMatch(summaryText!, /Tool recap|Read/);
+      if (scenario === "details only") assert.doesNotMatch(summaryText!, /⏱️|calls/);
+      if (scenario === "partial final") assert.equal(final.failedAfterSend, 1);
+      if (scenario === "failed final") assert.equal(final.failedBeforeSend, 1);
+      if (scenario === "delete fails") assert.deepEqual(reports, ["inbound_dispatched", "status_card_delete_failed"]);
+    });
+  }
 });

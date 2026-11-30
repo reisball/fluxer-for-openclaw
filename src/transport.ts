@@ -37,6 +37,7 @@ export interface Transport {
   inGuild(channelId: string, guildId: string): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
   editText(channelId: string, messageId: string, text: string): Promise<void>;
+  deleteMessage(channelId: string, messageId: string): Promise<void>;
   readonly voiceLimits: VoiceLimits;
   sendVoice(channelId: string, bytes: Buffer, metadata: { duration: number; waveform: string },
     replyToId?: string, options?: SendOptions): Promise<string>;
@@ -378,6 +379,14 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
         if (result.status !== 200 || edited?.id !== messageId || edited.channel_id !== channelId) {
           throw new TransportError("fluxer_edit_unconfirmed");
         }
+      },
+      async deleteMessage(channelId, messageId) {
+        requireActive();
+        if (!snowflake(channelId) || !snowflake(messageId)) throw new TransportError("fluxer_message_target_invalid");
+        const result = await request(api + Routes.channelMessage(channelId, messageId),
+          AbortSignal.any([lifetime.signal, AbortSignal.timeout(3_000)]), token, "DELETE");
+        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+        if (result.status !== 204) throw new TransportError("fluxer_delete_unconfirmed");
       },
       voiceLimits,
       async sendVoice(channelId, bytes, metadata, replyToId, options) {
