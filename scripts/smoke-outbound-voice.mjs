@@ -187,7 +187,7 @@ try {
   const card = JSON.parse(posts[6]);
   assert.equal(card.message_reference.message_id, "11");
   assert.match(card.content, /🔎 ⏳ Web Search/);
-  assert.match(card.content, /⏱️ [0-9:]+ · 1 call/);
+  assert.match(card.content, /⏱️ [0-9:]+ · 8 calls$/);
   assert.doesNotMatch(card.content, /private search arguments|Checking sources|Running:/);
   assert.equal(JSON.parse(posts[7]).content, "Normal final reply");
   assert.match(patches[0].content, /🔎 ✅ Web Search ×1/);
