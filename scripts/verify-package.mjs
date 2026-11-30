@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const temp = mkdtempSync(join(tmpdir(), "openclaw-fluxer-pack-"));
+const temp = mkdtempSync(join(tmpdir(), "fluxer-for-openclaw-pack-"));
 try {
   const [result] = JSON.parse(execFileSync("npm", ["pack", "--json", "--pack-destination", temp], { encoding: "utf8" }));
   const members = result.files.map(({ path }) => path).sort();
@@ -13,10 +13,21 @@ try {
   const read = (path) => execFileSync("tar", ["-xOf", archive, "package/" + path], { encoding: "utf8" });
   const manifest = JSON.parse(read("openclaw.plugin.json"));
   const pkg = JSON.parse(read("package.json"));
-  assert.deepEqual(manifest.channels, ["fluxer"]);
-  assert.equal(manifest.id, pkg.openclaw.channel.id);
+  const channelId = "fluxer-for-openclaw";
+  const displayName = "Fluxer for OpenClaw";
+  assert.equal(pkg.name, "@reisball/fluxer-for-openclaw");
+  assert.equal(result.filename, `reisball-fluxer-for-openclaw-${pkg.version}.tgz`);
+  assert.equal(pkg.private, true);
+  assert.equal(manifest.id, channelId);
+  assert.equal(manifest.name, displayName);
+  assert.deepEqual(manifest.channels, [channelId]);
+  assert.deepEqual(Object.keys(manifest.channelConfigs), [channelId]);
+  assert.equal(pkg.openclaw.channel.id, channelId);
+  assert.equal(pkg.openclaw.channel.label, displayName);
+  assert.equal(pkg.openclaw.channel.selectionLabel, displayName);
+  assert.equal(pkg.openclaw.channel.docsPath, "/channels/fluxer-for-openclaw");
   assert.deepEqual(pkg.openclaw.extensions, ["./dist/index.js"]);
-  const cfg = manifest.channelConfigs.fluxer;
+  const cfg = manifest.channelConfigs[channelId];
   assert.equal(cfg.schema.additionalProperties, false);
   assert.deepEqual(cfg.schema.allOf[0].then.required, ["origin", "guildId", "agentId"]);
   assert.ok(Object.hasOwn(cfg.uiHints, "botAllowFrom"));

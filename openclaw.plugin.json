@@ -1,9 +1,9 @@
 {
-  "id": "fluxer",
-  "name": "Fluxer",
+  "id": "fluxer-for-openclaw",
+  "name": "Fluxer for OpenClaw",
   "description": "Native Fluxer messaging channel for OpenClaw",
   "channels": [
-    "fluxer"
+    "fluxer-for-openclaw"
   ],
   "configSchema": {
     "type": "object",
@@ -11,7 +11,7 @@
     "properties": {}
   },
   "channelConfigs": {
-    "fluxer": {
+    "fluxer-for-openclaw": {
       "schema": {
         "type": "object",
         "additionalProperties": false,

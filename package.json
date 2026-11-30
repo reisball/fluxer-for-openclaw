@@ -1,5 +1,5 @@
 {
-  "name": "@reisball/fluxer",
+  "name": "@reisball/fluxer-for-openclaw",
   "version": "0.1.0",
   "description": "Native Fluxer messaging channel for OpenClaw",
   "private": true,
@@ -32,10 +32,10 @@
       "./dist/index.js"
     ],
     "channel": {
-      "id": "fluxer",
-      "label": "Fluxer",
-      "selectionLabel": "Fluxer",
-      "docsPath": "/channels/fluxer",
+      "id": "fluxer-for-openclaw",
+      "label": "Fluxer for OpenClaw",
+      "selectionLabel": "Fluxer for OpenClaw",
+      "docsPath": "/channels/fluxer-for-openclaw",
       "blurb": "Fluxer community text messages."
     }
   }

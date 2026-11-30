@@ -1,4 +1,4 @@
-# OpenClaw Fluxer
+# Fluxer for OpenClaw
 
 A native OpenClaw channel for Fluxer communities. It connects through the Fluxer gateway, routes to an existing OpenClaw agent with a standard binding, and sends linked replies without a separate bridge process.
 
@@ -9,6 +9,8 @@ A native OpenClaw channel for Fluxer communities. It connects through the Fluxer
 
 ## Getting started
 
+Package: `@reisball/fluxer-for-openclaw`. OpenClaw plugin and channel ID: `fluxer-for-openclaw`.
+
 Requires Node.js 22.16+ and an OpenClaw SDK compatible with 2026.11.12. Build and test with Node.js 24:
 
 ```sh
@@ -18,4 +20,4 @@ npm run build
 npm pack
 ```
 
-See the [setup and parallel test guide](docs/setup.md) for configuration, target binding, logging, and live acceptance. This is an initial candidate; live interoperability and future OpenClaw releases are not guaranteed. Incoming images and native voice messages are supported. Outbound native voice has a PCM WAV candidate path; verify native playback on your Fluxer instance before rollout. Opt-in live status cards show elapsed time and tool rows in one temporary message, then delete it at turn settlement. The compact summary appends to eligible text by default or can reply separately to the last confirmed final message; grouped recaps stay in a separate message from the answer. Ordinary outbound attachments (including audio files), DMs, general-purpose message edits, and reactions are not supported.
+See the [setup and parallel test guide](docs/setup.md) for configuration, target binding, logging, and live acceptance. If you already use a pre-release build, see [Migrating from the old ID](docs/setup.md#migrating-from-the-old-id). This is an initial candidate; live interoperability and future OpenClaw releases are not guaranteed. Incoming images and native voice messages are supported. Outbound native voice has a PCM WAV candidate path; verify native playback on your Fluxer instance before rollout. Opt-in live status cards show elapsed time and tool rows in one temporary message, then delete it at turn settlement. The compact summary appends to eligible text by default or can reply separately to the last confirmed final message; grouped recaps stay in a separate message from the answer. Ordinary outbound attachments (including audio files), DMs, general-purpose message edits, and reactions are not supported.

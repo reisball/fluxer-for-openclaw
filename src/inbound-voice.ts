@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunMediaUnderstandingFileParams, RunMediaUnderstandingFileResult } from "openclaw/plugin-sdk/media-understanding-runtime";
+import { channel } from "./identity.ts";
 import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
 
 export const MAX_VOICE_BYTES = 10 * 1024 * 1024;
@@ -231,14 +232,14 @@ export async function transcribeVoice(
   if (transcriptionInFlight) return;
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(TRANSCRIPTION_TIMEOUT_MS)]);
   signal.throwIfAborted();
-  const dir = await mkdtemp(join(tmpdir(), "openclaw-fluxer-voice-"));
+  const dir = await mkdtemp(join(tmpdir(), `${channel}-voice-`));
   try {
     const filePath = join(dir, `voice.${audio.format}`);
     await writeFile(filePath, audio.bytes, { mode: 0o600, flag: "wx", signal });
     signal.throwIfAborted();
     const result = await runBoundedTranscription({
       capability: "audio", cfg, filePath, mime: FORMATS[audio.format].mime, agentId: route.agentId,
-      scopeContext: { channel: "fluxer", chatType: "channel", sessionKey: route.sessionKey },
+      scopeContext: { channel, chatType: "channel", sessionKey: route.sessionKey },
     }, signal, transcribe);
     signal.throwIfAborted();
     const transcript = result?.text?.slice(0, MAX_TRANSCRIPT_CHARS).replace(/[\p{Cc}\p{Cf}]/gu, " ").trim();

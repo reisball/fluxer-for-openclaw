@@ -5,8 +5,8 @@ import { transcribeVoice } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
 import { deliverVoicePayload, voiceMediaOptions, type VoicePayload } from "./outbound-voice.ts";
 import { createStatusCard, statusCardModes, statusCardSummaryPlacements, statusCardToolRows, type ConfirmedFinalReply, type StatusToolPresentation } from "./status-card.ts";
+import { channel, targetPrefix } from "./identity.ts";
 
-export const channel = "fluxer";
 export const accountId = "default";
 export const textChunkLimit = 1900;
 const levels = ["debug", "info", "warn", "error"] as const;
@@ -17,7 +17,7 @@ export const isId = (value: unknown): value is string =>
   typeof value === "string" && /^[1-9][0-9]{0,19}$/.test(value);
 
 export function resolveAccount(cfg: any, env = process.env) {
-  const raw = cfg.channels?.fluxer;
+  const raw = cfg.channels?.[channel];
   return {
     accountId,
     enabled: raw?.enabled === true,
@@ -88,7 +88,7 @@ export function configurationError(account: Account) {
 export function createLogger(ctx: any) {
   return (level: typeof levels[number], event: string) => {
     if (levels.indexOf(level) < levels.indexOf(ctx.account.logLevel)) return;
-    const line = JSON.stringify({ timestamp: new Date().toISOString(), level, service: "openclaw-fluxer", accountId, event });
+    const line = JSON.stringify({ timestamp: new Date().toISOString(), level, service: channel, accountId, event });
     ctx.log?.[level]?.(line);
   };
 }
@@ -177,7 +177,7 @@ export async function dispatchInbound(
   const trigger = inboundTrigger(message, account, transport.botId);
   if (!trigger || abortSignal.aborted) return;
   const peer = { kind: "channel", id: message.channelId };
-  const address = `fluxer:${message.channelId}`;
+  const address = `${targetPrefix}${message.channelId}`;
   const route = runtime.routing.resolveAgentRoute({
     cfg, channel, accountId, peer, guildId: message.guildId,
   });
@@ -356,6 +356,7 @@ export async function dispatchInbound(
 }
 
 export function normalizeTarget(to: unknown): string | undefined {
-  const id = typeof to === "string" ? to.replace(/^fluxer:/, "") : undefined;
+  if (typeof to !== "string") return;
+  const id = to.startsWith(targetPrefix) ? to.slice(targetPrefix.length) : to;
   return isId(id) ? id : undefined;
 }

@@ -1,14 +1,14 @@
-# Configure the Fluxer channel
+# Configure Fluxer for OpenClaw
 
 1. Create a Fluxer bot in the target instance and add it to the community. Grant only the permissions needed to view the channel, read replies, send messages, and emit typing. For a parallel test, use a different bot and a separate channel from any existing integration.
 2. Inject the bot token as `FLUXER_BOT_TOKEN` into the OpenClaw Gateway's protected environment. Do not paste it into OpenClaw JSON, logs, or the repository.
-3. Install the built archive with `openclaw plugins install ./reisball-fluxer-0.1.0.tgz`. Enable the plugin and merge these entries into the existing config, respecting any existing plugin allowlist and bindings:
+3. Install the built archive with `openclaw plugins install ./reisball-fluxer-for-openclaw-0.1.0.tgz`. Enable the plugin and merge these entries into the existing config, respecting any existing plugin allowlist and bindings:
 
 ```json
 {
-  "plugins": { "entries": { "fluxer": { "enabled": true } } },
+  "plugins": { "entries": { "fluxer-for-openclaw": { "enabled": true } } },
   "channels": {
-    "fluxer": {
+    "fluxer-for-openclaw": {
       "enabled": true,
       "origin": "https://fluxer.example",
       "guildId": "123456789012345678",
@@ -19,7 +19,7 @@
     {
       "agentId": "example-agent",
       "match": {
-        "channel": "fluxer",
+        "channel": "fluxer-for-openclaw",
         "accountId": "default",
         "guildId": "123456789012345678"
       }
@@ -30,13 +30,25 @@
 
 Use the full HTTPS discovery origin (no path). On self-hosted instances, discovery must advertise the API and WebSocket on that same host and port; the official Fluxer cloud endpoints are also supported. Use actual numeric IDs as strings, and the ID of an existing agent in both places. The expected agent is a fail-closed check, not a separate agent configuration. Messages from each channel share the native OpenClaw conversation by default; the sender is separate on every turn. Anyone who can post in an enabled channel can address the agent; configure its permissions for that audience. The integration does not mark Fluxer users as OpenClaw operators or authorize OpenClaw chat commands.
 
-After applying the config with your normal Gateway workflow, use `openclaw channels status` and check the Gateway logs. The plugin writes JSON events through the Gateway logger, with UTC timestamp, level, service, account and event. `channels.fluxer.logLevel` accepts `debug`, `info` (default), `warn` and `error`. Example:
+After applying the config with your normal Gateway workflow, use `openclaw channels status` and check the Gateway logs. The plugin writes JSON events through the Gateway logger, with UTC timestamp, level, service, account and event. `channels.fluxer-for-openclaw.logLevel` accepts `debug`, `info` (default), `warn` and `error`. Example:
 
 ```json
-{"timestamp":"2026-01-01T12:00:00.000Z","level":"info","service":"openclaw-fluxer","accountId":"default","event":"gateway_ready"}
+{"timestamp":"2026-01-01T12:00:00.000Z","level":"info","service":"fluxer-for-openclaw","accountId":"default","event":"gateway_ready"}
 ```
 
 `channel_start_failed`, `agent_binding_missing_or_mismatched` and `reply_delivery_failed` distinguish the main failure stages. Logs do not contain tokens, raw payloads, or usernames.
+
+## Migrating from the old ID
+
+This is a breaking identity change from the earlier private candidate (`@reisball/fluxer`, plugin and channel ID `fluxer`). There is no alias or automatic migration. Fresh installs can skip this section.
+
+1. Back up your OpenClaw configuration and session state. Keep the old package available for rollback. Use your normal maintenance workflow to keep the old integration inactive during the cutover; do not connect both versions with the same bot token.
+2. Remove the old plugin using the plugin-management workflow that installed it (or update its managed source), and install the new archive shown above. Replace the old ID in `plugins.entries` and any `plugins.allow` / `plugins.deny` entries that apply to it. Let the installer manage the new install record rather than copying the old one.
+3. Move `channels.fluxer` to `channels.fluxer-for-openclaw`. Change the relevant `bindings[].match.channel` values to `fluxer-for-openclaw`; keep the same account (`default`), agent, and guild/peer IDs and preserve the existing scope and policies. Leave `FLUXER_BOT_TOKEN` and the Fluxer bot, origin, community, and channel IDs unchanged.
+4. Update any saved delivery channel names and explicit targets in automations, scripts or tools: `fluxer:<channel-id>` becomes `fluxer-for-openclaw:<channel-id>`. A bare numeric target still works when the send already selects the new channel. Review any channel-scoped rules (for example `tools.media.audio.scope`), and update log filters for the new `service` value (`fluxer-for-openclaw`).
+5. After applying the new config, verify the connection, one inbound turn routed to the intended agent, and one explicit send to the expected channel. If rolling back, restore the old package and its matching config, bindings and target references together, with the new integration inactive.
+
+The same Fluxer channel now routes to a **different OpenClaw session key**. For example, the default group route changes from `agent:example-agent:fluxer:channel:123456789012345678` to `agent:example-agent:fluxer-for-openclaw:channel:123456789012345678`. Prior OpenClaw transcripts are not copied or resumed by the new route; this does not delete past transcripts or change message history on Fluxer. Plan how to bring needed context into the new conversation, and check saved references to the old sessions before switching. Do not rewrite session stores as part of the plugin upgrade.
 
 ## Community and bot policy
 
@@ -54,14 +66,14 @@ Leave the existing integration enabled and connect the test bot to a different c
 1. Mention the test bot; verify that typing appears and that the reply references this exact message.
 2. Reply to the bot without a mention; check that the reply references your new message. With the defaults, send a new human message without a mention and verify a linked reply.
 3. Have two human users send different messages close together. Verify the actual author IDs in the native inbound context and that both reply references stay correct.
-4. Send text explicitly through the OpenClaw `message` tool; verify destinations outside the configured community or optional channel allowlist are rejected. Do not expect a threaded reply unless an original message ID is supplied.
+4. Send text explicitly through the OpenClaw `message` tool with `channel: "fluxer-for-openclaw"` and `target: "fluxer-for-openclaw:<channel-id>"`; verify destinations outside the configured community or optional channel allowlist are rejected. Do not expect a threaded reply unless an original message ID is supplied.
 5. Verify the old bot still works only on its original route. Avoid sharing a token and channel across consumers; it can cause double replies.
 
 These checks establish live behavior separately from local package and routing tests.
 
 ## Live status cards (optional)
 
-Set `channels.fluxer.statusCard` to enable status cards for eligible inbound Fluxer turns:
+Set `channels.fluxer-for-openclaw.statusCard` to enable status cards for eligible inbound Fluxer turns:
 
 - `"off"` (default): no card or recap.
 - `"plain"`: tool names and text statuses.
@@ -74,13 +86,13 @@ With cards enabled, two independent settings control what appears after the answ
 
 | Setting | Default | Includes |
 | --- | --- | --- |
-| `channels.fluxer.statusCardSummary` | `true` | Elapsed time and observed tool-call count (including zero). |
-| `channels.fluxer.statusCardSummaryPlacement` | `"append"` | `"reply"` posts the compact summary as a separate silent reply; `"append"` adds it below a blank line in the last confirmed normal text chunk. |
-| `channels.fluxer.statusCardRecap` | `false` | Observed tool names grouped by outcome and count, when any are available. |
+| `channels.fluxer-for-openclaw.statusCardSummary` | `true` | Elapsed time and observed tool-call count (including zero). |
+| `channels.fluxer-for-openclaw.statusCardSummaryPlacement` | `"append"` | `"reply"` posts the compact summary as a separate silent reply; `"append"` adds it below a blank line in the last confirmed normal text chunk. |
+| `channels.fluxer-for-openclaw.statusCardRecap` | `false` | Observed tool names grouped by outcome and count, when any are available. |
 
 In `"reply"` mode, enabled sections share one silent reply. In `"append"` mode, only the compact summary is appended. Voice replies (including any caption) and chunks that would exceed Fluxer's 2,000-character limit use a separate silent summary reply instead. If enabled and nonempty, the grouped tool recap is a separate silent reply in `"append"` mode. If both sections are off, nothing follows the answer. Separate messages reply to the last chunk of the last confirmed normal final reply, not to the triggering message. Queued, transport-pending, partial or failed delivery, and turns without a confirmed normal final reply do not produce a recap. Elapsed time is measured locally from SDK dispatch to the SDK's run terminal callback, or to dispatch settlement if the callback is unavailable. It can include time before the agent starts and is not exact agent runtime.
 
-The live list shows up to five rows by default, running calls first and the most recent finished calls next. Set `channels.fluxer.statusCardMaxToolRows` to an integer from 1–12 without changing the observed count. The recap counts distinct SDK calls with a usable identity and display name, not every call made by the agent. An unfinished observed call is grouped as unknown, not as a success. Only the live detailed view uses SDK channel-public `progressText` on running tool updates; neither the card nor the recap falls back to tool arguments, result text, output, plans, or reasoning. SDK hide/suppression flags remove a row from the next write and exclude it from the recap. If the last displayed tool is withdrawn, only the header remains until another tool appears or the turn settles.
+The live list shows up to five rows by default, running calls first and the most recent finished calls next. Set `channels.fluxer-for-openclaw.statusCardMaxToolRows` to an integer from 1–12 without changing the observed count. The recap counts distinct SDK calls with a usable identity and display name, not every call made by the agent. An unfinished observed call is grouped as unknown, not as a success. Only the live detailed view uses SDK channel-public `progressText` on running tool updates; neither the card nor the recap falls back to tool arguments, result text, output, plans, or reasoning. SDK hide/suppression flags remove a row from the next write and exclude it from the recap. If the last displayed tool is withdrawn, only the header remains until another tool appears or the turn settles.
 
 Card failures do not interrupt the normal reply. An ambiguous card creation is not replayed or deleted by guessing its ID. A failed edit still allows cleanup of the confirmed card. If the transport has stopped or Fluxer does not confirm deletion, a leftover card may remain. Card, deletion, recap, and summary edit failures are logged separately and are not retried. An unconfirmed summary edit is not followed by a duplicate summary reply.
 

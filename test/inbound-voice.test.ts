@@ -142,12 +142,12 @@ test("a single download deadline and transport lifetime cover the streamed body"
 
 function pipeline(variant?: { disabled?: boolean; binding?: string; downloadFails?: boolean; mention?: boolean }) {
   const cfg = {
-    channels: { fluxer: { enabled: true, origin, guildId: "11", channelId: "22", agentId: "voice-agent",
+    channels: { "fluxer-for-openclaw": { enabled: true, origin, guildId: "11", channelId: "22", agentId: "voice-agent",
       requireMention: variant?.mention ?? false, botAllowFrom: ["33"] } },
     tools: { media: { audio: { enabled: !variant?.disabled, echoTranscript: true } } },
   };
   const account = resolveAccount(cfg, { FLUXER_BOT_TOKEN: "test-hidden" });
-  const route = { agentId: variant?.binding ?? "voice-agent", sessionKey: "agent:voice-agent:fluxer:channel:22", matchedBy: "binding.peer" };
+  const route = { agentId: variant?.binding ?? "voice-agent", sessionKey: "agent:voice-agent:fluxer-for-openclaw:channel:22", matchedBy: "binding.peer" };
   const controller = new AbortController();
   const contexts: any[] = [];
   const dispatched: any[] = [];
@@ -209,7 +209,7 @@ test("duplicate gateway delivery dispatches one labeled, non-command transcript 
     assert.equal(agentId, "voice-agent");
     assert.equal(capability, "audio");
     assert.equal(mime, "audio/wav");
-    assert.deepEqual(scopeContext, { channel: "fluxer", chatType: "channel", sessionKey: p.route.sessionKey });
+    assert.deepEqual(scopeContext, { channel: "fluxer-for-openclaw", chatType: "channel", sessionKey: p.route.sessionKey });
     execution.assertCurrent();
     scratch = filePath;
     assert.deepEqual(await readFile(filePath), wav);
