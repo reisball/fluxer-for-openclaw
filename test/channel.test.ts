@@ -152,6 +152,17 @@ test("bots require exact IDs and have an independent mention policy", () => {
 test("status options default off and reject invalid account settings", () => {
   assert.equal(account.statusCard, "off");
   assert.equal(account.statusCardRecap, false);
+  assert.equal(account.statusCardMaxToolRows, 5);
+  const withLimit = (limit: unknown) => resolveAccount({
+    channels: { fluxer: { ...config.channels.fluxer, statusCardMaxToolRows: limit } },
+  }, { FLUXER_BOT_TOKEN: "fixture-token" });
+  for (const limit of [1, 8, 12]) {
+    assert.equal(withLimit(limit).statusCardMaxToolRows, limit);
+    assert.equal(configurationError(withLimit(limit)), undefined);
+  }
+  for (const limit of [null, "8", 0, 1.5, 13]) {
+    assert.match(configurationError(withLimit(limit))!, /status card tool row limit/);
+  }
   assert.match(configurationError({ ...account, statusCard: null })!, /status card/);
   assert.match(configurationError({ ...account, statusCard: "other" })!, /status card/);
   assert.match(configurationError({ ...account, statusCardRecap: "true" })!, /status card/);

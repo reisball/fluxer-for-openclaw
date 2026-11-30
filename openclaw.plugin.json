@@ -84,6 +84,12 @@
             "type": "boolean",
             "default": false
           },
+          "statusCardMaxToolRows": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12,
+            "default": 5
+          },
           "botLoop": {
             "type": "object",
             "additionalProperties": false,
@@ -171,7 +177,11 @@
         },
         "statusCardRecap": {
           "label": "Status card tool recap",
-          "help": "Summarize visible tool outcomes on the final card when status cards are enabled."
+          "help": "Show elapsed time since dispatch and group visible tool outcomes on the final card."
+        },
+        "statusCardMaxToolRows": {
+          "label": "Maximum status card tool rows",
+          "help": "Show 1–12 tool rows (default 5), running calls first. Does not cap the observed call count."
         },
         "botLoop": {
           "label": "Bot loop limits"
