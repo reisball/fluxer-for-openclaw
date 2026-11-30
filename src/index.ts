@@ -44,7 +44,8 @@ export const plugin = {
       if (ctx.abortSignal.aborted) return;
       if (starting || liveAccounts.has(accountId)) throw new Error("Fluxer account already running");
       const sdk = ctx.channelRuntime;
-      if (!sdk?.inbound?.buildContext || !sdk.inbound.dispatch || !sdk?.routing?.resolveAgentRoute || !sdk?.text?.chunkText) {
+      if (!sdk?.inbound?.buildContext || !sdk.inbound.dispatch || !sdk?.routing?.resolveAgentRoute ||
+          !sdk?.text?.chunkText || !sdk?.media?.saveMediaBuffer) {
         throw new Error("Fluxer: incompatible OpenClaw channel runtime");
       }
       const log = createLogger(ctx);

@@ -58,3 +58,7 @@ Leave the existing integration enabled and connect the test bot to a different c
 5. Verify the old bot still works only on its original route. Avoid sharing a token and channel across consumers; it can cause double replies.
 
 These checks establish live behavior separately from local package and routing tests.
+
+## Incoming images
+
+Admitted messages can contain PNG, JPEG, or WebP images, with or without a caption. Image understanding depends on the configured OpenClaw model and media settings. The plugin accepts up to three images, 5 MiB per image and 10 MiB total, with a 10-second download budget per message. It only downloads verified same-origin HTTPS attachment paths, without credentials or redirects. Cross-origin and authenticated API-proxied media are not supported. Captions still reach the agent when an image cannot be loaded; a message without text only starts a turn if an image was saved.

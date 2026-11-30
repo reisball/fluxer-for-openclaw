@@ -8,6 +8,8 @@ import {
   Routes,
 } from "@fluxerjs/core";
 import { GatewayCloseCodes, WebSocketManager, shouldReconnectOnClose } from "@fluxerjs/ws";
+import { downloadImages, normalizeImageAttachments } from "./inbound-images.ts";
+import type { DownloadedImage, ImageAttachment } from "./inbound-images.ts";
 
 export interface FluxerMessage {
   id: string;
@@ -20,6 +22,7 @@ export interface FluxerMessage {
   mentionedIds: string[];
   referencedAuthorId?: string;
   referenceId?: string;
+  imageAttachments?: ImageAttachment[];
 }
 
 export interface Transport {
@@ -27,6 +30,7 @@ export interface Transport {
   inGuild(channelId: string, guildId: string): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string): Promise<string>;
   typing(channelId: string): Promise<void>;
+  downloadImages(message: FluxerMessage): Promise<DownloadedImage[]>;
   stop(): Promise<void>;
 }
 
@@ -60,7 +64,7 @@ function wireUser(value: unknown) {
   return { id: user.id, bot: user.bot === true, name: user.global_name ?? user.username };
 }
 
-function normalizeMessage(value: unknown): FluxerMessage | undefined {
+function normalizeMessage(value: unknown, origin: string): FluxerMessage | undefined {
   const data = record(value);
   if (!data || (data.type !== MessageType.Default && data.type !== MessageType.Reply)) return;
   if (!snowflake(data.id) || !snowflake(data.channel_id) || data.webhook_id != null) return;
@@ -98,12 +102,14 @@ function normalizeMessage(value: unknown): FluxerMessage | undefined {
   const senderName = typeof author.name === "string"
     ? author.name.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, 128).replace(/[\uD800-\uDBFF]$/, "")
     : "";
+  const imageAttachments = normalizeImageAttachments(data.attachments, origin, data.channel_id);
   return {
     id: data.id, ...(guildId === undefined ? {} : { guildId }), channelId: data.channel_id,
     senderId: author.id, ...(senderName ? { senderName } : {}), senderIsBot: author.bot,
     text: data.content, mentionedIds: [...mentionedIds],
     ...(referenceId === undefined ? {} : { referenceId }),
     ...(referencedAuthorId === undefined ? {} : { referencedAuthorId }),
+    ...(imageAttachments.length ? { imageAttachments } : {}),
   };
 }
 
@@ -269,7 +275,7 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
       if (lifetime.signal.aborted || !identified.has(shardId)) return;
       const frame = record(payload);
       if (frame?.op !== GatewayOpcodes.Dispatch || frame.t !== "MESSAGE_CREATE") return;
-      const message = normalizeMessage(frame.d);
+      const message = normalizeMessage(frame.d, bootstrap.origin);
       if (!message) return;
       try { onMessage(message); } catch { report("fluxer_message_handler_failed"); }
     });
@@ -320,6 +326,9 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
         const result = await post(Routes.channelTyping(channelId), 3_000);
         if (result.status === 429) throw new TransportError("fluxer_rate_limited");
         if (result.status < 200 || result.status >= 300) throw new TransportError("fluxer_typing_unconfirmed");
+      },
+      downloadImages(message) {
+        return downloadImages(message.imageAttachments ?? [], bootstrap.origin, message.channelId, lifetime.signal);
       },
       async stop() { stopNow(); },
     };
