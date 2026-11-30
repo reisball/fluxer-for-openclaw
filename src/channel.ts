@@ -4,6 +4,7 @@ import type { DownloadedImage } from "./inbound-images.ts";
 import { transcribeVoice } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
 import { deliverVoicePayload, voiceMediaOptions, type VoicePayload } from "./outbound-voice.ts";
+import { createStatusCard, statusCardModes } from "./status-card.ts";
 
 export const channel = "fluxer";
 export const accountId = "default";
@@ -28,6 +29,8 @@ export function resolveAccount(cfg: any, env = process.env) {
     botAllowFrom: (raw?.botAllowFrom ?? []) as string[],
     botRequireMention: raw?.botRequireMention ?? true,
     botLoop: raw?.botLoop,
+    statusCard: raw?.statusCard === undefined ? "off" : raw.statusCard,
+    statusCardRecap: raw?.statusCardRecap === undefined ? false : raw.statusCardRecap,
     agentId: raw?.agentId,
     logLevel: levels.includes(raw?.logLevel) ? raw.logLevel : "info",
     token: env.FLUXER_BOT_TOKEN?.trim(),
@@ -64,6 +67,9 @@ export function configurationError(account: Account) {
   }
   if (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId)) {
     return "agentId must name the intended OpenClaw agent";
+  }
+  if (!statusCardModes.includes(account.statusCard) || typeof account.statusCardRecap !== "boolean") {
+    return "invalid status card mode or recap";
   }
   if (!account.token) return "FLUXER_BOT_TOKEN is required in the Gateway environment";
 }
@@ -153,6 +159,7 @@ export function startTyping(transport: Transport, target: string, log: ReturnTyp
 export async function dispatchInbound(
   ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
   allowBot?: (channelId: string, senderId: string) => boolean, transcriber?: VoiceTranscriber,
+  toolLabel?: (name: string) => string | undefined,
 ) {
   const { account, channelRuntime: runtime, cfg } = ctx;
   const abortSignal = transport.signal;
@@ -225,6 +232,14 @@ export async function dispatchInbound(
     },
   });
   if (abortSignal.aborted) return;
+  const cardMode = account.statusCard;
+  const card = toolLabel && (cardMode === "plain" || cardMode === "icons")
+    ? createStatusCard({
+      mode: cardMode, recap: account.statusCardRecap === true, transport,
+      target: message.channelId, replyTo: message.id, toolLabel,
+      onError: () => log("warn", "status_card_delivery_failed"),
+    })
+    : undefined;
   const stopTyping = startTyping(transport, message.channelId, log);
   abortSignal.addEventListener("abort", stopTyping, { once: true });
   log("debug", "inbound_dispatched");
@@ -268,12 +283,13 @@ export async function dispatchInbound(
       },
       assertAuthority: () => abortSignal.throwIfAborted(),
       replyPipeline: {},
-      replyOptions: { abortSignal },
+      replyOptions: { abortSignal, ...card?.options },
       record: { onRecordError: () => log("warn", "session_record_failed") },
     });
   } finally {
     abortSignal.removeEventListener("abort", stopTyping);
     stopTyping();
+    await card?.close();
   }
 }
 

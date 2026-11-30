@@ -148,3 +148,66 @@ test("bots require exact IDs and have an independent mention policy", () => {
   assert.ok(inboundTrigger(bot, { ...admitted, botRequireMention: false }, "44"));
   assert.equal(inboundTrigger({ ...bot, senderId: "44" }, { ...admitted, botRequireMention: false }, "44"), undefined);
 });
+
+test("status options default off and reject invalid account settings", () => {
+  assert.equal(account.statusCard, "off");
+  assert.equal(account.statusCardRecap, false);
+  assert.match(configurationError({ ...account, statusCard: null })!, /status card/);
+  assert.match(configurationError({ ...account, statusCard: "other" })!, /status card/);
+  assert.match(configurationError({ ...account, statusCardRecap: "true" })!, /status card/);
+});
+
+test("inbound status writes stay bound to their own destination and never block ordinary replies on failure", async () => {
+  const sent: string[][] = [];
+  const edited: string[][] = [];
+  const reports: string[] = [];
+  const transport = {
+    botId: "44", signal: new AbortController().signal, typing: async () => {},
+    async send(target: string, text: string, reply: string) {
+      sent.push([target, text, reply]);
+      if (target === "23" && text.startsWith("OpenClaw")) throw new Error("fixture private info");
+      return target === "22" ? "202" : "203";
+    },
+    async editText(...args: string[]) { edited.push(args); },
+  } as any;
+  const makeContext = (statusCard: string) => ({
+    account: { ...account, statusCard, channelId: undefined }, cfg: config,
+    channelRuntime: {
+      routing: { resolveAgentRoute: ({ peer }: any) => ({
+        agentId: account.agentId, matchedBy: "binding.peer", sessionKey: "fixture:" + peer.id,
+      }) },
+      inbound: {
+        buildContext: (facts: any) => facts,
+        dispatch: async ({ replyOptions, delivery, ctxPayload }: any) => {
+          assert.equal(Boolean(replyOptions.onItemEvent), statusCard !== "off");
+          if (replyOptions.onItemEvent) {
+            assert.equal(replyOptions.progressRequiresReply, true);
+            assert.equal(replyOptions.allowProgressCallbacksWhenSourceDeliverySuppressed, undefined);
+            replyOptions.onPreparedAgentRunStart({ runId: ctxPayload.messageId, transcriptStart: null });
+            replyOptions.onItemEvent({ kind: "tool", toolCallId: "reused", name: ctxPayload.messageId, phase: "start", status: "running" });
+            await setImmediate();
+            replyOptions.onAgentRunTerminalOutcome("completed");
+          }
+          await delivery.deliver({ text: "Reply " + ctxPayload.messageId });
+        },
+      },
+      text: { chunkText: (text: string) => [text] },
+    },
+  });
+  const run = (channelId: string, id: string, mode: string) =>
+    dispatchInbound(makeContext(mode), transport, { ...message, channelId, id },
+      (_level, event) => reports.push(event), undefined, undefined, name => name);
+  await Promise.all([run("22", "101", "plain"), run("23", "102", "icons"), run("24", "103", "off")]);
+  assert.deepEqual(sent.filter(e => e[1].startsWith("Reply")).sort(), [
+    ["22", "Reply 101", "101"], ["23", "Reply 102", "102"], ["24", "Reply 103", "103"],
+  ]);
+  assert.deepEqual(sent.filter(e => e[1].startsWith("OpenClaw")).map(([target, , reply]) => [target, reply]).sort(), [
+    ["22", "101"], ["23", "102"],
+  ]);
+  assert.equal(edited.length, 1);
+  assert.deepEqual(edited[0].slice(0, 2), ["22", "202"]);
+  assert.match(edited[0][2], /101/);
+  assert.doesNotMatch(edited[0][2], /102/);
+  assert.equal(reports.filter(e => e === "status_card_delivery_failed").length, 1);
+  assert.ok(!reports.includes("reply_delivery_failed"));
+});

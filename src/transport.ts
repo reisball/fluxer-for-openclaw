@@ -36,6 +36,7 @@ export interface Transport {
   botId: string;
   inGuild(channelId: string, guildId: string): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
+  editText(channelId: string, messageId: string, text: string): Promise<void>;
   readonly voiceLimits: VoiceLimits;
   sendVoice(channelId: string, bytes: Buffer, metadata: { duration: number; waveform: string },
     replyToId?: string, options?: SendOptions): Promise<string>;
@@ -340,6 +341,11 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
     function requireActive() {
       if (lifetime.signal.aborted) throw new TransportError("fluxer_transport_stopped");
     }
+    function validateText(text: string) {
+      if (typeof text !== "string" || !text.trim() || text.length > 2000) {
+        throw new TransportError("fluxer_message_text_invalid");
+      }
+    }
     return {
       botId: id,
       signal: lifetime.signal,
@@ -353,14 +359,25 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
       },
       async send(channelId, text, replyToId, options) {
         const envelope = messageEnvelope(channelId, replyToId);
-        if (typeof text !== "string" || !text.trim() || text.length > 2000) {
-          throw new TransportError("fluxer_message_text_invalid");
-        }
+        validateText(text);
         return confirmedId(await post(Routes.channelMessages(channelId), 10_000, {
           ...envelope,
           content: text,
           flags: MessageFlags.SuppressEmbeds | (options?.silent ? MessageFlags.SuppressNotifications : 0),
         }, options?.signal));
+      },
+      async editText(channelId, messageId, text) {
+        const envelope = messageEnvelope(channelId);
+        if (!snowflake(messageId)) throw new TransportError("fluxer_message_target_invalid");
+        validateText(text);
+        const result = await request(api + Routes.channelMessage(channelId, messageId),
+          AbortSignal.any([lifetime.signal, AbortSignal.timeout(3_000)]),
+          token, "PATCH", { ...envelope, content: text });
+        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+        const edited = record(result.data);
+        if (result.status !== 200 || edited?.id !== messageId || edited.channel_id !== channelId) {
+          throw new TransportError("fluxer_edit_unconfirmed");
+        }
       },
       voiceLimits,
       async sendVoice(channelId, bytes, metadata, replyToId, options) {
