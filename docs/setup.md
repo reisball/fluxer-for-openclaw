@@ -1,8 +1,8 @@
 # Configure Fluxer for OpenClaw
 
-1. Create a Fluxer bot in the target instance and add it to the community. Grant only the permissions needed to view the channel, read replies, send messages, and emit typing. For a parallel test, use a different bot and a separate channel from any existing integration.
+1. Create a Fluxer bot in the target instance and add it to the community. Grant only the permissions needed to view the channel, read replies, send messages, and emit typing.
 2. Inject the bot token as `FLUXER_BOT_TOKEN` into the OpenClaw Gateway's protected environment. Do not paste it into OpenClaw JSON, logs, or the repository.
-3. Install the built archive with `openclaw plugins install ./reisball-fluxer-for-openclaw-0.1.0.tgz`. Enable the plugin and merge these entries into the existing config, respecting any existing plugin allowlist and bindings:
+3. Install the plugin as described in the [README](../README.md#getting-started). Enable it and merge these entries into your OpenClaw configuration, keeping any existing plugin allowlist and bindings:
 
 ```json
 {
@@ -44,20 +44,12 @@ After applying the config with your normal Gateway workflow, use `openclaw chann
 - `channels`: optional allowlist keyed by Fluxer channel ID. Each entry can override `requireMention` for humans. Omitting the map allows every accessible channel in the configured community; an empty map allows none.
 - Legacy `channelId`: retains single-channel behavior and defaults to requiring a mention. Do not combine it with `channels`. To migrate to community-wide defaults, remove it and change the binding from the channel peer to the configured `guildId`.
 - `botAllowFrom`: exact Fluxer bot IDs, empty by default. Self messages and webhooks never trigger a response.
-- `botRequireMention`: defaults to `true` independently of the human policy. An allowed bot can mention Friday or reply to it. Set `false` to accept its unaddressed messages as well.
+- `botRequireMention`: defaults to `true` independently of the human policy. An allowed bot can mention the integration bot or reply to it. Set `false` to accept its unaddressed messages as well.
 - `botLoop`: optional `maxEvents` (12), `windowSeconds` (60) and `cooldownSeconds` (60) per source bot and channel. Over-budget messages are dropped during cooldown.
 
-## Parallel acceptance
+## Check the connection
 
-Leave the existing integration enabled and connect the test bot to a different channel. Then:
-
-1. Mention the test bot; verify that typing appears and that the reply references this exact message.
-2. Reply to the bot without a mention; check that the reply references your new message. With the defaults, send a new human message without a mention and verify a linked reply.
-3. Have two human users send different messages close together. Verify the actual author IDs in the native inbound context and that both reply references stay correct.
-4. Send text explicitly through the OpenClaw `message` tool with `channel: "fluxer-for-openclaw"` and `target: "fluxer-for-openclaw:<channel-id>"`; verify destinations outside the configured community or optional channel allowlist are rejected. Do not expect a threaded reply unless an original message ID is supplied.
-5. Verify the old bot still works only on its original route. Avoid sharing a token and channel across consumers; it can cause double replies.
-
-These checks establish live behavior separately from local package and routing tests.
+Send a text message in an enabled Fluxer channel. You should see a typing indicator followed by a reply linked to your message. To send text from OpenClaw, use the `message` tool with `channel: "fluxer-for-openclaw"` and `target: "fluxer-for-openclaw:<channel-id>"`.
 
 ## Live status cards (optional)
 
@@ -84,8 +76,6 @@ The live list shows up to five rows by default, running calls first and the most
 
 Card failures do not interrupt the normal reply. An ambiguous card creation is not replayed or deleted by guessing its ID. A failed edit still allows cleanup of the confirmed card. If the transport has stopped or Fluxer does not confirm deletion, a leftover card may remain. Card, deletion, recap, and summary edit failures are logged separately and are not retried. An unconfirmed summary edit is not followed by a duplicate summary reply.
 
-On the designated test instance, verify that cards off leave delivery unchanged. With cards enabled, try a slow tool turn: one linked card should show the Working header and tool rows, keep updating even when the tools are quiet, and disappear after settlement without deleting the answer. Verify detailed mode with both public progress and a tool without public progress. Check the default short summary, both recap sections together in reply mode, and both disabled. In append mode, verify that only the last text chunk is edited and that voice (including captions) and oversized chunks use a separate summary. Confirm the separate recap quotes the last chunk of the normal final reply, and that a turn without displayable tools stays card-free. Also check the normal reply survives a card edit or deletion failure. Local tests do not establish live Fluxer rendering.
-
 ## Incoming images
 
 Admitted messages can contain PNG, JPEG, or WebP images, with or without a caption. Image understanding depends on the configured OpenClaw model and media settings. The plugin accepts up to three images, 5 MiB per image and 10 MiB total, with a 10-second download budget per message. It only downloads verified same-origin HTTPS attachment paths, without credentials or redirects. Cross-origin and authenticated API-proxied media are not supported. Captions still reach the agent when an image cannot be loaded; a message without text only starts a turn if an image was saved.
@@ -98,13 +88,8 @@ Voice uses the same channel, sender, mention/reply, bot-loop, and agent binding 
 
 The plugin accepts one native WAV or M4A attachment up to 10 MiB. It allows a 10-second transfer and a 60-second transcription deadline; private scratch audio is removed once the plugin stops waiting. If the transcription provider ignores cancellation, subsequent recordings receive the linked failure reply until that operation settles, while text and images continue normally. A terminal Fluxer disconnect cancels pending transcription and discards its result. The plugin also passes cancellation to OpenClaw so a turn still waiting for session admission is not recorded or started, and in-progress reply execution receives the abort signal. A reconnectable disconnect does not cancel the turn. It downloads only the original attachment from the configured HTTPS origin or Fluxer's fixed official CDN (for the official instance), or from the verified instance API. CDN requests never carry the bot credential. The API-proxied path uses the bot credential only on the verified API attachment route. Redirects, session attachment tokens and arbitrary media/proxy URLs are not supported.
 
-For live acceptance in the designated test channel, send a short recording from the Fluxer recorder and verify the linked response comes from the intended agent. Send another recording in the same channel with transcription disabled or otherwise unavailable, and verify one linked error and no agent turn. In a mention-gated test channel, verify that an unaddressed recording stays silent. Confirm ordinary audio uploads, text, and images still follow their existing behavior.
-
-
 ## Sending native voice messages
 
 Native voice is a separate send mode, not a generic audio attachment. The OpenClaw `message` tool can use `action: "send"`, `media` and `asVoice: true`. Use a single PCM WAV file (16-bit, mono or stereo, 8–192 kHz) readable under OpenClaw's outbound media policy. An optional message is sent separately, once, after the voice note; it is not a caption. Voice replies use the same Fluxer channel/guild scope and unpinged reply reference as text. The bot needs **Send Messages** and **Attach Files**.
 
 Automatic TTS uses the normal OpenClaw speech settings and needs a provider that returns PCM WAV for the audio-file synthesis target. The plugin does not transcode compressed formats, alter provider settings, promote ordinary audio to voice, or retry an unconfirmed upload. It handles one recording up to 10 MiB and 1,200 seconds, reduced by lower advertised Fluxer discovery limits. Because discovery rules may be conditional, the plugin uses their conservative lower bound. Fluxer still enforces its effective limits and can reject a send.
-
-Before rollout, test automatic TTS and explicit voice separately on the designated instance. Verify the stored voice flag (8192), one audio attachment with duration and waveform, and playback in Fluxer's native voice player; a successful upload alone is not sufficient. Also verify a plain message and confirm that supplying ordinary unflagged audio doesn't send a voice note.

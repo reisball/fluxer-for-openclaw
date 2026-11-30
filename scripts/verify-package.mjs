@@ -8,7 +8,7 @@ const temp = mkdtempSync(join(tmpdir(), "fluxer-for-openclaw-pack-"));
 try {
   const [result] = JSON.parse(execFileSync("npm", ["pack", "--json", "--pack-destination", temp], { encoding: "utf8" }));
   const members = result.files.map(({ path }) => path).sort();
-  assert.deepEqual(members, ["README.md", "dist/index.js", "docs/setup.md", "openclaw.plugin.json", "package.json"]);
+  assert.deepEqual(members, ["LICENSE", "README.md", "dist/index.js", "docs/setup.md", "openclaw.plugin.json", "package.json"]);
   const archive = join(temp, result.filename);
   const read = (path) => execFileSync("tar", ["-xOf", archive, "package/" + path], { encoding: "utf8" });
   const manifest = JSON.parse(read("openclaw.plugin.json"));
@@ -18,6 +18,10 @@ try {
   assert.equal(pkg.name, "@reisball/fluxer-for-openclaw");
   assert.equal(result.filename, `reisball-fluxer-for-openclaw-${pkg.version}.tgz`);
   assert.equal(pkg.private, true);
+  assert.equal(pkg.license, "Apache-2.0");
+  assert.match(read("LICENSE"), /Apache License[\s\S]+Version 2\.0, January 2004/);
+  assert.equal(pkg.openclaw.compat.pluginApi, ">=2026.11.12");
+  assert.equal(pkg.openclaw.build.openclawVersion, "2026.11.12");
   assert.equal(manifest.id, channelId);
   assert.equal(manifest.name, displayName);
   assert.deepEqual(manifest.channels, [channelId]);
