@@ -86,6 +86,7 @@ let status = {};
 const inbound = Promise.withResolvers();
 const resolved = plugin.config.resolveAccount(cfg);
 assert.equal(resolved.statusCard, "off");
+assert.equal(resolved.statusCardMaxToolRows, 5);
 const started = plugin.gateway.startAccount({
   cfg, account: resolved, abortSignal: controller.signal,
   getStatus: () => status, setStatus: (s) => { status = s; },
@@ -99,6 +100,10 @@ const started = plugin.gateway.startAccount({
           replyOptions.onPreparedAgentRunStart({ runId: "fixture", transcriptStart: null });
           replyOptions.onItemEvent({ kind: "tool", toolCallId: "alpha", phase: "start", name: "web_search",
             status: "running", meta: "private search arguments" });
+          for (let i = 0; i < 7; i++) {
+            replyOptions.onItemEvent({ kind: "tool", toolCallId: "extra-" + i,
+              phase: "start", name: "web_search", status: "running" });
+          }
           await sleep(10);
           replyOptions.onItemEvent({ kind: "tool", toolCallId: "alpha", phase: "end", status: "completed" });
           replyOptions.onAgentRunTerminalOutcome("completed");
@@ -175,14 +180,19 @@ try {
   // channel-runtime fixture calls the SDK callbacks; no agent or provider runs.
   resolved.statusCard = "icons";
   resolved.statusCardRecap = true;
+  resolved.statusCardMaxToolRows = 8;
   socket.message("11");
   await waitFor(() => posts.length === 8 && patches.length === 1);
   const card = JSON.parse(posts[6]);
   assert.equal(card.message_reference.message_id, "11");
   assert.match(card.content, /▶️ Running: Web Search/);
+  assert.match(card.content, /Elapsed since dispatch: [0-9:]+ · 🛠️ Visible tool calls: 1/);
   assert.doesNotMatch(card.content, /private search arguments/);
   assert.equal(JSON.parse(posts[7]).content, "Normal final reply");
   assert.match(patches[0].content, /✅ Succeeded: Web Search ×1/);
+  assert.match(patches[0].content, /Tool recap · ⏱️ Elapsed since dispatch: [0-9:]+/);
+  assert.match(patches[0].content, /Visible tool calls: 8/);
+  assert.equal(patches[0].content.split("\n\n")[1].split("\n").length - 1, 8);
   assert.deepEqual(patches[0].allowed_mentions, { parse: [], replied_user: false });
 } finally {
   controller.abort();

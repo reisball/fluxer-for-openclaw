@@ -4,7 +4,7 @@ import type { DownloadedImage } from "./inbound-images.ts";
 import { transcribeVoice } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
 import { deliverVoicePayload, voiceMediaOptions, type VoicePayload } from "./outbound-voice.ts";
-import { createStatusCard, statusCardModes } from "./status-card.ts";
+import { createStatusCard, statusCardModes, statusCardToolRows } from "./status-card.ts";
 
 export const channel = "fluxer";
 export const accountId = "default";
@@ -31,6 +31,7 @@ export function resolveAccount(cfg: any, env = process.env) {
     botLoop: raw?.botLoop,
     statusCard: raw?.statusCard === undefined ? "off" : raw.statusCard,
     statusCardRecap: raw?.statusCardRecap === undefined ? false : raw.statusCardRecap,
+    statusCardMaxToolRows: raw?.statusCardMaxToolRows === undefined ? statusCardToolRows.default : raw.statusCardMaxToolRows,
     agentId: raw?.agentId,
     logLevel: levels.includes(raw?.logLevel) ? raw.logLevel : "info",
     token: env.FLUXER_BOT_TOKEN?.trim(),
@@ -70,6 +71,10 @@ export function configurationError(account: Account) {
   }
   if (!statusCardModes.includes(account.statusCard) || typeof account.statusCardRecap !== "boolean") {
     return "invalid status card mode or recap";
+  }
+  if (!Number.isInteger(account.statusCardMaxToolRows) || account.statusCardMaxToolRows < statusCardToolRows.minimum ||
+      account.statusCardMaxToolRows > statusCardToolRows.maximum) {
+    return "invalid status card tool row limit";
   }
   if (!account.token) return "FLUXER_BOT_TOKEN is required in the Gateway environment";
 }
@@ -232,11 +237,13 @@ export async function dispatchInbound(
     },
   });
   if (abortSignal.aborted) return;
+  // The card measures from here, after inbound preparation and just before SDK dispatch.
   const cardMode = account.statusCard;
   const card = toolLabel && (cardMode === "plain" || cardMode === "icons")
     ? createStatusCard({
       mode: cardMode, recap: account.statusCardRecap === true, transport,
       target: message.channelId, replyTo: message.id, toolLabel,
+      toolRowLimit: account.statusCardMaxToolRows,
       onError: () => log("warn", "status_card_delivery_failed"),
     })
     : undefined;
