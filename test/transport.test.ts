@@ -594,6 +594,41 @@ for (const stage of ["session admission", "reply execution"] as const) {
   });
 }
 
+test("sends images and caption in one native multipart reply without pinging", async (t) => {
+  const { calls, promise } = setup(t);
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const bytes = Buffer.from("image fixture");
+  assert.equal(await transport.sendImages("20", [{ bytes, filename: "image-1.png", contentType: "image/png" }],
+    "Caption", "10", { silent: true }), "101");
+  const [post] = calls.filter(({ init }) => init.method === "POST");
+  assert.equal(post.url, origin + "/api/v1/channels/20/messages");
+  assert.equal(new Headers(post.init.headers).get("Content-Type"), null);
+  const form = post.init.body as FormData;
+  assert.deepEqual([...form.keys()], ["payload_json", "files[0]"]);
+  assert.deepEqual(JSON.parse(form.get("payload_json") as string), {
+    content: "Caption", flags: 4100,
+    allowed_mentions: { parse: [], replied_user: false },
+    message_reference: { channel_id: "20", message_id: "10" },
+    attachments: [{ id: 0, filename: "image-1.png", content_type: "image/png" }],
+  });
+  const file = form.get("files[0]") as File;
+  assert.equal(file.name, "image-1.png");
+  assert.equal(file.type, "image/png");
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), bytes);
+});
+
+test("rejects a refused image post without a retry or caption-only fallback", async (t) => {
+  const { calls, promise } = setup(t, { sendStatus: 413 });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  await assert.rejects(transport.sendImages("20", [{ bytes: Buffer.from("fixture"),
+    filename: "image-1.png", contentType: "image/png" }], "Caption", "10"), /fluxer_image_size_exceeded/);
+  assert.equal(calls.filter(({ init }) => init.method === "POST").length, 1);
+});
+
 test("sends one native multipart voice POST with a scoped, unpinged reply", async (t) => {
   const { calls, promise } = setup(t);
   await nextTurn();

@@ -4,6 +4,7 @@ import type { DownloadedImage } from "./inbound-images.ts";
 import { transcribeVoice } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
 import { deliverVoicePayload, voiceMediaOptions, type VoicePayload } from "./outbound-voice.ts";
+import { deliverImagePayload, imageMediaOptions, imageSources, OutboundImageRejectedError } from "./outbound-images.ts";
 import { createStatusCard, statusCardModes, statusCardSummaryPlacements, statusCardToolRows, type ConfirmedFinalReply, type StatusToolPresentation } from "./status-card.ts";
 import { channel, targetPrefix } from "./identity.ts";
 
@@ -270,9 +271,10 @@ export async function dispatchInbound(
         deliver: async (payload: VoicePayload, info?: { kind: string }) => {
           if (abortSignal.aborted) return { visibleReplySent: false };
           const voice = payload.audioAsVoice === true;
+          const sources = voice ? [] : imageSources(payload);
           const trackFinal = wantsRecap && info?.kind === "final";
           if (trackFinal) lastSentFinalText = undefined;
-          const track = voice || trackFinal;
+          const track = voice || sources.length > 0 || trackFinal;
           const sdk = track ? await import("openclaw/plugin-sdk/channel-inbound") : undefined;
           let finalTextChunk: typeof lastSentFinalText;
           const results: { messageId: string }[] = [];
@@ -294,13 +296,33 @@ export async function dispatchInbound(
                 afterSend,
               });
             } else {
-              if (!payload.text?.trim()) return { visibleReplySent: false };
-              for (const chunk of runtime.text.chunkText(payload.text, textChunkLimit)) {
-                if (abortSignal.aborted && !track) return;
-                abortSignal.throwIfAborted();
-                const id = await transport.send(message.channelId, chunk, message.id);
-                afterSend(id, chunk);
-                if (appendSummary && trackFinal) finalTextChunk = { id, text: chunk };
+              let imageSent = false;
+              if (sources.length) {
+                try {
+                  await deliverImagePayload({
+                    transport, target: message.channelId, sources, text: payload.text, replyToId: message.id,
+                    media: await imageMediaOptions(cfg), signal: abortSignal,
+                    textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
+                    afterSend,
+                  });
+                  imageSent = true;
+                } catch (error) {
+                  // Preserve automatic reply text if the batch was rejected before sending.
+                  // Never fall back after a failed or uncertain Fluxer POST.
+                  if (!(error instanceof OutboundImageRejectedError) || !payload.text?.trim()) throw error;
+                  abortSignal.throwIfAborted();
+                  log("debug", "outbound_images_skipped");
+                }
+              }
+              if (!imageSent) {
+                if (!payload.text?.trim()) return { visibleReplySent: false };
+                for (const chunk of runtime.text.chunkText(payload.text, textChunkLimit)) {
+                  if (abortSignal.aborted && !track) return;
+                  abortSignal.throwIfAborted();
+                  const id = await transport.send(message.channelId, chunk, message.id);
+                  afterSend(id, chunk);
+                  if (appendSummary && trackFinal) finalTextChunk = { id, text: chunk };
+                }
               }
             }
           } catch (error) {
@@ -309,7 +331,7 @@ export async function dispatchInbound(
           if (track) {
             if (!results.length) return { visibleReplySent: false };
             const result = accepted();
-            // Keep only the last chunk of the current delivery, never any voice
+            // Keep only the last chunk of a plain text post, never a media
             // caption. The observer pairs it with the SDK receipt by Fluxer ID.
             if (trackFinal) lastSentFinalText = finalTextChunk;
             return result;

@@ -5,6 +5,7 @@ import { createBotLoopGuard } from "./bot-loop.ts";
 import { createTransport } from "./transport.ts";
 import type { Transport } from "./transport.ts";
 import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
+import { deliverImagePayload, imageMediaOptions, imageSources } from "./outbound-images.ts";
 import {
   acceptsChannel, accountId, configurationError, createLogger, createQueue, dispatchInbound,
   inboundTrigger, isId, normalizeTarget, resolveAccount, resolveChannelAccount, textChunkLimit,
@@ -28,7 +29,7 @@ export const plugin = {
     blurb: "Fluxer community text messages.",
   },
   capabilities: {
-    chatTypes: ["channel"], media: false, blockStreaming: false,
+    chatTypes: ["channel"], media: true, blockStreaming: false,
     // The released host's audio-file target flags only the formats listed here.
     tts: { voice: { synthesisTarget: "audio-file", audioFileFormats: ["wav"], captionedFinalText: false } },
   } as const,
@@ -140,25 +141,32 @@ export const plugin = {
         { signal: ctx.signal, silent: ctx.silent });
       return { channel, messageId, chatId: target };
     },
-    // The pinned core routes audioAsVoice to sendPayload even with generic
-    // media disabled. Leave sendMedia unset to preserve ordinary-media fallback.
+    async sendMedia(ctx: any) {
+      return plugin.outbound.sendPayload({
+        ...ctx, payload: { text: ctx.text, mediaUrl: ctx.mediaUrl },
+      });
+    },
     async sendPayload(ctx: any) {
       const payload = ctx.payload;
-      if (payload.audioAsVoice !== true) {
+      const voice = payload.audioAsVoice === true;
+      const sources = voice ? [] : imageSources(payload);
+      if (!voice && !sources.length) {
         return plugin.outbound.sendText({ ...ctx, text: payload.text ?? "" });
       }
       const { transport, target } = await resolveOutboundTarget(ctx);
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, transport.signal]) : transport.signal;
       const { chunkText } = await import("openclaw/plugin-sdk/reply-chunking");
       const result = (messageId: string) => ({ channel, messageId, chatId: target });
-      const id = await deliverVoicePayload({
-        transport, target, payload, replyToId: ctx.replyToId ?? undefined, signal, silent: ctx.silent,
-        media: await voiceMediaOptions(ctx.cfg, ctx),
-        textChunks: (text) => chunkText(text, textChunkLimit),
+      const send = {
+        transport, target, replyToId: ctx.replyToId ?? undefined, signal, silent: ctx.silent,
+        textChunks: (text: string) => chunkText(text, textChunkLimit),
         beforeSend: ctx.onPlatformSendDispatch,
         assertSendAuthorized: ctx.assertDirectAdapterHandoff,
-        afterSend: (id) => ctx.onDeliveryResult?.(result(id)),
-      });
+        afterSend: (id: string) => ctx.onDeliveryResult?.(result(id)),
+      };
+      const id = voice
+        ? await deliverVoicePayload({ ...send, payload, media: await voiceMediaOptions(ctx.cfg, ctx) })
+        : await deliverImagePayload({ ...send, sources, text: payload.text, media: await imageMediaOptions(ctx.cfg, ctx) });
       return result(id);
     },
   },
