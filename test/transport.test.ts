@@ -535,3 +535,54 @@ test("terminal socket closure cancels voice ingress without waiting for the host
   assert.deepEqual(contexts, []);
   assert.equal(calls.filter(({ init }) => init.method === "POST").length, 0);
 });
+for (const stage of ["session admission", "reply execution"] as const) {
+  test(`terminal socket closure reaches SDK hooks during ${stage}`, { timeout: 2000 }, async (t) => {
+    const { controller, messages, promise } = setup(t);
+    await nextTurn();
+    const [socket] = Socket.sockets;
+    socket.ready();
+    const transport = await promise;
+    socket.dispatch("MESSAGE_CREATE", message);
+    const cfg = { channels: { fluxer: { enabled: true, origin, guildId: "30", agentId: "fixture" } } };
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const effects: string[] = [];
+    let signal: AbortSignal | undefined;
+    const ctx = {
+      account: resolveAccount(cfg, { FLUXER_BOT_TOKEN: token }), cfg, abortSignal: controller.signal,
+      channelRuntime: {
+        routing: { resolveAgentRoute: () => ({ agentId: "fixture", sessionKey: "fixture-session", matchedBy: "binding.peer" }) },
+        inbound: {
+          buildContext: (facts: unknown) => facts,
+          dispatch: async (options: { assertAuthority?: () => void; replyOptions?: { abortSignal?: AbortSignal } }) => {
+            signal = options.replyOptions?.abortSignal;
+            if (stage === "session admission") {
+              entered.resolve();
+              await resume.promise;
+            }
+            options.assertAuthority?.();
+            effects.push("record");
+            options.assertAuthority?.();
+            effects.push("run");
+            if (stage === "reply execution") {
+              entered.resolve();
+              await resume.promise;
+            }
+            if (!signal?.aborted) effects.push("reply work completed");
+          },
+        },
+      },
+    };
+    assert.ok(messages[0]);
+    const settled = dispatchInbound(ctx, transport, messages[0], () => {}).then(() => "completed", (error) => error);
+    await entered.promise;
+    socket.close(4004);
+    resume.resolve();
+    const outcome = await settled;
+    assert.equal(controller.signal.aborted, false);
+    assert.deepEqual(effects, stage === "session admission" ? [] : ["record", "run"]);
+    assert.equal(signal, transport.signal);
+    assert.equal(signal?.aborted, true);
+    assert.equal(outcome, stage === "session admission" ? signal?.reason : "completed");
+  });
+}

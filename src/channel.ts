@@ -241,7 +241,9 @@ export async function dispatchInbound(
         },
         onError: () => log("error", "reply_delivery_failed"),
       },
+      assertAuthority: () => abortSignal.throwIfAborted(),
       replyPipeline: {},
+      replyOptions: { abortSignal },
       record: { onRecordError: () => log("warn", "session_record_failed") },
     });
   } finally {
