@@ -1,23 +1,24 @@
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import type { Transport } from "./transport.ts";
 
-export const statusCardModes = ["off", "plain", "icons"] as const;
+export const statusCardModes = ["off", "plain", "icons", "detailed"] as const;
 export const statusCardToolRows = { default: 5, minimum: 1, maximum: 12 } as const;
 type StatusCardMode = typeof statusCardModes[number];
 type Item = Parameters<NonNullable<GetReplyOptions["onItemEvent"]>>[0];
 type Plan = NonNullable<Parameters<NonNullable<GetReplyOptions["onPlanUpdate"]>>[0]["steps"]>;
 type ToolStatus = "Running" | "Succeeded" | "Failed" | "Blocked" | "Skipped" | "Cancelled" | "Unknown";
 type RunStatus = "Running" | "Completed" | "Failed" | "Outcome unavailable";
-type ToolRow = { label: string; status: ToolStatus; order: number };
+export type StatusToolPresentation = { label: string; icon?: string };
+type ToolRow = StatusToolPresentation & { detail?: string; status: ToolStatus; order: number };
 
 const toolIcons: Record<ToolStatus, string> = {
-  Running: "▶️", Succeeded: "✅", Failed: "❌", Blocked: "⏸️", Skipped: "⏭️", Cancelled: "⏹️", Unknown: "❔",
+  Running: "⏳", Succeeded: "✅", Failed: "❌", Blocked: "⏸️", Skipped: "⏭️", Cancelled: "⏹️", Unknown: "❔",
 };
 const runIcons: Record<RunStatus, string> = {
   Running: "🔄", Completed: "✅", Failed: "❌", "Outcome unavailable": "❔",
 };
 const planMarkers = {
-  pending: ["Pending", "⏳"], in_progress: ["In progress", "▶️"], completed: ["Completed", "✅"],
+  pending: ["Pending", "⏳"], in_progress: ["In progress", "⏳"], completed: ["Completed", "✅"],
 } as const;
 
 const minEditIntervalMs = 1_250;
@@ -27,6 +28,10 @@ const cardTextLimit = 1_900;
 function literal(text: string, limit: number) {
   const clean = text.replace(/[\r\n\t\u2028\u2029]/g, " ").replace(/[\p{Cc}\p{Cf}]/gu, "").trim();
   const escaped = clean.replace(/[\\`*_~|<>\[\]]/g, "\\$&");
+  return clipLiteral(escaped, limit);
+}
+
+function clipLiteral(escaped: string, limit: number) {
   if (escaped.length <= limit) return escaped;
   // Budget escaped text without cutting a code point or a Markdown escape pair.
   let clipped = "";
@@ -63,7 +68,7 @@ export function createStatusCard(params: {
   transport: Pick<Transport, "send" | "editText" | "signal">;
   target: string;
   replyTo: string;
-  toolLabel: (name: string) => string | undefined;
+  toolPresentation: (name: string) => StatusToolPresentation | undefined;
   onError: () => void;
 }) {
   const { mode, recap, transport, target, replyTo, toolRowLimit = statusCardToolRows.default } = params;
@@ -85,7 +90,11 @@ export function createStatusCard(params: {
   let lastRenderedAt: number | undefined;
   let settledAt: number | undefined;
   let dirty = false;
-  const show = (label: string, icon: string) => mode === "icons" ? `${icon} ${label}` : label;
+  const icons = mode !== "plain";
+  const show = (label: string, icon: string) => icons ? `${icon} ${label}` : label;
+  const renderTool = (row: ToolRow) => icons
+    ? `${row.icon ?? "🛠️"} ${toolIcons[row.status]} ${row.label}`
+    : `${row.status}: ${row.label}`;
   const acceptsProgress = () =>
     !closed && !broken && !transport.signal.aborted && !!preparedRunId && runStatus === "Running";
 
@@ -99,18 +108,31 @@ export function createStatusCard(params: {
       .sort((a, b) => b.order - a.order).slice(0, toolRowLimit - visible.length));
     const lines = [`OpenClaw · ${show(runStatus, runIcons[runStatus])}`, ...plan];
     if (visible.length) {
-      lines.push("", show("Tools", "🛠️"), ...visible.map(row =>
-        `${show(row.status, toolIcons[row.status])}: ${row.label}`));
+      lines.push("");
+      if (!icons) lines.push("Tools");
     }
-    const duration = show("Elapsed since dispatch: " + elapsed, "⏱️");
-    lines.push("", duration + " · " + show("Visible tool calls: " + tools.size, "🛠️"));
+    const firstToolLine = lines.length;
+    lines.push(...visible.map(renderTool));
+    const duration = "Elapsed since dispatch: " + elapsed;
+    lines.push("", icons ? `⏱️ ${elapsed} · ${tools.size} ${tools.size === 1 ? "call" : "calls"}`
+      : duration + " · Visible tool calls: " + tools.size);
+    // Budget live detail separately so it cannot displace existing rows or the footer.
+    const detailCount = visible.filter(row => row.detail).length;
+    if (detailCount) {
+      const detailLimit = Math.floor((cardTextLimit - lines.join("\n").length) / detailCount) - 3;
+      if (detailLimit > 0) {
+        visible.forEach((row, index) => {
+          if (row.detail) lines[firstToolLine + index] += " · " + clipLiteral(row.detail, detailLimit);
+        });
+      }
+    }
     if (recap && runStatus !== "Running") {
       const groups = new Map<string, number>();
       for (const row of rows) {
-        const key = `${show(row.status, toolIcons[row.status])}: ${row.label}`;
+        const key = renderTool(row);
         groups.set(key, (groups.get(key) ?? 0) + 1);
       }
-      lines.push("", show("Tool recap", "📋") + " · " + duration);
+      lines.push("", icons ? "📋 Tool recap" : "Tool recap · " + duration);
       let length = lines.join("\n").length;
       for (const [label, count] of groups) {
         const line = `${label} ×${count}`;
@@ -198,6 +220,7 @@ export function createStatusCard(params: {
     settledAt = performance.now();
     for (const row of tools.values()) {
       if (row.status === "Running") row.status = "Unknown";
+      row.detail = undefined;
     }
     clearTimer();
     transport.signal.removeEventListener("abort", stopObserving);
@@ -239,11 +262,18 @@ export function createStatusCard(params: {
       const before = tools.get(id);
       const status = readToolStatus(item);
       if (!status || (before && before.status !== "Running" && status === "Running")) return false;
-      // Only SDK tool display names, never title/meta/summary (may contain
-      // arguments, paths, results, or command text).
-      const label = before?.label ?? (item.name ? literal(params.toolLabel(item.name) ?? "", 65) : "");
-      if (!label || before?.status === status) return false;
-      tools.set(id, { label, status, order: before && status === "Running" ? before.order : ++order });
+      // The SDK tool display name comes from its name-only formatter.
+      const presentation = !before && item.name ? params.toolPresentation(item.name) : undefined;
+      const label = before?.label ?? literal(presentation?.label ?? "", 65);
+      if (!label) return false;
+      // The released SDK sets progressText on tool updates explicitly marked
+      // channel/public. Never substitute title, meta, summary, args or output.
+      const detail = mode === "detailed" && status === "Running"
+        ? (item.phase === "update" ? literal(item.progressText ?? "", 96) : "") || before?.detail
+        : undefined;
+      if (before?.status === status && before.detail === detail) return false;
+      tools.set(id, { label, icon: before?.icon ?? presentation?.icon, detail, status,
+        order: before && status === "Running" ? before.order : ++order });
       requestUpdate();
       // A scheduled write is not an SDK visibility receipt.
       return false;

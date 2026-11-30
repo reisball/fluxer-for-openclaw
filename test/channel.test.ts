@@ -163,6 +163,7 @@ test("status options default off and reject invalid account settings", () => {
   for (const limit of [null, "8", 0, 1.5, 13]) {
     assert.match(configurationError(withLimit(limit))!, /status card tool row limit/);
   }
+  assert.equal(configurationError({ ...account, statusCard: "detailed" }), undefined);
   assert.match(configurationError({ ...account, statusCard: null })!, /status card/);
   assert.match(configurationError({ ...account, statusCard: "other" })!, /status card/);
   assert.match(configurationError({ ...account, statusCardRecap: "true" })!, /status card/);
@@ -207,7 +208,7 @@ test("inbound status writes stay bound to their own destination and never block 
   });
   const run = (channelId: string, id: string, mode: string) =>
     dispatchInbound(makeContext(mode), transport, { ...message, channelId, id },
-      (_level, event) => reports.push(event), undefined, undefined, name => name);
+      (_level, event) => reports.push(event), undefined, undefined, name => ({ label: name }));
   await Promise.all([run("22", "101", "plain"), run("23", "102", "icons"), run("24", "103", "off")]);
   assert.deepEqual(sent.filter(e => e[1].startsWith("Reply")).sort(), [
     ["22", "Reply 101", "101"], ["23", "Reply 102", "102"], ["24", "Reply 103", "103"],

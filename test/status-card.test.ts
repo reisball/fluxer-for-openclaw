@@ -3,7 +3,7 @@ import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createStatusCard } from "../src/status-card.ts";
 
-function fixture(mode: "plain" | "icons" = "plain", opts: {
+function fixture(mode: "plain" | "icons" | "detailed" = "plain", opts: {
   recap?: boolean; fail?: "send" | "edit"; toolRowLimit?: number; deferEdit?: Promise<void>;
 } = {}) {
   const operations: { target: string; id: string; text: string; method: string }[] = [];
@@ -11,7 +11,8 @@ function fixture(mode: "plain" | "icons" = "plain", opts: {
   let errors = 0;
   const card = createStatusCard({
     mode, recap: opts.recap ?? false, toolRowLimit: opts.toolRowLimit, target: "22", replyTo: "10",
-    toolLabel: name => `Label ${name}`, onError: () => { errors++; },
+    toolPresentation: name => ({ label: `Label ${name}`, icon: name === "read" ? "📖" : undefined }),
+    onError: () => { errors++; },
     transport: {
       signal: controller.signal,
       async send(target, text, replyTo, options) {
@@ -48,7 +49,6 @@ function mockClock(t: TestContext) {
 
 test("plain and icons carry the same plan and tool facts; one create and one terminal edit", async (t) => {
   mockClock(t);
-  const terminal = [];
   for (const mode of ["plain", "icons"] as const) {
     const card = fixture(mode, { recap: true });
     card.start();
@@ -70,14 +70,16 @@ test("plain and icons carry the same plan and tool facts; one create and one ter
       ["POST", "22", "10"], ["PATCH", "22", "99"],
     ]);
     const text = card.operations[1].text;
-    assert.match(text, /Failed: Label exec/);
-    assert.match(text, /Unknown: Label read/);
-    assert.match(text, /Visible tool calls: 2/);
+    if (mode === "plain") {
+      assert.match(text, /\nTools\nUnknown: Label read\nFailed: Label exec\n/);
+      assert.match(text, /Visible tool calls: 2/);
+    } else {
+      assert.match(text, /\n📖 ❔ Label read\n🛠️ ❌ Label exec\n\n⏱️ 00:00 · 2 calls/);
+      assert.doesNotMatch(text, /\nTools\n|Failed:|Unknown:/);
+    }
     assert.match(text, /Tool recap/);
     assert.doesNotMatch(text, /NOT PUBLIC|DO NOT SHOW|skip|hidden/);
-    terminal.push(text);
   }
-  assert.equal(terminal[0], terminal[1].replace(/(?:🔄|✅|❌|❔|🛠️|📋|⏱️|⏳|▶️) /gu, ""));
 });
 
 test("five tool rows favor active calls, then the latest outcomes; observed total is independent", async (t) => {
@@ -222,9 +224,9 @@ test("queue admission, a different run, close, abort, and timer edit errors stop
   }
 });
 
-test("configured live row cap preserves running priority and the total in both modes", async (t) => {
+test("configured live row cap preserves running priority and the total in all enabled modes", async (t) => {
   const tick = mockClock(t);
-  for (const mode of ["plain", "icons"] as const) {
+  for (const mode of ["plain", "icons", "detailed"] as const) {
     const card = fixture(mode, { toolRowLimit: 8 });
     card.start();
     card.tool("active", "running");
@@ -233,9 +235,9 @@ test("configured live row cap preserves running priority and the total in both m
     tick(1250);
     await setImmediate();
     const live = card.operations[1].text;
-    assert.deepEqual([...live.matchAll(/(?:Running|Succeeded): Label (\w+)/g)].map(m => m[1]),
+    assert.deepEqual([...live.matchAll(/Label (\w+)/g)].map(m => m[1]),
       ["active", "9", "8", "7", "6", "5", "4", "3"]);
-    assert.match(live, /Visible tool calls: 10/);
+    assert.match(live, mode === "plain" ? /Visible tool calls: 10/ : /10 calls/);
     await card.close();
   }
 });
@@ -254,9 +256,76 @@ test("max tool rows, long escaped SDK plan and recap stay inside one message", a
   assert.ok(final.length <= 1900);
   assert.ok(final.isWellFormed());
   assert.equal(final.match(/In progress:/g)?.length, 5);
-  assert.equal(final.split("\n\n")[1].match(/Succeeded:/g)?.length, 12);
-  assert.match(final, /Visible tool calls: 100/);
-  assert.match(final, /Tool recap · ⏱️ Elapsed since dispatch: .*?\n✅ Succeeded: .* ×1\n/s);
+  assert.equal(final.split("\n\n")[1].match(/^🛠️ ✅ Label/gm)?.length, 12);
+  assert.match(final, /100 calls/);
+  assert.match(final, /📋 Tool recap\n🛠️ ✅ Label .* ×1\n/);
   assert.match(final, /\n…$/);
   assert.doesNotMatch(final, /\\…/);
+});
+
+test("only detailed mode shows live SDK tool progressText; it never uses other item fields", async (t) => {
+  const tick = mockClock(t);
+  for (const mode of ["plain", "icons", "detailed"] as const) {
+    const card = fixture(mode, { recap: true });
+    card.start();
+    const privateFields = { title: "private title", meta: "private metadata", summary: "private summary",
+      args: { cmd: "private arguments" }, output: "private output", result: "private result", error: "private error" };
+    card.tool("read", "running", privateFields);
+    await setImmediate();
+    card.tool("read", "running", { ...privateFields, phase: "update", progressText: "Checking **source**\npage 2" });
+    tick(1250);
+    await setImmediate();
+    if (mode === "detailed") {
+      assert.equal(card.operations.length, 2);
+      assert.match(card.operations[1].text, /📖 ⏳ Label read · Checking \\\*\\\*source\\\*\\\* page 2/);
+    } else {
+      assert.equal(card.operations.length, 1);
+    }
+    card.tool("read", "completed", { ...privateFields, progressText: "not a live update" });
+    card.end("completed");
+    await card.close();
+    assert.doesNotMatch(card.operations.at(-1)!.text, /Checking |not a live update/);
+    for (const { text } of card.operations) assert.doesNotMatch(text, /private /);
+  }
+});
+
+test("SDK tool hide flags retract an existing detailed row and block later detail updates", async (t) => {
+  const tick = mockClock(t);
+  const card = fixture("detailed", { recap: true });
+  card.start();
+  card.tool("read", "running");
+  await setImmediate();
+  card.tool("read", "running", { phase: "update", progressText: "Published progress" });
+  tick(1250);
+  await setImmediate();
+  assert.match(card.operations[1].text, /Published progress/);
+  card.tool("read", "running", { phase: "update", hideFromChannelProgress: true, progressText: "Do not show" });
+  card.tool("read", "running", { phase: "update", progressText: "Do not show" });
+  card.end("completed");
+  await card.close();
+  const final = card.operations.at(-1)!.text;
+  assert.match(final, /0 calls/);
+  assert.doesNotMatch(final, /Label read|Published progress|Do not show/);
+});
+
+test("detailed mode budgets all visible rows and elapsed count within one message", async (t) => {
+  const tick = mockClock(t);
+  const card = fixture("detailed", { toolRowLimit: 12 });
+  card.start();
+  card.plan({ phase: "update", steps: Array.from({ length: 5 }, () => ({
+    step: "_🦞".repeat(200), status: "in_progress",
+  })) });
+  await setImmediate();
+  for (let i = 0; i < 12; i++) card.tool("name" + i + "_🦞".repeat(50), "running", {
+    phase: "update", progressText: "Progress *🦞".repeat(100),
+  });
+  tick(1250);
+  await setImmediate();
+  const live = card.operations.at(-1)!.text;
+  assert.ok(live.length <= 1900);
+  assert.ok(live.isWellFormed());
+  assert.equal(live.match(/^🛠️ ⏳ Label .* · Progress /gm)?.length, 12);
+  assert.match(live, /⏱️ 00:01 · 12 calls$/);
+  assert.doesNotMatch(live, /\\…/);
+  await card.close();
 });
