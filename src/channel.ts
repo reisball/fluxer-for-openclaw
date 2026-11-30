@@ -31,7 +31,7 @@ export function resolveAccount(cfg: any, env = process.env) {
     botLoop: raw?.botLoop,
     statusCard: raw?.statusCard === undefined ? "off" : raw.statusCard,
     statusCardSummary: raw?.statusCardSummary === undefined ? true : raw.statusCardSummary,
-    statusCardSummaryPlacement: raw?.statusCardSummaryPlacement === undefined ? "reply" : raw.statusCardSummaryPlacement,
+    statusCardSummaryPlacement: raw?.statusCardSummaryPlacement === undefined ? "append" : raw.statusCardSummaryPlacement,
     statusCardRecap: raw?.statusCardRecap === undefined ? false : raw.statusCardRecap,
     statusCardMaxToolRows: raw?.statusCardMaxToolRows === undefined ? statusCardToolRows.default : raw.statusCardMaxToolRows,
     agentId: raw?.agentId,

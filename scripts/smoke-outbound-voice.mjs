@@ -100,7 +100,8 @@ const inbound = Promise.withResolvers();
 const resolved = plugin.config.resolveAccount(cfg);
 assert.equal(resolved.statusCard, "off");
 assert.equal(resolved.statusCardSummary, true);
-assert.equal(resolved.statusCardSummaryPlacement, "reply");
+assert.equal(resolved.statusCardSummaryPlacement, "append");
+resolved.statusCardSummaryPlacement = "reply";
 assert.equal(resolved.statusCardRecap, false);
 assert.equal(resolved.statusCardMaxToolRows, 5);
 const started = plugin.gateway.startAccount({
