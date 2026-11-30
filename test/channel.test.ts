@@ -259,18 +259,21 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
       const response = Promise.withResolvers<void>();
       const enteredLastSend = Promise.withResolvers<void>();
       let summaryText: string | undefined;
+      let summaryReplyTo: string | undefined;
       let postedId = 0;
       const final = { delivered: 0, failedBeforeSend: 0, failedAfterSend: 0 };
       const controller = new AbortController();
       const transport = {
         botId: "44", signal: controller.signal, typing: async () => {},
-        async send(_target: string, text: string, _replyTo: string, options?: { silent?: boolean }) {
+        async send(_target: string, text: string, replyTo: string, options?: { silent?: boolean }) {
           if (options?.silent) {
-            if (text.startsWith("✅") || text.startsWith("🛠️")) {
+            if (/^(?:⏳ Working ·|✅|🛠️)/.test(text)) {
+              assert.equal(replyTo, message.id);
               actions.push("card");
               return "201";
             }
             summaryText = text;
+            summaryReplyTo = replyTo;
             actions.push("summary");
             return "202";
           }
@@ -332,6 +335,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
               else if (scenario !== "notice only") {
                 await deliver("final", { text: "first final" });
                 await deliver("final", { text: scenario === "failed final" ? "last" : "first chunk|last" });
+                await deliver("final", { text: "trailing notice", fixtureNotice: true });
               }
               if (scenario === "dispatch throws") throw new Error("fixture dispatch failure");
               if (scenario === "missing settled receipt") return { dispatchResult: { counts: { final: 3 }, queuedFinal: true } };
@@ -354,7 +358,10 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
       const shouldSummarize = ["default", "both", "details only", "no progress", "delete fails"].includes(scenario);
       assert.equal(actions.filter(x => x === "summary").length, Number(shouldSummarize));
       assert.equal(actions.filter(x => x === "delete card").length, Number(scenario !== "no progress"));
-      if (shouldSummarize) assert.equal(actions.at(-1), "summary");
+      if (shouldSummarize) {
+        assert.equal(actions.at(-1), "summary");
+        assert.equal(summaryReplyTo, "304"); // last chunk, not inbound, first final, or trailing notice
+      }
       if (scenario === "default" || scenario === "both" || scenario === "no progress") {
         assert.match(summaryText!, scenario === "no progress" ? /0 calls/ : /1 call\b/);
       }

@@ -253,8 +253,8 @@ export async function dispatchInbound(
   abortSignal.addEventListener("abort", stopTyping, { once: true });
   log("debug", "inbound_dispatched");
   const wantsRecap = !!card && (account.statusCardSummary || account.statusCardRecap);
-  let finalReplyConfirmed = false;
-  let finalResponseAccepted = false;
+  let confirmedFinalReplyId: string | undefined;
+  let lastAcceptedFinalReplyId: string | undefined;
   try {
     const turn = await runtime.inbound.dispatch({
       cfg, channel, accountId, route: { agentId: route.agentId, sessionKey: route.sessionKey }, ctxPayload,
@@ -302,9 +302,11 @@ export async function dispatchInbound(
           onDelivered: async (payload: Parameters<typeof import("openclaw/plugin-sdk/reply-payload").isReplyPayloadTerminalContent>[0],
             info: { kind: string },
             result?: { visibleReplySent?: boolean; messageIds?: string[] }) => {
-            if (info.kind !== "final" || result?.visibleReplySent !== true || !result.messageIds?.length) return;
+            if (info.kind !== "final" || result?.visibleReplySent !== true) return;
+            const replyId = result.messageIds?.at(-1);
+            if (!replyId) return;
             const { isReplyPayloadTerminalContent } = await import("openclaw/plugin-sdk/reply-payload");
-            if (isReplyPayloadTerminalContent(payload)) finalResponseAccepted = true;
+            if (isReplyPayloadTerminalContent(payload)) lastAcceptedFinalReplyId = replyId;
           },
         } : {}),
         onError: () => log("error", "reply_delivery_failed"),
@@ -318,12 +320,14 @@ export async function dispatchInbound(
     // also rejects a later failed, partial, or transport-pending final.
     const receipt = turn?.dispatchResult?.settledReceipt;
     const final = receipt?.counts?.final;
-    finalReplyConfirmed = finalResponseAccepted && !receipt?.hasPendingDelivery &&
-      final?.delivered > 0 && final.failedBeforeSend === 0 && final.failedAfterSend === 0;
+    if (!receipt?.hasPendingDelivery && final?.delivered > 0 &&
+        final.failedBeforeSend === 0 && final.failedAfterSend === 0) {
+      confirmedFinalReplyId = lastAcceptedFinalReplyId;
+    }
   } finally {
     abortSignal.removeEventListener("abort", stopTyping);
     stopTyping();
-    await card?.close(finalReplyConfirmed);
+    await card?.close(confirmedFinalReplyId);
   }
 }
 

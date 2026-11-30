@@ -13,6 +13,7 @@ const toolIcons: Record<ToolStatus, string> = {
   Running: "⏳", Succeeded: "✅", Failed: "❌", Blocked: "⏸️", Skipped: "⏭️", Cancelled: "⏹️", Unknown: "❔",
 };
 const minEditIntervalMs = 1_250;
+const clockRefreshMs = 10_000;
 const cardTextLimit = 1_900;
 
 function literal(text: string, limit: number) {
@@ -74,6 +75,7 @@ export function createStatusCard(params: {
   let broken = false;
   let messageId: string | undefined;
   let lastText: string | undefined;
+  let lastRenderedAt: number | undefined;
   let pending: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -84,24 +86,24 @@ export function createStatusCard(params: {
     ? `${row.icon ?? "🛠️"} ${toolIcons[status]} ${row.label}`
     : `${status}: ${row.label}`;
 
-  function render() {
+  function render(now: number) {
     const rows = [...tools.values()];
     const visible = rows.filter(row => row.status === "Running").slice(0, toolRowLimit);
     visible.push(...rows.filter(row => row.status !== "Running")
       .sort((a, b) => b.order - a.order).slice(0, toolRowLimit - visible.length));
-    const lines = visible.map(row => renderTool(row));
+    const header = (icons ? "⏳ " : "") + "Working · " + formatElapsed(now - startedAt);
+    const lines = [header, ...visible.map(row => renderTool(row))];
     const detailCount = visible.filter(row => row.detail).length;
     if (detailCount) {
       const detailLimit = Math.floor((cardTextLimit - lines.join("\n").length) / detailCount) - 3;
       if (detailLimit > 0) {
         visible.forEach((row, index) => {
-          if (row.detail) lines[index] += " · " + clipLiteral(row.detail, detailLimit);
+          if (row.detail) lines[index + 1] += " · " + clipLiteral(row.detail, detailLimit);
         });
       }
     }
-    // A last-row retraction must erase that row without an empty Fluxer message
-    // or deleting the card before settlement. A later public row can reuse it.
-    return lines.join("\n") || "—";
+    // The header alone clears a retracted last row without deleting the card.
+    return lines.join("\n");
   }
 
   function renderRecap(endedAt: number) {
@@ -140,15 +142,25 @@ export function createStatusCard(params: {
   }
 
   function flush() {
-    dirty = false;
+    const scheduledUpdate = dirty;
     // One bounded request at a time. Never retry an ambiguous create.
     pending = Promise.resolve().then(async () => {
-      if (stopped || transport.signal.aborted || (!messageId && (!tools.size || runEndedAt !== undefined))) return;
+      const hasUpdate = scheduledUpdate || dirty;
       dirty = false;
-      const content = render();
+      if (stopped || transport.signal.aborted || (!messageId && (!tools.size || runEndedAt !== undefined))) return;
+      // Terminal outcome cancels even a clock edit scheduled for this microtask,
+      // while a subsequent privacy retraction can still erase a known row.
+      if (!hasUpdate && runEndedAt !== undefined) return;
+      const now = performance.now();
+      // Off-screen updates must not produce clock-only edits at the tool throttle rate.
+      if (lastRenderedAt !== undefined && (runEndedAt !== undefined || now < lastRenderedAt + clockRefreshMs) &&
+          render(lastRenderedAt) === lastText) return;
+      const renderedAt = runEndedAt ?? now;
+      const content = render(renderedAt);
       if (content === lastText) return;
       lastText = content;
-      nextEdit = performance.now() + minEditIntervalMs;
+      lastRenderedAt = renderedAt;
+      nextEdit = now + minEditIntervalMs;
       if (messageId) await transport.editText(target, messageId, content);
       else messageId = await transport.send(target, content, replyTo, {
         silent: true, signal: AbortSignal.timeout(3_000),
@@ -164,8 +176,13 @@ export function createStatusCard(params: {
 
   function schedule() {
     clearTimeout(timer);
-    if (stopped || pending || broken || transport.signal.aborted || !dirty) return;
-    const delay = nextEdit - performance.now();
+    if (stopped || pending || broken || transport.signal.aborted) return;
+    // Clock-only updates never create a card and stop at run terminal.
+    const clockDeadline = messageId && lastRenderedAt !== undefined && runEndedAt === undefined
+      ? lastRenderedAt + clockRefreshMs : Infinity;
+    const deadline = Math.min(dirty ? nextEdit : Infinity, clockDeadline);
+    if (!Number.isFinite(deadline)) return;
+    const delay = deadline - performance.now();
     if (delay <= 0) flush();
     else {
       timer = setTimeout(schedule, Math.ceil(delay));
@@ -237,9 +254,9 @@ export function createStatusCard(params: {
 
   return {
     options,
-    close(finalReplyConfirmed = false) {
+    close(confirmedFinalReplyId?: string) {
       if (closing) return closing;
-      const recapText = !stopped && preparedRunId && finalReplyConfirmed
+      const recapText = !stopped && preparedRunId && confirmedFinalReplyId
         ? renderRecap(runEndedAt ?? performance.now()) : "";
       stopObserving();
       closing = (async () => {
@@ -253,9 +270,9 @@ export function createStatusCard(params: {
             if (!transport.signal.aborted) params.onError("status_card_delete_failed");
           }
         }
-        if (recapText && !transport.signal.aborted) {
+        if (recapText && confirmedFinalReplyId && !transport.signal.aborted) {
           try {
-            await transport.send(target, recapText, replyTo, { silent: true, signal: AbortSignal.timeout(3_000) });
+            await transport.send(target, recapText, confirmedFinalReplyId, { silent: true, signal: AbortSignal.timeout(3_000) });
           } catch {
             if (!transport.signal.aborted) params.onError("status_card_recap_failed");
           }

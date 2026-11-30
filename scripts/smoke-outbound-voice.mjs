@@ -71,7 +71,7 @@ globalThis.fetch = async (url, init) => {
       return Response.json({ id: String(100 + n) });
     }
     case origin + "/api/v1/channels/20/messages/106":
-    case origin + "/api/v1/channels/20/messages/109":
+    case origin + "/api/v1/channels/20/messages/110":
       assert.equal(init.method, "DELETE");
       assert.equal(init.body, undefined);
       deletes.push(url.split("/").at(-1));
@@ -101,7 +101,7 @@ const started = plugin.gateway.startAccount({
   getStatus: () => status, setStatus: (s) => { status = s; },
   channelRuntime: {
     routing: { resolveAgentRoute: () => ({ agentId: "fixture", sessionKey: "agent:fixture:fluxer:channel:20", matchedBy: "binding.peer" }) },
-    text: { chunkText: (text) => [text] }, media: { saveMediaBuffer: () => assert.fail("Not inbound media") },
+    text: { chunkText: (text) => text === "Normal final reply" ? ["Normal final", "reply"] : [text] }, media: { saveMediaBuffer: () => assert.fail("Not inbound media") },
     inbound: {
       buildContext: (facts) => facts,
       async dispatch(params) {
@@ -200,16 +200,18 @@ try {
   resolved.statusCardRecap = true;
   resolved.statusCardMaxToolRows = 8;
   socket.message("11");
-  await waitFor(() => posts.length === 9 && deletes.length === 1);
-  assert.deepEqual(traffic.slice(6), ["POST 106", "POST 107", "DELETE 106", "POST 108"]);
+  await waitFor(() => posts.length === 10 && deletes.length === 1);
+  assert.deepEqual(traffic.slice(6), ["POST 106", "POST 107", "POST 108", "DELETE 106", "POST 109"]);
   const card = JSON.parse(posts[6]);
   assert.equal(card.message_reference.message_id, "11");
-  assert.equal(card.content.split("\n").length, 8);
+  assert.equal(card.content.split("\n").length, 9);
+  assert.match(card.content, /^⏳ Working · 00:00\n/);
   assert.match(card.content, /🔎 ⏳ Web Search/);
   assert.doesNotMatch(card.content, /private search arguments|Checking sources|Running:|⏱️|OpenClaw/);
-  assert.equal(JSON.parse(posts[7]).content, "Normal final reply");
-  const summary = JSON.parse(posts[8]);
-  assert.equal(summary.message_reference.message_id, "11");
+  assert.equal(JSON.parse(posts[7]).content, "Normal final");
+  assert.equal(JSON.parse(posts[8]).content, "reply");
+  const summary = JSON.parse(posts[9]);
+  assert.equal(summary.message_reference.message_id, "108");
   assert.match(summary.content, /^⏱️ [0-9:]+ · 8 calls\n\n📋 Tool recap/);
   assert.match(summary.content, /🔎 ✅ Web Search ×1/);
   assert.match(summary.content, /🔎 ❔ Web Search ×7/);
@@ -218,14 +220,17 @@ try {
   resolved.statusCard = "detailed";
   resolved.statusCardRecap = false;
   socket.message("12");
-  await waitFor(() => posts.length === 12 && deletes.length === 2);
-  assert.deepEqual(traffic.slice(10), ["POST 109", "POST 110", "DELETE 109", "POST 111"]);
-  const detailed = JSON.parse(posts[9]);
+  await waitFor(() => posts.length === 14 && deletes.length === 2);
+  assert.deepEqual(traffic.slice(11), ["POST 110", "POST 111", "POST 112", "DELETE 110", "POST 113"]);
+  const detailed = JSON.parse(posts[10]);
   assert.equal(detailed.message_reference.message_id, "12");
   assert.match(detailed.content, /🔎 ⏳ Web Search · Checking sources/);
   assert.doesNotMatch(detailed.content, /private search arguments/);
-  assert.equal(JSON.parse(posts[10]).content, "Normal final reply");
-  assert.match(JSON.parse(posts[11]).content, /^⏱️ [0-9:]+ · 8 calls$/);
+  assert.equal(JSON.parse(posts[11]).content, "Normal final");
+  assert.equal(JSON.parse(posts[12]).content, "reply");
+  const detailedSummary = JSON.parse(posts[13]);
+  assert.equal(detailedSummary.message_reference.message_id, "112");
+  assert.match(detailedSummary.content, /^⏱️ [0-9:]+ · 8 calls$/);
 } finally {
   controller.abort();
   await started;
