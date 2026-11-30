@@ -1,3 +1,5 @@
+import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
+
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_MESSAGE_BYTES = 10 * 1024 * 1024;
 const MAX_IMAGES = 3;
@@ -22,28 +24,6 @@ function isImageType(value: unknown): value is ImageType {
   return IMAGE_TYPES.some(type => type === value);
 }
 
-function publicMediaUrl(value: unknown, origin: string, channelId: string, id: string, fileName: string) {
-  if (typeof value !== "string" || value.length > 2048 || /[#\\\s\p{Cc}\p{Cf}]/u.test(value)) return;
-  // Match the raw path, not a WHATWG URL pathname with dot segments removed.
-  // Only the original CDN attachment key is accepted; no proxy, API, or transform routes.
-  const parts = /^https:\/\/([^/@?]+)(\/(?:media\/)?attachments\/([0-9]+)\/([0-9]+)\/([^/?]+))(\?[^?]+)?$/.exec(value);
-  if (!parts || parts[3] !== channelId || parts[4] !== id) return;
-  try {
-    const parsed = new URL(value);
-    if (parsed.origin !== origin || parsed.protocol !== "https:" || parsed.username || parsed.password ||
-        parsed.pathname !== parts[2] || decodeURIComponent(parts[5]) !== fileName) return;
-    if (parts[6]) {
-      // Standard signed CDN URLs only. Never rewrite the signed query or accept
-      // attachment tokens, data-package URLs, or caller-supplied transformations.
-      const fields = [...parsed.searchParams];
-      const signature = /^\?(?:(?:ex|is)=[a-fA-F0-9]{8}|hm=[a-fA-F0-9]{64})(?:&(?:(?:ex|is)=[a-fA-F0-9]{8}|hm=[a-fA-F0-9]{64})){2}$/;
-      if (!signature.test(parts[6]) || new Set(fields.map(([name]) => name)).size !== 3 ||
-          Number.parseInt(parsed.searchParams.get("ex")!, 16) * 1000 <= Date.now()) return;
-    }
-    return value;
-  } catch { /* A malformed URL is not a candidate. */ }
-}
-
 export function normalizeImageAttachments(raw: unknown, origin: string, channelId: string): ImageAttachment[] {
   const images: ImageAttachment[] = [];
   if (!Array.isArray(raw) || !SNOWFLAKE.test(channelId)) return images;
@@ -55,13 +35,8 @@ export function normalizeImageAttachments(raw: unknown, origin: string, channelI
         filename.length > 255 || filename === "." || filename === ".." || /[/\\\p{Cc}\p{Cf}]/u.test(filename) ||
         typeof size !== "number" || !Number.isSafeInteger(size) || size < 1 || size > MAX_IMAGE_BYTES ||
         !isImageType(content_type) || (expired !== undefined && expired !== false)) continue;
-    let expiresAt: number | undefined;
-    if (expires_at != null) {
-      if (typeof expires_at !== "string" ||
-          !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(expires_at)) continue;
-      expiresAt = Date.parse(expires_at);
-      if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) continue;
-    }
+    const expiresAt = attachmentExpiry(expires_at);
+    if (expiresAt === null) continue;
     const approvedUrl = publicMediaUrl(url, origin, channelId, id, filename);
     if (!approvedUrl) continue;
     images.push({ id, fileName: filename, contentType: content_type, size, url: approvedUrl,

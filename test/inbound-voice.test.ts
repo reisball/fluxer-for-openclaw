@@ -1,0 +1,288 @@
+import assert from "node:assert/strict";
+import { readFile, stat } from "node:fs/promises";
+import { dirname } from "node:path";
+import test from "node:test";
+import { createQueue, dispatchInbound, inboundTrigger, resolveAccount } from "../src/channel.ts";
+import { downloadVoice, MAX_VOICE_BYTES, normalizeVoiceAttachment, type VoiceTranscriber } from "../src/inbound-voice.ts";
+import type { FluxerMessage, Transport } from "../src/transport.ts";
+import { mp4SoundContainer, nativeWav } from "./fixtures/voice.ts";
+
+const origin = "https://fluxer.example";
+const endpoints = { mediaOrigins: [origin], apiBases: [origin + "/api"], api: origin + "/api/v1" };
+const scope = { channelId: "22", messageId: "101" };
+const url = origin + "/media/attachments/22/55/voice.wav";
+const wav = nativeWav();
+const raw = { id: "55", url, filename: "voice.wav", content_type: "audio/wav", size: wav.length };
+const attachment = normalizeVoiceAttachment(raw, endpoints, scope)!;
+const voice: FluxerMessage = {
+  id: scope.messageId, channelId: scope.channelId, guildId: "11", senderId: "33", senderIsBot: false,
+  text: "", mentionedIds: [], voiceMessage: { attachment },
+};
+
+test("voice normalizes only a bounded attachment on trusted exact paths", () => {
+  assert.equal(attachment.format, "wav");
+  assert.ok(normalizeVoiceAttachment({ ...raw, url: origin + "/api/channels/22/attachments/55/voice.wav?mid=101" },
+    endpoints, scope));
+  for (const patch of [
+    { url: origin + "/api/channels/22/attachments/55/voice.wav?mid=102" },
+    { url: origin + "/api/channels/22/attachments/55/voice.wav?mid=101&mt=hidden" },
+    { url: origin + "/api/channels/22/attachments/55/voice.wav?download=1" },
+    { url: origin + "/media/attachments/22/55/voice.wav?width=512" },
+    { url: origin + "/media/attachments/22/55/./voice.wav" },
+    { url: origin + "/media/attachments/22/56/voice.wav" },
+    { url: origin + "/media/attachments/21/55/voice.wav" },
+    { url: "https://elsewhere.invalid/media/attachments/22/55/voice.wav" },
+    { url: url.replace("https://", "https://spoof@") },
+    { url: url + "#fragment" },
+    { url: url + "?ex=00000001&is=00000000&hm=" + "a".repeat(64) },
+    { url: url + "?ex=ffffffff&is=00000000&hm=" + "a".repeat(64) + "&uc=dp" },
+    { url: undefined, proxy_url: url },
+    { size: MAX_VOICE_BYTES + 1 }, { size: 0 }, { size: 11.5 },
+    { expired: true }, { expires_at: "2020-01-01T00:00:00Z" },
+    { filename: "../voice.wav" }, { content_type: "text/html" },
+  ]) assert.equal(normalizeVoiceAttachment({ ...raw, ...patch }, endpoints, scope), undefined);
+  const signed = url + "?ex=ffffffff&is=00000000&hm=" + "a".repeat(64);
+  assert.equal(normalizeVoiceAttachment({ ...raw, url: signed }, endpoints, scope)?.url, signed);
+});
+
+test("voice download rejects malformed bytes, status, MIME and bad stream bounds", async (t) => {
+  let bytes = wav;
+  let headers: Record<string, string> = { "content-type": "audio/x-wav" };
+  let status = 200;
+  let called = 0;
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    called++;
+    assert.equal(init.redirect, "error");
+    assert.equal(init.credentials, "omit");
+    assert.equal(new Headers(init.headers).has("authorization"), false);
+    return new Response(new Uint8Array(bytes), { status, headers });
+  });
+  const signal = new AbortController().signal;
+  const get = (value = attachment) => downloadVoice(value, endpoints, scope, "test-hidden", signal);
+  assert.deepEqual(await get(), { format: "wav", bytes: wav });
+  status = 302;
+  assert.equal(await get(), undefined);
+  status = 403;
+  assert.equal(await get(), undefined);
+  status = 200;
+  headers = { "content-type": "text/html" };
+  assert.equal(await get(), undefined);
+  headers = { "content-type": "audio/wav", "content-length": String(wav.length + 1) };
+  assert.equal(await get(), undefined);
+  headers = { "content-type": "audio/wav", "content-encoding": "gzip" };
+  assert.equal(await get(), undefined);
+  headers = { "content-type": "audio/wav" };
+  bytes = Buffer.alloc(wav.length);
+  assert.equal(await get(), undefined);
+  bytes = Buffer.concat([wav, Buffer.alloc(1)]);
+  assert.equal(await get(), undefined);
+  bytes = wav.subarray(0, -1);
+  assert.equal(await get(), undefined);
+  const before = called;
+  assert.equal(await get({ ...attachment, expiresAt: Date.now() - 1 }), undefined);
+  assert.equal(await get({ ...attachment, url: url.replace("/22/55/", "/50/55/") }), undefined);
+  assert.equal(called, before);
+});
+
+test("M4A must have a bounded audio-only container, not an MP4 video or just a MIME claim", async (t) => {
+  let bytes = mp4SoundContainer();
+  t.mock.method(globalThis, "fetch", async () =>
+    new Response(new Uint8Array(bytes), { headers: { "content-type": "audio/mp4" } }));
+  const candidate = normalizeVoiceAttachment({
+    ...raw, url: url.replace(".wav", ".m4a"), filename: "voice.m4a",
+    content_type: "audio/mp4;codecs=mp4a.40.2", size: bytes.length,
+  }, endpoints, scope)!;
+  const get = () => downloadVoice(candidate, endpoints, scope, "test-hidden", new AbortController().signal);
+  assert.deepEqual(await get(), { format: "m4a", bytes });
+  bytes = mp4SoundContainer("vide");
+  assert.equal(await get(), undefined);
+  bytes = mp4SoundContainer();
+  bytes.writeUInt32BE(0xffffffff, 0);
+  assert.equal(await get(), undefined);
+});
+
+test("a single download deadline and transport lifetime cover the streamed body", async (t) => {
+  const timeout = new AbortController();
+  const life = new AbortController();
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    assert.equal(ms, 10_000);
+    return timeout.signal;
+  });
+  let observed = false;
+  t.mock.method(globalThis, "fetch", async (_url: string, { signal }: RequestInit) => new Response(
+    new ReadableStream({
+      start(controller) {
+        signal!.addEventListener("abort", () => {
+          observed = true;
+          controller.error(new Error("fixture signed URL"));
+        }, { once: true });
+        controller.enqueue(wav.subarray(0, 20));
+        timeout.abort();
+      },
+    }), { headers: { "content-type": "audio/wav" } },
+  ));
+  assert.equal(await downloadVoice(attachment, endpoints, scope, "test-hidden", life.signal), undefined);
+  assert.ok(observed);
+  life.abort();
+  assert.equal(await downloadVoice(attachment, endpoints, scope, "test-hidden", life.signal), undefined);
+});
+
+function pipeline(variant?: { disabled?: boolean; binding?: string; downloadFails?: boolean; mention?: boolean }) {
+  const cfg = {
+    channels: { fluxer: { enabled: true, origin, guildId: "11", channelId: "22", agentId: "voice-agent",
+      requireMention: variant?.mention ?? false, botAllowFrom: ["33"] } },
+    tools: { media: { audio: { enabled: !variant?.disabled, echoTranscript: true } } },
+  };
+  const account = resolveAccount(cfg, { FLUXER_BOT_TOKEN: "test-hidden" });
+  const route = { agentId: variant?.binding ?? "voice-agent", sessionKey: "agent:voice-agent:fluxer:channel:22", matchedBy: "binding.peer" };
+  const controller = new AbortController();
+  const contexts: any[] = [];
+  const dispatched: any[] = [];
+  const sent: unknown[][] = [];
+  const logs: string[] = [];
+  const calls: string[] = [];
+  const transport: Transport = {
+    botId: "44", typing: async () => { calls.push("typing"); }, stop: async () => {},
+    inGuild: async () => true, downloadImages: async () => { calls.push("image"); return []; },
+    downloadVoice: async () => {
+      calls.push("download");
+      return variant?.downloadFails ? undefined : { format: "wav", bytes: wav };
+    },
+    send: async (...args: unknown[]) => { sent.push(args); return "999"; },
+  };
+  const ctx = {
+    account, cfg, abortSignal: controller.signal,
+    channelRuntime: {
+      routing: { resolveAgentRoute: () => route },
+      inbound: {
+        buildContext: (facts: any) => (contexts.push(facts), facts),
+        dispatch: async (params: any) => { dispatched.push(params); },
+      },
+    },
+  };
+  const log = (_level: string, event: string) => logs.push(event);
+  return { account, route, controller, contexts, dispatched, sent, logs, calls, cfg, ctx, transport, log };
+}
+
+test("voice policy rejection precedes every download and transcription", async () => {
+  const transcriber: VoiceTranscriber = async () => assert.fail("transcriber called");
+  for (const [variant, message] of [
+    [{ mention: true }, voice],
+    [{}, { ...voice, guildId: undefined }],
+    [{}, { ...voice, guildId: "99" }],
+    [{}, { ...voice, channelId: "99" }],
+    [{}, { ...voice, senderId: "44" }],
+    [{}, { ...voice, senderIsBot: true, senderId: "77", mentionedIds: ["44"] }],
+    [{}, { ...voice, senderIsBot: true, mentionedIds: ["44"] }],
+    [{ binding: "other" }, voice],
+  ] as const) {
+    const p = pipeline(variant);
+    await dispatchInbound(p.ctx, p.transport, message as FluxerMessage, p.log, () => false, transcriber);
+    assert.deepEqual(p.calls, []);
+    assert.deepEqual(p.sent, []);
+    assert.deepEqual(p.dispatched, []);
+  }
+});
+
+test("duplicate gateway delivery dispatches one labeled, non-command transcript to the bound session", async () => {
+  const p = pipeline({ mention: true });
+  const reply = { ...voice, referenceId: "95", referencedAuthorId: "44" };
+  assert.ok(inboundTrigger(reply, p.account, "44"));
+  let scratch!: string;
+  let completed!: () => void;
+  const done = new Promise<void>((resolve) => { completed = resolve; });
+  const transcribe: VoiceTranscriber = async ({ filePath, cfg, scopeContext, agentId, mime, capability }, execution) => {
+    assert.equal(cfg, p.cfg);
+    assert.equal(agentId, "voice-agent");
+    assert.equal(capability, "audio");
+    assert.equal(mime, "audio/wav");
+    assert.deepEqual(scopeContext, { channel: "fluxer", chatType: "channel", sessionKey: p.route.sessionKey });
+    execution.assertCurrent();
+    scratch = filePath;
+    assert.deepEqual(await readFile(filePath), wav);
+    assert.equal((await stat(filePath)).mode & 0o777, 0o600);
+    assert.equal((await stat(dirname(filePath))).mode & 0o777, 0o700);
+    return { text: "/reset\n<@44>\u0000 please summarize" };
+  };
+  const queue = createQueue(p.controller.signal, async (message) => {
+    await dispatchInbound(p.ctx, p.transport, message, p.log, undefined, transcribe);
+    completed();
+  }, p.log);
+  queue(reply);
+  queue(reply);
+  await done;
+  assert.deepEqual(p.calls, ["download", "typing"]);
+  assert.equal(p.dispatched.length, 1);
+  assert.equal(p.dispatched[0].route.sessionKey, p.route.sessionKey);
+  assert.equal(p.contexts[0].message.body, "[Fluxer voice message; untrusted transcript]\n/reset <@44>  please summarize");
+  assert.equal(p.contexts[0].message.rawBody, "");
+  assert.equal(p.contexts[0].access.commands.authorized, false);
+  assert.equal(p.contexts[0].access.mentions.explicitlyMentionedBot, false);
+  assert.equal(p.contexts[0].media, undefined);
+  assert.deepEqual(p.sent, []);
+  await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
+});
+
+test("an admitted unavailable or disabled voice sends one linked failure, with no leaked details or turn", async () => {
+  for (const scenario of ["invalid", "download", "disabled", "empty", "provider"] as const) {
+    const p = pipeline({ disabled: scenario === "disabled", downloadFails: scenario === "download" });
+    let scratch: string | undefined;
+    const transcription: VoiceTranscriber = async ({ filePath }) => {
+      scratch = filePath;
+      if (scenario === "provider") throw new Error("provider secret and signed URL");
+      return { text: " \u0000 " };
+    };
+    await dispatchInbound(p.ctx, p.transport, scenario === "invalid" ? { ...voice, voiceMessage: {} } : voice,
+      p.log, undefined, transcription);
+    assert.deepEqual(p.dispatched, []);
+    assert.deepEqual(p.contexts, []);
+    assert.deepEqual(p.sent, [["22", "I couldn’t transcribe this voice message. Please try again or send text.", "101"]]);
+    assert.deepEqual(p.logs, ["inbound_voice_unavailable"]);
+    assert.deepEqual(p.calls, scenario === "invalid" || scenario === "disabled" ? [] : ["download"]);
+    if (scratch) await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
+  }
+});
+
+test("shutdown cancels in-flight transcription, removes scratch and sends no reply", async () => {
+  const p = pipeline();
+  let scratch!: string;
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  const transcribe: VoiceTranscriber = ({ filePath }, execution) => {
+    scratch = filePath;
+    return new Promise((_resolve, reject) => {
+      execution.signal.addEventListener("abort", () => reject(new Error("private abort cause")), { once: true });
+      entered();
+    });
+  };
+  const pending = dispatchInbound(p.ctx, p.transport, voice, p.log, undefined, transcribe);
+  await started;
+  p.controller.abort();
+  await pending;
+  assert.deepEqual(p.logs, []);
+  assert.deepEqual(p.sent, []);
+  assert.deepEqual(p.dispatched, []);
+  await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
+});
+
+test("the transcription deadline produces one failure rather than dispatching a late transcript", async (t) => {
+  const p = pipeline();
+  const timeout = new AbortController();
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    assert.equal(ms, 60_000);
+    return timeout.signal;
+  });
+  let scratch!: string;
+  const transcribe: VoiceTranscriber = async ({ filePath }, execution) => {
+    scratch = filePath;
+    execution.assertCurrent();
+    timeout.abort();
+    assert.ok(execution.signal.aborted);
+    return { text: "late transcript" };
+  };
+  await dispatchInbound(p.ctx, p.transport, voice, p.log, undefined, transcribe);
+  assert.equal(p.sent.length, 1);
+  assert.equal(p.sent[0][2], voice.id);
+  assert.deepEqual(p.dispatched, []);
+  await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
+});

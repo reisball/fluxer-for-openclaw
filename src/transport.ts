@@ -10,6 +10,8 @@ import {
 import { GatewayCloseCodes, WebSocketManager, shouldReconnectOnClose } from "@fluxerjs/ws";
 import { downloadImages, normalizeImageAttachments } from "./inbound-images.ts";
 import type { DownloadedImage, ImageAttachment } from "./inbound-images.ts";
+import { downloadVoice, normalizeVoiceAttachment } from "./inbound-voice.ts";
+import type { DownloadedVoice, VoiceAttachment, VoiceEndpoints } from "./inbound-voice.ts";
 
 export interface FluxerMessage {
   id: string;
@@ -23,6 +25,7 @@ export interface FluxerMessage {
   referencedAuthorId?: string;
   referenceId?: string;
   imageAttachments?: ImageAttachment[];
+  voiceMessage?: { attachment?: VoiceAttachment };
 }
 
 export interface Transport {
@@ -31,6 +34,7 @@ export interface Transport {
   send(channelId: string, text: string, replyToId?: string): Promise<string>;
   typing(channelId: string): Promise<void>;
   downloadImages(message: FluxerMessage): Promise<DownloadedImage[]>;
+  downloadVoice(message: FluxerMessage): Promise<DownloadedVoice | undefined>;
   stop(): Promise<void>;
 }
 
@@ -64,7 +68,7 @@ function wireUser(value: unknown) {
   return { id: user.id, bot: user.bot === true, name: user.global_name ?? user.username };
 }
 
-function normalizeMessage(value: unknown, origin: string): FluxerMessage | undefined {
+function normalizeMessage(value: unknown, origin: string, voiceEndpoints: VoiceEndpoints): FluxerMessage | undefined {
   const data = record(value);
   if (!data || (data.type !== MessageType.Default && data.type !== MessageType.Reply)) return;
   if (!snowflake(data.id) || !snowflake(data.channel_id) || data.webhook_id != null) return;
@@ -102,7 +106,15 @@ function normalizeMessage(value: unknown, origin: string): FluxerMessage | undef
   const senderName = typeof author.name === "string"
     ? author.name.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, 128).replace(/[\uD800-\uDBFF]$/, "")
     : "";
-  const imageAttachments = normalizeImageAttachments(data.attachments, origin, data.channel_id);
+  // The native recorder sends an empty body with the voice flag. Do not
+  // reinterpret captions or ordinary audio uploads as speech.
+  const voice = typeof data.flags === "number" && Number.isInteger(data.flags) &&
+    data.flags >= 0 && data.flags <= 0xffffffff && (data.flags & MessageFlags.VoiceMessage) !== 0 &&
+    !data.content.trim();
+  const attachment = voice && Array.isArray(data.attachments) && data.attachments.length === 1
+    ? normalizeVoiceAttachment(data.attachments[0], voiceEndpoints, { channelId: data.channel_id, messageId: data.id })
+    : undefined;
+  const imageAttachments = voice ? [] : normalizeImageAttachments(data.attachments, origin, data.channel_id);
   return {
     id: data.id, ...(guildId === undefined ? {} : { guildId }), channelId: data.channel_id,
     senderId: author.id, ...(senderName ? { senderName } : {}), senderIsBot: author.bot,
@@ -110,6 +122,7 @@ function normalizeMessage(value: unknown, origin: string): FluxerMessage | undef
     ...(referenceId === undefined ? {} : { referenceId }),
     ...(referencedAuthorId === undefined ? {} : { referencedAuthorId }),
     ...(imageAttachments.length ? { imageAttachments } : {}),
+    ...(voice ? { voiceMessage: attachment ? { attachment } : {} } : {}),
   };
 }
 
@@ -135,7 +148,17 @@ function validatedDiscovery(value: unknown, origin: string) {
        !(official && gateway.origin === DEFAULT_INSTANCE_ENDPOINTS.gateway))) {
     throw new TransportError("fluxer_discovery_endpoint_rejected");
   }
-  return { apiBase: api.href.replace(/\/+$/, "").replace(/\/v\d+$/i, ""), gateway: gateway.href };
+  const baseOf = (url: URL) => url.href.replace(/\/+$/, "").replace(/\/v\d+$/i, "");
+  const apiBase = baseOf(api);
+  const client = endpoint(endpoints?.api_client, "https:");
+  const clientBase = client && (client.origin === origin ||
+    (official && baseOf(client) === DEFAULT_INSTANCE_ENDPOINTS.api_client)) ? baseOf(client) : undefined;
+  const voiceEndpoints: VoiceEndpoints = {
+    mediaOrigins: official ? [origin, DEFAULT_INSTANCE_ENDPOINTS.media] : [origin],
+    apiBases: [apiBase, apiBase + "/v1", ...(clientBase ? [clientBase, clientBase + "/v1"] : [])],
+    api: apiBase + "/v1",
+  };
+  return { apiBase, gateway: gateway.href, voiceEndpoints };
 }
 
 async function request(url: string, signal: AbortSignal, token?: string, method = "GET", body?: object) {
@@ -190,7 +213,7 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
 
   try {
     const discovered = await request(bootstrap.origin + INSTANCE_DISCOVERY_PATH, startup);
-    const { apiBase, gateway: gatewayUrl } = validatedDiscovery(discovered.data, bootstrap.origin);
+    const { apiBase, gateway: gatewayUrl, voiceEndpoints } = validatedDiscovery(discovered.data, bootstrap.origin);
     const api = apiBase + "/v1";
     const info = await request(api + "/gateway/bot", startup, token);
     if (info.status === 401 || info.status === 403) throw new TransportError("fluxer_gateway_auth_failed");
@@ -275,7 +298,7 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
       if (lifetime.signal.aborted || !identified.has(shardId)) return;
       const frame = record(payload);
       if (frame?.op !== GatewayOpcodes.Dispatch || frame.t !== "MESSAGE_CREATE") return;
-      const message = normalizeMessage(frame.d, bootstrap.origin);
+      const message = normalizeMessage(frame.d, bootstrap.origin, voiceEndpoints);
       if (!message) return;
       try { onMessage(message); } catch { report("fluxer_message_handler_failed"); }
     });
@@ -329,6 +352,12 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
       },
       downloadImages(message) {
         return downloadImages(message.imageAttachments ?? [], bootstrap.origin, message.channelId, lifetime.signal);
+      },
+      async downloadVoice(message) {
+        if (message.voiceMessage?.attachment) {
+          return downloadVoice(message.voiceMessage.attachment, voiceEndpoints,
+            { channelId: message.channelId, messageId: message.id }, token, lifetime.signal);
+        }
       },
       async stop() { stopNow(); },
     };

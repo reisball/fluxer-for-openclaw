@@ -1,0 +1,212 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { RunMediaUnderstandingFileParams, RunMediaUnderstandingFileResult } from "openclaw/plugin-sdk/media-understanding-runtime";
+import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
+
+export const MAX_VOICE_BYTES = 10 * 1024 * 1024;
+const DOWNLOAD_TIMEOUT_MS = 10_000;
+const TRANSCRIPTION_TIMEOUT_MS = 60_000;
+const MAX_TRANSCRIPT_CHARS = 16_000;
+const ID = /^[1-9][0-9]{0,19}$/;
+const FORMATS = {
+  wav: { mime: "audio/wav", types: ["audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"] },
+  m4a: { mime: "audio/mp4", types: ["audio/mp4", "audio/x-m4a", "audio/m4a"] },
+} as const;
+type Format = keyof typeof FORMATS;
+
+interface AttachmentScope {
+  channelId: string;
+  messageId: string;
+}
+
+export interface VoiceEndpoints {
+  mediaOrigins: readonly string[];
+  apiBases: readonly string[];
+  api: string;
+}
+
+export interface VoiceAttachment {
+  id: string;
+  fileName: string;
+  size: number;
+  format: Format;
+  url: string;
+  expiresAt?: number;
+}
+
+export type DownloadedVoice = { format: Format; bytes: Buffer };
+
+function baseMime(value: unknown) {
+  return typeof value === "string" && value.length <= 128 ? value.split(";", 1)[0].trim().toLowerCase() : "";
+}
+
+function hasMime(format: Format, value: unknown) {
+  const mime = baseMime(value);
+  return FORMATS[format].types.some((type) => type === mime);
+}
+
+function voiceDestination(url: unknown, endpoints: VoiceEndpoints, scope: AttachmentScope, id: string, fileName: string) {
+  for (const origin of endpoints.mediaOrigins) {
+    const approved = publicMediaUrl(url, origin, scope.channelId, id, fileName);
+    if (approved) return { url: approved, authenticated: false };
+  }
+  // Bot-authenticated GET is documented for API-proxied attachments. The
+  // separate attachment-token endpoint is session-only and is never called.
+  const route = `/channels/${scope.channelId}/attachments/${id}/${encodeURIComponent(fileName)}`;
+  if (endpoints.apiBases.some((base) => url === base + route || url === `${base}${route}?mid=${scope.messageId}`)) {
+    return { url: `${endpoints.api}${route}?mid=${scope.messageId}`, authenticated: true };
+  }
+}
+
+export function normalizeVoiceAttachment(raw: unknown, endpoints: VoiceEndpoints, scope: AttachmentScope): VoiceAttachment | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) ||
+      !ID.test(scope.channelId) || !ID.test(scope.messageId)) return;
+  const { id, filename, size, content_type, url, expired, expires_at } = raw as Record<string, unknown>;
+  // Current Fluxer clients emit WAV or M4A. Restrict the storage key to a
+  // single safe ASCII basename; scratch files use a fixed, unrelated name.
+  if (typeof id !== "string" || !ID.test(id) || typeof filename !== "string" ||
+      !/^[a-z0-9_-][a-z0-9_.-]{0,249}\.(?:wav|m4a)$/i.test(filename) ||
+      typeof size !== "number" || !Number.isSafeInteger(size) || size < 1 || size > MAX_VOICE_BYTES ||
+      (expired !== undefined && expired !== null && expired !== false) || typeof url !== "string") return;
+  const format = filename.toLowerCase().endsWith(".wav") ? "wav" : "m4a";
+  const expiresAt = attachmentExpiry(expires_at);
+  if (!hasMime(format, content_type) || expiresAt === null || !voiceDestination(url, endpoints, scope, id, filename)) return;
+  return { id, fileName: filename, size, format, url, ...(expiresAt === undefined ? {} : { expiresAt }) };
+}
+
+// Verify the PCM shape produced by Fluxer's WAV encoder, not just RIFF magic.
+function isNativeWav(bytes: Buffer) {
+  if (bytes.length <= 44 || bytes.toString("ascii", 0, 4) !== "RIFF" ||
+      bytes.readUInt32LE(4) !== bytes.length - 8 || bytes.toString("ascii", 8, 16) !== "WAVEfmt " ||
+      bytes.readUInt32LE(16) !== 16 || bytes.readUInt16LE(20) !== 1 || bytes.readUInt16LE(22) !== 1 ||
+      bytes.readUInt16LE(32) !== 2 || bytes.readUInt16LE(34) !== 16 ||
+      bytes.toString("ascii", 36, 40) !== "data" || bytes.readUInt32LE(40) !== bytes.length - 44 ||
+      bytes.length % 2 !== 0) return false;
+  const sampleRate = bytes.readUInt32LE(24);
+  return sampleRate >= 8000 && sampleRate <= 192000 && bytes.readUInt32LE(28) === sampleRate * 2;
+}
+
+// Bounded ISO BMFF container check: require an audio-only track and media
+// payload. The configured decoder/provider, not this check, validates samples.
+function mp4Boxes(bytes: Buffer, start: number, end: number) {
+  const boxes: { type: string; start: number; end: number }[] = [];
+  while (start < end && boxes.length < 2048) {
+    if (end - start < 8) return;
+    const size = bytes.readUInt32BE(start);
+    if (size < 8 || size > end - start) return;
+    boxes.push({ type: bytes.toString("latin1", start + 4, start + 8), start: start + 8, end: start + size });
+    start += size;
+  }
+  return start === end ? boxes : undefined;
+}
+
+function isNativeM4a(bytes: Buffer) {
+  const boxes = mp4Boxes(bytes, 0, bytes.length);
+  if (!boxes || boxes[0]?.type !== "ftyp" || boxes[0].end - boxes[0].start < 8 ||
+      !boxes.some((box) => box.type === "mdat" && box.end > box.start)) return false;
+  const movies = boxes.filter((box) => box.type === "moov");
+  if (movies.length !== 1) return false;
+  const { start, end } = movies[0];
+  const tracks = mp4Boxes(bytes, start, end)?.filter((box) => box.type === "trak");
+  if (tracks?.length !== 1) return false;
+  const media = mp4Boxes(bytes, tracks[0].start, tracks[0].end)?.filter((box) => box.type === "mdia");
+  if (media?.length !== 1) return false;
+  const handlers = mp4Boxes(bytes, media[0].start, media[0].end)?.filter((box) => box.type === "hdlr");
+  return handlers?.length === 1 && handlers[0].end - handlers[0].start >= 24 &&
+    bytes.toString("latin1", handlers[0].start + 8, handlers[0].start + 12) === "soun";
+}
+
+export async function downloadVoice(
+  attachment: VoiceAttachment,
+  endpoints: VoiceEndpoints,
+  scope: AttachmentScope,
+  token: string,
+  lifetime: AbortSignal,
+): Promise<DownloadedVoice | undefined> {
+  // Revalidate URL, metadata and expiry on dequeue, not just at ingress.
+  if (lifetime.aborted || (attachment.expiresAt !== undefined && attachment.expiresAt <= Date.now()) ||
+      !ID.test(scope.channelId) || !ID.test(scope.messageId) || !ID.test(attachment.id) ||
+      (attachment.format !== "wav" && attachment.format !== "m4a") ||
+      !/^[a-z0-9_-][a-z0-9_.-]{0,249}\.(?:wav|m4a)$/i.test(attachment.fileName) ||
+      !Number.isSafeInteger(attachment.size) || attachment.size < 1 || attachment.size > MAX_VOICE_BYTES) return;
+  const { id, fileName, size, format, url } = attachment;
+  const destination = voiceDestination(url, endpoints, scope, id, fileName);
+  if (!destination) return;
+  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
+  try {
+    const response = await fetch(destination.url, {
+      signal, redirect: "error", credentials: "omit",
+      headers: {
+        Accept: FORMATS[format].mime, "Accept-Encoding": "identity",
+        ...(destination.authenticated ? { Authorization: `Bot ${token}` } : {}),
+      },
+    });
+    const declared = response.headers.get("content-length");
+    const encoding = response.headers.get("content-encoding");
+    if (signal.aborted || response.status !== 200 || response.redirected || !response.body ||
+        !hasMime(format, response.headers.get("content-type")) ||
+        (encoding !== null && encoding.toLowerCase() !== "identity") ||
+        (declared !== null && (!/^\d+$/.test(declared) || Number(declared) !== size))) {
+      void response.body?.cancel().catch(() => {});
+      return;
+    }
+    const reader = response.body.getReader();
+    try {
+      const bytes = Buffer.allocUnsafe(size);
+      let offset = 0;
+      while (!signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done) {
+          if (!signal.aborted && offset === size && (format === "wav" ? isNativeWav(bytes) : isNativeM4a(bytes))) {
+            return { format, bytes };
+          }
+          return;
+        }
+        if (value.byteLength > size - offset) return;
+        bytes.set(value, offset);
+        offset += value.byteLength;
+      }
+    } finally {
+      void reader.cancel().catch(() => {});
+    }
+  } catch { /* Don't propagate URLs, redirects, or HTTP error details. */ }
+}
+
+type TranscribeParams = RunMediaUnderstandingFileParams & { capability: "audio" };
+type Execution = { signal: AbortSignal; assertCurrent: () => void };
+export type VoiceTranscriber = (params: TranscribeParams, execution: Execution) => Promise<RunMediaUnderstandingFileResult>;
+
+const transcribeWithSdk: VoiceTranscriber = async (params, execution) => {
+  const { runMediaUnderstandingFile } = await import("openclaw/plugin-sdk/media-understanding-runtime");
+  execution.assertCurrent();
+  // The generic SDK audio call uses the same stock transcription path as
+  // transcribeAudioFile and exposes session scope in its public parameter contract.
+  return runMediaUnderstandingFile(params, execution);
+};
+
+export async function transcribeVoice(
+  audio: DownloadedVoice,
+  cfg: TranscribeParams["cfg"],
+  route: { agentId: string; sessionKey: string },
+  lifetime: AbortSignal,
+  transcribe: VoiceTranscriber = transcribeWithSdk,
+) {
+  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(TRANSCRIPTION_TIMEOUT_MS)]);
+  signal.throwIfAborted();
+  const dir = await mkdtemp(join(tmpdir(), "openclaw-fluxer-voice-"));
+  try {
+    const filePath = join(dir, `voice.${audio.format}`);
+    await writeFile(filePath, audio.bytes, { mode: 0o600, flag: "wx", signal });
+    signal.throwIfAborted();
+    const result = await transcribe({
+      capability: "audio", cfg, filePath, mime: FORMATS[audio.format].mime, agentId: route.agentId,
+      scopeContext: { channel: "fluxer", chatType: "channel", sessionKey: route.sessionKey },
+    }, { signal, assertCurrent: () => signal.throwIfAborted() });
+    signal.throwIfAborted();
+    const transcript = result.text?.slice(0, MAX_TRANSCRIPT_CHARS).replace(/[\p{Cc}\p{Cf}]/gu, " ").trim();
+    return transcript || undefined;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}

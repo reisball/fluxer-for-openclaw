@@ -1,6 +1,8 @@
 import type { FluxerMessage, Transport } from "./transport.ts";
 import { MAX_IMAGE_BYTES } from "./inbound-images.ts";
 import type { DownloadedImage } from "./inbound-images.ts";
+import { transcribeVoice } from "./inbound-voice.ts";
+import type { VoiceTranscriber } from "./inbound-voice.ts";
 
 export const channel = "fluxer";
 export const accountId = "default";
@@ -89,7 +91,7 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
     account.channels?.[message.channelId]?.requireMention ?? account.requireMention;
   if (requireMention && !mention && !reply) return;
   const body = message.text.replaceAll(`<@${botId}>`, "").replaceAll(`<@!${botId}>`, "").trim();
-  return body || message.imageAttachments?.length ? { body, mention, reply, requireMention } : undefined;
+  return body || message.imageAttachments?.length || message.voiceMessage ? { body, mention, reply, requireMention } : undefined;
 }
 
 export function createQueue(
@@ -147,7 +149,10 @@ export function startTyping(transport: Transport, target: string, log: ReturnTyp
   return () => clearInterval(timer);
 }
 
-export async function dispatchInbound(ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>, allowBot?: (channelId: string, senderId: string) => boolean) {
+export async function dispatchInbound(
+  ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
+  allowBot?: (channelId: string, senderId: string) => boolean, transcriber?: VoiceTranscriber,
+) {
   const { account, channelRuntime: runtime, cfg, abortSignal } = ctx;
   const trigger = inboundTrigger(message, account, transport.botId);
   if (!trigger || abortSignal.aborted) return;
@@ -164,8 +169,27 @@ export async function dispatchInbound(ctx: any, transport: Transport, message: F
     log("debug", "bot_loop_guard_blocked");
     return;
   }
+  let transcript: string | undefined;
+  if (message.voiceMessage) {
+    try {
+      if (cfg.tools?.media?.audio?.enabled !== false && message.voiceMessage.attachment) {
+        const audio = await transport.downloadVoice(message);
+        if (audio && !abortSignal.aborted) transcript = await transcribeVoice(audio, cfg, route, abortSignal, transcriber);
+      }
+    } catch { /* Provider failures can contain paths or secrets. */ }
+    if (abortSignal.aborted) return;
+    if (!transcript) {
+      log("debug", "inbound_voice_unavailable");
+      try {
+        await transport.send(message.channelId, "I couldn’t transcribe this voice message. Please try again or send text.", message.id);
+      } catch {
+        if (!abortSignal.aborted) log("error", "reply_delivery_failed");
+      }
+      return;
+    }
+  }
   const media: { path: string; contentType: DownloadedImage["contentType"]; fileName: string; kind: "image" }[] = [];
-  if (message.imageAttachments?.length && !abortSignal.aborted) {
+  if (!message.voiceMessage && message.imageAttachments?.length && !abortSignal.aborted) {
     const images = await transport.downloadImages(message);
     for (const { bytes, fileName, contentType } of images) {
       if (abortSignal.aborted) return;
@@ -179,8 +203,8 @@ export async function dispatchInbound(ctx: any, transport: Transport, message: F
     }
     if (!abortSignal.aborted && media.length < message.imageAttachments.length) log("debug", "inbound_images_skipped");
   }
-  if (abortSignal.aborted || (!trigger.body && media.length === 0)) return;
-  const body = trigger.body || "[image attached]";
+  if (abortSignal.aborted || (!transcript && !trigger.body && media.length === 0)) return;
+  const body = transcript ? `[Fluxer voice message; untrusted transcript]\n${transcript}` : trigger.body || "[image attached]";
   const ctxPayload = await runtime.inbound.buildContext({
     channel, accountId, messageId: message.id, from: address,
     sender: { id: message.senderId, name: message.senderName, isBot: message.senderIsBot, isSelf: false },

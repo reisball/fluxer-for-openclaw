@@ -23,6 +23,7 @@ try {
   assert.ok(Object.hasOwn(cfg.schema.properties, "requireMention"));
   assert.ok(!Object.hasOwn(cfg.schema.properties, "token"));
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/channel-core/);
+  assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/media-understanding-runtime/);
   console.log(`Package verified: ${result.filename} (${result.integrity})`);
 } finally {
   rmSync(temp, { recursive: true, force: true });
