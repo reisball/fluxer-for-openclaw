@@ -117,7 +117,8 @@ test("out-of-run, queued and aborted callbacks cannot post; a missing terminal i
   missing.start();
   missing.tool("x", "running");
   await missing.close();
-  assert.match(missing.operations[1].text, /^OpenClaw · Outcome unavailable/);
+  assert.equal(missing.operations.length, 1);
+  assert.match(missing.operations[0].text, /^OpenClaw · Outcome unavailable/);
 
   const aborted = fixture();
   aborted.start();
@@ -327,5 +328,44 @@ test("detailed mode budgets all visible rows and elapsed count within one messag
   assert.equal(live.match(/^🛠️ ⏳ Label .* · Progress /gm)?.length, 12);
   assert.match(live, /⏱️ 00:01 · 12 calls$/);
   assert.doesNotMatch(live, /\\…/);
+  await card.close();
+});
+
+test("non-tool items cannot add detail to a tool row but can retract it", async (t) => {
+  const tick = mockClock(t);
+  const card = fixture("detailed");
+  card.start();
+  card.tool("read", "running");
+  await setImmediate();
+  card.tool("read", "running", { kind: "status", phase: "update", progressText: "Non-tool update" });
+  tick(1250);
+  await setImmediate();
+  assert.equal(card.operations.length, 1);
+  card.tool("read", "running", { kind: "status", phase: "update", suppressChannelProgress: true });
+  tick(1250);
+  await setImmediate();
+  assert.match(card.operations.at(-1)!.text, /0 calls/);
+  await card.close();
+});
+
+test("a retraction before transport avoids an empty create and drops withdrawn edit text", async (t) => {
+  const tick = mockClock(t);
+  const card = fixture("detailed");
+  card.start();
+  card.tool("read", "running", { phase: "update", progressText: "Unsent create detail" });
+  card.tool("read", "running", { hideFromChannelProgress: true });
+  await setImmediate();
+  assert.equal(card.operations.length, 0);
+
+  tick(1250);
+  card.tool("exec", "running");
+  await setImmediate();
+  card.tool("exec", "running", { phase: "update", progressText: "Unsent edit detail" });
+  tick(1250);
+  card.tool("exec", "running", { hideFromChannelProgress: true });
+  await setImmediate();
+  assert.equal(card.operations.length, 2);
+  assert.match(card.operations[1].text, /0 calls/);
+  assert.doesNotMatch(card.operations[1].text, /Unsent edit detail/);
   await card.close();
 });

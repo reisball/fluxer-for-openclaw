@@ -162,14 +162,17 @@ export function createStatusCard(params: {
       schedule();
       return;
     }
-    const content = render(now);
-    if (content === lastText) return;
-    lastRenderedAt = now;
-    lastText = content;
-    nextEdit = now + minEditIntervalMs;
     // One bounded request at a time. An ambiguous create is never retried.
     pending = Promise.resolve().then(async () => {
       if (transport.signal.aborted) return;
+      // Reconcile any retractions received before invoking the transport.
+      dirty = false;
+      if (!messageId && !plan.length && !tools.size) return;
+      const content = render(now);
+      if (content === lastText) return;
+      lastRenderedAt = now;
+      lastText = content;
+      nextEdit = now + minEditIntervalMs;
       if (messageId) await transport.editText(target, messageId, content);
       else messageId = await transport.send(target, content, replyTo, {
         silent: true, signal: AbortSignal.timeout(3_000),
@@ -258,7 +261,7 @@ export function createStatusCard(params: {
         if (tools.delete(id)) requestUpdate();
         return false;
       }
-      if (hidden.has(id)) return false;
+      if (item.kind !== "tool" || hidden.has(id)) return false;
       const before = tools.get(id);
       const status = readToolStatus(item);
       if (!status || (before && before.status !== "Running" && status === "Running")) return false;
