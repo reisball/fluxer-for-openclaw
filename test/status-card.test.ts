@@ -71,7 +71,7 @@ test("Working header displays elapsed time and refreshes in place until terminal
     const header = (elapsed: string) => (mode === "plain" ? "" : "⏳ ") + "Working · " + elapsed;
     assert.equal(card.operations[0].text, header("00:00") + "\n\n" +
       (mode === "plain" ? "Running: Label read" : "📖 ⏳ Label read"));
-    const rows = mode === "plain" ? "Running: Label read\nFailed: Label read" : "📖 ⏳ Label read\n📖 ❌ Label read";
+    const rows = mode === "plain" ? "Failed: Label read\nRunning: Label read" : "📖 ❌ Label read\n📖 ⏳ Label read";
     assert.equal(card.operations[1].text, header("00:01") + "\n\n" + rows);
     tick(9999);
     await setImmediate();
@@ -103,6 +103,7 @@ test("clock requires a confirmed card and off-screen updates do not accelerate c
   tick(20000);
   await setImmediate();
   assert.deepEqual(card.operations, []);
+  card.tool("offscreen", "running");
   card.tool("read", "running");
   await setImmediate();
   tick(2500);
@@ -133,7 +134,31 @@ test("clock requires a confirmed card and off-screen updates do not accelerate c
   assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "PATCH", "DELETE"]);
 });
 
-test("row caps preserve running priority; recap counts all distinct observed calls and groups matching outcomes", async (t) => {
+test("overlapping calls stay in start order when they finish out of order", async (t) => {
+  const tick = mockClock(t);
+  const card = fixture("plain", { toolRowLimit: 2 });
+  card.start();
+  card.tool("first", "running");
+  await setImmediate();
+  const expectRows = async (...rows: string[]) => {
+    tick(1250);
+    await setImmediate();
+    assert.deepEqual(card.operations.at(-1)!.text!.split("\n").slice(2), rows);
+  };
+  card.tool("second", "running");
+  await expectRows("Running: Label first", "Running: Label second");
+  card.tool("first", "completed");
+  await expectRows("Succeeded: Label first", "Running: Label second");
+  card.tool("third", "running");
+  await expectRows("Running: Label second", "Running: Label third");
+  card.tool("third", "failed");
+  await expectRows("Running: Label second", "Failed: Label third");
+  card.tool("second", "completed");
+  await expectRows("Succeeded: Label second", "Failed: Label third");
+  await card.close();
+});
+
+test("row caps preserve start order for the newest calls; recap counts all distinct observed calls and groups matching outcomes", async (t) => {
   const tick = mockClock(t);
   for (const mode of ["plain", "icons", "detailed"] as const) {
     for (const [cap, capped] of [[undefined, 5], [8, 8]] as const) {
@@ -148,7 +173,7 @@ test("row caps preserve running priority; recap counts all distinct observed cal
       await setImmediate();
       const live = card.operations[1].text!;
       assert.deepEqual([...live.matchAll(/Label (\w+)/g)].map(m => m[1]),
-        ["active", "9", "9", "8", "7", "6", "5", "4"].slice(0, capped));
+        ["1", "2", "3", "4", "5", "6", "7", "8", "9", "9"].slice(-capped));
       await card.close({ id: "300" });
       assert.match(card.operations.at(-1)!.text!, /11 calls|Observed tool calls: 11/);
       assert.match(card.operations.at(-1)!.text!, /Label 9 ×2/);

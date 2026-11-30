@@ -9,7 +9,7 @@ type Item = Parameters<NonNullable<GetReplyOptions["onItemEvent"]>>[0];
 type ToolStatus = "Running" | "Succeeded" | "Failed" | "Blocked" | "Skipped" | "Cancelled" | "Unknown";
 export type ConfirmedFinalReply = { id: string; text?: string };
 export type StatusToolPresentation = { label: string; icon?: string };
-type ToolRow = StatusToolPresentation & { detail?: string; status: ToolStatus; order: number };
+type ToolRow = StatusToolPresentation & { detail?: string; status: ToolStatus };
 
 const toolIcons: Record<ToolStatus, string> = {
   Running: "⏳", Succeeded: "✅", Failed: "❌", Blocked: "⏸️", Skipped: "⏭️", Cancelled: "⏹️", Unknown: "❔",
@@ -71,7 +71,6 @@ export function createStatusCard(params: {
   const tools = new Map<string, ToolRow>();
   // A privacy retraction can follow a public start; don't resurrect that call.
   const hidden = new Set<string>();
-  let order = 0;
   let preparedRunId: string | undefined;
   let runEndedAt: number | undefined;
   let stopped = false;
@@ -90,10 +89,8 @@ export function createStatusCard(params: {
     : `${status}: ${row.label}`;
 
   function render(now: number) {
-    const rows = [...tools.values()];
-    const visible = rows.filter(row => row.status === "Running").slice(0, toolRowLimit);
-    visible.push(...rows.filter(row => row.status !== "Running")
-      .sort((a, b) => b.order - a.order).slice(0, toolRowLimit - visible.length));
+    // Map updates retain insertion order; keep the latest calls in that order.
+    const visible = [...tools.values()].slice(-toolRowLimit);
     const header = (icons ? "⏳ " : "") + "Working · " + formatElapsed(now - startedAt);
     const lines = visible.length ? [header, "", ...visible.map(row => renderTool(row))] : [header];
     const detailCount = visible.filter(row => row.detail).length;
@@ -247,8 +244,7 @@ export function createStatusCard(params: {
         ? (item.phase === "update" ? literal(item.progressText ?? "", 96) : "") || before?.detail
         : undefined;
       if (before?.status === status && before.detail === detail) return false;
-      tools.set(id, { label, icon: before?.icon ?? presentation?.icon, detail, status,
-        order: before && status === "Running" ? before.order : ++order });
+      tools.set(id, { label, icon: before?.icon ?? presentation?.icon, detail, status });
       requestUpdate();
       // A scheduled write is not an SDK visibility receipt.
       return false;
