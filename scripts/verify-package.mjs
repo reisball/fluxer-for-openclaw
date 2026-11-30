@@ -26,6 +26,10 @@ try {
     type: "string", enum: ["off", "plain", "icons", "detailed"], default: "off",
   });
   assert.deepEqual(cfg.schema.properties.statusCardSummary, { type: "boolean", default: true });
+  assert.deepEqual(cfg.schema.properties.statusCardSummaryPlacement, {
+    type: "string", enum: ["reply", "append"], default: "reply",
+  });
+  assert.ok(cfg.uiHints.statusCardSummaryPlacement.help);
   assert.deepEqual(cfg.schema.properties.statusCardRecap, { type: "boolean", default: false });
   assert.deepEqual(cfg.schema.properties.statusCardMaxToolRows, { type: "integer", minimum: 1, maximum: 12, default: 5 });
   assert.ok(cfg.uiHints.statusCard.help && cfg.uiHints.statusCardSummary.help && cfg.uiHints.statusCardRecap.help && cfg.uiHints.statusCardMaxToolRows.help);

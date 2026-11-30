@@ -84,6 +84,11 @@
             "type": "boolean",
             "default": true
           },
+          "statusCardSummaryPlacement": {
+            "type": "string",
+            "enum": ["reply", "append"],
+            "default": "reply"
+          },
           "statusCardRecap": {
             "type": "boolean",
             "default": false
@@ -182,6 +187,10 @@
         "statusCardSummary": {
           "label": "Elapsed time and observed tool count",
           "help": "With live cards enabled, show elapsed time and observed tool count after the confirmed final reply (on by default)."
+        },
+        "statusCardSummaryPlacement": {
+          "label": "Status card summary placement",
+          "help": "Reply separately (default), or append the compact summary to the last confirmed text chunk when it fits. Voice replies and oversized text use a separate reply."
         },
         "statusCardRecap": {
           "label": "Status card tool recap",

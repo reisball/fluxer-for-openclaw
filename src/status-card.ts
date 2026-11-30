@@ -1,11 +1,13 @@
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
-import type { Transport } from "./transport.ts";
+import { messageTextLimit, type Transport } from "./transport.ts";
 
 export const statusCardModes = ["off", "plain", "icons", "detailed"] as const;
+export const statusCardSummaryPlacements = ["reply", "append"] as const;
 export const statusCardToolRows = { default: 5, minimum: 1, maximum: 12 } as const;
 type StatusCardMode = typeof statusCardModes[number];
 type Item = Parameters<NonNullable<GetReplyOptions["onItemEvent"]>>[0];
 type ToolStatus = "Running" | "Succeeded" | "Failed" | "Blocked" | "Skipped" | "Cancelled" | "Unknown";
+export type ConfirmedFinalReply = { id: string; text?: string };
 export type StatusToolPresentation = { label: string; icon?: string };
 type ToolRow = StatusToolPresentation & { detail?: string; status: ToolStatus; order: number };
 
@@ -55,13 +57,14 @@ function readToolStatus(item: Item): ToolStatus | undefined {
 export function createStatusCard(params: {
   mode: Exclude<StatusCardMode, "off">;
   summary: boolean;
+  summaryPlacement?: typeof statusCardSummaryPlacements[number];
   recap: boolean;
   toolRowLimit?: number;
   transport: Pick<Transport, "send" | "editText" | "deleteMessage" | "signal">;
   target: string;
   replyTo: string;
   toolPresentation: (name: string) => StatusToolPresentation | undefined;
-  onError: (event: "status_card_delivery_failed" | "status_card_delete_failed" | "status_card_recap_failed") => void;
+  onError: (event: "status_card_delivery_failed" | "status_card_delete_failed" | "status_card_recap_failed" | "status_card_summary_edit_failed") => void;
 }) {
   const { mode, summary, recap, transport, target, replyTo, toolRowLimit = statusCardToolRows.default } = params;
   const startedAt = performance.now();
@@ -106,13 +109,15 @@ export function createStatusCard(params: {
     return lines.join("\n");
   }
 
-  function renderRecap(endedAt: number) {
-    const lines: string[] = [];
-    if (summary) {
-      const elapsed = formatElapsed(endedAt - startedAt);
-      lines.push(icons ? `⏱️ ${elapsed} · ${tools.size} ${tools.size === 1 ? "call" : "calls"}`
-        : `Elapsed since dispatch: ${elapsed} · Observed tool calls: ${tools.size}`);
-    }
+  function renderSummary(endedAt: number) {
+    if (!summary) return "";
+    const elapsed = formatElapsed(endedAt - startedAt);
+    return icons ? `⏱️ ${elapsed} · ${tools.size} ${tools.size === 1 ? "call" : "calls"}`
+      : `Elapsed since dispatch: ${elapsed} · Observed tool calls: ${tools.size}`;
+  }
+
+  function renderRecap(summaryText: string) {
+    const lines = summaryText ? [summaryText] : [];
     if (recap && tools.size) {
       const groups = new Map<string, number>();
       for (const row of tools.values()) {
@@ -254,10 +259,14 @@ export function createStatusCard(params: {
 
   return {
     options,
-    close(confirmedFinalReplyId?: string) {
+    close(confirmedFinal?: ConfirmedFinalReply) {
       if (closing) return closing;
-      const recapText = !stopped && preparedRunId && confirmedFinalReplyId
-        ? renderRecap(runEndedAt ?? performance.now()) : "";
+      const append = params.summaryPlacement === "append";
+      const eligible = !stopped && preparedRunId && confirmedFinal;
+      const summaryText = eligible ? renderSummary(runEndedAt ?? performance.now()) : "";
+      const recapText = eligible ? renderRecap(append ? "" : summaryText) : "";
+      const editedText = append && summaryText && confirmedFinal?.text !== undefined
+        ? confirmedFinal.text + "\n\n" + summaryText : "";
       stopObserving();
       closing = (async () => {
         // Wait for an in-flight POST/PATCH so a late POST receipt cannot orphan
@@ -270,13 +279,29 @@ export function createStatusCard(params: {
             if (!transport.signal.aborted) params.onError("status_card_delete_failed");
           }
         }
-        if (recapText && confirmedFinalReplyId && !transport.signal.aborted) {
+        if (!confirmedFinal || transport.signal.aborted) return;
+        const sendReply = async (text: string) => {
+          if (!text || transport.signal.aborted) return;
           try {
-            await transport.send(target, recapText, confirmedFinalReplyId, { silent: true, signal: AbortSignal.timeout(3_000) });
+            await transport.send(target, text, confirmedFinal.id, { silent: true, signal: AbortSignal.timeout(3_000) });
           } catch {
             if (!transport.signal.aborted) params.onError("status_card_recap_failed");
           }
+        };
+        if (append && summaryText) {
+          if (editedText && editedText.length <= messageTextLimit) {
+            try {
+              await transport.editText(target, confirmedFinal.id, editedText);
+            } catch {
+              // A failed acknowledgement may mean the edit applied. Do not
+              // resend the same summary as a reply or retry the edit.
+              if (!transport.signal.aborted) params.onError("status_card_summary_edit_failed");
+            }
+          } else {
+            await sendReply(summaryText);
+          }
         }
+        await sendReply(recapText);
       })();
       return closing;
     },

@@ -4,7 +4,7 @@ import type { DownloadedImage } from "./inbound-images.ts";
 import { transcribeVoice } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
 import { deliverVoicePayload, voiceMediaOptions, type VoicePayload } from "./outbound-voice.ts";
-import { createStatusCard, statusCardModes, statusCardToolRows, type StatusToolPresentation } from "./status-card.ts";
+import { createStatusCard, statusCardModes, statusCardSummaryPlacements, statusCardToolRows, type ConfirmedFinalReply, type StatusToolPresentation } from "./status-card.ts";
 
 export const channel = "fluxer";
 export const accountId = "default";
@@ -31,6 +31,7 @@ export function resolveAccount(cfg: any, env = process.env) {
     botLoop: raw?.botLoop,
     statusCard: raw?.statusCard === undefined ? "off" : raw.statusCard,
     statusCardSummary: raw?.statusCardSummary === undefined ? true : raw.statusCardSummary,
+    statusCardSummaryPlacement: raw?.statusCardSummaryPlacement === undefined ? "reply" : raw.statusCardSummaryPlacement,
     statusCardRecap: raw?.statusCardRecap === undefined ? false : raw.statusCardRecap,
     statusCardMaxToolRows: raw?.statusCardMaxToolRows === undefined ? statusCardToolRows.default : raw.statusCardMaxToolRows,
     agentId: raw?.agentId,
@@ -73,6 +74,9 @@ export function configurationError(account: Account) {
   if (!statusCardModes.includes(account.statusCard) || typeof account.statusCardSummary !== "boolean" ||
       typeof account.statusCardRecap !== "boolean") {
     return "invalid status card mode, summary or recap";
+  }
+  if (!statusCardSummaryPlacements.includes(account.statusCardSummaryPlacement)) {
+    return "invalid status card summary placement";
   }
   if (!Number.isInteger(account.statusCardMaxToolRows) || account.statusCardMaxToolRows < statusCardToolRows.minimum ||
       account.statusCardMaxToolRows > statusCardToolRows.maximum) {
@@ -243,7 +247,8 @@ export async function dispatchInbound(
   const cardMode = account.statusCard;
   const card = toolPresentation && (cardMode === "plain" || cardMode === "icons" || cardMode === "detailed")
     ? createStatusCard({
-      mode: cardMode, summary: account.statusCardSummary, recap: account.statusCardRecap === true, transport,
+      mode: cardMode, summary: account.statusCardSummary, summaryPlacement: account.statusCardSummaryPlacement,
+      recap: account.statusCardRecap === true, transport,
       target: message.channelId, replyTo: message.id, toolPresentation,
       toolRowLimit: account.statusCardMaxToolRows,
       onError: event => log("warn", event),
@@ -253,8 +258,10 @@ export async function dispatchInbound(
   abortSignal.addEventListener("abort", stopTyping, { once: true });
   log("debug", "inbound_dispatched");
   const wantsRecap = !!card && (account.statusCardSummary || account.statusCardRecap);
-  let confirmedFinalReplyId: string | undefined;
-  let lastAcceptedFinalReplyId: string | undefined;
+  const appendSummary = !!card && account.statusCardSummary && account.statusCardSummaryPlacement === "append";
+  let confirmedFinalReply: ConfirmedFinalReply | undefined;
+  let lastAcceptedFinalReply: ConfirmedFinalReply | undefined;
+  let lastSentFinalText: { id: string; text: string } | undefined;
   try {
     const turn = await runtime.inbound.dispatch({
       cfg, channel, accountId, route: { agentId: route.agentId, sessionKey: route.sessionKey }, ctxPayload,
@@ -263,8 +270,11 @@ export async function dispatchInbound(
         deliver: async (payload: VoicePayload, info?: { kind: string }) => {
           if (abortSignal.aborted) return { visibleReplySent: false };
           const voice = payload.audioAsVoice === true;
-          const track = voice || (wantsRecap && info?.kind === "final");
+          const trackFinal = wantsRecap && info?.kind === "final";
+          if (trackFinal) lastSentFinalText = undefined;
+          const track = voice || trackFinal;
           const sdk = track ? await import("openclaw/plugin-sdk/channel-inbound") : undefined;
+          let finalTextChunk: typeof lastSentFinalText;
           const results: { messageId: string }[] = [];
           const content: string[] = [];
           const accepted = () => sdk!.createAcceptedChannelDeliveryResult({
@@ -288,13 +298,22 @@ export async function dispatchInbound(
               for (const chunk of runtime.text.chunkText(payload.text, textChunkLimit)) {
                 if (abortSignal.aborted && !track) return;
                 abortSignal.throwIfAborted();
-                afterSend(await transport.send(message.channelId, chunk, message.id), chunk);
+                const id = await transport.send(message.channelId, chunk, message.id);
+                afterSend(id, chunk);
+                if (appendSummary && trackFinal) finalTextChunk = { id, text: chunk };
               }
             }
           } catch (error) {
             throw results.length ? sdk!.createChannelPartialDeliveryError(error, accepted()) : error;
           }
-          if (track) return results.length ? accepted() : { visibleReplySent: false };
+          if (track) {
+            if (!results.length) return { visibleReplySent: false };
+            const result = accepted();
+            // Keep only the last chunk of the current delivery, never any voice
+            // caption. The observer pairs it with the SDK receipt by Fluxer ID.
+            if (trackFinal) lastSentFinalText = finalTextChunk;
+            return result;
+          }
         },
         ...(wantsRecap ? {
           // Core calls this only once an attempt settles. Require a real Fluxer
@@ -306,7 +325,12 @@ export async function dispatchInbound(
             const replyId = result.messageIds?.at(-1);
             if (!replyId) return;
             const { isReplyPayloadTerminalContent } = await import("openclaw/plugin-sdk/reply-payload");
-            if (isReplyPayloadTerminalContent(payload)) lastAcceptedFinalReplyId = replyId;
+            if (isReplyPayloadTerminalContent(payload)) {
+              lastAcceptedFinalReply = {
+                id: replyId,
+                text: lastSentFinalText?.id === replyId ? lastSentFinalText.text : undefined,
+              };
+            }
           },
         } : {}),
         onError: () => log("error", "reply_delivery_failed"),
@@ -322,12 +346,12 @@ export async function dispatchInbound(
     const final = receipt?.counts?.final;
     if (!receipt?.hasPendingDelivery && final?.delivered > 0 &&
         final.failedBeforeSend === 0 && final.failedAfterSend === 0) {
-      confirmedFinalReplyId = lastAcceptedFinalReplyId;
+      confirmedFinalReply = lastAcceptedFinalReply;
     }
   } finally {
     abortSignal.removeEventListener("abort", stopTyping);
     stopTyping();
-    await card?.close(confirmedFinalReplyId);
+    await card?.close(confirmedFinalReply);
   }
 }
 
