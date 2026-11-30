@@ -59,6 +59,18 @@ Leave the existing integration enabled and connect the test bot to a different c
 
 These checks establish live behavior separately from local package and routing tests.
 
+## Live status cards (optional)
+
+Set `channels.fluxer.statusCard` to `"plain"` or `"icons"` to enable status cards for eligible inbound Fluxer turns. The default is `"off"`. Both modes show the same information; icons add visual status markers. `channels.fluxer.statusCardRecap: true` adds a grouped recap of observed tool outcomes to the same final card. The recap is off by default and has no effect if cards are off.
+
+When OpenClaw supplies eligible progress, the bot posts one silent reply to the triggering message and updates that message in place via Fluxer's message edit API. The normal answer remains separate. On OpenClaw 2026.11.12, this uses the channel reply options for prepared run start, structured plan and item events, and terminal outcome. It respects the SDK's source-delivery and required-reply gates, replaces default tool progress messages on opted-in turns, and does not open a card for turns without displayable progress. Explicit `message` sends do not create cards. Progress for queued/collected followups is not retained by this implementation.
+
+The card shows up to five SDK plan steps in order and up to five tool rows (running calls first, then the most recent finished calls). The visible tool count and recap count distinct calls with a usable SDK identity and a displayable tool name, not every call made by the agent. Unknown outcomes are not counted as successes; an unfinished visible call becomes `Unknown` at settlement. The card does not show tool arguments, tool result text, command output, plan explanations, or reasoning. Plan steps themselves are user-facing SDK text, so enable cards only in channels whose audience should see the agent's plan. The channel callback contract does not supply authoritative turn start/end timestamps, total tool-call counts, or separate run cancellation outcomes. Elapsed time, turn duration and unobserved tools are omitted rather than estimated. The card's run outcome describes agent execution, not confirmed delivery of the final answer.
+
+If creating or editing a card fails, the plugin stops writing that card and reports `status_card_delivery_failed`; it does not recreate the card or interrupt the normal reply. A stale card can remain if Fluxer no longer accepts edits.
+
+On the designated test instance, first verify unchanged behavior with cards off. Then test both modes using a turn with slow tool work and an explicit plan: the Fluxer client should render a single linked card, keep the card's message ID across live and terminal edits, and show the normal answer separately. Verify a turn without progress stays card-free and an explicit send does not create a card. During a failed card edit, confirm the normal reply still arrives. Local mocked REST tests do not establish live Fluxer client rendering.
+
 ## Incoming images
 
 Admitted messages can contain PNG, JPEG, or WebP images, with or without a caption. Image understanding depends on the configured OpenClaw model and media settings. The plugin accepts up to three images, 5 MiB per image and 10 MiB total, with a 10-second download budget per message. It only downloads verified same-origin HTTPS attachment paths, without credentials or redirects. Cross-origin and authenticated API-proxied media are not supported. Captions still reach the agent when an image cannot be loaded; a message without text only starts a turn if an image was saved.

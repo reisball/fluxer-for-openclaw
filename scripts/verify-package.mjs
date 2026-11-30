@@ -22,9 +22,15 @@ try {
   assert.ok(Object.hasOwn(cfg.uiHints, "botAllowFrom"));
   assert.ok(Object.hasOwn(cfg.schema.properties, "requireMention"));
   assert.ok(!Object.hasOwn(cfg.schema.properties, "token"));
+  assert.deepEqual(cfg.schema.properties.statusCard, {
+    type: "string", enum: ["off", "plain", "icons"], default: "off",
+  });
+  assert.deepEqual(cfg.schema.properties.statusCardRecap, { type: "boolean", default: false });
+  assert.ok(cfg.uiHints.statusCard.help && cfg.uiHints.statusCardRecap.help);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/channel-core/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/media-understanding-runtime/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/outbound-media/);
+  assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/channel-outbound/);
   if (process.env.OPENCLAW_SDK_ROOT) {
     execFileSync("tar", ["-xf", archive, "-C", temp]);
     const staged = join(temp, "package");

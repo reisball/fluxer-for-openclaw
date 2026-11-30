@@ -27,6 +27,7 @@ await Promise.all([writeFile(autoWav, audio), writeFile(explicitWav, audio)]);
 const origin = "https://fluxer.invalid";
 const gateway = "wss://fluxer.invalid/ws";
 const posts = [];
+const patches = [];
 let socket;
 let failVoice;
 globalThis.WebSocket = class extends EventEmitter {
@@ -41,9 +42,9 @@ globalThis.WebSocket = class extends EventEmitter {
       user: { id: "99", bot: true }, session_id: "fixture", guilds: [],
     } }));
   }
-  message() {
+  message(id = "10") {
     this.emit("message", JSON.stringify({ op: 0, t: "MESSAGE_CREATE", s: 1, d: {
-      id: "10", guild_id: "30", channel_id: "20", author: { id: "40" },
+      id, guild_id: "30", channel_id: "20", author: { id: "40" },
       type: 0, content: "Hello <@99>", mentions: [{ id: "99" }],
     } }));
   }
@@ -65,6 +66,10 @@ globalThis.fetch = async (url, init) => {
       if (failVoice && init.body instanceof FormData) throw new Error("Lost create response");
       return Response.json({ id: String(100 + n) });
     }
+    case origin + "/api/v1/channels/20/messages/106":
+      assert.equal(init.method, "PATCH");
+      patches.push(JSON.parse(init.body));
+      return Response.json({ id: "106", channel_id: "20" });
     default:
       assert.fail("Unexpected network destination");
   }
@@ -79,15 +84,28 @@ const cfg = { channels: { fluxer: { enabled: true, origin, guildId: "30", channe
 const controller = new AbortController();
 let status = {};
 const inbound = Promise.withResolvers();
+const resolved = plugin.config.resolveAccount(cfg);
+assert.equal(resolved.statusCard, "off");
 const started = plugin.gateway.startAccount({
-  cfg, account: plugin.config.resolveAccount(cfg), abortSignal: controller.signal,
+  cfg, account: resolved, abortSignal: controller.signal,
   getStatus: () => status, setStatus: (s) => { status = s; },
   channelRuntime: {
     routing: { resolveAgentRoute: () => ({ agentId: "fixture", sessionKey: "fixture", matchedBy: "binding.peer" }) },
     text: { chunkText: (text) => [text] }, media: { saveMediaBuffer: () => assert.fail("Not inbound media") },
     inbound: {
       buildContext: (facts) => facts,
-      async dispatch({ delivery }) {
+      async dispatch({ delivery, ctxPayload, replyOptions }) {
+        if (ctxPayload.messageId === "11") {
+          replyOptions.onPreparedAgentRunStart({ runId: "fixture", transcriptStart: null });
+          replyOptions.onItemEvent({ kind: "tool", toolCallId: "alpha", phase: "start", name: "web_search",
+            status: "running", meta: "private search arguments" });
+          await sleep(10);
+          replyOptions.onItemEvent({ kind: "tool", toolCallId: "alpha", phase: "end", status: "completed" });
+          replyOptions.onAgentRunTerminalOutcome("completed");
+          await delivery.deliver({ text: "Normal final reply" });
+          return;
+        }
+        assert.equal(replyOptions.onItemEvent, undefined);
         try {
           // Simulates the released TTS payload after synthesis, not a provider call.
           const receipt = await delivery.deliver({ audioAsVoice: true, mediaUrl: autoWav, text: "Automatic reply" });
@@ -152,8 +170,22 @@ try {
   await assert.rejects(plugin.outbound.sendPayload(explicit), /fluxer_request_failed/);
   assert.equal(posts.length, 6);
   assert.ok(posts[5] instanceof FormData);
+
+  // Exercise the staged plugin's SDK formatter and same-ID transport. The
+  // channel-runtime fixture calls the SDK callbacks; no agent or provider runs.
+  resolved.statusCard = "icons";
+  resolved.statusCardRecap = true;
+  socket.message("11");
+  await waitFor(() => posts.length === 8 && patches.length === 1);
+  const card = JSON.parse(posts[6]);
+  assert.equal(card.message_reference.message_id, "11");
+  assert.match(card.content, /▶️ Running: Web Search/);
+  assert.doesNotMatch(card.content, /private search arguments/);
+  assert.equal(JSON.parse(posts[7]).content, "Normal final reply");
+  assert.match(patches[0].content, /✅ Succeeded: Web Search ×1/);
+  assert.deepEqual(patches[0].allowed_mentions, { parse: [], replied_user: false });
 } finally {
   controller.abort();
   await started;
 }
-console.log("OpenClaw 2026.11.12 packaged voice callback and explicit adapter smoke passed (mock Fluxer)");
+console.log("OpenClaw 2026.11.12 packaged status card, voice callback and explicit adapter smoke passed (mock Fluxer)");

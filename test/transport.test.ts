@@ -53,6 +53,8 @@ function setup(t: TestContext, overrides: {
   registeredGateway?: string;
   gatewayStatus?: number;
   sendStatus?: number;
+  editStatus?: number;
+  editResult?: object;
   hangOnSend?: boolean;
   media?: (url: string) => Response;
 } = {}) {
@@ -87,6 +89,9 @@ function setup(t: TestContext, overrides: {
         });
       }
       return Response.json({ id: "101" }, { status: overrides.sendStatus ?? 200 });
+    }
+    if (request === api.replace(/\/$/, "") + "/v1/channels/20/messages/101") {
+      return Response.json(overrides.editResult ?? { id: "101", channel_id: "20" }, { status: overrides.editStatus ?? 200 });
     }
     if (request === api.replace(/\/$/, "") + "/v1/channels/20/typing") return new Response(null, { status: 204 });
     if (request.includes("/attachments/") && overrides.media) return overrides.media(request);
@@ -643,4 +648,43 @@ test("voice POST rejection and ambiguous timeout make no fallback or retry", asy
     await assert.rejects(pending, { message: "fluxer_request_aborted" });
     assert.equal(calls.filter(({ init }) => init.method === "POST").length, 1);
   });
+});
+
+test("native PATCH edits just the confirmed bot message with no mentions or reply retargeting", async (t) => {
+  const { calls, promise } = setup(t);
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const id = await transport.send("20", "First", "10", { silent: true });
+  await transport.editText("20", id, "Updated");
+  const edit = calls.at(-1)!;
+  assert.equal(edit.url, origin + "/api/v1/channels/20/messages/101");
+  assert.equal(edit.init.method, "PATCH");
+  assert.equal(edit.init.redirect, "error");
+  assert.equal(new Headers(edit.init.headers).get("Authorization"), "Bot " + token);
+  assert.deepEqual(JSON.parse(edit.init.body as string), {
+    content: "Updated", allowed_mentions: { parse: [], replied_user: false },
+  });
+  const count = calls.length;
+  await assert.rejects(transport.editText("20", "../101", "Updated"), /target_invalid/);
+  await assert.rejects(transport.editText("20", id, "x".repeat(2001)), /text_invalid/);
+  assert.equal(calls.length, count);
+});
+
+test("PATCH rejects rate limits, missing ownership confirmation and permission failures without retries", async t => {
+  for (const [title, opts, error] of [
+    ["wrong channel", { editResult: { id: "101", channel_id: "21" } }, /edit_unconfirmed/],
+    ["wrong ID", { editResult: { id: "102", channel_id: "20" } }, /edit_unconfirmed/],
+    ["rate limit", { editStatus: 429 }, /rate_limited/],
+    ["forbidden", { editStatus: 403 }, /edit_unconfirmed/],
+  ] as const) {
+    await t.test(title, async t => {
+      const { calls, promise } = setup(t, opts);
+      await nextTurn();
+      Socket.sockets[0].ready();
+      const transport = await promise;
+      await assert.rejects(transport.editText("20", "101", "Updated"), error);
+      assert.equal(calls.filter(c => c.init.method === "PATCH").length, 1);
+    });
+  }
 });

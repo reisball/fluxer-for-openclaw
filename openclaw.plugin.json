@@ -75,6 +75,15 @@
               }
             }
           },
+          "statusCard": {
+            "type": "string",
+            "enum": ["off", "plain", "icons"],
+            "default": "off"
+          },
+          "statusCardRecap": {
+            "type": "boolean",
+            "default": false
+          },
           "botLoop": {
             "type": "object",
             "additionalProperties": false,
@@ -155,6 +164,14 @@
         },
         "botRequireMention": {
           "label": "Require bot mentions"
+        },
+        "statusCard": {
+          "label": "Live status card",
+          "help": "Edit one status message for an inbound turn: off, plain text, or icons."
+        },
+        "statusCardRecap": {
+          "label": "Status card tool recap",
+          "help": "Summarize visible tool outcomes on the final card when status cards are enabled."
         },
         "botLoop": {
           "label": "Bot loop limits"

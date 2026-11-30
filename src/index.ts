@@ -1,4 +1,5 @@
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
+import { buildChannelProgressDraftLine } from "openclaw/plugin-sdk/channel-outbound";
 import { createBotLoopGuard } from "./bot-loop.ts";
 import { createTransport } from "./transport.ts";
 import type { Transport } from "./transport.ts";
@@ -7,6 +8,12 @@ import {
   acceptsChannel, accountId, channel, configurationError, createLogger, createQueue, dispatchInbound,
   inboundTrigger, isId, normalizeTarget, resolveAccount, resolveChannelAccount, textChunkLimit,
 } from "./channel.ts";
+
+// The public SDK formatter can include sensitive argument-derived details.
+// Pass only a tool identifier and take only the display label.
+const statusToolLabel = (name: string) => /^[a-zA-Z0-9_.:-]{1,128}$/.test(name)
+  ? buildChannelProgressDraftLine({ event: "item", itemKind: "tool", name })?.label
+  : undefined;
 
 const liveAccounts = new Map<string, Transport>();
 let starting = false;
@@ -93,7 +100,8 @@ export const plugin = {
         });
         if (ctx.abortSignal.aborted) return;
         const run = transport;
-        enqueue = createQueue(run.signal, (msg) => dispatchInbound(ctx, run, msg, log, allowBot), log);
+        enqueue = createQueue(run.signal, (msg) =>
+          dispatchInbound(ctx, run, msg, log, allowBot, undefined, statusToolLabel), log);
         liveAccounts.set(accountId, run);
         if (ready) setConnected(true);
         if (await finished) throw new Error("Fluxer gateway disconnected permanently");
