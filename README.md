@@ -1,11 +1,11 @@
 # Fluxer for OpenClaw
 
-An unofficial community plugin that connects an OpenClaw agent to a hosted or self-hosted Fluxer community. It runs in the OpenClaw Gateway; no separate bridge is required.
+A plugin that connects OpenClaw to Fluxer.
 
 - Send and receive text in community channels, with linked replies and typing indicators.
 - Receive PNG, JPEG, and WebP images. Receive and transcribe native voice messages, or send native voice using PCM WAV.
 - Optionally show live tool activity in a temporary status card and append a short turn summary.
-- Limit access to selected channels, require mentions, or allow specific bots. Direct messages and ordinary outbound attachments are not supported.
+- Choose which community channels the bot responds in, whether it requires a mention, and which other bots can address it.
 
 ## Getting started
 
