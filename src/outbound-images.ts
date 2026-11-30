@@ -4,6 +4,9 @@ import type { Transport } from "./transport.ts";
 
 const extensions = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" } as const;
 type ImageType = keyof typeof extensions;
+// Identifies batch rejections before any send is attempted.
+export class OutboundImageRejectedError extends Error {}
+
 export type OutboundImage = { bytes: Buffer; contentType: ImageType; filename: string };
 
 export function imageSources(payload: Pick<VoicePayload, "mediaUrl" | "mediaUrls">) {
@@ -19,8 +22,8 @@ export async function imageMediaOptions(cfg: Config, host?: MediaOptions): Promi
     return { mediaLocalRoots: host.mediaLocalRoots, mediaReadFile: host.mediaReadFile,
       mediaAccess: { ...configAccess, ...host.mediaAccess } };
   }
-  // Inbound delivery has no per-request local read grant. Only expose the SDK's
-  // generated-image directory, never a root derived from the payload itself.
+  // Limit explicit local roots to the SDK's generated-image directory. The SDK
+  // also resolves its managed inbound media references under its own rules.
   const { getMediaDir } = await import("openclaw/plugin-sdk/media-runtime");
   return { mediaAccess: { ...configAccess, localRoots: [join(getMediaDir(), "tool-image-generation")] } };
 }
@@ -42,7 +45,7 @@ export async function deliverImagePayload({
   afterSend?: (messageId: string, text?: string) => Promise<void> | void;
 }) {
   signal.throwIfAborted();
-  if (!sources.length || sources.length > 10) throw new Error("fluxer_invalid_image_count");
+  if (!sources.length || sources.length > 10) throw new OutboundImageRejectedError("fluxer_invalid_image_count");
   const { loadOutboundMediaFromUrl } = await import("openclaw/plugin-sdk/outbound-media");
   const { detectMime } = await import("openclaw/plugin-sdk/media-runtime");
   const images: OutboundImage[] = [];
@@ -50,7 +53,7 @@ export async function deliverImagePayload({
   // Validate the entire batch before making the first post.
   for (const source of sources) {
     signal.throwIfAborted();
-    if (remaining <= 0) throw new Error("fluxer_image_size_exceeded");
+    if (remaining <= 0) throw new OutboundImageRejectedError("fluxer_image_size_exceeded");
     let bytes: Buffer;
     try {
       ({ buffer: bytes } = await loadOutboundMediaFromUrl(source, {
@@ -59,10 +62,10 @@ export async function deliverImagePayload({
       }));
     } catch {
       signal.throwIfAborted();
-      throw new Error("fluxer_image_media_load_rejected");
+      throw new OutboundImageRejectedError("fluxer_image_media_load_rejected");
     }
     const contentType = await detectMime({ buffer: bytes });
-    if (!contentType || !Object.hasOwn(extensions, contentType)) throw new Error("fluxer_image_format_unsupported");
+    if (!contentType || !Object.hasOwn(extensions, contentType)) throw new OutboundImageRejectedError("fluxer_image_format_unsupported");
     const type = contentType as ImageType;
     remaining -= bytes.byteLength;
     images.push({ bytes, contentType: type, filename: `image-${images.length + 1}.${extensions[type]}` });

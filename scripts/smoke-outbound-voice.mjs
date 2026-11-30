@@ -180,7 +180,7 @@ const started = plugin.gateway.startAccount({
         try {
           // Simulates the released TTS payload after synthesis, not a provider call.
           const receipt = await delivery.deliver({ audioAsVoice: true, mediaUrl: autoWav, text: "Automatic reply" });
-          await delivery.deliver({ text: "Ordinary reply" });
+          await delivery.deliver({ mediaUrl: autoWav, audioAsVoice: false, text: "Ordinary reply" });
           inbound.resolve(receipt);
         } catch (error) {
           inbound.reject(error);
