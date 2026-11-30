@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import test from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { createQueue, dispatchInbound, inboundTrigger, resolveAccount } from "../src/channel.ts";
 import { downloadVoice, MAX_VOICE_BYTES, normalizeVoiceAttachment, type VoiceTranscriber } from "../src/inbound-voice.ts";
 import type { FluxerMessage, Transport } from "../src/transport.ts";
@@ -84,6 +85,18 @@ test("voice download rejects malformed bytes, status, MIME and bad stream bounds
   assert.equal(called, before);
 });
 
+test("WAV markers require exact bytes, including the high bit", async (t) => {
+  let bytes = wav;
+  t.mock.method(globalThis, "fetch", async () =>
+    new Response(new Uint8Array(bytes), { headers: { "content-type": "audio/wav" } }));
+  for (const offset of [0, 8, 12, 36]) {
+    bytes = Buffer.from(wav);
+    bytes[offset] |= 0x80;
+    assert.ok(!(await downloadVoice(attachment, endpoints, scope, "test-hidden", new AbortController().signal)),
+      `expected rejection at byte ${offset}`);
+  }
+});
+
 test("M4A must have a bounded audio-only container, not an MP4 video or just a MIME claim", async (t) => {
   let bytes = mp4SoundContainer();
   t.mock.method(globalThis, "fetch", async () =>
@@ -142,7 +155,7 @@ function pipeline(variant?: { disabled?: boolean; binding?: string; downloadFail
   const logs: string[] = [];
   const calls: string[] = [];
   const transport: Transport = {
-    botId: "44", typing: async () => { calls.push("typing"); }, stop: async () => {},
+    botId: "44", signal: controller.signal, typing: async () => { calls.push("typing"); }, stop: async () => {},
     inGuild: async () => true, downloadImages: async () => { calls.push("image"); return []; },
     downloadVoice: async () => {
       calls.push("download");
@@ -151,7 +164,7 @@ function pipeline(variant?: { disabled?: boolean; binding?: string; downloadFail
     send: async (...args: unknown[]) => { sent.push(args); return "999"; },
   };
   const ctx = {
-    account, cfg, abortSignal: controller.signal,
+    account, cfg,
     channelRuntime: {
       routing: { resolveAgentRoute: () => route },
       inbound: {
@@ -285,4 +298,47 @@ test("the transcription deadline produces one failure rather than dispatching a 
   assert.equal(p.sent[0][2], voice.id);
   assert.deepEqual(p.dispatched, []);
   await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
+});
+
+test("a provider that ignores abort does not retain scratch or block the inbound queue", { timeout: 2000 }, async (t) => {
+  const p = pipeline();
+  const timeout = new AbortController();
+  let deadlines = 0;
+  t.mock.method(AbortSignal, "timeout", () => ++deadlines === 1 ? timeout.signal : new AbortController().signal);
+  const entered = Promise.withResolvers<void>();
+  const drained = Promise.withResolvers<void>();
+  const stalled = Promise.withResolvers<Awaited<ReturnType<VoiceTranscriber>>>();
+  let scratch!: string;
+  let calls = 0;
+  const transcribe: VoiceTranscriber = ({ filePath }, execution) => {
+    if (++calls > 1) return Promise.resolve({ text: "available again" });
+    scratch = filePath;
+    execution.signal.addEventListener("abort", () => entered.resolve(), { once: true });
+    timeout.abort();
+    return stalled.promise;
+  };
+  const queue = createQueue(p.controller.signal, async (msg) => {
+    await dispatchInbound(p.ctx, p.transport, msg, p.log, undefined, transcribe);
+    if (msg.id === "103") drained.resolve();
+  }, p.log);
+  queue(voice);
+  queue({ ...voice, id: "102" });
+  queue({ ...voice, id: "103", voiceMessage: undefined, text: "next text" });
+  try {
+    await entered.promise;
+    await drained.promise;
+    await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
+    assert.equal(calls, 1);
+    assert.deepEqual(p.sent.map((reply) => reply[2]), ["101", "102"]);
+    assert.deepEqual(p.contexts.map((ctx) => ctx.message.body), ["next text"]);
+    stalled.reject(new Error("late private provider failure"));
+    await nextTurn();
+    await dispatchInbound(p.ctx, p.transport, { ...voice, id: "104" }, p.log, undefined, transcribe);
+    assert.equal(calls, 2);
+    assert.deepEqual(p.contexts.map((ctx) => ctx.message.body),
+      ["next text", "[Fluxer voice message; untrusted transcript]\navailable again"]);
+    assert.equal(p.sent.length, 2);
+  } finally {
+    stalled.resolve({ text: "late" });
+  }
 });

@@ -153,7 +153,8 @@ export async function dispatchInbound(
   ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
   allowBot?: (channelId: string, senderId: string) => boolean, transcriber?: VoiceTranscriber,
 ) {
-  const { account, channelRuntime: runtime, cfg, abortSignal } = ctx;
+  const { account, channelRuntime: runtime, cfg } = ctx;
+  const abortSignal = transport.signal;
   const trigger = inboundTrigger(message, account, transport.botId);
   if (!trigger || abortSignal.aborted) return;
   const peer = { kind: "channel", id: message.channelId };

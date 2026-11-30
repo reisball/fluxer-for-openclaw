@@ -77,11 +77,11 @@ export function normalizeVoiceAttachment(raw: unknown, endpoints: VoiceEndpoints
 
 // Verify the PCM shape produced by Fluxer's WAV encoder, not just RIFF magic.
 function isNativeWav(bytes: Buffer) {
-  if (bytes.length <= 44 || bytes.toString("ascii", 0, 4) !== "RIFF" ||
-      bytes.readUInt32LE(4) !== bytes.length - 8 || bytes.toString("ascii", 8, 16) !== "WAVEfmt " ||
+  if (bytes.length <= 44 || bytes.toString("latin1", 0, 4) !== "RIFF" ||
+      bytes.readUInt32LE(4) !== bytes.length - 8 || bytes.toString("latin1", 8, 16) !== "WAVEfmt " ||
       bytes.readUInt32LE(16) !== 16 || bytes.readUInt16LE(20) !== 1 || bytes.readUInt16LE(22) !== 1 ||
       bytes.readUInt16LE(32) !== 2 || bytes.readUInt16LE(34) !== 16 ||
-      bytes.toString("ascii", 36, 40) !== "data" || bytes.readUInt32LE(40) !== bytes.length - 44 ||
+      bytes.toString("latin1", 36, 40) !== "data" || bytes.readUInt32LE(40) !== bytes.length - 44 ||
       bytes.length % 2 !== 0) return false;
   const sampleRate = bytes.readUInt32LE(24);
   return sampleRate >= 8000 && sampleRate <= 192000 && bytes.readUInt32LE(28) === sampleRate * 2;
@@ -185,6 +185,29 @@ const transcribeWithSdk: VoiceTranscriber = async (params, execution) => {
   return runMediaUnderstandingFile(params, execution);
 };
 
+// Fluxer has one account. Keep its SDK slot across transport restarts until
+// the actual operation settles, even after the caller stops waiting.
+let transcriptionInFlight = false;
+
+async function runBoundedTranscription(params: TranscribeParams, signal: AbortSignal, transcribe: VoiceTranscriber) {
+  signal.throwIfAborted();
+  if (transcriptionInFlight) return;
+  const abort = Promise.withResolvers<never>();
+  const onAbort = () => abort.reject(signal.reason);
+  signal.addEventListener("abort", onAbort, { once: true });
+  transcriptionInFlight = true;
+  const operation = Promise.resolve().then(() => {
+    signal.throwIfAborted();
+    return transcribe(params, { signal, assertCurrent: () => signal.throwIfAborted() });
+  }).finally(() => { transcriptionInFlight = false; });
+  try {
+    // Attach handlers to both branches, including late SDK failures.
+    return await Promise.race([operation, abort.promise]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 export async function transcribeVoice(
   audio: DownloadedVoice,
   cfg: TranscribeParams["cfg"],
@@ -192,6 +215,7 @@ export async function transcribeVoice(
   lifetime: AbortSignal,
   transcribe: VoiceTranscriber = transcribeWithSdk,
 ) {
+  if (transcriptionInFlight) return;
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(TRANSCRIPTION_TIMEOUT_MS)]);
   signal.throwIfAborted();
   const dir = await mkdtemp(join(tmpdir(), "openclaw-fluxer-voice-"));
@@ -199,12 +223,12 @@ export async function transcribeVoice(
     const filePath = join(dir, `voice.${audio.format}`);
     await writeFile(filePath, audio.bytes, { mode: 0o600, flag: "wx", signal });
     signal.throwIfAborted();
-    const result = await transcribe({
+    const result = await runBoundedTranscription({
       capability: "audio", cfg, filePath, mime: FORMATS[audio.format].mime, agentId: route.agentId,
       scopeContext: { channel: "fluxer", chatType: "channel", sessionKey: route.sessionKey },
-    }, { signal, assertCurrent: () => signal.throwIfAborted() });
+    }, signal, transcribe);
     signal.throwIfAborted();
-    const transcript = result.text?.slice(0, MAX_TRANSCRIPT_CHARS).replace(/[\p{Cc}\p{Cf}]/gu, " ").trim();
+    const transcript = result?.text?.slice(0, MAX_TRANSCRIPT_CHARS).replace(/[\p{Cc}\p{Cf}]/gu, " ").trim();
     return transcript || undefined;
   } finally {
     await rm(dir, { recursive: true, force: true });

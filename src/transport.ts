@@ -29,6 +29,7 @@ export interface FluxerMessage {
 }
 
 export interface Transport {
+  readonly signal: AbortSignal;
   botId: string;
   inGuild(channelId: string, guildId: string): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string): Promise<string>;
@@ -316,6 +317,7 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
     }
     return {
       botId: id,
+      signal: lifetime.signal,
       async inGuild(channelId, guildId) {
         requireActive();
         if (!snowflake(channelId) || !snowflake(guildId)) return false;

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { stat } from "node:fs/promises";
+import { dirname } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { after, before, test, type TestContext } from "node:test";
 import { createTransport, type FluxerMessage } from "../src/transport.ts";
@@ -286,9 +288,10 @@ test("reconnect resumes the identified shard and preserves replayed messages", a
   const { events, messages, promise } = setup(t);
   await nextTurn();
   Socket.sockets[0].ready();
-  await promise;
+  const transport = await promise;
 
   Socket.sockets[0].close(1006);
+  assert.equal(transport.signal.aborted, false);
   assert.deepEqual(events, ["ready", "fluxer_gateway_disconnected"]);
   t.mock.timers.tick(1_300);
   await nextTurn();
@@ -479,4 +482,56 @@ test("only the official instance may use its pinned separate media host", async 
   assert.equal(calls.length, 3);
   assert.equal(calls[2].url, audio.url);
   assert.equal(new Headers(calls[2].init.headers).get("authorization"), null);
+});
+
+test("terminal socket closure cancels voice ingress without waiting for the host to abort", { timeout: 2000 }, async (t) => {
+  const wav = nativeWav();
+  const { calls, controller, messages, promise } = setup(t, {
+    media: () => new Response(wav, { headers: { "Content-Type": "audio/wav" } }),
+  });
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  const transport = await promise;
+  socket.dispatch("MESSAGE_CREATE", {
+    ...message, content: "", flags: 1 << 13,
+    attachments: [{ id: "55", filename: "voice.wav", size: wav.length, content_type: "audio/wav",
+      url: origin + "/media/attachments/20/55/voice.wav" }],
+  });
+  const cfg = { channels: { fluxer: { enabled: true, origin, guildId: "30", agentId: "fixture" } } };
+  const entered = Promise.withResolvers<void>();
+  const provider = Promise.withResolvers<{ text: string }>();
+  let scratch!: string;
+  let providerSignal!: AbortSignal;
+  const contexts: unknown[] = [];
+  const ctx = {
+    account: resolveAccount(cfg, { FLUXER_BOT_TOKEN: token }), cfg, abortSignal: controller.signal,
+    channelRuntime: {
+      routing: { resolveAgentRoute: () => ({ agentId: "fixture", sessionKey: "fixture-session", matchedBy: "binding.peer" }) },
+      inbound: {
+        buildContext: (facts: unknown) => { contexts.push(facts); return facts; },
+        dispatch: async () => {},
+      },
+    },
+  };
+  assert.ok(messages[0]?.voiceMessage?.attachment);
+  const pending = dispatchInbound(ctx, transport, messages[0], () => {}, undefined, ({ filePath }, { signal }) => {
+    scratch = filePath;
+    providerSignal = signal;
+    entered.resolve();
+    return provider.promise;
+  });
+  await entered.promise;
+  socket.close(4004);
+  assert.equal(controller.signal.aborted, false);
+  try {
+    await pending;
+    await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
+  } finally {
+    provider.resolve({ text: "late transcript" });
+  }
+  await nextTurn();
+  assert.equal(providerSignal.aborted, true);
+  assert.deepEqual(contexts, []);
+  assert.equal(calls.filter(({ init }) => init.method === "POST").length, 0);
 });

@@ -41,11 +41,12 @@ test("two near-simultaneous authors keep native identities and reply targets in 
   let dispatchedSecond!: () => void;
   const second = new Promise<void>(resolve => dispatchedSecond = resolve);
   let typingCount = 0;
-  const transport = { botId: "44", typing: async () => { typingCount++; }, stop: async () => {},
+  const controller = new AbortController();
+  const transport = { botId: "44", signal: controller.signal, downloadVoice: async () => undefined, typing: async () => { typingCount++; }, stop: async () => {},
     inGuild: async () => true, downloadImages: async () => [],
     send: async (...args: unknown[]) => { sent.push(args); return "999"; } };
   const ctx = {
-    account, cfg: config, abortSignal: new AbortController().signal,
+    account, cfg: config,
     channelRuntime: {
       routing: { resolveAgentRoute: (input: any) => {
         assert.deepEqual(input.peer, { kind: "channel", id: "22" });
@@ -66,7 +67,7 @@ test("two near-simultaneous authors keep native identities and reply targets in 
   };
   const reports: string[] = [];
   const log = (_level: string, event: string) => { reports.push(event); };
-  const queue = createQueue(ctx.abortSignal, msg => dispatchInbound(ctx, transport, msg, log), log);
+  const queue = createQueue(transport.signal, msg => dispatchInbound(ctx, transport, msg, log), log);
   queue(message);
   queue(message);
   queue({ ...message, id: "102", senderId: "55", text: "Follow-up", mentionedIds: [], referenceId: "91", referencedAuthorId: "44" });
@@ -82,9 +83,9 @@ test("two near-simultaneous authors keep native identities and reply targets in 
 test("missing or mismatched bindings fail closed before context, typing or dispatch", async () => {
   for (const route of [{ agentId: "example-agent", matchedBy: "default" }, { agentId: "other", matchedBy: "binding.peer" }]) {
     const failures: string[] = [];
-    const ctx = { account, abortSignal: new AbortController().signal,
+    const ctx = { account,
       channelRuntime: { routing: { resolveAgentRoute: () => route } } };
-    await dispatchInbound(ctx, { botId: "44" } as any, message, (_level, event) => failures.push(event));
+    await dispatchInbound(ctx, { botId: "44", signal: new AbortController().signal } as any, message, (_level, event) => failures.push(event));
     assert.deepEqual(failures, ["agent_binding_missing_or_mismatched"]);
   }
 });

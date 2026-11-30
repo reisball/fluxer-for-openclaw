@@ -58,9 +58,7 @@ export const plugin = {
       const onAbort = () => finish(false);
       ctx.abortSignal.addEventListener("abort", onAbort, { once: true });
       const allowBot = createBotLoopGuard(ctx.account.botLoop);
-      const queue = createQueue(ctx.abortSignal, async (msg) => {
-        if (transport) await dispatchInbound(ctx, transport, msg, log, allowBot);
-      }, log);
+      let enqueue: ReturnType<typeof createQueue> | undefined;
       starting = true;
       log("info", "channel_starting");
       try {
@@ -85,11 +83,13 @@ export const plugin = {
             log("warn", "transport_event_failed");
           },
           onMessage: (msg) => {
-            if (transport && inboundTrigger(msg, ctx.account, transport.botId)) queue(msg);
+            if (transport && inboundTrigger(msg, ctx.account, transport.botId)) enqueue?.(msg);
           },
         });
         if (ctx.abortSignal.aborted) return;
-        liveAccounts.set(accountId, transport);
+        const run = transport;
+        enqueue = createQueue(run.signal, (msg) => dispatchInbound(ctx, run, msg, log, allowBot), log);
+        liveAccounts.set(accountId, run);
         if (ready) setConnected(true);
         if (await finished) throw new Error("Fluxer gateway disconnected permanently");
       } catch {
