@@ -55,9 +55,9 @@ function mockClock(t: TestContext) {
   };
 }
 
-test("live card is only tools; advances in place; no timer, terminal edit or deletion before close", async (t) => {
+test("Working header displays elapsed time and refreshes in place until terminal outcome", async (t) => {
   const tick = mockClock(t);
-  for (const mode of ["plain", "icons"] as const) {
+  for (const mode of ["plain", "icons", "detailed"] as const) {
     const card = fixture(mode, { summary: true, recap: true });
     assert.ok(!Object.hasOwn(card.options, "onPlanUpdate"));
     card.start();
@@ -68,23 +68,69 @@ test("live card is only tools; advances in place; no timer, terminal edit or del
     card.tool("unfinished", "running", { name: "read" });
     tick(1250);
     await setImmediate();
-    const text = card.operations[1].text;
-    assert.equal(text, mode === "plain" ? "Running: Label read\nFailed: Label read"
-      : "📖 ⏳ Label read\n📖 ❌ Label read");
-    tick(12000);
+    const header = (elapsed: string) => (mode === "plain" ? "" : "⏳ ") + "Working · " + elapsed;
+    assert.equal(card.operations[0].text, header("00:00") + "\n" +
+      (mode === "plain" ? "Running: Label read" : "📖 ⏳ Label read"));
+    const rows = mode === "plain" ? "Running: Label read\nFailed: Label read" : "📖 ⏳ Label read\n📖 ❌ Label read";
+    assert.equal(card.operations[1].text, header("00:01") + "\n" + rows);
+    tick(9999);
+    await setImmediate();
+    assert.equal(card.operations.length, 2);
+    tick(1);
+    await setImmediate();
+    assert.equal(card.operations[2].text, header("00:11") + "\n" + rows);
     card.end("completed");
     tick(30000);
     await setImmediate();
-    assert.equal(card.operations.length, 2);
-    await card.close(true);
-    await card.close(true);
+    assert.equal(card.operations.length, 3);
+    await card.close("300");
+    await card.close("300");
     assert.deepEqual(card.operations.map(e => [e.method, e.target, e.id]), [
-      ["POST", "22", "10"], ["PATCH", "22", "99"], ["DELETE", "22", "99"], ["RECAP", "22", "10"],
+      ["POST", "22", "10"], ["PATCH", "22", "99"], ["PATCH", "22", "99"], ["DELETE", "22", "99"], ["RECAP", "22", "300"],
     ]);
-    assert.match(card.operations[3].text!, /00:13 · (?:Observed tool calls: 2|2 calls)/);
-    assert.match(card.operations[3].text!, /(?:Unknown: |❔ )Label read ×1/);
-    assert.match(card.operations[3].text!, /(?:Failed: |❌ )Label read ×1/);
+    assert.match(card.operations[4].text!, /00:11 · (?:Observed tool calls: 2|2 calls)/);
+    assert.match(card.operations[4].text!, /(?:Unknown: |❔ )Label read ×1/);
+    assert.match(card.operations[4].text!, /(?:Failed: |❌ )Label read ×1/);
   }
+});
+
+test("clock requires a confirmed card and off-screen updates do not accelerate clock writes", async (t) => {
+  const tick = mockClock(t);
+  const deferred = Promise.withResolvers<void>();
+  const card = fixture("plain", { toolRowLimit: 1, deferCreate: deferred.promise });
+  card.start();
+  card.tool("hidden", "running", { hideFromChannelProgress: true });
+  tick(20000);
+  await setImmediate();
+  assert.deepEqual(card.operations, []);
+  card.tool("read", "running");
+  await setImmediate();
+  tick(2500);
+  card.tool("offscreen", "completed");
+  await setImmediate();
+  assert.deepEqual(card.operations.map(o => o.method), ["POST"]);
+  deferred.resolve();
+  await setImmediate();
+  tick(7499);
+  await setImmediate();
+  assert.equal(card.operations.length, 1);
+  tick(1);
+  await setImmediate();
+  assert.equal(card.operations[1].text, "Working · 00:30\nRunning: Label read");
+  // Terminal arrives after the timer callback, before its queued write.
+  tick(10000);
+  card.end("completed");
+  await setImmediate();
+  assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH"]);
+  // A late privacy retraction still clears the row, with a frozen clock.
+  tick(20000);
+  card.tool("read", "completed", { hideFromChannelProgress: true });
+  await setImmediate();
+  assert.equal(card.operations[2].text, "Working · 00:40\nSucceeded: Label offscreen");
+  await card.close();
+  tick(20000);
+  await setImmediate();
+  assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "PATCH", "DELETE"]);
 });
 
 test("row caps preserve running priority; recap counts all distinct observed calls and groups matching outcomes", async (t) => {
@@ -103,7 +149,7 @@ test("row caps preserve running priority; recap counts all distinct observed cal
       const live = card.operations[1].text!;
       assert.deepEqual([...live.matchAll(/Label (\w+)/g)].map(m => m[1]),
         ["active", "9", "9", "8", "7", "6", "5", "4"].slice(0, capped));
-      await card.close(true);
+      await card.close("300");
       assert.match(card.operations.at(-1)!.text!, /11 calls|Observed tool calls: 11/);
       assert.match(card.operations.at(-1)!.text!, /Label 9 ×2/);
       assert.doesNotMatch(card.operations.at(-1)!.text!, /Label 11/);
@@ -111,7 +157,8 @@ test("row caps preserve running priority; recap counts all distinct observed cal
   }
 });
 
-test("no card before prepared tool work; a queued, replaced, or aborted run cannot post a recap", async () => {
+test("no card before prepared tool work; a queued, replaced, or aborted run cannot post a recap", async (t) => {
+  const tick = mockClock(t);
   for (const stop of ["queue", "different run", "abort"] as const) {
     const card = fixture("plain", { summary: true, recap: true });
     card.tool("before", "running");
@@ -122,9 +169,11 @@ test("no card before prepared tool work; a queued, replaced, or aborted run cann
     if (stop === "different run") card.options.onPreparedAgentRunStart({ runId: "run-2", transcriptStart: null });
     if (stop === "abort") card.controller.abort();
     card.tool("after", "running");
-    await card.close(true);
+    tick(20000);
+    await setImmediate();
+    await card.close("300");
     assert.deepEqual(card.operations.map(e => e.method), stop === "abort" ? ["POST"] : ["POST", "DELETE"]);
-    assert.equal(card.operations[0].text, "Running: Label read");
+    assert.equal(card.operations[0].text, "Working · 00:00\nRunning: Label read");
   }
 });
 
@@ -132,7 +181,7 @@ test("settlement cannot create a card that had not entered transport", async () 
   const card = fixture("plain", { summary: true });
   card.start();
   card.tool("read", "running");
-  await card.close(false);
+  await card.close();
   assert.deepEqual(card.operations, []);
 });
 
@@ -152,7 +201,7 @@ test("late create receipt and in-flight edit each serialize before exact deletio
       await setImmediate();
     }
     card.end("completed");
-    const close = card.close(true);
+    const close = card.close("300");
     card.tool("late", "completed");
     await setImmediate();
     const before = mode === "edit" ? ["POST", "PATCH"] : ["POST"];
@@ -174,8 +223,12 @@ test("ambiguous create, failed edit, failed deletion and failed recap each fail 
     card.tool("read", "completed");
     tick(1250);
     await setImmediate();
-    await card.close(true);
-    await card.close(true);
+    if (fail === "create" || fail === "edit") {
+      tick(20000);
+      await setImmediate();
+    }
+    await card.close("300");
+    await card.close("300");
     const event = fail === "delete" ? "status_card_delete_failed" :
       fail === "recap" ? "status_card_recap_failed" : "status_card_delivery_failed";
     assert.deepEqual(card.errors, [event]);
@@ -196,13 +249,13 @@ test("only detailed mode shows channel-safe progressText and only while the tool
     card.tool("read", "running", { ...privateFields, phase: "update", progressText: "Checking **source**\npage 2" });
     tick(1250);
     await setImmediate();
-    if (mode === "detailed") assert.equal(card.operations[1].text, "📖 ⏳ Label read · Checking \\*\\*source\\*\\* page 2");
+    if (mode === "detailed") assert.equal(card.operations[1].text, "⏳ Working · 00:01\n📖 ⏳ Label read · Checking \\*\\*source\\*\\* page 2");
     else assert.equal(card.operations.length, 1);
     card.tool("read", "completed", { ...privateFields, progressText: "not a live update" });
     tick(1250);
     await setImmediate();
     assert.doesNotMatch(card.operations.at(-1)!.text!, /Checking /);
-    await card.close(true);
+    await card.close("300");
     assert.doesNotMatch(card.operations.at(-1)!.text!, /Checking |Elapsed |calls/);
     for (const { text } of card.operations) assert.doesNotMatch(text ?? "", /private |not a live update/);
   }
@@ -227,8 +280,8 @@ test("retractions before create and after public detail neither leak nor leave a
   card.tool("read", "running", { kind: "status", suppressChannelProgress: true });
   card.tool("read", "running", { phase: "update", progressText: "Cannot resurrect" });
   await setImmediate();
-  assert.equal(card.operations[1].text, "—");
-  await card.close(true);
+  assert.equal(card.operations[1].text, "⏳ Working · 00:01");
+  await card.close("300");
   assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "DELETE", "RECAP"]);
   assert.match(card.operations.at(-1)!.text!, /0 calls$/);
 });
@@ -242,10 +295,10 @@ test("long escaped details and grouped recap stay within the text limit", async 
   });
   await setImmediate();
   tick(1250);
-  await card.close(true);
+  await card.close("300");
   const live = card.operations[0].text!;
   const recap = card.operations.at(-1)!.text!;
-  assert.equal(live.split("\n").length, 12);
+  assert.equal(live.split("\n").length, 13);
   assert.match(recap, /100 calls/);
   assert.match(recap, /\n…$/);
   for (const text of [live, recap]) {
