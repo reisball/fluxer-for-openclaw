@@ -342,3 +342,16 @@ test("a provider that ignores abort does not retain scratch or block the inbound
     stalled.resolve({ text: "late" });
   }
 });
+
+test("accepts PCM WAV with padded LIST metadata before audio", async (t) => {
+  const list = Buffer.alloc(14);
+  list.write("LIST");
+  list.writeUInt32LE(5, 4);
+  list.write("INFO", 8);
+  const bytes = Buffer.concat([wav.subarray(0, 36), list, wav.subarray(36)]);
+  bytes.writeUInt32LE(bytes.length - 8, 4);
+  t.mock.method(globalThis, "fetch", async () =>
+    new Response(new Uint8Array(bytes), { headers: { "content-type": "audio/wav" } }));
+  assert.deepEqual(await downloadVoice({ ...attachment, size: bytes.length }, endpoints, scope,
+    "test-hidden", new AbortController().signal), { format: "wav", bytes });
+});
