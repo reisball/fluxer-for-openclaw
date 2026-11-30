@@ -13,7 +13,7 @@ process.env.OPENCLAW_CONFIG_PATH = join(stateDir, "openclaw.json");
 process.env.FLUXER_BOT_TOKEN = "fixture-token-not-a-secret";
 const sdkPath = join(staged, "node_modules/openclaw");
 assert.equal(JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8")).version, "2026.11.12");
-const { getMediaDir } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/media-runtime.js")));
+const { getMediaDir, encodePngRgba } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/media-runtime.js")));
 const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-inbound.js")));
 const { resolveAgentRoute } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/routing.js")));
 const mediaDir = getMediaDir();
@@ -25,7 +25,12 @@ const autoWav = join(voiceDir, "tts.wav");
 const explicitWav = join(stateDir, "explicit.wav");
 const audio = nativeWav();
 audio.writeInt16LE(16384, 44);
-await Promise.all([writeFile(autoWav, audio), writeFile(explicitWav, audio)]);
+const imageDir = join(mediaDir, "tool-image-generation");
+await mkdir(imageDir, { recursive: true });
+const autoPng = join(imageDir, "generated.png");
+const explicitPng = join(stateDir, "explicit.png");
+const png = encodePngRgba(Buffer.from([255, 0, 0, 255]), 1, 1);
+await Promise.all([writeFile(autoWav, audio), writeFile(explicitWav, audio), writeFile(autoPng, png), writeFile(explicitPng, png)]);
 
 const origin = "https://fluxer.invalid";
 const gateway = "wss://fluxer.invalid/ws";
@@ -95,11 +100,11 @@ assert.equal(entry.name, "Fluxer for OpenClaw");
 assert.equal(plugin.id, channel);
 assert.deepEqual(plugin.meta, JSON.parse(await readFile(join(staged, "package.json"), "utf8")).openclaw.channel);
 assert.equal(plugin.messaging.targetResolver.hint, "fluxer-for-openclaw:<channel-id>");
-assert.equal(plugin.capabilities.media, false);
+assert.equal(plugin.capabilities.media, true);
 assert.deepEqual(plugin.capabilities.tts.voice, {
   synthesisTarget: "audio-file", audioFileFormats: ["wav"], captionedFinalText: false,
 });
-assert.equal(plugin.outbound.sendMedia, undefined);
+assert.equal(typeof plugin.outbound.sendMedia, "function");
 const cfg = {
   channels: { [channel]: { enabled: true, origin, guildId: "30", channelId: "20", agentId: "fixture" } },
   bindings: [{ agentId: "fixture", match: { channel, accountId: "default", guildId: "30" } }],
@@ -160,10 +165,22 @@ const started = plugin.gateway.startAccount({
           });
         }
         assert.equal(replyOptions.onItemEvent, undefined);
+        if (ctxPayload.MessageSid === "13" || ctxPayload.MessageSid === "14") {
+          return dispatchChannelInboundTurn({
+            ...params,
+            dispatchReplyFromConfig: async ({ dispatcher }) => {
+              const queuedFinal = dispatcher.sendFinalReply({
+                mediaUrl: autoPng,
+                ...(ctxPayload.MessageSid === "14" ? { text: "Automatic image caption" } : {}),
+              });
+              return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+            },
+          });
+        }
         try {
           // Simulates the released TTS payload after synthesis, not a provider call.
           const receipt = await delivery.deliver({ audioAsVoice: true, mediaUrl: autoWav, text: "Automatic reply" });
-          await delivery.deliver({ mediaUrl: autoWav, text: "Ordinary reply" });
+          await delivery.deliver({ text: "Ordinary reply" });
           inbound.resolve(receipt);
         } catch (error) {
           inbound.reject(error);
@@ -266,8 +283,75 @@ try {
   assert.equal(separateRecap.message_reference.message_id, "112");
   assert.match(separateRecap.content, /^📋 Tool recap\n/);
   assert.doesNotMatch(separateRecap.content, /⏱️/);
+
+  failVoice = false;
+  resolved.statusCard = "off";
+  const assertImage = async (position, reply, caption, names = ["image-1.png"], flags = 4) => {
+    const form = posts[position];
+    assert.ok(form instanceof FormData);
+    assert.deepEqual(voiceJson(form), {
+      allowed_mentions: { parse: [], replied_user: false },
+      message_reference: { channel_id: "20", message_id: reply },
+      ...(caption === undefined ? {} : { content: caption }),
+      flags,
+      attachments: names.map((filename, id) => ({ id, filename, content_type: "image/png" })),
+    });
+    for (const [index, name] of names.entries()) {
+      const file = form.get(`files[${index}]`);
+      assert.equal(file.name, name);
+      assert.equal(file.type, "image/png");
+      assert.deepEqual(Buffer.from(await file.arrayBuffer()), png);
+    }
+  };
+  socket.message("13");
+  await waitFor(() => posts.length === 15);
+  await assertImage(14, "13");
+  socket.message("14");
+  await waitFor(() => posts.length === 16);
+  await assertImage(15, "14", "Automatic image caption");
+
+  const imageHandoffs = [];
+  const explicitImage = {
+    cfg, to: "fluxer-for-openclaw:20", replyToId: "10", mediaUrl: explicitPng, text: "Explicit image caption",
+    mediaAccess: { localRoots: [stateDir] }, silent: true,
+    onPlatformSendDispatch: () => imageHandoffs.push("dispatch"),
+    assertDirectAdapterHandoff: () => imageHandoffs.push("assert"),
+    onDeliveryResult: ({ messageId }) => imageHandoffs.push(messageId),
+  };
+  assert.deepEqual(await plugin.outbound.sendMedia(explicitImage), { channel, messageId: "116", chatId: "20" });
+  await assertImage(16, "10", "Explicit image caption", undefined, 4100);
+  assert.deepEqual(imageHandoffs, ["dispatch", "assert", "116"]);
+
+  await plugin.outbound.sendPayload({
+    ...explicitImage, payload: { mediaUrl: explicitPng, mediaUrls: [explicitPng, autoPng] },
+  });
+  await assertImage(17, "10", undefined, ["image-1.png", "image-2.png"], 4100);
+
+  const virtual = join(stateDir, "virtual.png");
+  await plugin.outbound.sendMedia({
+    ...explicitImage, mediaUrl: virtual,
+    mediaAccess: { localRoots: [stateDir], readFile: async file => {
+      assert.equal(file, virtual);
+      return png;
+    } },
+  });
+  await assertImage(18, "10", "Explicit image caption", undefined, 4100);
+
+  await assert.rejects(plugin.outbound.sendMedia({ ...explicitImage, mediaUrl: explicitWav }), /fluxer_image_format_unsupported/);
+  await assert.rejects(plugin.outbound.sendMedia({ ...explicitImage, mediaAccess: { localRoots: [voiceDir] } }),
+    /fluxer_image_media_load_rejected/);
+  await assert.rejects(plugin.outbound.sendPayload({
+    ...explicitImage, payload: { mediaUrls: [explicitPng, explicitWav] },
+  }), /fluxer_image_format_unsupported/);
+  await assert.rejects(plugin.outbound.sendMedia({
+    ...explicitImage, assertDirectAdapterHandoff: () => { throw new Error("send authority revoked"); },
+  }), /send authority revoked/);
+  assert.equal(posts.length, 19);
+  failVoice = true;
+  await assert.rejects(plugin.outbound.sendMedia(explicitImage), /fluxer_request_failed/);
+  assert.equal(posts.length, 20);
 } finally {
   controller.abort();
   await started;
 }
-console.log("OpenClaw 2026.11.12 packaged identity, routing, status-card lifecycle, voice callback and explicit adapter smoke passed (mock Fluxer)");
+console.log("OpenClaw 2026.11.12 packaged identity, routing, status-card lifecycle, voice and image delivery smoke passed (mock Fluxer)");

@@ -13,6 +13,7 @@ import type { DownloadedImage, ImageAttachment } from "./inbound-images.ts";
 import { downloadVoice, normalizeVoiceAttachment } from "./inbound-voice.ts";
 import type { DownloadedVoice, VoiceAttachment, VoiceEndpoints } from "./inbound-voice.ts";
 import { voiceLimitsFromDiscovery, type VoiceLimits } from "./outbound-voice.ts";
+import type { OutboundImage } from "./outbound-images.ts";
 
 export interface FluxerMessage {
   id: string;
@@ -40,6 +41,9 @@ export interface Transport {
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
   editText(channelId: string, messageId: string, text: string): Promise<void>;
   deleteMessage(channelId: string, messageId: string): Promise<void>;
+  readonly attachmentMaxBytes: number;
+  sendImages(channelId: string, images: readonly OutboundImage[], caption?: string,
+    replyToId?: string, options?: SendOptions): Promise<string>;
   readonly voiceLimits: VoiceLimits;
   sendVoice(channelId: string, bytes: Buffer, metadata: { duration: number; waveform: string },
     replyToId?: string, options?: SendOptions): Promise<string>;
@@ -389,6 +393,25 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(3_000)]), token, "DELETE");
         if (result.status === 429) throw new TransportError("fluxer_rate_limited");
         if (result.status !== 204) throw new TransportError("fluxer_delete_unconfirmed");
+      },
+      attachmentMaxBytes: voiceLimits.maxBytes,
+      async sendImages(channelId, images, caption, replyToId, options) {
+        const envelope = messageEnvelope(channelId, replyToId);
+        if (caption !== undefined) validateText(caption);
+        const form = new FormData();
+        form.set("payload_json", JSON.stringify({
+          ...envelope,
+          content: caption,
+          flags: MessageFlags.SuppressEmbeds | (options?.silent ? MessageFlags.SuppressNotifications : 0),
+          attachments: images.map(({ filename, contentType }, id) => ({ id, filename, content_type: contentType })),
+        }));
+        images.forEach(({ bytes, contentType, filename }, id) => {
+          form.set(`files[${id}]`, new Blob([bytes], { type: contentType }), filename);
+        });
+        const result = await post(Routes.channelMessages(channelId), 10_000, form, options?.signal);
+        if (result.status === 403) throw new TransportError("fluxer_image_permission_denied");
+        if (result.status === 413) throw new TransportError("fluxer_image_size_exceeded");
+        return confirmedId(result);
       },
       voiceLimits,
       async sendVoice(channelId, bytes, metadata, replyToId, options) {
