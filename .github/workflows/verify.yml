@@ -18,3 +18,24 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm run verify:package
+  sdk-smoke:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: ["2026.11.12", "2026.12.1-beta.3"]
+    env:
+      OPENCLAW_SDK_VERSION: ${{ matrix.sdk }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --legacy-peer-deps
+      - name: Install pinned SDK fixture outside the checkout
+        run: npm install --prefix "$RUNNER_TEMP/fluxer-sdk" --ignore-scripts --no-audit --no-fund --no-package-lock --no-save "openclaw@$OPENCLAW_SDK_VERSION"
+      - run: npm run build
+      - run: OPENCLAW_SDK_ROOT="$RUNNER_TEMP/fluxer-sdk/node_modules/openclaw" npm run verify:package

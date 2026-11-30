@@ -59,7 +59,7 @@ try {
     mkdirSync(deps);
     symlinkSync(resolve("node_modules/@fluxerjs"), join(deps, "@fluxerjs"), "dir");
     symlinkSync(resolve(process.env.OPENCLAW_SDK_ROOT), join(deps, "openclaw"), "dir");
-    execFileSync(process.execPath, ["scripts/smoke-outbound-voice.mjs", staged, join(temp, "state")], { stdio: "inherit" });
+    execFileSync(process.execPath, ["scripts/smoke-channel-package.mjs", staged, join(temp, "state")], { stdio: "inherit" });
   }
   console.log(`Package verified: ${result.filename} (${result.integrity})`);
 } finally {

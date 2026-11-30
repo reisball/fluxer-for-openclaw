@@ -1,34 +1,37 @@
 import { join } from "node:path";
+import { isSafeAttachmentFilename } from "./attachment-filename.ts";
 import type { MediaOptions, VoicePayload } from "./outbound-voice.ts";
 import type { Transport } from "./transport.ts";
 
 const extensions = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" } as const;
 type ImageType = keyof typeof extensions;
 // Identifies batch rejections before any send is attempted.
-export class OutboundImageRejectedError extends Error {}
+export class OutboundAttachmentRejectedError extends Error {}
 
-export type OutboundImage = { bytes: Buffer; contentType: ImageType; filename: string };
+export type OutboundAttachment = { bytes: Buffer; contentType: string; filename: string };
 
-export function imageSources(payload: Pick<VoicePayload, "mediaUrl" | "mediaUrls">) {
+export function attachmentSources(payload: Pick<VoicePayload, "mediaUrl" | "mediaUrls">) {
   return [...new Set([payload.mediaUrl, ...(payload.mediaUrls ?? [])]
     .map(url => url?.trim()).filter((url): url is string => !!url))];
 }
 
 type Config = Parameters<typeof import("openclaw/plugin-sdk/outbound-media").resolveOutboundMediaAccessForConfig>[0];
-export async function imageMediaOptions(cfg: Config, host?: MediaOptions): Promise<MediaOptions> {
+export async function attachmentMediaOptions(cfg: Config, host?: MediaOptions): Promise<MediaOptions> {
   const { resolveOutboundMediaAccessForConfig } = await import("openclaw/plugin-sdk/outbound-media");
   const configAccess = resolveOutboundMediaAccessForConfig(cfg);
   if (host) {
     return { mediaLocalRoots: host.mediaLocalRoots, mediaReadFile: host.mediaReadFile,
       mediaAccess: { ...configAccess, ...host.mediaAccess } };
   }
-  // Limit explicit local roots to the SDK's generated-image directory. The SDK
+  // Only read generated images and files staged by OpenClaw's reply-media
+  // preparer ("outbound"), not arbitrary workspaces or host paths. The SDK
   // also resolves its managed inbound media references under its own rules.
   const { getMediaDir } = await import("openclaw/plugin-sdk/media-runtime");
-  return { mediaAccess: { ...configAccess, localRoots: [join(getMediaDir(), "tool-image-generation")] } };
+  const mediaDir = getMediaDir();
+  return { mediaAccess: { ...configAccess, localRoots: [join(mediaDir, "tool-image-generation"), join(mediaDir, "outbound")] } };
 }
 
-export async function deliverImagePayload({
+export async function deliverAttachmentPayload({
   transport, target, sources, text, replyToId, media, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
 }: {
   transport: Transport;
@@ -45,30 +48,41 @@ export async function deliverImagePayload({
   afterSend?: (messageId: string, text?: string) => Promise<void> | void;
 }) {
   signal.throwIfAborted();
-  if (!sources.length || sources.length > 10) throw new OutboundImageRejectedError("fluxer_invalid_image_count");
+  if (!sources.length || sources.length > 10) throw new OutboundAttachmentRejectedError("fluxer_invalid_attachment_count");
   const { loadOutboundMediaFromUrl } = await import("openclaw/plugin-sdk/outbound-media");
   const { detectMime } = await import("openclaw/plugin-sdk/media-runtime");
-  const images: OutboundImage[] = [];
+  const attachments: OutboundAttachment[] = [];
   let remaining = transport.attachmentMaxBytes;
   // Validate the entire batch before making the first post.
   for (const source of sources) {
     signal.throwIfAborted();
-    if (remaining <= 0) throw new OutboundImageRejectedError("fluxer_image_size_exceeded");
-    let bytes: Buffer;
+    if (remaining <= 0) throw new OutboundAttachmentRejectedError("fluxer_attachment_size_exceeded");
+    let loaded: Awaited<ReturnType<typeof loadOutboundMediaFromUrl>>;
     try {
-      ({ buffer: bytes } = await loadOutboundMediaFromUrl(source, {
+      loaded = await loadOutboundMediaFromUrl(source, {
         ...media, maxBytes: remaining, optimizeImages: false,
         requestInit: { signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) },
-      }));
+      });
     } catch {
       signal.throwIfAborted();
-      throw new OutboundImageRejectedError("fluxer_image_media_load_rejected");
+      throw new OutboundAttachmentRejectedError("fluxer_attachment_media_load_rejected");
     }
-    const contentType = await detectMime({ buffer: bytes });
-    if (!contentType || !Object.hasOwn(extensions, contentType)) throw new OutboundImageRejectedError("fluxer_image_format_unsupported");
-    const type = contentType as ImageType;
+    const { buffer: bytes } = loaded;
+    // Keep established names for supported images; other files use the SDK's
+    // metadata and are sent unchanged, independently of model extraction.
+    const sniffed = await detectMime({ buffer: bytes });
+    if (sniffed && Object.hasOwn(extensions, sniffed)) {
+      const contentType = sniffed as ImageType;
+      attachments.push({ bytes, contentType, filename: `image-${attachments.length + 1}.${extensions[contentType]}` });
+    } else {
+      const filename = loaded.fileName ?? `attachment-${attachments.length + 1}`;
+      // Multipart serializes quotes differently from payload_json; keep names identical.
+      if (!isSafeAttachmentFilename(filename) || filename.includes('"') || Buffer.byteLength(filename) > 255) {
+        throw new OutboundAttachmentRejectedError("fluxer_attachment_filename_invalid");
+      }
+      attachments.push({ bytes, contentType: loaded.contentType ?? "application/octet-stream", filename });
+    }
     remaining -= bytes.byteLength;
-    images.push({ bytes, contentType: type, filename: `image-${images.length + 1}.${extensions[type]}` });
   }
   const chunks = text?.trim() ? [...textChunks(text)] : [];
   const [caption, ...rest] = chunks;
@@ -79,7 +93,7 @@ export async function deliverImagePayload({
     assertSendAuthorized?.();
   };
   await prepare();
-  const id = await transport.sendImages(target, images, caption, replyToId, { signal, silent });
+  const id = await transport.sendAttachments(target, attachments, caption, replyToId, { signal, silent });
   await afterSend?.(id, caption);
   for (const chunk of rest) {
     await prepare();

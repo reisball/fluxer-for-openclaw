@@ -22,3 +22,8 @@ npm test
 npm run build
 npm run verify:package
 ```
+
+CI also runs the packaged adapter against OpenClaw 2026.11.12 and
+2026.12.1-beta.3 with mocked Fluxer I/O. To run that smoke test locally, set
+`OPENCLAW_SDK_ROOT` to an installed `openclaw` package directory for either
+version and run `npm run verify:package`.

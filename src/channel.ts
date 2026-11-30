@@ -1,10 +1,10 @@
 import type { FluxerMessage, Transport } from "./transport.ts";
-import { MAX_IMAGE_BYTES } from "./inbound-images.ts";
-import type { DownloadedImage } from "./inbound-images.ts";
+import { MAX_ATTACHMENT_BYTES } from "./inbound-attachments.ts";
+import type { DownloadedAttachment } from "./inbound-attachments.ts";
 import { transcribeVoice } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
 import { deliverVoicePayload, voiceMediaOptions, type VoicePayload } from "./outbound-voice.ts";
-import { deliverImagePayload, imageMediaOptions, imageSources, OutboundImageRejectedError } from "./outbound-images.ts";
+import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources, OutboundAttachmentRejectedError } from "./outbound-attachments.ts";
 import { createStatusCard, statusCardModes, statusCardSummaryPlacements, statusCardToolRows, type ConfirmedFinalReply, type StatusToolPresentation } from "./status-card.ts";
 import { channel, targetPrefix } from "./identity.ts";
 
@@ -110,7 +110,7 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
     account.channels?.[message.channelId]?.requireMention ?? account.requireMention;
   if (requireMention && !mention && !reply) return;
   const body = message.text.replaceAll(`<@${botId}>`, "").replaceAll(`<@!${botId}>`, "").trim();
-  return body || message.imageAttachments?.length || message.voiceMessage ? { body, mention, reply, requireMention } : undefined;
+  return body || message.inboundAttachments?.attachments.length || message.voiceMessage ? { body, mention, reply, requireMention } : undefined;
 }
 
 export function createQueue(
@@ -209,30 +209,55 @@ export async function dispatchInbound(
       return;
     }
   }
-  const media: { path: string; contentType: DownloadedImage["contentType"]; fileName: string; kind: "image" }[] = [];
-  if (!message.voiceMessage && message.imageAttachments?.length && !abortSignal.aborted) {
-    const images = await transport.downloadImages(message);
-    for (const { bytes, fileName, contentType } of images) {
-      if (abortSignal.aborted) return;
-      try {
-        const saved = await runtime.media.saveMediaBuffer(bytes, contentType, "inbound", MAX_IMAGE_BYTES, fileName,
-          undefined, { assertCommitAllowed: () => abortSignal.throwIfAborted() });
-        media.push({ path: saved.path, contentType, fileName, kind: "image" });
-      } catch {
-        // SDK error details can contain paths. Other images and captions still proceed.
+  const media: { path: string; contentType: string; fileName: string; kind?: "image" }[] = [];
+  const inbound = message.inboundAttachments;
+  let unavailableFile = false;
+  if (!message.voiceMessage && inbound && !abortSignal.aborted) {
+    const savedCounts = { image: 0, file: 0 };
+    if (inbound.attachments.length) {
+      const downloaded = await transport.downloadAttachments(message);
+      for (const { bytes, fileName, contentType, kind } of downloaded) {
+        if (abortSignal.aborted) return;
+        try {
+          const saved = await runtime.media.saveMediaBuffer(bytes, contentType, "inbound", MAX_ATTACHMENT_BYTES, fileName,
+            undefined, { assertCommitAllowed: () => abortSignal.throwIfAborted() });
+          // Keep the existing image path; for generic bytes let the SDK
+          // determine MIME and classify the media fact for downstream use.
+          media.push({ path: saved.path, contentType: kind === "image" ? contentType : saved.contentType ?? contentType,
+            fileName, ...(kind === "image" ? { kind } : {}) });
+          savedCounts[kind]++;
+        } catch {
+          // SDK errors can include paths. Keep the caption and good siblings.
+        }
       }
     }
-    if (!abortSignal.aborted && media.length < message.imageAttachments.length) log("debug", "inbound_images_skipped");
+    if (abortSignal.aborted) return;
+    const missed = (kind: DownloadedAttachment["kind"]) =>
+      savedCounts[kind] < inbound.attachments.filter(item => item.kind === kind).length;
+    if (missed("image")) log("debug", "inbound_images_skipped");
+    unavailableFile = inbound.unavailableFile || missed("file");
+    if (unavailableFile) log("debug", "inbound_attachments_skipped");
   }
   if (abortSignal.aborted || (!transcript && !trigger.body && media.length === 0)) return;
-  const body = transcript ? `[Fluxer voice message; untrusted transcript]\n${transcript}` : trigger.body || "[image attached]";
+  const body = transcript ? `[Fluxer voice message; untrusted transcript]\n${transcript}` : trigger.body ||
+    (media.some(item => item.kind !== "image") ? "[file attached]" : "[image attached]");
+  // Give an already-admitted attachment turn partial-failure context, not a
+  // separate bot post. Unavailable attachments alone never start a turn.
+  let bodyForAgent = body;
+  if (unavailableFile && (media.length || trigger.mention || trigger.reply)) {
+    const { formatInboundMediaUnavailableText } = await import("openclaw/plugin-sdk/channel-inbound");
+    if (abortSignal.aborted) return;
+    bodyForAgent = formatInboundMediaUnavailableText({
+      body, notice: "[One or more Fluxer attachments were unavailable.]",
+    });
+  }
   const ctxPayload = await runtime.inbound.buildContext({
     channel, accountId, messageId: message.id, from: address,
     sender: { id: message.senderId, name: message.senderName, isBot: message.senderIsBot, isSelf: false },
     conversation: { ...peer, nativeChannelId: message.channelId, spaceId: message.guildId, routePeer: peer },
     route: { agentId: route.agentId, accountId, routeSessionKey: route.sessionKey },
     reply: { to: address, originatingTo: address, nativeChannelId: message.channelId, replyToId: message.referenceId },
-    message: { body, bodyForAgent: body, rawBody: trigger.body },
+    message: { body, bodyForAgent, rawBody: trigger.body },
     ...(media.length ? { media } : {}),
     access: {
       commands: { authorized: false },
@@ -271,7 +296,7 @@ export async function dispatchInbound(
         deliver: async (payload: VoicePayload, info?: { kind: string }) => {
           if (abortSignal.aborted) return { visibleReplySent: false };
           const voice = payload.audioAsVoice === true;
-          const sources = voice ? [] : imageSources(payload);
+          const sources = voice ? [] : attachmentSources(payload);
           const trackFinal = wantsRecap && info?.kind === "final";
           if (trackFinal) lastSentFinalText = undefined;
           const track = voice || sources.length > 0 || trackFinal;
@@ -296,25 +321,25 @@ export async function dispatchInbound(
                 afterSend,
               });
             } else {
-              let imageSent = false;
+              let attachmentSent = false;
               if (sources.length) {
                 try {
-                  await deliverImagePayload({
+                  await deliverAttachmentPayload({
                     transport, target: message.channelId, sources, text: payload.text, replyToId: message.id,
-                    media: await imageMediaOptions(cfg), signal: abortSignal,
+                    media: await attachmentMediaOptions(cfg), signal: abortSignal,
                     textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
                     afterSend,
                   });
-                  imageSent = true;
+                  attachmentSent = true;
                 } catch (error) {
                   // Preserve automatic reply text if the batch was rejected before sending.
                   // Never fall back after a failed or uncertain Fluxer POST.
-                  if (!(error instanceof OutboundImageRejectedError) || !payload.text?.trim()) throw error;
+                  if (!(error instanceof OutboundAttachmentRejectedError) || !payload.text?.trim()) throw error;
                   abortSignal.throwIfAborted();
-                  log("debug", "outbound_images_skipped");
+                  log("debug", "outbound_attachments_skipped");
                 }
               }
-              if (!imageSent) {
+              if (!attachmentSent) {
                 if (!payload.text?.trim()) return { visibleReplySent: false };
                 for (const chunk of runtime.text.chunkText(payload.text, textChunkLimit)) {
                   if (abortSignal.aborted && !track) return;

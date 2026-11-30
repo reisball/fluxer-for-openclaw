@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { downloadImages, MAX_IMAGE_BYTES, normalizeImageAttachments } from "../src/inbound-images.ts";
+import { downloadAttachments, MAX_ATTACHMENT_BYTES, normalizeAttachments } from "../src/inbound-attachments.ts";
 
+import { fixturePdf, textBytes } from "./fixtures/documents.ts";
+import { zipBytes } from "./fixtures/archive.ts";
 const origin = "https://fluxer.invalid:8443";
 const channelId = "22";
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNgYPgPAAEDAQA2dBFAAAAAAElFTkSuQmCC", "base64");
@@ -14,16 +16,19 @@ function wire(id = "31", filename = "photo.png", size = png.length, content_type
   return { id, filename, size, content_type, url: base + id + "/" + encodeURIComponent(filename), expires_at: null };
 }
 
+function normalizeFiles(raw: unknown, origin: string, channelId: string) {
+  return normalizeAttachments(raw, [origin], channelId).attachments;
+}
+
 function run(raw: unknown, signal = new AbortController().signal) {
-  return downloadImages(normalizeImageAttachments(raw, origin, channelId), origin, channelId, signal);
+  return downloadAttachments(normalizeFiles(raw, origin, channelId), [origin], channelId, signal);
 }
 
 test("only same-origin exact current-channel CDN attachments with valid metadata normalize", () => {
   const item = wire();
   for (const bad of [
     { id: 31 }, { id: "0" }, { filename: "/" }, { filename: "im\u0000age.png" }, { filename: "extra.png" },
-    { size: MAX_IMAGE_BYTES + 1 }, { size: 0 }, { size: 1.5 }, { size: "1" }, { size: Infinity },
-    { content_type: "image/gif" }, { content_type: "image/svg+xml" }, { content_type: null },
+    { size: MAX_ATTACHMENT_BYTES + 1 }, { size: 0 }, { size: 1.5 }, { size: "1" }, { size: Infinity },
     { expired: true }, { expired: "false" }, { expires_at: "yesterday" }, { expires_at: "2000-01-01T00:00:00Z" },
     { url: null, proxy_url: item.url }, { url: item.url + "#" }, { url: item.url.replace("https:", "http:") },
     { url: item.url.replace("fluxer.invalid", "u:p@fluxer.invalid") },
@@ -35,11 +40,11 @@ test("only same-origin exact current-channel CDN attachments with valid metadata
     { url: item.url + signed.replace("ffffffff", "00000001") }, { url: item.url + signed + "&mt=bad" },
     { url: item.url + signed.replace("is=", "ex=") },
     { url: origin + "/api/v1/channels/22/attachments/31/photo.png?mid=100" },
-  ]) assert.deepEqual(normalizeImageAttachments([{ ...item, ...bad }], origin, channelId), [], JSON.stringify(bad));
-  assert.deepEqual(normalizeImageAttachments(null, origin, channelId), []);
+  ]) assert.deepEqual(normalizeFiles([{ ...item, ...bad }], origin, channelId), [], JSON.stringify(bad));
+  assert.deepEqual(normalizeFiles(null, origin, channelId), []);
   const encoded = wire("33", "café image.png");
   const direct = { ...wire("34"), url: origin + "/attachments/22/34/photo.png" };
-  assert.deepEqual(normalizeImageAttachments([null, item, item, encoded, direct, wire("35")], origin, channelId)
+  assert.deepEqual(normalizeFiles([null, item, item, encoded, direct, wire("35")], origin, channelId)
     .map(attachment => [attachment.id, attachment.fileName, attachment.url]),
     [["31", "photo.png", item.url], ["33", encoded.filename, encoded.url], ["34", "photo.png", direct.url]]);
 });
@@ -64,7 +69,7 @@ test("downloads genuine PNG, JPEG and WebP in order, without credentials or redi
     return new Response(bytes, { headers: { "Content-Type": candidate.content_type, "Content-Length": String(bytes.length) } });
   });
   assert.deepEqual(await run(candidates), candidates.slice(0, 3).map((item, i) => ({
-    fileName: item.filename, contentType: item.content_type, bytes: fixtures[i],
+    kind: "image", fileName: item.filename, contentType: item.content_type, bytes: fixtures[i],
   })));
   assert.equal(fetch.mock.callCount(), 3);
   assert.equal(fetch.mock.calls[0].arguments[1].signal, fetch.mock.calls[2].arguments[1].signal);
@@ -98,8 +103,8 @@ test("bad MIME, bytes, size, redirects and unavailable responses are never retur
 
 test("shared transfer cap counts bytes even for rejected downloads and rejects oversized streams", async t => {
   const fetch = t.mock.method(globalThis, "fetch", async () =>
-    new Response(Buffer.alloc(MAX_IMAGE_BYTES), { headers: { "Content-Type": "image/png" } }));
-  assert.deepEqual(await run([wire("31", "a.png", MAX_IMAGE_BYTES), wire("32", "b.png", MAX_IMAGE_BYTES), wire("33")]), []);
+    new Response(Buffer.alloc(MAX_ATTACHMENT_BYTES), { headers: { "Content-Type": "image/png" } }));
+  assert.deepEqual(await run([wire("31", "a.png", MAX_ATTACHMENT_BYTES), wire("32", "b.png", MAX_ATTACHMENT_BYTES), wire("33")]), []);
   assert.equal(fetch.mock.callCount(), 2);
 
   let cancelled = false;
@@ -127,4 +132,59 @@ test("one ten-second deadline covers headers and body; lifetime abort prevents s
   lifetime.abort();
   assert.deepEqual(await run([wire()], lifetime.signal), []);
   assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("generic files and images share admission, regardless of extension or missing MIME", () => {
+  const longUnicodeImage = "界".repeat(90) + ".png"; // Under 255 characters, over 255 UTF-8 bytes.
+  const mixed = normalizeAttachments([
+    { ...wire("31", "café.zip", zipBytes.length), content_type: null },
+    wire("32", longUnicodeImage),
+    wire("33", "résumé.TXT", textBytes.length, "text/plain; charset=UTF-8"),
+    wire("34", "fourth.pdf", 700, "application/pdf"),
+  ], [origin], channelId);
+  assert.deepEqual(mixed.attachments.map(({ kind, fileName, contentType }) => [kind, fileName, contentType]),
+    [["file", "café.zip", "application/octet-stream"], ["image", longUnicodeImage, "image/png"],
+      ["file", "résumé.TXT", "text/plain"]]);
+  assert.equal(mixed.unavailableFile, true);
+  for (const bad of [
+    wire("34", "../a.zip", zipBytes.length, "application/zip"),
+    wire("34", "a.zip", MAX_ATTACHMENT_BYTES + 1, "application/zip"),
+    { ...wire("34", "a.zip", zipBytes.length, "application/zip"), expired: true },
+    { ...wire("34", "a.zip", zipBytes.length, "application/zip"), url: "https://other.invalid/a.zip" },
+  ]) assert.deepEqual(normalizeAttachments([bad], [origin], channelId),
+    { attachments: [], unavailableFile: true });
+});
+
+test("copies ZIP and arbitrary document bytes unchanged, retaining good siblings after a failed transfer", async t => {
+  const arbitrary = Buffer.from([0xc3, 0x28, 0]);
+  const candidates = [
+    wire("31", "gone.zip", zipBytes.length, "application/zip"),
+    wire("32", "café.zip", zipBytes.length, "application/octet-stream"),
+    wire("33", "bytes.txt", arbitrary.length, "text/plain"),
+  ];
+  const responses = [
+    new Response(null, { status: 410 }),
+    new Response(zipBytes, { headers: { "Content-Type": "application/zip" } }),
+    new Response(arbitrary, { headers: { "Content-Type": "text/plain; charset=UTF-8" } }),
+  ];
+  let index = 0;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, candidates[index].url);
+    assert.equal(init.redirect, "error");
+    assert.equal(init.credentials, "omit");
+    return responses[index++];
+  });
+  assert.deepEqual(await run(candidates), [
+    { kind: "file", fileName: "café.zip", contentType: "application/zip", bytes: zipBytes },
+    { kind: "file", fileName: "bytes.txt", contentType: "text/plain", bytes: arbitrary },
+  ]);
+});
+
+test("generic file download rechecks approved origin and filename before I/O", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(fixturePdf()));
+  const [file] = normalizeAttachments([wire("31", "safe.zip", zipBytes.length, "application/zip")], [origin], channelId).attachments;
+  assert.ok(file);
+  assert.deepEqual(await downloadAttachments([file], ["https://other.invalid"], channelId, new AbortController().signal), []);
+  assert.deepEqual(await downloadAttachments([{ ...file, fileName: "bad/name.zip" }], [origin], channelId, new AbortController().signal), []);
+  assert.equal(fetch.mock.callCount(), 0);
 });
