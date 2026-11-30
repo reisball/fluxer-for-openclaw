@@ -1,5 +1,5 @@
 import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
-import { documentTypeForFilename, isSafeAttachmentFilename, matchesDocumentType, type DocumentType } from "./document-types.ts";
+import { isSafeAttachmentFilename } from "./attachment-filename.ts";
 
 export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 const MAX_MESSAGE_BYTES = 10 * 1024 * 1024;
@@ -10,7 +10,7 @@ const SNOWFLAKE = /^[1-9][0-9]{0,19}$/;
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
 type ImageType = typeof IMAGE_TYPES[number];
 
-type AttachmentFormat = { kind: "image"; contentType: ImageType } | { kind: "document"; contentType: DocumentType };
+type AttachmentFormat = { kind: "image"; contentType: ImageType } | { kind: "file"; contentType: string };
 export type InboundAttachment = AttachmentFormat & {
   id: string;
   fileName: string;
@@ -26,50 +26,41 @@ export type DownloadedAttachment = {
   bytes: Buffer;
 };
 
-export function normalizeAttachments(raw: unknown, origin: string, channelId: string) {
+function baseMime(value: unknown) {
+  return typeof value === "string" ? value.split(";", 1)[0].trim().toLowerCase() : "";
+}
+
+export function normalizeAttachments(raw: unknown, origins: readonly string[], channelId: string) {
   const attachments: InboundAttachment[] = [];
   const seen = new Set<string>();
-  let unsupportedDocument = false;
-  let unavailableDocument = false;
-  if (Array.isArray(raw) && SNOWFLAKE.test(channelId)) {
-    for (const value of raw.slice(0, MAX_WIRE_ATTACHMENTS)) {
-      if (typeof value !== "object" || value === null || Array.isArray(value)) continue;
-      const { id, filename, size, content_type, url, expired, expires_at } = value;
-      const documentType = typeof filename === "string" ? documentTypeForFilename(filename) : undefined;
-      const mime = typeof content_type === "string" ? content_type.split(";", 1)[0].trim().toLowerCase() : "";
-      let format: AttachmentFormat;
-      const imageType = IMAGE_TYPES.find(type => type === content_type);
-      if (typeof id !== "string" || !SNOWFLAKE.test(id) || seen.has(id)) continue;
-      if (imageType && !documentType) {
-        format = { kind: "image", contentType: imageType };
-      } else {
-        // Leave existing image/audio/video handling alone. A claimed document
-        // (by suffix or MIME) must have both supported, matching metadata fields.
-        if (!documentType && /^(image|audio|video)\//.test(mime)) continue;
-        if (!documentType || mime !== documentType) {
-          unsupportedDocument = true;
-          continue;
-        }
-        format = { kind: "document", contentType: documentType };
-      }
-      const expiresAt = attachmentExpiry(expires_at);
-      if (!isSafeAttachmentFilename(filename) || typeof size !== "number" || !Number.isSafeInteger(size) ||
-          size < 1 || size > MAX_ATTACHMENT_BYTES || (expired !== undefined && expired !== false) ||
-          expiresAt === null || attachments.length === MAX_ATTACHMENTS) {
-        if (format.kind === "document") unavailableDocument = true;
-        continue;
-      }
-      const approvedUrl = publicMediaUrl(url, origin, channelId, id, filename);
-      if (!approvedUrl) {
-        if (format.kind === "document") unavailableDocument = true;
-        continue;
-      }
-      seen.add(id);
-      attachments.push({ ...format, id, fileName: filename, size, url: approvedUrl,
-        ...(expiresAt === undefined ? {} : { expiresAt }) });
+  let unavailableFile = false;
+  if (!Array.isArray(raw) || !SNOWFLAKE.test(channelId)) return { attachments, unavailableFile };
+  for (const value of raw.slice(0, MAX_WIRE_ATTACHMENTS)) {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) continue;
+    const { id, filename, size, content_type, url, expired, expires_at } = value;
+    if (typeof id !== "string" || !SNOWFLAKE.test(id) || seen.has(id)) continue;
+    const mime = baseMime(content_type);
+    const imageType = IMAGE_TYPES.find(type => type === mime);
+    const format: AttachmentFormat = imageType
+      ? { kind: "image", contentType: imageType }
+      : { kind: "file", contentType: mime || "application/octet-stream" };
+    const expiresAt = attachmentExpiry(expires_at);
+    if (!isSafeAttachmentFilename(filename) || typeof size !== "number" || !Number.isSafeInteger(size) ||
+        size < 1 || size > MAX_ATTACHMENT_BYTES || (expired !== undefined && expired !== false) ||
+        expiresAt === null || attachments.length === MAX_ATTACHMENTS) {
+      if (format.kind === "file") unavailableFile = true;
+      continue;
     }
+    const approvedUrl = publicMediaUrl(url, origins, channelId, id, filename);
+    if (!approvedUrl) {
+      if (format.kind === "file") unavailableFile = true;
+      continue;
+    }
+    seen.add(id);
+    attachments.push({ ...format, id, fileName: filename, size, url: approvedUrl,
+      ...(expiresAt === undefined ? {} : { expiresAt }) });
   }
-  return { attachments, unsupportedDocument, unavailableDocument };
+  return { attachments, unavailableFile };
 }
 
 const pngMagic = Buffer.from("89504e470d0a1a0a", "hex");
@@ -95,7 +86,7 @@ function matchesImageType(bytes: Buffer, contentType: ImageType) {
 
 export async function downloadAttachments(
   attachments: readonly InboundAttachment[],
-  origin: string,
+  origins: readonly string[],
   channelId: string,
   lifetime: AbortSignal,
 ): Promise<DownloadedAttachment[]> {
@@ -105,17 +96,18 @@ export async function downloadAttachments(
   const downloaded: DownloadedAttachment[] = [];
   for (const attachment of attachments.slice(0, MAX_ATTACHMENTS)) {
     const { id, fileName, size, contentType, url, expiresAt, kind } = attachment;
+    const imageType = kind === "image" ? attachment.contentType : undefined;
     if (signal.aborted || remaining === 0) break;
     if (size > remaining || size < 1 || size > MAX_ATTACHMENT_BYTES || !Number.isSafeInteger(size) ||
         (expiresAt !== undefined && expiresAt <= Date.now()) ||
-        !publicMediaUrl(url, origin, channelId, id, fileName)) continue;
+        !isSafeAttachmentFilename(fileName) || !publicMediaUrl(url, origins, channelId, id, fileName)) continue;
     try {
       const response = await fetch(url, { signal, redirect: "error", credentials: "omit",
-        headers: { Accept: contentType, "Accept-Encoding": "identity" } });
+        headers: { Accept: imageType ?? "*/*", "Accept-Encoding": "identity" } });
       const declared = response.headers.get("content-length");
-      const mime = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+      const mime = baseMime(response.headers.get("content-type"));
       const encoding = response.headers.get("content-encoding");
-      if (signal.aborted || response.status !== 200 || response.redirected || mime !== contentType ||
+      if (signal.aborted || response.status !== 200 || response.redirected || (imageType !== undefined && mime !== imageType) ||
           (encoding !== null && encoding.toLowerCase() !== "identity") ||
           (declared !== null && (!/^\d+$/.test(declared) || Number(declared) !== size)) || !response.body) {
         void response.body?.cancel().catch(() => {});
@@ -128,8 +120,8 @@ export async function downloadAttachments(
         while (!signal.aborted) {
           const { done, value } = await reader.read();
           if (done) {
-            if (!signal.aborted && offset === size && (kind === "image" ? matchesImageType(bytes, contentType) : matchesDocumentType(bytes, contentType))) {
-              downloaded.push({ kind, bytes, contentType, fileName });
+            if (!signal.aborted && offset === size && (!imageType || matchesImageType(bytes, imageType))) {
+              downloaded.push({ kind, bytes, contentType: mime || contentType, fileName });
             }
             break;
           }

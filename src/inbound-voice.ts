@@ -48,10 +48,8 @@ function hasMime(format: Format, value: unknown) {
 }
 
 function voiceDestination(url: unknown, endpoints: VoiceEndpoints, scope: AttachmentScope, id: string, fileName: string) {
-  for (const origin of endpoints.mediaOrigins) {
-    const approved = publicMediaUrl(url, origin, scope.channelId, id, fileName);
-    if (approved) return { url: approved, authenticated: false };
-  }
+  const approved = publicMediaUrl(url, endpoints.mediaOrigins, scope.channelId, id, fileName);
+  if (approved) return { url: approved, authenticated: false };
   // Bot-authenticated GET is documented for API-proxied attachments. The
   // separate attachment-token endpoint is session-only and is never called.
   const route = `/channels/${scope.channelId}/attachments/${id}/${encodeURIComponent(fileName)}`;

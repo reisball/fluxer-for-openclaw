@@ -447,9 +447,10 @@ test("voice gateway detection needs the native flag and empty text; approved dow
   socket.dispatch("MESSAGE_CREATE", { ...raw, id: "55", flags: 8192, attachments: [{ ...audio,
     url: clientBase + "/channels/20/attachments/55/voice.wav?mid=55" }] });
   const account = resolveAccount({ channels: { "fluxer-for-openclaw": { guildId: "30" } } });
+  // Ordinary audio may trigger as a generic file, but only native voice uses downloadVoice.
   assert.deepEqual(messages.map(msg => [msg.id, !!msg.voiceMessage, !!msg.voiceMessage?.attachment,
     !!inboundTrigger(msg, account, transport.botId)]), [
-    ["50", false, false, false], ["51", false, false, false], ["52", false, false, true],
+    ["50", false, false, true], ["51", false, false, true], ["52", false, false, true],
     ["53", true, true, true], ["54", true, false, true], ["55", true, true, true],
   ]);
   assert.equal(calls.length, 2); // Normalization and policy checks never touch media.
@@ -465,6 +466,35 @@ test("voice gateway detection needs the native flag and empty text; approved dow
     [origin + "/api/v1/channels/20/attachments/55/voice.wav?mid=55", "Bot " + token, "error", "omit"],
   ]);
 });
+
+for (const official of [true, false]) {
+  test(`generic attachment media origins (official=${official})`, async t => {
+    const bytes = Buffer.from("%PDF-1.4\n%%EOF\n");
+    const configured = official ? "https://fluxer.app" : origin;
+    const { calls, messages, promise } = setup(t, {
+      ...(official ? { origin: configured, api: "https://api.fluxer.app", gateway: "wss://gateway.fluxer.app" } : {}),
+      media: () => new Response(bytes, { headers: { "content-type": "application/pdf" } }),
+    });
+    await nextTurn();
+    const [socket] = Socket.sockets;
+    socket.ready();
+    const transport = await promise;
+    const cdn = "https://fluxerusercontent.com";
+    const attachments = [configured, cdn, "https://other.invalid"].map((host, i) => ({
+      id: String(61 + i), filename: "fixture.pdf", size: bytes.length, content_type: "application/pdf",
+      url: host + "/attachments/20/" + (61 + i) + "/fixture.pdf",
+    }));
+    socket.dispatch("MESSAGE_CREATE", { ...message, attachments });
+    const admitted = official ? attachments.slice(0, 2) : attachments.slice(0, 1);
+    assert.deepEqual(messages[0].inboundAttachments?.attachments.map(item => item.url), admitted.map(item => item.url));
+    assert.deepEqual((await transport.downloadAttachments(messages[0])).map(item => item.bytes), admitted.map(() => bytes));
+    const downloads = calls.filter(({ url }) => url.includes("/attachments/"));
+    assert.deepEqual(downloads.map(({ url, init }) => [
+      url, init.redirect, init.credentials, new Headers(init.headers).get("Authorization"),
+    ]), admitted.map(({ url }) => [url, "error", "omit", null]));
+    await transport.stop();
+  });
+}
 
 test("only the official instance may use its pinned separate media host", async (t) => {
   const wav = nativeWav();

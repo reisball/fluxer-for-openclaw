@@ -110,7 +110,7 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
     account.channels?.[message.channelId]?.requireMention ?? account.requireMention;
   if (requireMention && !mention && !reply) return;
   const body = message.text.replaceAll(`<@${botId}>`, "").replaceAll(`<@!${botId}>`, "").trim();
-  return body || message.inboundAttachments || message.voiceMessage ? { body, mention, reply, requireMention } : undefined;
+  return body || message.inboundAttachments?.attachments.length || message.voiceMessage ? { body, mention, reply, requireMention } : undefined;
 }
 
 export function createQueue(
@@ -209,9 +209,11 @@ export async function dispatchInbound(
       return;
     }
   }
-  const media: (Omit<DownloadedAttachment, "bytes"> & { path: string })[] = [];
+  const media: { path: string; contentType: string; fileName: string; kind?: "image" }[] = [];
   const inbound = message.inboundAttachments;
+  let unavailableFile = false;
   if (!message.voiceMessage && inbound && !abortSignal.aborted) {
+    const savedCounts = { image: 0, file: 0 };
     if (inbound.attachments.length) {
       const downloaded = await transport.downloadAttachments(message);
       for (const { bytes, fileName, contentType, kind } of downloaded) {
@@ -219,40 +221,43 @@ export async function dispatchInbound(
         try {
           const saved = await runtime.media.saveMediaBuffer(bytes, contentType, "inbound", MAX_ATTACHMENT_BYTES, fileName,
             undefined, { assertCommitAllowed: () => abortSignal.throwIfAborted() });
-          media.push({ path: saved.path, contentType, fileName, kind });
+          // Keep the existing image path; for generic bytes let the SDK
+          // determine MIME and classify the media fact for downstream use.
+          media.push({ path: saved.path, contentType: kind === "image" ? contentType : saved.contentType ?? contentType,
+            fileName, ...(kind === "image" ? { kind } : {}) });
+          savedCounts[kind]++;
         } catch {
           // SDK errors can include paths. Keep the caption and good siblings.
         }
       }
     }
-    const missed = (kind: DownloadedAttachment["kind"]) =>
-      media.filter(item => item.kind === kind).length < inbound.attachments.filter(item => item.kind === kind).length;
     if (abortSignal.aborted) return;
+    const missed = (kind: DownloadedAttachment["kind"]) =>
+      savedCounts[kind] < inbound.attachments.filter(item => item.kind === kind).length;
     if (missed("image")) log("debug", "inbound_images_skipped");
-    const unavailable = inbound.unavailableDocument || missed("document");
-    const notices = [
-      ...(inbound.unsupportedDocument ? ["Unsupported document format. Please attach a PDF or UTF-8 plain-text (.txt) file."] : []),
-      ...(unavailable ? ["I couldn’t use one or more documents. Try reattaching valid files (up to 3 attachments, 5 MiB each, 10 MiB total)."] : []),
-    ];
-    if (notices.length) {
-      log("debug", "inbound_documents_skipped");
-      try {
-        await transport.send(message.channelId, notices.join(" "), message.id, { signal: abortSignal });
-      } catch {
-        if (!abortSignal.aborted) log("error", "reply_delivery_failed");
-      }
-    }
+    unavailableFile = inbound.unavailableFile || missed("file");
+    if (unavailableFile) log("debug", "inbound_attachments_skipped");
   }
   if (abortSignal.aborted || (!transcript && !trigger.body && media.length === 0)) return;
   const body = transcript ? `[Fluxer voice message; untrusted transcript]\n${transcript}` : trigger.body ||
-    (media.some(item => item.kind === "document") ? "[document attached]" : "[image attached]");
+    (media.some(item => item.kind !== "image") ? "[file attached]" : "[image attached]");
+  // Give an already-admitted attachment turn partial-failure context, not a
+  // separate bot post. Unavailable attachments alone never start a turn.
+  let bodyForAgent = body;
+  if (unavailableFile && (media.length || trigger.mention || trigger.reply)) {
+    const { formatInboundMediaUnavailableText } = await import("openclaw/plugin-sdk/channel-inbound");
+    if (abortSignal.aborted) return;
+    bodyForAgent = formatInboundMediaUnavailableText({
+      body, notice: "[One or more Fluxer attachments were unavailable.]",
+    });
+  }
   const ctxPayload = await runtime.inbound.buildContext({
     channel, accountId, messageId: message.id, from: address,
     sender: { id: message.senderId, name: message.senderName, isBot: message.senderIsBot, isSelf: false },
     conversation: { ...peer, nativeChannelId: message.channelId, spaceId: message.guildId, routePeer: peer },
     route: { agentId: route.agentId, accountId, routeSessionKey: route.sessionKey },
     reply: { to: address, originatingTo: address, nativeChannelId: message.channelId, replyToId: message.referenceId },
-    message: { body, bodyForAgent: body, rawBody: trigger.body },
+    message: { body, bodyForAgent, rawBody: trigger.body },
     ...(media.length ? { media } : {}),
     access: {
       commands: { authorized: false },

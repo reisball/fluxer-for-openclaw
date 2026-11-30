@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { nativeWav } from "../test/fixtures/voice.ts";
 import { fixturePdf, textBytes } from "../test/fixtures/documents.ts";
+import { zipBytes } from "../test/fixtures/archive.ts";
 
 const [staged, stateDir] = process.argv.slice(2);
 process.env.OPENCLAW_STATE_DIR = stateDir;
@@ -35,15 +36,15 @@ const png = encodePngRgba(Buffer.from([255, 0, 0, 255]), 1, 1);
 await Promise.all([writeFile(autoWav, audio), writeFile(explicitWav, audio), writeFile(autoPng, png), writeFile(explicitPng, png)]);
 
 const pdf = fixturePdf();
-const { path: autoPdf } = await saveMediaBuffer(pdf, "application/pdf", "outbound", undefined, "données.PDF");
+const { path: autoZip } = await saveMediaBuffer(zipBytes, "application/zip", "outbound", undefined, "données.ZIP");
+const explicitZip = join(stateDir, "bundle.zip");
 const explicitText = join(stateDir, "rapport été.TXT");
 const unsafeText = join(stateDir, 'bad"name.txt');
 const maxBytes = 128 * 1024;
 const maxText = join(stateDir, "cap.txt");
 const tooBigText = join(stateDir, "oversize.txt");
-const forgedPdf = join(stateDir, "forged.pdf");
 await Promise.all([
-  writeFile(explicitText, textBytes), writeFile(unsafeText, textBytes), writeFile(forgedPdf, textBytes),
+  writeFile(explicitText, textBytes), writeFile(unsafeText, textBytes), writeFile(explicitZip, zipBytes),
   writeFile(maxText, Buffer.alloc(maxBytes, 65)), writeFile(tooBigText, Buffer.alloc(maxBytes + 1, 65)),
 ]);
 const origin = "https://fluxer.invalid";
@@ -55,7 +56,7 @@ const traffic = [];
 let socket;
 let failVoice;
 let failStatus;
-const documentDispatches = new Map();
+const attachmentDispatches = new Map();
 const automaticFailureSettled = Promise.withResolvers();
 const dispatchedMessages = [];
 const downloads = [];
@@ -65,10 +66,10 @@ const attachment = (id, filename, content_type, bytes) => ({
 });
 const inboundPdf = attachment("31", "café report.PDF", "application/pdf", pdf);
 const inboundPng = attachment("32", "photo.png", "image/png", png);
-const inboundText = attachment("33", "résumé.TXT", "text/plain", textBytes);
-const unsupported = attachment("34", "DO-NOT-ECHO.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", textBytes);
+const inboundZip = attachment("33", "résumé.zip", "application/zip", zipBytes);
+const rejected = { ...inboundZip, id: "34", url: "https://other.invalid/attachments/20/34/rejected.zip" };
 const missing = attachment("35", "DO-NOT-ECHO.pdf", "application/pdf", pdf);
-const available = new Map([[inboundPdf.url, [pdf, inboundPdf]], [inboundPng.url, [png, inboundPng]], [inboundText.url, [textBytes, inboundText]]]);
+const available = new Map([[inboundPdf.url, [pdf, inboundPdf]], [inboundPng.url, [png, inboundPng]], [inboundZip.url, [zipBytes, inboundZip]]]);
 globalThis.WebSocket = class extends EventEmitter {
   readyState = 1;
   constructor(url) {
@@ -176,8 +177,8 @@ const started = plugin.gateway.startAccount({
     text: { chunkText: (text) => text === "Normal final reply" ? ["Normal final", "reply"] : [text] }, media: { saveMediaBuffer },
     inbound: {
       buildContext(args) {
-        if (args.messageId === "15" || args.messageId === "17") {
-          documentDispatches.set(args.messageId, { facts: args.media, body: args.message.body, raw: args.message.rawBody });
+        if (["15", "17", "21"].includes(args.messageId)) {
+          attachmentDispatches.set(args.messageId, { facts: args.media, body: args.message.body, raw: args.message.rawBody, agent: args.message.bodyForAgent });
         }
         return buildChannelInboundEventContext(args);
       },
@@ -222,21 +223,25 @@ const started = plugin.gateway.startAccount({
             },
           });
         }
-        if (["15", "17", "18"].includes(ctxPayload.MessageSid)) {
+        if (["15", "17", "18", "21"].includes(ctxPayload.MessageSid)) {
+          if (ctxPayload.MessageSid === "21") {
+            assert.equal(ctxPayload.BodyForAgent, "Ordinary chatter");
+            return { queuedFinal: false, counts: {} };
+          }
           if (ctxPayload.MessageSid === "17") {
-            assert.deepEqual(ctxPayload.media.map(({ contentType }) => contentType), ["application/pdf"]);
-            assert.equal(ctxPayload.BodyForAgent, "[document attached]");
+            assert.deepEqual(ctxPayload.media.map(({ contentType }) => contentType), ["application/zip"]);
+            assert.equal(ctxPayload.BodyForAgent, "[file attached]\n\n[One or more Fluxer attachments were unavailable.]");
             return { queuedFinal: false, counts: {} };
           }
           if (ctxPayload.MessageSid === "15") {
-            assert.deepEqual(ctxPayload.media.map(({ contentType }) => contentType), ["application/pdf", "image/png", "text/plain"]);
-            assert.equal(ctxPayload.BodyForAgent, "Review these fixtures");
+            assert.deepEqual(ctxPayload.media.map(({ contentType }) => contentType), ["application/pdf", "image/png", "application/zip"]);
+            assert.equal(ctxPayload.BodyForAgent, "Review these fixtures\n\n[One or more Fluxer attachments were unavailable.]");
           }
           try {
             return await dispatchChannelInboundTurn({
               ...params,
               dispatchReplyFromConfig: async ({ dispatcher }) => {
-                const queuedFinal = dispatcher.sendFinalReply({ mediaUrl: autoPdf, text: "Automatic PDF caption" });
+                const queuedFinal = dispatcher.sendFinalReply({ mediaUrl: autoZip, text: "Automatic ZIP caption" });
                 return { queuedFinal, counts: dispatcher.getQueuedCounts() };
               },
             });
@@ -244,7 +249,7 @@ const started = plugin.gateway.startAccount({
             if (ctxPayload.MessageSid === "18") automaticFailureSettled.resolve();
           }
         }
-        assert.ok(!["16", "19", "20"].includes(ctxPayload.MessageSid), "Rejected document-only turn must not dispatch");
+        assert.ok(!["16", "19", "20"].includes(ctxPayload.MessageSid), "Rejected attachment-only turn must not dispatch");
         try {
           // Simulates the released TTS payload after synthesis, not a provider call.
           const receipt = await delivery.deliver({ audioAsVoice: true, mediaUrl: autoWav, text: "Automatic reply" });
@@ -405,12 +410,11 @@ try {
   });
   await assertImage(18, "10", "Explicit image caption", undefined, 4100);
 
-  await assert.rejects(plugin.outbound.sendMedia({ ...explicitImage, mediaUrl: explicitWav }), /fluxer_attachment_format_unsupported/);
   await assert.rejects(plugin.outbound.sendMedia({ ...explicitImage, mediaAccess: { localRoots: [voiceDir] } }),
     /fluxer_attachment_media_load_rejected/);
   await assert.rejects(plugin.outbound.sendPayload({
-    ...explicitImage, payload: { mediaUrls: [explicitPng, explicitWav] },
-  }), /fluxer_attachment_format_unsupported/);
+    ...explicitImage, payload: { mediaUrls: [explicitPng, tooBigText] },
+  }), /fluxer_attachment_media_load_rejected/);
   await assert.rejects(plugin.outbound.sendMedia({
     ...explicitImage, assertDirectAdapterHandoff: () => { throw new Error("send authority revoked"); },
   }), /send authority revoked/);
@@ -428,52 +432,54 @@ try {
     assert.equal(file.type, mime);
     assert.deepEqual(Buffer.from(await file.arrayBuffer()), expectBytes);
   };
-  socket.message("15", { content: "<@99> Review these fixtures", attachments: [inboundPdf, inboundPng, inboundText, unsupported, missing] });
-  await waitFor(() => posts.length === offset + 2);
-  assert.match(JSON.parse(posts[offset]).content, /^Unsupported document format.*PDF.*UTF-8.*5 MiB/);
-  assert.equal(JSON.parse(posts[offset]).message_reference.message_id, "15");
-  assert.doesNotMatch(JSON.parse(posts[offset]).content, /DO-NOT-ECHO/);
-  const { facts, raw } = documentDispatches.get("15");
+  socket.message("15", { content: "<@99> Review these fixtures", attachments: [inboundPdf, inboundPng, inboundZip, missing] });
+  await waitFor(() => posts.length === offset + 1);
+  const { facts, raw, agent } = attachmentDispatches.get("15");
   assert.equal(raw, "Review these fixtures");
+  assert.doesNotMatch(agent, /DO-NOT-ECHO/);
   assert.deepEqual(facts.map(({ kind, fileName }) => [kind, fileName]),
-    [["document", inboundPdf.filename], ["image", inboundPng.filename], ["document", inboundText.filename]]);
-  for (const [index, bytes] of [pdf, png, textBytes].entries()) assert.deepEqual(await readFile(facts[index].path), bytes);
-  await assertFile(posts[offset + 1], 0, "application/pdf", "données.pdf", pdf);
-  assert.equal(voiceJson(posts[offset + 1]).content, "Automatic PDF caption");
-  assert.equal(voiceJson(posts[offset + 1]).message_reference.message_id, "15");
-  assert.deepEqual(downloads, [inboundPdf.url, inboundPng.url, inboundText.url]);
+    [[undefined, inboundPdf.filename], ["image", inboundPng.filename], [undefined, inboundZip.filename]]);
+  for (const [index, bytes] of [pdf, png, zipBytes].entries()) assert.deepEqual(await readFile(facts[index].path), bytes);
+  await assertFile(posts[offset], 0, "application/zip", "données.zip", zipBytes);
+  assert.equal(voiceJson(posts[offset]).content, "Automatic ZIP caption");
+  assert.equal(voiceJson(posts[offset]).message_reference.message_id, "15");
+  assert.deepEqual(downloads, [inboundPdf.url, inboundPng.url, inboundZip.url]);
 
-  // Attachment-only still uses ordinary scope and mention rules.
-  socket.message("19", { content: "", mentions: [], attachments: [inboundPdf] });
-  socket.message("16", { content: "<@99>", attachments: [unsupported] });
-  await waitFor(() => posts.length === offset + 3);
-  assert.deepEqual(downloads, [inboundPdf.url, inboundPng.url, inboundText.url]);
-  assert.match(JSON.parse(posts.at(-1)).content, /^Unsupported document format/);
+  // Attachment-only still uses ordinary scope and mention rules. Unavailable
+  // files don't cause a standalone notice, scoped or otherwise.
+  socket.message("19", { content: "", mentions: [], attachments: [inboundZip] });
+  socket.message("16", { content: "<@99>", attachments: [rejected] });
+  await sleep(20);
+  assert.deepEqual(downloads, [inboundPdf.url, inboundPng.url, inboundZip.url]);
   resolved.requireMention = false;
-  socket.message("17", { content: "", mentions: [], attachments: [inboundPdf] });
-  await waitFor(() => documentDispatches.has("17") && downloads.length === 4);
-  assert.equal(documentDispatches.get("17").body, "[document attached]");
+  socket.message("17", { content: "", mentions: [], attachments: [inboundZip, missing] });
+  await waitFor(() => attachmentDispatches.has("17") && downloads.length === 5);
+  assert.equal(attachmentDispatches.get("17").body, "[file attached]");
+  assert.equal(attachmentDispatches.get("17").agent, "[file attached]\n\n[One or more Fluxer attachments were unavailable.]");
   socket.message("20", { content: "", mentions: [], attachments: [missing] });
-  await waitFor(() => posts.length === offset + 4);
-  assert.equal(downloads.at(-1), missing.url);
-  assert.match(JSON.parse(posts.at(-1)).content, /couldn’t use one or more documents/);
-  assert.doesNotMatch(JSON.parse(posts.at(-1)).content, /DO-NOT-ECHO/);
+  socket.message("21", { content: "Ordinary chatter", mentions: [], attachments: [rejected] });
+  await waitFor(() => dispatchedMessages.includes("21"));
+  assert.equal(attachmentDispatches.get("21").agent, "Ordinary chatter");
+  assert.deepEqual(downloads.slice(3), [inboundZip.url, missing.url, missing.url]);
+  assert.equal(posts.length, offset + 1);
 
   const explicitDocument = { ...explicitImage, mediaUrl: explicitText, text: "Explicit TXT caption" };
-  assert.equal((await plugin.outbound.sendMedia(explicitDocument)).messageId, String(100 + offset + 4));
+  assert.equal((await plugin.outbound.sendMedia(explicitDocument)).messageId, String(100 + offset + 1));
   await assertFile(posts.at(-1), 0, "text/plain", "rapport été.TXT", textBytes);
   assert.equal(voiceJson(posts.at(-1)).content, "Explicit TXT caption");
   assert.equal(voiceJson(posts.at(-1)).message_reference.message_id, "10");
 
-  await plugin.outbound.sendPayload({ ...explicitDocument, payload: { mediaUrls: [explicitPng, explicitText] } });
+  await plugin.outbound.sendPayload({ ...explicitDocument, payload: { mediaUrls: [explicitPng, explicitZip] } });
   await assertFile(posts.at(-1), 0, "image/png", "image-1.png", png);
-  await assertFile(posts.at(-1), 1, "text/plain", "rapport été.TXT", textBytes);
+  await assertFile(posts.at(-1), 1, "application/zip", "bundle.zip", zipBytes);
+  await plugin.outbound.sendMedia({ ...explicitDocument, mediaUrl: explicitWav });
+  await assertFile(posts.at(-1), 0, "audio/wav", "explicit.wav", audio);
+  assert.equal(voiceJson(posts.at(-1)).flags, 4100);
   await plugin.outbound.sendMedia({ ...explicitDocument, mediaUrl: maxText });
   assert.equal(posts.at(-1).get("files[0]").size, maxBytes);
   const beforeRejected = posts.length;
   for (const [mediaUrl, pattern] of [
     [tooBigText, /fluxer_attachment_media_load_rejected/],
-    [forgedPdf, /fluxer_attachment_format_unsupported/],
     [unsafeText, /fluxer_attachment_filename_invalid/],
   ]) await assert.rejects(plugin.outbound.sendMedia({ ...explicitDocument, mediaUrl }), pattern);
   await assert.rejects(plugin.outbound.sendMedia({ ...explicitDocument, mediaAccess: { localRoots: [voiceDir] } }),
@@ -502,4 +508,4 @@ try {
   controller.abort();
   await started;
 }
-console.log("OpenClaw " + version + " packaged identity, routing, status-card, voice, image and document smoke passed (mock Fluxer)");
+console.log("OpenClaw " + version + " packaged identity, routing, status-card, voice, image and generic attachment smoke passed (mock Fluxer)");

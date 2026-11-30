@@ -1,4 +1,4 @@
-export function publicMediaUrl(value: unknown, origin: string, channelId: string, id: string, fileName: string) {
+export function publicMediaUrl(value: unknown, origins: readonly string[], channelId: string, id: string, fileName: string) {
   if (typeof value !== "string" || value.length > 2048 || /[#\\\s\p{Cc}\p{Cf}]/u.test(value)) return;
   // Match the raw path, not a WHATWG URL pathname with dot segments removed.
   // Only the original CDN attachment key is accepted; no proxy, API, or transform routes.
@@ -6,7 +6,7 @@ export function publicMediaUrl(value: unknown, origin: string, channelId: string
   if (!parts || parts[3] !== channelId || parts[4] !== id) return;
   try {
     const parsed = new URL(value);
-    if (parsed.origin !== origin || parsed.protocol !== "https:" || parsed.username || parsed.password ||
+    if (!origins.includes(parsed.origin) || parsed.protocol !== "https:" || parsed.username || parsed.password ||
         parsed.pathname !== parts[2] || decodeURIComponent(parts[5]) !== fileName) return;
     if (parts[6]) {
       // Standard signed CDN URLs only. Never rewrite the signed query or accept

@@ -83,7 +83,7 @@ function wireUser(value: unknown) {
   return { id: user.id, bot: user.bot === true, name: user.global_name ?? user.username };
 }
 
-function normalizeMessage(value: unknown, origin: string, voiceEndpoints: VoiceEndpoints): FluxerMessage | undefined {
+function normalizeMessage(value: unknown, voiceEndpoints: VoiceEndpoints): FluxerMessage | undefined {
   const data = record(value);
   if (!data || (data.type !== MessageType.Default && data.type !== MessageType.Reply)) return;
   if (!snowflake(data.id) || !snowflake(data.channel_id) || data.webhook_id != null) return;
@@ -129,7 +129,7 @@ function normalizeMessage(value: unknown, origin: string, voiceEndpoints: VoiceE
   const attachment = voice && Array.isArray(data.attachments) && data.attachments.length === 1
     ? normalizeVoiceAttachment(data.attachments[0], voiceEndpoints, { channelId: data.channel_id, messageId: data.id })
     : undefined;
-  const inboundAttachments = voice ? undefined : normalizeAttachments(data.attachments, origin, data.channel_id);
+  const inboundAttachments = voice ? undefined : normalizeAttachments(data.attachments, voiceEndpoints.mediaOrigins, data.channel_id);
   return {
     id: data.id, ...(guildId === undefined ? {} : { guildId }), channelId: data.channel_id,
     senderId: author.id, ...(senderName ? { senderName } : {}), senderIsBot: author.bot,
@@ -137,7 +137,7 @@ function normalizeMessage(value: unknown, origin: string, voiceEndpoints: VoiceE
     ...(referenceId === undefined ? {} : { referenceId }),
     ...(referencedAuthorId === undefined ? {} : { referencedAuthorId }),
     ...(inboundAttachments && (inboundAttachments.attachments.length ||
-      inboundAttachments.unsupportedDocument || inboundAttachments.unavailableDocument) ? { inboundAttachments } : {}),
+      inboundAttachments.unavailableFile) ? { inboundAttachments } : {}),
     ...(voice ? { voiceMessage: attachment ? { attachment } : {} } : {}),
   };
 }
@@ -315,7 +315,7 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
       if (lifetime.signal.aborted || !identified.has(shardId)) return;
       const frame = record(payload);
       if (frame?.op !== GatewayOpcodes.Dispatch || frame.t !== "MESSAGE_CREATE") return;
-      const message = normalizeMessage(frame.d, bootstrap.origin, voiceEndpoints);
+      const message = normalizeMessage(frame.d, voiceEndpoints);
       if (!message) return;
       try { onMessage(message); } catch { report("fluxer_message_handler_failed"); }
     });
@@ -439,7 +439,7 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
         if (result.status < 200 || result.status >= 300) throw new TransportError("fluxer_typing_unconfirmed");
       },
       downloadAttachments(message) {
-        return downloadAttachments(message.inboundAttachments?.attachments ?? [], bootstrap.origin, message.channelId, lifetime.signal);
+        return downloadAttachments(message.inboundAttachments?.attachments ?? [], voiceEndpoints.mediaOrigins, message.channelId, lifetime.signal);
       },
       async downloadVoice(message) {
         if (message.voiceMessage?.attachment) {

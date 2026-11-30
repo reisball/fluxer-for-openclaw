@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { documentTypeForFilename, isSafeAttachmentFilename, matchesDocumentType, type DocumentType } from "./document-types.ts";
+import { isSafeAttachmentFilename } from "./attachment-filename.ts";
 import type { MediaOptions, VoicePayload } from "./outbound-voice.ts";
 import type { Transport } from "./transport.ts";
 
@@ -8,7 +8,7 @@ type ImageType = keyof typeof extensions;
 // Identifies batch rejections before any send is attempted.
 export class OutboundAttachmentRejectedError extends Error {}
 
-export type OutboundAttachment = { bytes: Buffer; contentType: ImageType | DocumentType; filename: string };
+export type OutboundAttachment = { bytes: Buffer; contentType: string; filename: string };
 
 export function attachmentSources(payload: Pick<VoicePayload, "mediaUrl" | "mediaUrls">) {
   return [...new Set([payload.mediaUrl, ...(payload.mediaUrls ?? [])]
@@ -67,21 +67,20 @@ export async function deliverAttachmentPayload({
       signal.throwIfAborted();
       throw new OutboundAttachmentRejectedError("fluxer_attachment_media_load_rejected");
     }
-    const { buffer: bytes, fileName } = loaded;
+    const { buffer: bytes } = loaded;
+    // Keep established names for supported images; other files use the SDK's
+    // metadata and are sent unchanged, independently of model extraction.
     const sniffed = await detectMime({ buffer: bytes });
     if (sniffed && Object.hasOwn(extensions, sniffed)) {
       const contentType = sniffed as ImageType;
       attachments.push({ bytes, contentType, filename: `image-${attachments.length + 1}.${extensions[contentType]}` });
     } else {
-      const contentType = fileName && documentTypeForFilename(fileName);
-      if (!contentType || loaded.contentType !== contentType || !matchesDocumentType(bytes, contentType)) {
-        throw new OutboundAttachmentRejectedError("fluxer_attachment_format_unsupported");
-      }
+      const filename = loaded.fileName ?? `attachment-${attachments.length + 1}`;
       // Multipart serializes quotes differently from payload_json; keep names identical.
-      if (!isSafeAttachmentFilename(fileName) || fileName.includes('"')) {
+      if (!isSafeAttachmentFilename(filename) || filename.includes('"') || Buffer.byteLength(filename) > 255) {
         throw new OutboundAttachmentRejectedError("fluxer_attachment_filename_invalid");
       }
-      attachments.push({ bytes, contentType, filename: fileName });
+      attachments.push({ bytes, contentType: loaded.contentType ?? "application/octet-stream", filename });
     }
     remaining -= bytes.byteLength;
   }
