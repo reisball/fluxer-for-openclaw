@@ -205,7 +205,7 @@ try {
   const card = JSON.parse(posts[6]);
   assert.equal(card.message_reference.message_id, "11");
   assert.equal(card.content.split("\n").length, 9);
-  assert.match(card.content, /^⏳ Working · 00:00\n/);
+  assert.match(card.content, /^⏳ Working · 00:00\n\n/);
   assert.match(card.content, /🔎 ⏳ Web Search/);
   assert.doesNotMatch(card.content, /private search arguments|Checking sources|Running:|⏱️|OpenClaw/);
   assert.equal(JSON.parse(posts[7]).content, "Normal final");

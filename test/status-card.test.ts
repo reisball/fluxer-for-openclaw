@@ -69,16 +69,16 @@ test("Working header displays elapsed time and refreshes in place until terminal
     tick(1250);
     await setImmediate();
     const header = (elapsed: string) => (mode === "plain" ? "" : "⏳ ") + "Working · " + elapsed;
-    assert.equal(card.operations[0].text, header("00:00") + "\n" +
+    assert.equal(card.operations[0].text, header("00:00") + "\n\n" +
       (mode === "plain" ? "Running: Label read" : "📖 ⏳ Label read"));
     const rows = mode === "plain" ? "Running: Label read\nFailed: Label read" : "📖 ⏳ Label read\n📖 ❌ Label read";
-    assert.equal(card.operations[1].text, header("00:01") + "\n" + rows);
+    assert.equal(card.operations[1].text, header("00:01") + "\n\n" + rows);
     tick(9999);
     await setImmediate();
     assert.equal(card.operations.length, 2);
     tick(1);
     await setImmediate();
-    assert.equal(card.operations[2].text, header("00:11") + "\n" + rows);
+    assert.equal(card.operations[2].text, header("00:11") + "\n\n" + rows);
     card.end("completed");
     tick(30000);
     await setImmediate();
@@ -116,7 +116,7 @@ test("clock requires a confirmed card and off-screen updates do not accelerate c
   assert.equal(card.operations.length, 1);
   tick(1);
   await setImmediate();
-  assert.equal(card.operations[1].text, "Working · 00:30\nRunning: Label read");
+  assert.equal(card.operations[1].text, "Working · 00:30\n\nRunning: Label read");
   // Terminal arrives after the timer callback, before its queued write.
   tick(10000);
   card.end("completed");
@@ -126,7 +126,7 @@ test("clock requires a confirmed card and off-screen updates do not accelerate c
   tick(20000);
   card.tool("read", "completed", { hideFromChannelProgress: true });
   await setImmediate();
-  assert.equal(card.operations[2].text, "Working · 00:40\nSucceeded: Label offscreen");
+  assert.equal(card.operations[2].text, "Working · 00:40\n\nSucceeded: Label offscreen");
   await card.close();
   tick(20000);
   await setImmediate();
@@ -173,7 +173,7 @@ test("no card before prepared tool work; a queued, replaced, or aborted run cann
     await setImmediate();
     await card.close("300");
     assert.deepEqual(card.operations.map(e => e.method), stop === "abort" ? ["POST"] : ["POST", "DELETE"]);
-    assert.equal(card.operations[0].text, "Working · 00:00\nRunning: Label read");
+    assert.equal(card.operations[0].text, "Working · 00:00\n\nRunning: Label read");
   }
 });
 
@@ -249,7 +249,7 @@ test("only detailed mode shows channel-safe progressText and only while the tool
     card.tool("read", "running", { ...privateFields, phase: "update", progressText: "Checking **source**\npage 2" });
     tick(1250);
     await setImmediate();
-    if (mode === "detailed") assert.equal(card.operations[1].text, "⏳ Working · 00:01\n📖 ⏳ Label read · Checking \\*\\*source\\*\\* page 2");
+    if (mode === "detailed") assert.equal(card.operations[1].text, "⏳ Working · 00:01\n\n📖 ⏳ Label read · Checking \\*\\*source\\*\\* page 2");
     else assert.equal(card.operations.length, 1);
     card.tool("read", "completed", { ...privateFields, progressText: "not a live update" });
     tick(1250);
@@ -298,7 +298,7 @@ test("long escaped details and grouped recap stay within the text limit", async 
   await card.close("300");
   const live = card.operations[0].text!;
   const recap = card.operations.at(-1)!.text!;
-  assert.equal(live.split("\n").length, 13);
+  assert.equal(live.split("\n").length, 14);
   assert.match(recap, /100 calls/);
   assert.match(recap, /\n…$/);
   for (const text of [live, recap]) {
