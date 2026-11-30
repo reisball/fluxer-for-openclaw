@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 const temp = mkdtempSync(join(tmpdir(), "openclaw-fluxer-pack-"));
 try {
@@ -24,6 +24,16 @@ try {
   assert.ok(!Object.hasOwn(cfg.schema.properties, "token"));
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/channel-core/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/media-understanding-runtime/);
+  assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/outbound-media/);
+  if (process.env.OPENCLAW_SDK_ROOT) {
+    execFileSync("tar", ["-xf", archive, "-C", temp]);
+    const staged = join(temp, "package");
+    const deps = join(staged, "node_modules");
+    mkdirSync(deps);
+    symlinkSync(resolve("node_modules/@fluxerjs"), join(deps, "@fluxerjs"), "dir");
+    symlinkSync(resolve(process.env.OPENCLAW_SDK_ROOT), join(deps, "openclaw"), "dir");
+    execFileSync(process.execPath, ["scripts/smoke-outbound-voice.mjs", staged, join(temp, "state")], { stdio: "inherit" });
+  }
   console.log(`Package verified: ${result.filename} (${result.integrity})`);
 } finally {
   rmSync(temp, { recursive: true, force: true });

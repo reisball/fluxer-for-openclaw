@@ -2,6 +2,7 @@ import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
 import { createBotLoopGuard } from "./bot-loop.ts";
 import { createTransport } from "./transport.ts";
 import type { Transport } from "./transport.ts";
+import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import {
   acceptsChannel, accountId, channel, configurationError, createLogger, createQueue, dispatchInbound,
   inboundTrigger, isId, normalizeTarget, resolveAccount, resolveChannelAccount, textChunkLimit,
@@ -16,7 +17,11 @@ export const plugin = {
     id: channel, label: "Fluxer", selectionLabel: "Fluxer", docsPath: "/channels/fluxer",
     blurb: "Fluxer community text messages.",
   },
-  capabilities: { chatTypes: ["channel"], media: false, blockStreaming: false } as const,
+  capabilities: {
+    chatTypes: ["channel"], media: false, blockStreaming: false,
+    // The released host's audio-file target flags only the formats listed here.
+    tts: { voice: { synthesisTarget: "audio-file", audioFileFormats: ["wav"], captionedFinalText: false } },
+  } as const,
   config: {
     listAccountIds: () => [accountId],
     defaultAccountId: () => accountId,
@@ -116,21 +121,52 @@ export const plugin = {
     deliveryMode: "direct",
     textChunkLimit,
     async sendText(ctx: any) {
-      const account = resolveAccount(ctx.cfg);
-      const target = normalizeTarget(ctx.to);
-      if (!account.enabled || configurationError(account) || !target || !acceptsChannel(account, target) ||
-          (ctx.accountId && ctx.accountId !== accountId)) {
-        throw new Error("Fluxer target outside configured channel");
-      }
-      if (ctx.replyToId != null && !isId(ctx.replyToId)) throw new Error("Invalid Fluxer reply ID");
-      const transport = liveAccounts.get(accountId);
-      if (!transport) throw new Error("Fluxer account is not connected");
-      if (!await transport.inGuild(target, account.guildId)) throw new Error("Fluxer target outside configured community or inaccessible");
-      const messageId = await transport.send(target, ctx.text, ctx.replyToId);
+      const { transport, target } = await resolveOutboundTarget(ctx);
+      await ctx.onPlatformSendDispatch?.();
+      ctx.assertDirectAdapterHandoff?.();
+      ctx.signal?.throwIfAborted();
+      const messageId = await transport.send(target, ctx.text, ctx.replyToId ?? undefined,
+        { signal: ctx.signal, silent: ctx.silent });
       return { channel, messageId, chatId: target };
+    },
+    // The pinned core routes audioAsVoice to sendPayload even with generic
+    // media disabled. Leave sendMedia unset to preserve ordinary-media fallback.
+    async sendPayload(ctx: any) {
+      const payload = ctx.payload;
+      if (payload.audioAsVoice !== true) {
+        return plugin.outbound.sendText({ ...ctx, text: payload.text ?? "" });
+      }
+      const { transport, target } = await resolveOutboundTarget(ctx);
+      const signal = ctx.signal ? AbortSignal.any([ctx.signal, transport.signal]) : transport.signal;
+      const { chunkText } = await import("openclaw/plugin-sdk/reply-chunking");
+      const result = (messageId: string) => ({ channel, messageId, chatId: target });
+      const id = await deliverVoicePayload({
+        transport, target, payload, replyToId: ctx.replyToId ?? undefined, signal, silent: ctx.silent,
+        media: await voiceMediaOptions(ctx.cfg, ctx),
+        textChunks: (text) => chunkText(text, textChunkLimit),
+        beforeSend: ctx.onPlatformSendDispatch,
+        assertSendAuthorized: ctx.assertDirectAdapterHandoff,
+        afterSend: (id) => ctx.onDeliveryResult?.(result(id)),
+      });
+      return result(id);
     },
   },
 };
+
+async function resolveOutboundTarget(ctx: any) {
+  const account = resolveAccount(ctx.cfg);
+  const target = normalizeTarget(ctx.to);
+  if (!account.enabled || configurationError(account) || !target || !acceptsChannel(account, target) ||
+      (ctx.accountId && ctx.accountId !== accountId)) {
+    throw new Error("Fluxer target outside configured channel");
+  }
+  if (ctx.replyToId != null && !isId(ctx.replyToId)) throw new Error("Invalid Fluxer reply ID");
+  const transport = liveAccounts.get(accountId);
+  if (!transport) throw new Error("Fluxer account is not connected");
+  ctx.signal?.throwIfAborted();
+  if (!await transport.inGuild(target, account.guildId)) throw new Error("Fluxer target outside configured community or inaccessible");
+  return { transport, target };
+}
 
 export default defineChannelPluginEntry({
   id: channel, name: "Fluxer", description: "Native Fluxer messaging channel for OpenClaw", plugin,
