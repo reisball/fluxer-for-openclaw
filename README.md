@@ -18,4 +18,4 @@ npm run build
 npm pack
 ```
 
-See the [setup and parallel test guide](docs/setup.md) for configuration, target binding, logging, and live acceptance. This is an initial candidate; live interoperability and future OpenClaw releases are not guaranteed. Outbound attachments, non-image inbound attachments, DMs, message edits, and reactions are not supported.
+See the [setup and parallel test guide](docs/setup.md) for configuration, target binding, logging, and live acceptance. This is an initial candidate; live interoperability and future OpenClaw releases are not guaranteed. Incoming images and native voice messages are supported. Outbound attachments, ordinary audio uploads, DMs, message edits, and reactions are not supported.

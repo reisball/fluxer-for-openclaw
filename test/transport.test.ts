@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { stat } from "node:fs/promises";
+import { dirname } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { after, before, test, type TestContext } from "node:test";
 import { createTransport, type FluxerMessage } from "../src/transport.ts";
-import { dispatchInbound, resolveAccount } from "../src/channel.ts";
+import { dispatchInbound, inboundTrigger, resolveAccount } from "../src/channel.ts";
+import { nativeWav } from "./fixtures/voice.ts";
 
 const origin = "https://instance.invalid:8443";
 const gatewayUrl = "wss://instance.invalid:8443/ws";
@@ -46,6 +49,7 @@ function setup(t: TestContext, overrides: {
   origin?: string;
   api?: string;
   gateway?: string;
+  apiClient?: string;
   registeredGateway?: string;
   gatewayStatus?: number;
   sendStatus?: number;
@@ -63,7 +67,7 @@ function setup(t: TestContext, overrides: {
   t.mock.method(globalThis, "fetch", async (request: string, init: RequestInit) => {
     calls.push({ url: request, init });
     if (request === startupOrigin.replace(/\/$/, "") + "/.well-known/fluxer") {
-      return Response.json({ endpoints: { api_public: api, gateway: discoveredGateway } });
+      return Response.json({ endpoints: { api_public: api, api_client: overrides.apiClient, gateway: discoveredGateway } });
     }
     if (request === api.replace(/\/$/, "") + "/v1/gateway/bot") {
       return Response.json({ url: overrides.registeredGateway ?? discoveredGateway, shards: 1 }, {
@@ -85,7 +89,7 @@ function setup(t: TestContext, overrides: {
       return Response.json({ id: "101" }, { status: overrides.sendStatus ?? 200 });
     }
     if (request === api.replace(/\/$/, "") + "/v1/channels/20/typing") return new Response(null, { status: 204 });
-    if (request.startsWith(startupOrigin + "/media/attachments/") && overrides.media) return overrides.media(request);
+    if (request.includes("/attachments/") && overrides.media) return overrides.media(request);
     throw new Error("Unexpected URL (no network fallback)");
   });
   t.after(() => controller.abort());
@@ -284,9 +288,10 @@ test("reconnect resumes the identified shard and preserves replayed messages", a
   const { events, messages, promise } = setup(t);
   await nextTurn();
   Socket.sockets[0].ready();
-  await promise;
+  const transport = await promise;
 
   Socket.sockets[0].close(1006);
+  assert.equal(transport.signal.aborted, false);
   assert.deepEqual(events, ["ready", "fluxer_gateway_disconnected"]);
   t.mock.timers.tick(1_300);
   await nextTurn();
@@ -412,3 +417,172 @@ test("verified current images reach stock SDK media facts only after all inbound
   assert.ok(logs.includes("inbound_images_skipped"));
   assert.equal(logs.join("").includes("private SDK error"), false);
 });
+
+test("voice gateway detection needs the native flag and empty text; approved downloads isolate auth", async (t) => {
+  const wav = nativeWav();
+  const clientBase = origin + "/client/api";
+  const { calls, messages, promise } = setup(t, {
+    apiClient: clientBase,
+    media: () => new Response(new Uint8Array(wav), { headers: { "content-type": "audio/wav" } }),
+  });
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  const transport = await promise;
+  const audio = { id: "55", filename: "voice.wav", content_type: "audio/wav", size: wav.length,
+    url: origin + "/media/attachments/20/55/voice.wav" };
+  const raw = { ...message, content: "", mentions: [], attachments: [audio] };
+  socket.dispatch("MESSAGE_CREATE", { ...raw, id: "50" });
+  socket.dispatch("MESSAGE_CREATE", { ...raw, id: "51", flags: "8192" });
+  socket.dispatch("MESSAGE_CREATE", { ...raw, id: "52", flags: 8192, content: "caption" });
+  socket.dispatch("MESSAGE_CREATE", { ...raw, id: "53", flags: 8192 | 4 });
+  socket.dispatch("MESSAGE_CREATE", { ...raw, id: "54", flags: 8192, attachments: [audio, audio] });
+  socket.dispatch("MESSAGE_CREATE", { ...raw, id: "55", flags: 8192, attachments: [{ ...audio,
+    url: clientBase + "/channels/20/attachments/55/voice.wav?mid=55" }] });
+  const account = resolveAccount({ channels: { fluxer: { guildId: "30" } } });
+  assert.deepEqual(messages.map(msg => [msg.id, !!msg.voiceMessage, !!msg.voiceMessage?.attachment,
+    !!inboundTrigger(msg, account, transport.botId)]), [
+    ["50", false, false, false], ["51", false, false, false], ["52", false, false, true],
+    ["53", true, true, true], ["54", true, false, true], ["55", true, true, true],
+  ]);
+  assert.equal(calls.length, 2); // Normalization and policy checks never touch media.
+  assert.equal(await transport.downloadVoice(messages[0]), undefined);
+  assert.deepEqual(await transport.downloadVoice(messages[3]), { format: "wav", bytes: wav });
+  assert.equal(await transport.downloadVoice(messages[4]), undefined);
+  assert.deepEqual(await transport.downloadVoice(messages[5]), { format: "wav", bytes: wav });
+  assert.equal(await transport.downloadVoice({ ...messages[5], id: "70" }), undefined);
+  assert.deepEqual(calls.slice(2).map(({ url, init }) => [
+    url, new Headers(init.headers).get("authorization"), init.redirect, init.credentials,
+  ]), [
+    [audio.url, null, "error", "omit"],
+    [origin + "/api/v1/channels/20/attachments/55/voice.wav?mid=55", "Bot " + token, "error", "omit"],
+  ]);
+});
+
+test("only the official instance may use its pinned separate media host", async (t) => {
+  const wav = nativeWav();
+  const { calls, messages, promise } = setup(t, {
+    origin: "https://fluxer.app", api: "https://api.fluxer.app", gateway: "wss://gateway.fluxer.app",
+    media: () => new Response(new Uint8Array(wav), { headers: { "content-type": "audio/wav" } }),
+  });
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  const transport = await promise;
+  const audio = { id: "55", filename: "voice.wav", content_type: "audio/wav", size: wav.length,
+    url: "https://fluxerusercontent.com/attachments/20/55/voice.wav" };
+  const raw = { ...message, content: "", flags: 8192, attachments: [audio] };
+  socket.dispatch("MESSAGE_CREATE", raw);
+  socket.dispatch("MESSAGE_CREATE", { ...raw, id: "11", attachments: [{ ...audio,
+    url: audio.url.replace("fluxerusercontent.com", "alternate.invalid") }] });
+  assert.ok(messages[0].voiceMessage?.attachment);
+  assert.equal(messages[1].voiceMessage?.attachment, undefined);
+  assert.ok(await transport.downloadVoice(messages[0]));
+  assert.equal(await transport.downloadVoice(messages[1]), undefined);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].url, audio.url);
+  assert.equal(new Headers(calls[2].init.headers).get("authorization"), null);
+});
+
+test("terminal socket closure cancels voice ingress without waiting for the host to abort", { timeout: 2000 }, async (t) => {
+  const wav = nativeWav();
+  const { calls, controller, messages, promise } = setup(t, {
+    media: () => new Response(wav, { headers: { "Content-Type": "audio/wav" } }),
+  });
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  const transport = await promise;
+  socket.dispatch("MESSAGE_CREATE", {
+    ...message, content: "", flags: 1 << 13,
+    attachments: [{ id: "55", filename: "voice.wav", size: wav.length, content_type: "audio/wav",
+      url: origin + "/media/attachments/20/55/voice.wav" }],
+  });
+  const cfg = { channels: { fluxer: { enabled: true, origin, guildId: "30", agentId: "fixture" } } };
+  const entered = Promise.withResolvers<void>();
+  const provider = Promise.withResolvers<{ text: string }>();
+  let scratch!: string;
+  let providerSignal!: AbortSignal;
+  const contexts: unknown[] = [];
+  const ctx = {
+    account: resolveAccount(cfg, { FLUXER_BOT_TOKEN: token }), cfg, abortSignal: controller.signal,
+    channelRuntime: {
+      routing: { resolveAgentRoute: () => ({ agentId: "fixture", sessionKey: "fixture-session", matchedBy: "binding.peer" }) },
+      inbound: {
+        buildContext: (facts: unknown) => { contexts.push(facts); return facts; },
+        dispatch: async () => {},
+      },
+    },
+  };
+  assert.ok(messages[0]?.voiceMessage?.attachment);
+  const pending = dispatchInbound(ctx, transport, messages[0], () => {}, undefined, ({ filePath }, { signal }) => {
+    scratch = filePath;
+    providerSignal = signal;
+    entered.resolve();
+    return provider.promise;
+  });
+  await entered.promise;
+  socket.close(4004);
+  assert.equal(controller.signal.aborted, false);
+  try {
+    await pending;
+    await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
+  } finally {
+    provider.resolve({ text: "late transcript" });
+  }
+  await nextTurn();
+  assert.equal(providerSignal.aborted, true);
+  assert.deepEqual(contexts, []);
+  assert.equal(calls.filter(({ init }) => init.method === "POST").length, 0);
+});
+for (const stage of ["session admission", "reply execution"] as const) {
+  test(`terminal socket closure reaches SDK hooks during ${stage}`, { timeout: 2000 }, async (t) => {
+    const { controller, messages, promise } = setup(t);
+    await nextTurn();
+    const [socket] = Socket.sockets;
+    socket.ready();
+    const transport = await promise;
+    socket.dispatch("MESSAGE_CREATE", message);
+    const cfg = { channels: { fluxer: { enabled: true, origin, guildId: "30", agentId: "fixture" } } };
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const effects: string[] = [];
+    let signal: AbortSignal | undefined;
+    const ctx = {
+      account: resolveAccount(cfg, { FLUXER_BOT_TOKEN: token }), cfg, abortSignal: controller.signal,
+      channelRuntime: {
+        routing: { resolveAgentRoute: () => ({ agentId: "fixture", sessionKey: "fixture-session", matchedBy: "binding.peer" }) },
+        inbound: {
+          buildContext: (facts: unknown) => facts,
+          dispatch: async (options: { assertAuthority?: () => void; replyOptions?: { abortSignal?: AbortSignal } }) => {
+            signal = options.replyOptions?.abortSignal;
+            if (stage === "session admission") {
+              entered.resolve();
+              await resume.promise;
+            }
+            options.assertAuthority?.();
+            effects.push("record");
+            options.assertAuthority?.();
+            effects.push("run");
+            if (stage === "reply execution") {
+              entered.resolve();
+              await resume.promise;
+            }
+            if (!signal?.aborted) effects.push("reply work completed");
+          },
+        },
+      },
+    };
+    assert.ok(messages[0]);
+    const settled = dispatchInbound(ctx, transport, messages[0], () => {}).then(() => "completed", (error) => error);
+    await entered.promise;
+    socket.close(4004);
+    resume.resolve();
+    const outcome = await settled;
+    assert.equal(controller.signal.aborted, false);
+    assert.deepEqual(effects, stage === "session admission" ? [] : ["record", "run"]);
+    assert.equal(signal, transport.signal);
+    assert.equal(signal?.aborted, true);
+    assert.equal(outcome, stage === "session admission" ? signal?.reason : "completed");
+  });
+}
