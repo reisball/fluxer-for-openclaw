@@ -14,10 +14,12 @@ process.env.FLUXER_BOT_TOKEN = "fixture-token-not-a-secret";
 const sdkPath = join(staged, "node_modules/openclaw");
 assert.equal(JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8")).version, "2026.11.12");
 const { getMediaDir } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/media-runtime.js")));
+const { dispatchChannelInboundTurn } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-inbound.js")));
 const mediaDir = getMediaDir();
 assert.equal(mediaDir, join(stateDir, "media"));
 const voiceDir = join(mediaDir, "tool-speech-synthesis");
 await mkdir(voiceDir, { recursive: true });
+await writeFile(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify({ logging: { file: join(stateDir, "fixture.log") } }));
 const autoWav = join(voiceDir, "tts.wav");
 const explicitWav = join(stateDir, "explicit.wav");
 const audio = nativeWav();
@@ -27,7 +29,8 @@ await Promise.all([writeFile(autoWav, audio), writeFile(explicitWav, audio)]);
 const origin = "https://fluxer.invalid";
 const gateway = "wss://fluxer.invalid/ws";
 const posts = [];
-const patches = [];
+const deletes = [];
+const traffic = [];
 let socket;
 let failVoice;
 globalThis.WebSocket = class extends EventEmitter {
@@ -63,14 +66,17 @@ globalThis.fetch = async (url, init) => {
     case origin + "/api/v1/channels/20/messages": {
       const n = posts.length;
       posts.push(init.body);
+      traffic.push(`POST ${100 + n}`);
       if (failVoice && init.body instanceof FormData) throw new Error("Lost create response");
       return Response.json({ id: String(100 + n) });
     }
     case origin + "/api/v1/channels/20/messages/106":
-    case origin + "/api/v1/channels/20/messages/108":
-      assert.equal(init.method, "PATCH");
-      patches.push(JSON.parse(init.body));
-      return Response.json({ id: url.split("/").at(-1), channel_id: "20" });
+    case origin + "/api/v1/channels/20/messages/109":
+      assert.equal(init.method, "DELETE");
+      assert.equal(init.body, undefined);
+      deletes.push(url.split("/").at(-1));
+      traffic.push(`DELETE ${deletes.at(-1)}`);
+      return new Response(null, { status: 204 });
     default:
       assert.fail("Unexpected network destination");
   }
@@ -87,16 +93,19 @@ let status = {};
 const inbound = Promise.withResolvers();
 const resolved = plugin.config.resolveAccount(cfg);
 assert.equal(resolved.statusCard, "off");
+assert.equal(resolved.statusCardSummary, true);
+assert.equal(resolved.statusCardRecap, false);
 assert.equal(resolved.statusCardMaxToolRows, 5);
 const started = plugin.gateway.startAccount({
   cfg, account: resolved, abortSignal: controller.signal,
   getStatus: () => status, setStatus: (s) => { status = s; },
   channelRuntime: {
-    routing: { resolveAgentRoute: () => ({ agentId: "fixture", sessionKey: "fixture", matchedBy: "binding.peer" }) },
+    routing: { resolveAgentRoute: () => ({ agentId: "fixture", sessionKey: "agent:fixture:fluxer:channel:20", matchedBy: "binding.peer" }) },
     text: { chunkText: (text) => [text] }, media: { saveMediaBuffer: () => assert.fail("Not inbound media") },
     inbound: {
       buildContext: (facts) => facts,
-      async dispatch({ delivery, ctxPayload, replyOptions }) {
+      async dispatch(params) {
+        const { delivery, ctxPayload, replyOptions } = params;
         if (ctxPayload.messageId === "11" || ctxPayload.messageId === "12") {
           replyOptions.onPreparedAgentRunStart({ runId: "fixture", transcriptStart: null });
           replyOptions.onItemEvent({ kind: "tool", toolCallId: "alpha", phase: "update", name: "web_search",
@@ -108,8 +117,16 @@ const started = plugin.gateway.startAccount({
           await sleep(10);
           replyOptions.onItemEvent({ kind: "tool", toolCallId: "alpha", phase: "end", status: "completed" });
           replyOptions.onAgentRunTerminalOutcome("completed");
-          await delivery.deliver({ text: "Normal final reply" });
-          return;
+          return dispatchChannelInboundTurn({
+            ...params,
+            ctxPayload: { Body: "Hello", From: "fluxer:20", To: "fluxer:20", SessionKey: params.route.sessionKey,
+              AccountId: "default", Provider: "fluxer", Surface: "fluxer", ChatType: "channel",
+              MessageSid: ctxPayload.messageId, SenderId: "40" },
+            dispatchReplyFromConfig: async ({ dispatcher }) => {
+              const queuedFinal = dispatcher.sendFinalReply({ text: "Normal final reply" });
+              return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+            },
+          });
         }
         assert.equal(replyOptions.onItemEvent, undefined);
         try {
@@ -125,8 +142,8 @@ const started = plugin.gateway.startAccount({
   },
 });
 const waitFor = async (predicate) => {
-  for (let i = 0; i < 50 && !predicate(); i++) await sleep(10);
-  assert.ok(predicate());
+  for (let i = 0; i < 250 && !predicate(); i++) await sleep(10);
+  assert.ok(predicate(), `Unexpected mocked Fluxer traffic: ${traffic.join(", ")}`);
 };
 const voiceJson = (form) => JSON.parse(form.get("payload_json"));
 try {
@@ -177,36 +194,40 @@ try {
   assert.equal(posts.length, 6);
   assert.ok(posts[5] instanceof FormData);
 
-  // Exercise the staged plugin's SDK formatter and same-ID transport. The
-  // channel-runtime fixture calls the SDK callbacks; no agent or provider runs.
+  // Exercise the packaged adapter with the released SDK's real dispatcher
+  // and delivery observer. Only progress and model reply production are faked.
   resolved.statusCard = "icons";
   resolved.statusCardRecap = true;
   resolved.statusCardMaxToolRows = 8;
   socket.message("11");
-  await waitFor(() => posts.length === 8 && patches.length === 1);
+  await waitFor(() => posts.length === 9 && deletes.length === 1);
+  assert.deepEqual(traffic.slice(6), ["POST 106", "POST 107", "DELETE 106", "POST 108"]);
   const card = JSON.parse(posts[6]);
   assert.equal(card.message_reference.message_id, "11");
+  assert.equal(card.content.split("\n").length, 8);
   assert.match(card.content, /🔎 ⏳ Web Search/);
-  assert.match(card.content, /⏱️ [0-9:]+ · 8 calls$/);
-  assert.doesNotMatch(card.content, /private search arguments|Checking sources|Running:/);
+  assert.doesNotMatch(card.content, /private search arguments|Checking sources|Running:|⏱️|OpenClaw/);
   assert.equal(JSON.parse(posts[7]).content, "Normal final reply");
-  assert.match(patches[0].content, /🔎 ✅ Web Search ×1/);
-  assert.match(patches[0].content, /📋 Tool recap/);
-  assert.match(patches[0].content, /8 calls/);
-  assert.equal(patches[0].content.split("\n\n")[1].split("\n").length, 8);
-  assert.deepEqual(patches[0].allowed_mentions, { parse: [], replied_user: false });
+  const summary = JSON.parse(posts[8]);
+  assert.equal(summary.message_reference.message_id, "11");
+  assert.match(summary.content, /^⏱️ [0-9:]+ · 8 calls\n\n📋 Tool recap/);
+  assert.match(summary.content, /🔎 ✅ Web Search ×1/);
+  assert.match(summary.content, /🔎 ❔ Web Search ×7/);
+  assert.deepEqual(summary.allowed_mentions, { parse: [], replied_user: false });
 
   resolved.statusCard = "detailed";
+  resolved.statusCardRecap = false;
   socket.message("12");
-  await waitFor(() => posts.length === 10 && patches.length === 2);
-  const detailed = JSON.parse(posts[8]);
+  await waitFor(() => posts.length === 12 && deletes.length === 2);
+  assert.deepEqual(traffic.slice(10), ["POST 109", "POST 110", "DELETE 109", "POST 111"]);
+  const detailed = JSON.parse(posts[9]);
   assert.equal(detailed.message_reference.message_id, "12");
   assert.match(detailed.content, /🔎 ⏳ Web Search · Checking sources/);
   assert.doesNotMatch(detailed.content, /private search arguments/);
-  assert.equal(JSON.parse(posts[9]).content, "Normal final reply");
-  assert.doesNotMatch(patches[1].content, /Checking sources|private search arguments/);
+  assert.equal(JSON.parse(posts[10]).content, "Normal final reply");
+  assert.match(JSON.parse(posts[11]).content, /^⏱️ [0-9:]+ · 8 calls$/);
 } finally {
   controller.abort();
   await started;
 }
-console.log("OpenClaw 2026.11.12 packaged status card, voice callback and explicit adapter smoke passed (mock Fluxer)");
+console.log("OpenClaw 2026.11.12 packaged status-card lifecycle, voice callback and explicit adapter smoke passed (mock Fluxer)");

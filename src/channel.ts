@@ -30,6 +30,7 @@ export function resolveAccount(cfg: any, env = process.env) {
     botRequireMention: raw?.botRequireMention ?? true,
     botLoop: raw?.botLoop,
     statusCard: raw?.statusCard === undefined ? "off" : raw.statusCard,
+    statusCardSummary: raw?.statusCardSummary === undefined ? true : raw.statusCardSummary,
     statusCardRecap: raw?.statusCardRecap === undefined ? false : raw.statusCardRecap,
     statusCardMaxToolRows: raw?.statusCardMaxToolRows === undefined ? statusCardToolRows.default : raw.statusCardMaxToolRows,
     agentId: raw?.agentId,
@@ -69,8 +70,9 @@ export function configurationError(account: Account) {
   if (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId)) {
     return "agentId must name the intended OpenClaw agent";
   }
-  if (!statusCardModes.includes(account.statusCard) || typeof account.statusCardRecap !== "boolean") {
-    return "invalid status card mode or recap";
+  if (!statusCardModes.includes(account.statusCard) || typeof account.statusCardSummary !== "boolean" ||
+      typeof account.statusCardRecap !== "boolean") {
+    return "invalid status card mode, summary or recap";
   }
   if (!Number.isInteger(account.statusCardMaxToolRows) || account.statusCardMaxToolRows < statusCardToolRows.minimum ||
       account.statusCardMaxToolRows > statusCardToolRows.maximum) {
@@ -241,51 +243,70 @@ export async function dispatchInbound(
   const cardMode = account.statusCard;
   const card = toolPresentation && (cardMode === "plain" || cardMode === "icons" || cardMode === "detailed")
     ? createStatusCard({
-      mode: cardMode, recap: account.statusCardRecap === true, transport,
+      mode: cardMode, summary: account.statusCardSummary, recap: account.statusCardRecap === true, transport,
       target: message.channelId, replyTo: message.id, toolPresentation,
       toolRowLimit: account.statusCardMaxToolRows,
-      onError: () => log("warn", "status_card_delivery_failed"),
+      onError: event => log("warn", event),
     })
     : undefined;
   const stopTyping = startTyping(transport, message.channelId, log);
   abortSignal.addEventListener("abort", stopTyping, { once: true });
   log("debug", "inbound_dispatched");
+  const wantsRecap = !!card && (account.statusCardSummary || account.statusCardRecap);
+  let finalReplyConfirmed = false;
+  let finalResponseAccepted = false;
   try {
-    await runtime.inbound.dispatch({
+    const turn = await runtime.inbound.dispatch({
       cfg, channel, accountId, route: { agentId: route.agentId, sessionKey: route.sessionKey }, ctxPayload,
       delivery: {
         durable: false,
-        deliver: async (payload: VoicePayload) => {
-          if (abortSignal.aborted) return;
-          if (payload.audioAsVoice === true) {
-            const { createAcceptedChannelDeliveryResult, createChannelPartialDeliveryError } =
-              await import("openclaw/plugin-sdk/channel-inbound");
-            const results: { messageId: string }[] = [];
-            const content: string[] = [];
-            const accepted = () => createAcceptedChannelDeliveryResult({
-              results, replyToId: message.id, content: content.join("\n"),
-            });
-            try {
+        deliver: async (payload: VoicePayload, info?: { kind: string }) => {
+          if (abortSignal.aborted) return { visibleReplySent: false };
+          const voice = payload.audioAsVoice === true;
+          const track = voice || (wantsRecap && info?.kind === "final");
+          const sdk = track ? await import("openclaw/plugin-sdk/channel-inbound") : undefined;
+          const results: { messageId: string }[] = [];
+          const content: string[] = [];
+          const accepted = () => sdk!.createAcceptedChannelDeliveryResult({
+            results, replyToId: message.id, content: content.join("\n"),
+          });
+          const afterSend = (messageId: string, text?: string) => {
+            if (!track) return;
+            results.push({ messageId });
+            if (text) content.push(text);
+          };
+          try {
+            if (voice) {
               await deliverVoicePayload({
                 transport, target: message.channelId, payload, replyToId: message.id,
                 media: await voiceMediaOptions(cfg), signal: abortSignal,
                 textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
-                afterSend: (messageId, text) => {
-                  results.push({ messageId });
-                  if (text) content.push(text);
-                },
+                afterSend,
               });
-            } catch (error) {
-              throw results.length ? createChannelPartialDeliveryError(error, accepted()) : error;
+            } else {
+              if (!payload.text?.trim()) return { visibleReplySent: false };
+              for (const chunk of runtime.text.chunkText(payload.text, textChunkLimit)) {
+                if (abortSignal.aborted && !track) return;
+                abortSignal.throwIfAborted();
+                afterSend(await transport.send(message.channelId, chunk, message.id), chunk);
+              }
             }
-            return accepted();
+          } catch (error) {
+            throw results.length ? sdk!.createChannelPartialDeliveryError(error, accepted()) : error;
           }
-          if (!payload.text?.trim()) return;
-          for (const chunk of runtime.text.chunkText(payload.text, textChunkLimit)) {
-            if (abortSignal.aborted) return;
-            await transport.send(message.channelId, chunk, message.id);
-          }
+          if (track) return results.length ? accepted() : { visibleReplySent: false };
         },
+        ...(wantsRecap ? {
+          // Core calls this only once an attempt settles. Require a real Fluxer
+          // receipt and terminal content, not a queued final or supplemental notice.
+          onDelivered: async (payload: Parameters<typeof import("openclaw/plugin-sdk/reply-payload").isReplyPayloadTerminalContent>[0],
+            info: { kind: string },
+            result?: { visibleReplySent?: boolean; messageIds?: string[] }) => {
+            if (info.kind !== "final" || result?.visibleReplySent !== true || !result.messageIds?.length) return;
+            const { isReplyPayloadTerminalContent } = await import("openclaw/plugin-sdk/reply-payload");
+            if (isReplyPayloadTerminalContent(payload)) finalResponseAccepted = true;
+          },
+        } : {}),
         onError: () => log("error", "reply_delivery_failed"),
       },
       assertAuthority: () => abortSignal.throwIfAborted(),
@@ -293,10 +314,16 @@ export async function dispatchInbound(
       replyOptions: { abortSignal, ...card?.options },
       record: { onRecordError: () => log("warn", "session_record_failed") },
     });
+    // The observer qualifies the content; the SDK's completed dispatch result
+    // also rejects a later failed, partial, or transport-pending final.
+    const receipt = turn?.dispatchResult?.settledReceipt;
+    const final = receipt?.counts?.final;
+    finalReplyConfirmed = finalResponseAccepted && !receipt?.hasPendingDelivery &&
+      final?.delivered > 0 && final.failedBeforeSend === 0 && final.failedAfterSend === 0;
   } finally {
     abortSignal.removeEventListener("abort", stopTyping);
     stopTyping();
-    await card?.close();
+    await card?.close(finalReplyConfirmed);
   }
 }
 
