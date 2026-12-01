@@ -14,7 +14,8 @@ import type { AttachmentLimits } from "./attachment-limits.ts";
 import { downloadVoice, normalizeVoiceAttachment } from "./inbound-voice.ts";
 import type { DownloadedVoice, VoiceAttachment, VoiceEndpoints } from "./inbound-voice.ts";
 import { voiceLimitsFromDiscovery, type VoiceLimits } from "./outbound-voice.ts";
-import { MAX_ATTACHMENT_TRANSFER_BYTES } from "./attachment-limits.ts";
+import { attachmentUploadTimeoutMs, type OutboundAttachmentTiming } from "./attachment-limits.ts";
+import { OutboundAttachmentError } from "./outbound-attachment-error.ts";
 import type { OutboundAttachment } from "./outbound-attachments.ts";
 
 export interface FluxerMessage {
@@ -44,7 +45,7 @@ export interface Transport {
   editText(channelId: string, messageId: string, text: string): Promise<void>;
   deleteMessage(channelId: string, messageId: string): Promise<void>;
   sendAttachments(channelId: string, attachments: readonly OutboundAttachment[], caption?: string,
-    replyToId?: string, options?: SendOptions): Promise<string>;
+    replyToId?: string, options?: SendOptions & { timing?: OutboundAttachmentTiming }): Promise<string>;
   readonly voiceLimits: VoiceLimits;
   sendVoice(channelId: string, bytes: Buffer, metadata: { duration: number; waveform: string },
     replyToId?: string, options?: SendOptions): Promise<string>;
@@ -419,13 +420,39 @@ export async function createTransport({
           form.set(`files[${id}]`, blob, filename);
           bytes += blob.size;
         });
-        // Allow for a baseline response budget plus payload time at 1 MB/s.
-        const timeout = 10_000 + Math.ceil(Math.min(bytes, MAX_ATTACHMENT_TRANSFER_BYTES) / 1_000);
-        const result = await post(Routes.channelMessages(channelId), timeout, form, options?.signal);
-        if (result.status === 403) throw new TransportError("fluxer_attachment_permission_denied");
-        if (result.status === 413) throw new TransportError("fluxer_attachment_size_exceeded");
-        if (result.status === 400) throw new TransportError("fluxer_attachment_rejected_by_instance");
-        return confirmedId(result);
+        options?.signal?.throwIfAborted();
+        const deadline = AbortSignal.timeout(attachmentUploadTimeoutMs(bytes, options?.timing));
+        const active = AbortSignal.any([lifetime.signal, deadline, ...(options?.signal ? [options.signal] : [])]);
+        let result: Awaited<ReturnType<typeof request>>;
+        try {
+          result = await request(api + Routes.channelMessages(channelId), active, token, "POST", form);
+        } catch {
+          options?.signal?.throwIfAborted();
+          requireActive();
+          if (deadline.aborted) throw new OutboundAttachmentError("fluxer_attachment_upload_timeout",
+            "Could not confirm attachment delivery: the Fluxer upload timed out.");
+          throw new OutboundAttachmentError("fluxer_attachment_upload_unconfirmed",
+            "Could not confirm attachment delivery: the Fluxer upload did not return a usable response.");
+        }
+        const { status, data } = result;
+        if (status === 401) throw new OutboundAttachmentError("fluxer_attachment_auth_failed",
+          "Fluxer rejected the attachment batch: bot authentication failed.");
+        if (status === 403) throw new OutboundAttachmentError("fluxer_attachment_permission_denied",
+          "Fluxer rejected the attachment batch: the bot does not have permission.");
+        if (status === 413) throw new OutboundAttachmentError("fluxer_attachment_size_exceeded",
+          "Fluxer rejected the attachment batch: the upload exceeds an instance size limit.");
+        if (status === 429) throw new OutboundAttachmentError("fluxer_attachment_rate_limited",
+          "Fluxer rejected the attachment batch: the bot was rate limited.");
+        if (status >= 400 && status < 500 && status !== 408) {
+          throw new OutboundAttachmentError("fluxer_attachment_rejected_by_instance",
+            "Fluxer rejected the attachment batch. The instance may enforce its own upload limits.");
+        }
+        const messageId = record(data)?.id;
+        if (status === 408) throw new OutboundAttachmentError("fluxer_attachment_upload_timeout",
+          "Could not confirm attachment delivery: the Fluxer upload timed out.");
+        if (!snowflake(messageId)) throw new OutboundAttachmentError("fluxer_attachment_upload_unconfirmed",
+          "Could not confirm attachment delivery: Fluxer did not return a message ID.");
+        return messageId;
       },
       voiceLimits,
       async sendVoice(channelId, bytes, metadata, replyToId, options) {

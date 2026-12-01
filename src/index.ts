@@ -155,7 +155,7 @@ export const plugin = {
       if (!voice && !sources.length) {
         return plugin.outbound.sendText({ ...ctx, text: payload.text ?? "" });
       }
-      const { transport, target, outboundAttachmentLimits } = await resolveOutboundTarget(ctx);
+      const { transport, target, outboundAttachmentSettings } = await resolveOutboundTarget(ctx);
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, transport.signal]) : transport.signal;
       const { chunkText } = await import("openclaw/plugin-sdk/reply-chunking");
       const result = (messageId: string) => ({ channel, messageId, chatId: target });
@@ -168,7 +168,7 @@ export const plugin = {
       };
       const id = voice
         ? await deliverVoicePayload({ ...send, payload, media: await voiceMediaOptions(ctx.cfg, ctx) })
-        : await deliverAttachmentPayload({ ...send, sources, text: payload.text, limits: outboundAttachmentLimits, media: await attachmentMediaOptions(ctx.cfg, ctx) });
+        : await deliverAttachmentPayload({ ...send, sources, text: payload.text, settings: outboundAttachmentSettings, loadMediaOptions: () => attachmentMediaOptions(ctx.cfg, ctx) });
       return result(id);
     },
   },
@@ -186,7 +186,7 @@ async function resolveOutboundTarget(ctx: any) {
   if (!transport) throw new Error("Fluxer account is not connected");
   ctx.signal?.throwIfAborted();
   if (!await transport.inGuild(target, account.guildId)) throw new Error("Fluxer target outside configured community or inaccessible");
-  return { transport, target, outboundAttachmentLimits: account.outboundAttachmentLimits };
+  return { transport, target, outboundAttachmentSettings: account.outboundAttachmentSettings };
 }
 
 export default defineChannelPluginEntry({

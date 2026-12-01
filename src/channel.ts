@@ -1,11 +1,12 @@
 import type { FluxerMessage, Transport } from "./transport.ts";
 import { attachmentFailureNotice, attachmentLimitNotice, discardStoredAttachments, releaseStoredAttachments } from "./inbound-attachments.ts";
-import { resolveAttachmentLimits } from "./attachment-limits.ts";
+import { resolveAttachmentLimits, resolveOutboundAttachmentSettings } from "./attachment-limits.ts";
 import type { StoredAttachment } from "./inbound-attachments.ts";
 import { transcribeVoice } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
 import { deliverVoicePayload, voiceMediaOptions, type VoicePayload } from "./outbound-voice.ts";
-import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources, OutboundAttachmentRejectedError } from "./outbound-attachments.ts";
+import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
+import { OutboundAttachmentError } from "./outbound-attachment-error.ts";
 import { createStatusCard, statusCardModes, statusCardSummaryPlacements, statusCardToolRows, type ConfirmedFinalReply, type StatusToolPresentation } from "./status-card.ts";
 import { channel, targetPrefix } from "./identity.ts";
 
@@ -32,7 +33,7 @@ export function resolveAccount(cfg: any, env = process.env) {
     botRequireMention: raw?.botRequireMention ?? true,
     botLoop: raw?.botLoop,
     inboundAttachmentLimits: resolveAttachmentLimits(raw?.inboundAttachments),
-    outboundAttachmentLimits: resolveAttachmentLimits(raw?.outboundAttachments),
+    outboundAttachmentSettings: resolveOutboundAttachmentSettings(raw?.outboundAttachments),
     statusCard: raw?.statusCard === undefined ? "off" : raw.statusCard,
     statusCardSummary: raw?.statusCardSummary === undefined ? true : raw.statusCardSummary,
     statusCardSummaryPlacement: raw?.statusCardSummaryPlacement === undefined ? "append" : raw.statusCardSummaryPlacement,
@@ -89,7 +90,7 @@ export function configurationError(account: Account) {
   if (!account.inboundAttachmentLimits) {
     return "invalid inboundAttachments: expected bounded integers and maxFileBytes at most maxTotalBytes";
   }
-  if (!account.outboundAttachmentLimits) {
+  if (!account.outboundAttachmentSettings) {
     return "invalid outboundAttachments: expected bounded integers and maxFileBytes at most maxTotalBytes";
   }
   if (!account.token) return "FLUXER_BOT_TOKEN is required in the Gateway environment";
@@ -333,37 +334,40 @@ export async function dispatchInbound(
                   textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
                   afterSend,
                 });
-              } else {
-                let attachmentSent = false;
-                let fallbackText = payload.text;
-                if (sources.length) {
-                  try {
-                    await deliverAttachmentPayload({
-                      transport, target: message.channelId, sources, text: payload.text, replyToId: message.id,
-                      limits: account.outboundAttachmentLimits,
-                      media: await attachmentMediaOptions(cfg), signal: abortSignal,
-                      textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
-                      afterSend,
-                    });
-                    attachmentSent = true;
-                  } catch (error) {
-                    // Preserve automatic reply text if the batch was rejected before sending.
-                    // Never fall back after a failed or uncertain Fluxer POST.
-                    if (!(error instanceof OutboundAttachmentRejectedError) || (!payload.text?.trim() && !error.notice)) throw error;
-                    if (error.notice) fallbackText = [payload.text?.trim(), error.notice].filter(Boolean).join("\n\n");
-                    abortSignal.throwIfAborted();
-                    log("debug", "outbound_attachments_skipped");
+              } else if (sources.length) {
+                try {
+                  await deliverAttachmentPayload({
+                    transport, target: message.channelId, sources, text: payload.text, replyToId: message.id,
+                    settings: account.outboundAttachmentSettings,
+                    loadMediaOptions: () => attachmentMediaOptions(cfg), signal: abortSignal,
+                    textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
+                    afterSend,
+                  });
+                } catch (error) {
+                  // If a caption continuation failed, retain the actual upload
+                  // receipt; the attachment batch itself already arrived.
+                  if (!abortSignal.aborted && !results.length) {
+                    const notice = error instanceof OutboundAttachmentError
+                      ? error.notice : "Could not send the attachment batch.";
+                    try {
+                      const id = await transport.send(message.channelId, notice, message.id, { signal: abortSignal });
+                      afterSend(id, notice);
+                    } catch {
+                      if (!abortSignal.aborted) log("warn", "outbound_attachment_notice_failed");
+                    }
                   }
+                  // A notice is the visible part of a failed delivery, not a
+                  // successful final reply or a receipt for the attachments.
+                  throw error;
                 }
-                if (!attachmentSent) {
-                  if (!fallbackText?.trim()) return { visibleReplySent: false };
-                  for (const chunk of runtime.text.chunkText(fallbackText, textChunkLimit)) {
-                    if (abortSignal.aborted && !track) return;
-                    abortSignal.throwIfAborted();
-                    const id = await transport.send(message.channelId, chunk, message.id);
-                    afterSend(id, chunk);
-                    if (appendSummary && trackFinal) finalTextChunk = { id, text: chunk };
-                  }
+              } else {
+                if (!payload.text?.trim()) return { visibleReplySent: false };
+                for (const chunk of runtime.text.chunkText(payload.text, textChunkLimit)) {
+                  if (abortSignal.aborted && !track) return;
+                  abortSignal.throwIfAborted();
+                  const id = await transport.send(message.channelId, chunk, message.id);
+                  afterSend(id, chunk);
+                  if (appendSummary && trackFinal) finalTextChunk = { id, text: chunk };
                 }
               }
             } catch (error) {

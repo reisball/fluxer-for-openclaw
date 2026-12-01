@@ -56,7 +56,15 @@ try {
     },
   });
   assert.ok(cfg.uiHints.inboundAttachments.help);
-  assert.deepEqual(cfg.schema.properties.outboundAttachments, cfg.schema.properties.inboundAttachments);
+  assert.deepEqual(cfg.schema.properties.outboundAttachments, {
+    ...cfg.schema.properties.inboundAttachments,
+    properties: {
+      ...cfg.schema.properties.inboundAttachments.properties,
+      preparationTimeoutSeconds: { type: "integer", minimum: 1, maximum: 2147483, default: 300 },
+      uploadBaseTimeoutSeconds: { type: "integer", minimum: 1, maximum: 2147483, default: 30 },
+      assumedUploadBitsPerSecond: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER, default: 2_000_000 },
+    },
+  });
   assert.ok(cfg.uiHints.outboundAttachments.help);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/channel-core/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/media-understanding-runtime/);

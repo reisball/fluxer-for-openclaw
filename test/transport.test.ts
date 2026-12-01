@@ -770,9 +770,9 @@ test("gives a 200 MB attachment upload a payload-scaled deadline and aborts once
   const result = transport.sendAttachments("20", [{
     blob, filename: "large.bin", contentType: blob.type,
   }], "Caption", "10");
-  assert.deepEqual(budgets, [210_000]);
+  assert.deepEqual(budgets, [830_000]);
   timeout.abort(new DOMException("fixture timeout", "TimeoutError"));
-  await assert.rejects(result, /fluxer_request_aborted/);
+  await assert.rejects(result, /fluxer_attachment_upload_timeout: .*could not confirm/i);
   const posts = calls.filter(({ init }) => init.method === "POST");
   assert.equal(posts.length, 1);
   assert.equal(posts[0].init.signal?.aborted, true);
