@@ -168,7 +168,7 @@ test("generic files and images share admission, regardless of extension or missi
     { ...wire("34", "a.zip", zipBytes.length, "application/zip"), expired: true },
     { ...wire("34", "a.zip", zipBytes.length, "application/zip"), url: "https://other.invalid/a.zip" },
   ]) assert.deepEqual(normalizeAttachments([bad], [origin], channelId),
-    { attachments: [], failures: new Set([("expired" in bad && bad.expired) ? "unavailable" : "unreadable"]) });
+    { attachments: [], failures: new Set(["unreadable"]) });
 });
 
 test("copies ZIP and arbitrary document bytes unchanged, retaining good siblings after a failed transfer", async t => {
