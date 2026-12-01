@@ -29,7 +29,30 @@
 }
 ```
 
-Apply the config and send a message in Fluxer. The bot should reply to that message. If it does not, check `openclaw channels status` and the Gateway logs. Set `logLevel` to `"debug"` in the channel config for more detail.
+Apply the config and send a text message in Fluxer. The bot should answer with a linked reply. If it does not, check `openclaw channels status` and the Gateway logs. Set `logLevel` to `"debug"` in the channel config for more detail.
+
+## Optional configuration for 0.2.0
+
+The basic setup above does not require these settings. To try the new options, merge the keys you want into your existing `channels.fluxer-for-openclaw` entry; keep your bot, agent, and binding settings.
+
+```json
+{
+  "channels": {
+    "fluxer-for-openclaw": {
+      "replyToMode": "first",
+      "includeReplyContext": true,
+      "showVoiceTranscript": true,
+      "voiceTranscriptReply": false,
+      "inboundAttachments": { "maxCount": 4, "maxFileBytes": 8388608 },
+      "outboundAttachments": { "maxCount": 4, "maxFileBytes": 8388608 }
+    }
+  }
+}
+```
+
+This example links the first automatic reply, lets the agent see eligible quoted text, posts visible voice transcripts separately, and limits incoming and outgoing attachments to four files of up to 8 MiB each. Set `voiceTranscriptReply` to `true` to link a transcript to the original recording without changing how the agent replies. Enable `showVoiceTranscript` only if transcripts should be visible to everyone who can read the conversation.
+
+See [reply references](#reply-references-and-context), [attachment limits](#attachment-limits), and [outbound deadlines](#outbound-attachment-deadlines) for defaults and other values.
 
 ## Features and options
 
