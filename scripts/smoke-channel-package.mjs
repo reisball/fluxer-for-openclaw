@@ -80,7 +80,7 @@ const largePng = Buffer.concat([png.subarray(0, -12), pngText, png.subarray(-12)
 const inboundLargePng = attachment("36", "large.png", "image/png", largePng);
 const inboundZip = attachment("33", "résumé.zip", "application/zip", zipBytes);
 const rejected = { ...inboundZip, id: "34", url: "https://other.invalid/attachments/20/34/rejected.zip" };
-// Two uncompressed ZIP local entries, with the JAR marker beyond 16 KiB.
+// Uncompressed ZIP entries with the identifying markers beyond 16 KiB.
 function zipEntry(name, text) {
   const nameBytes = Buffer.from(name);
   const bytes = Buffer.from(text);
@@ -98,10 +98,18 @@ const jarBytes = Buffer.concat([
   zipEntry("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\n\r\n"),
 ]);
 const inboundJar = attachment("37", "sample.jar", "application/octet-stream", jarBytes);
+const docxBytes = Buffer.concat([
+  zipEntry("data.txt", "a".repeat(32 * 1024)),
+  zipEntry("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
+  zipEntry("word/document.xml", '<?xml version="1.0"?><document/>'),
+]);
+const inboundDocx = attachment("38", "report", "application/octet-stream", docxBytes);
+const mislabeledZip = attachment("39", "renamed.jar", "application/octet-stream", zipBytes);
 const missing = attachment("35", "DO-NOT-ECHO.pdf", "application/pdf", pdf);
 const available = new Map([
   [inboundPdf.url, [pdf, inboundPdf]], [inboundPng.url, [png, inboundPng]],
-  [inboundZip.url, [zipBytes, inboundZip]], [inboundJar.url, [jarBytes, inboundJar]], [inboundLargePng.url, [largePng, inboundLargePng]],
+  [inboundZip.url, [zipBytes, inboundZip]], [inboundJar.url, [jarBytes, inboundJar]],
+  [inboundDocx.url, [docxBytes, inboundDocx]], [mislabeledZip.url, [zipBytes, mislabeledZip]], [inboundLargePng.url, [largePng, inboundLargePng]],
 ]);
 const fiftyImages = Array.from({ length: 50 }, (_, i) =>
   attachment(String(i + 60), "photo-" + i + ".png", "image/png", png));
@@ -109,7 +117,7 @@ for (const item of fiftyImages) available.set(item.url, [png, item]);
 const largeSize = 29_000_000;
 const largeFile = { ...attachment("70", "large.bin", "application/octet-stream", png), size: largeSize };
 const truncatedFile = { ...attachment("71", "short.bin", "application/octet-stream", png), size: 130_000 };
-const cancelledFile = { ...truncatedFile, id: "72", url: truncatedFile.url.replace("/71/", "/72/") };
+const cancelledFile = { ...truncatedFile, size: 2 * 1024 * 1024, id: "72", url: truncatedFile.url.replace("/71/", "/72/") };
 const chunkSize = 64 * 1024;
 function largeChunk(offset) {
   return Buffer.alloc(Math.min(chunkSize, largeSize - offset), offset / chunkSize % 251);
@@ -138,7 +146,8 @@ globalThis.fetch = async (url, init) => {
   if (url === cancelledFile.url) {
     return new Response(new ReadableStream({
       start(stream) {
-        stream.enqueue(largeChunk(0));
+        // Pass the sniff prefix so native staging is active when cancelled.
+        stream.enqueue(Buffer.alloc(1024 * 1024 + 1));
         init.signal.addEventListener("abort", () => stream.error(init.signal.reason), { once: true });
       },
     }), { headers: { "Content-Type": "application/octet-stream" } });
@@ -289,7 +298,7 @@ const started = plugin.gateway.startAccount({
             },
           });
         }
-        if (["22", "23", "24", "25", "27"].includes(ctxPayload.MessageSid)) {
+        if (["22", "23", "24", "25", "27", "28", "29"].includes(ctxPayload.MessageSid)) {
           streamedContexts.set(ctxPayload.MessageSid, ctxPayload);
           return { queuedFinal: false, counts: {} };
         }
@@ -589,6 +598,17 @@ try {
   assert.equal(jarFact.contentType, "application/java-archive");
   assert.match(jarFact.path, /\.jar$/);
   assert.deepEqual(await readFile(jarFact.path), jarBytes);
+  for (const [id, file, bytes, type, suffix] of [
+    ["28", inboundDocx, docxBytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", /\.docx$/],
+    ["29", mislabeledZip, zipBytes, "application/zip", /\.zip$/],
+  ]) {
+    socket.message(id, { content: "", attachments: [file] });
+    await waitFor(() => dispatchedMessages.includes(id));
+    const [fact] = streamedContexts.get(id).media;
+    assert.equal(fact.contentType, type);
+    assert.match(fact.path, suffix);
+    assert.deepEqual(await readFile(fact.path), bytes);
+  }
 
   const inboundDir = join(mediaDir, "inbound");
   const filesBeforeFailure = (await readdir(inboundDir)).sort();

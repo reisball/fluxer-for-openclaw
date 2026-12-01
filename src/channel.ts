@@ -1,5 +1,5 @@
 import type { FluxerMessage, Transport } from "./transport.ts";
-import { attachmentLimitNotice, discardStoredAttachments, resolveInboundAttachmentLimits } from "./inbound-attachments.ts";
+import { attachmentLimitNotice, discardStoredAttachments, releaseStoredAttachments, resolveInboundAttachmentLimits } from "./inbound-attachments.ts";
 import type { StoredAttachment } from "./inbound-attachments.ts";
 import { transcribeVoice } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
@@ -223,8 +223,6 @@ export async function dispatchInbound(
     }
   }
   let stored: StoredAttachment[] = [];
-  let ctxPayload: any;
-  let prepared = false;
   try {
     const media: { path: string; contentType: string; fileName: string; kind?: "image" }[] = [];
     const inbound = message.inboundAttachments;
@@ -258,7 +256,7 @@ export async function dispatchInbound(
         body, notice: "[One or more Fluxer attachments were unavailable.]",
       });
     }
-    ctxPayload = await runtime.inbound.buildContext({
+    const ctxPayload = await runtime.inbound.buildContext({
       channel, accountId, messageId: message.id, from: address,
       sender: { id: message.senderId, name: message.senderName, isBot: message.senderIsBot, isSelf: false },
       conversation: { ...peer, nativeChannelId: message.channelId, spaceId: message.guildId, routePeer: peer },
@@ -276,144 +274,141 @@ export async function dispatchInbound(
       },
     });
     if (abortSignal.aborted) return;
-    prepared = true;
-  } finally {
-    if (!prepared) discardStoredAttachments(stored);
-  }
-  // The card measures from here, after inbound preparation and just before SDK dispatch.
-  const cardMode = account.statusCard;
-  const card = toolPresentation && (cardMode === "plain" || cardMode === "icons" || cardMode === "detailed")
-    ? createStatusCard({
-      mode: cardMode, summary: account.statusCardSummary, summaryPlacement: account.statusCardSummaryPlacement,
-      recap: account.statusCardRecap === true, transport,
-      target: message.channelId, replyTo: message.id, toolPresentation,
-      toolRowLimit: account.statusCardMaxToolRows,
-      onError: event => log("warn", event),
-    })
-    : undefined;
-  const stopTyping = startTyping(transport, message.channelId, log);
-  abortSignal.addEventListener("abort", stopTyping, { once: true });
-  log("debug", "inbound_dispatched");
-  const wantsRecap = !!card && (account.statusCardSummary || account.statusCardRecap);
-  const appendSummary = !!card && account.statusCardSummary && account.statusCardSummaryPlacement === "append";
-  let confirmedFinalReply: ConfirmedFinalReply | undefined;
-  let lastAcceptedFinalReply: ConfirmedFinalReply | undefined;
-  let lastSentFinalText: { id: string; text: string } | undefined;
-  try {
-    if (abortSignal.aborted) {
-      discardStoredAttachments(stored);
-      return;
-    }
-    const turn = await runtime.inbound.dispatch({
-      cfg, channel, accountId, route: { agentId: route.agentId, sessionKey: route.sessionKey }, ctxPayload,
-      delivery: {
-        durable: false,
-        deliver: async (payload: VoicePayload, info?: { kind: string }) => {
-          if (abortSignal.aborted) return { visibleReplySent: false };
-          const voice = payload.audioAsVoice === true;
-          const sources = voice ? [] : attachmentSources(payload);
-          const trackFinal = wantsRecap && info?.kind === "final";
-          if (trackFinal) lastSentFinalText = undefined;
-          const track = voice || sources.length > 0 || trackFinal;
-          const sdk = track ? await import("openclaw/plugin-sdk/channel-inbound") : undefined;
-          let finalTextChunk: typeof lastSentFinalText;
-          const results: { messageId: string }[] = [];
-          const content: string[] = [];
-          const accepted = () => sdk!.createAcceptedChannelDeliveryResult({
-            results, replyToId: message.id, content: content.join("\n"),
-          });
-          const afterSend = (messageId: string, text?: string) => {
-            if (!track) return;
-            results.push({ messageId });
-            if (text) content.push(text);
-          };
-          try {
-            if (voice) {
-              await deliverVoicePayload({
-                transport, target: message.channelId, payload, replyToId: message.id,
-                media: await voiceMediaOptions(cfg), signal: abortSignal,
-                textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
-                afterSend,
-              });
-            } else {
-              let attachmentSent = false;
-              if (sources.length) {
-                try {
-                  await deliverAttachmentPayload({
-                    transport, target: message.channelId, sources, text: payload.text, replyToId: message.id,
-                    media: await attachmentMediaOptions(cfg), signal: abortSignal,
-                    textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
-                    afterSend,
-                  });
-                  attachmentSent = true;
-                } catch (error) {
-                  // Preserve automatic reply text if the batch was rejected before sending.
-                  // Never fall back after a failed or uncertain Fluxer POST.
-                  if (!(error instanceof OutboundAttachmentRejectedError) || !payload.text?.trim()) throw error;
-                  abortSignal.throwIfAborted();
-                  log("debug", "outbound_attachments_skipped");
+    // The card measures from here, after inbound preparation and just before SDK dispatch.
+    const cardMode = account.statusCard;
+    const card = toolPresentation && (cardMode === "plain" || cardMode === "icons" || cardMode === "detailed")
+      ? createStatusCard({
+        mode: cardMode, summary: account.statusCardSummary, summaryPlacement: account.statusCardSummaryPlacement,
+        recap: account.statusCardRecap === true, transport,
+        target: message.channelId, replyTo: message.id, toolPresentation,
+        toolRowLimit: account.statusCardMaxToolRows,
+        onError: event => log("warn", event),
+      })
+      : undefined;
+    const stopTyping = startTyping(transport, message.channelId, log);
+    const wantsRecap = !!card && (account.statusCardSummary || account.statusCardRecap);
+    const appendSummary = !!card && account.statusCardSummary && account.statusCardSummaryPlacement === "append";
+    let confirmedFinalReply: ConfirmedFinalReply | undefined;
+    let lastAcceptedFinalReply: ConfirmedFinalReply | undefined;
+    let lastSentFinalText: { id: string; text: string } | undefined;
+    try {
+      abortSignal.addEventListener("abort", stopTyping, { once: true });
+      log("debug", "inbound_dispatched");
+      if (abortSignal.aborted) return;
+      releaseStoredAttachments(stored);
+      const turn = await runtime.inbound.dispatch({
+        cfg, channel, accountId, route: { agentId: route.agentId, sessionKey: route.sessionKey }, ctxPayload,
+        delivery: {
+          durable: false,
+          deliver: async (payload: VoicePayload, info?: { kind: string }) => {
+            if (abortSignal.aborted) return { visibleReplySent: false };
+            const voice = payload.audioAsVoice === true;
+            const sources = voice ? [] : attachmentSources(payload);
+            const trackFinal = wantsRecap && info?.kind === "final";
+            if (trackFinal) lastSentFinalText = undefined;
+            const track = voice || sources.length > 0 || trackFinal;
+            const sdk = track ? await import("openclaw/plugin-sdk/channel-inbound") : undefined;
+            let finalTextChunk: typeof lastSentFinalText;
+            const results: { messageId: string }[] = [];
+            const content: string[] = [];
+            const accepted = () => sdk!.createAcceptedChannelDeliveryResult({
+              results, replyToId: message.id, content: content.join("\n"),
+            });
+            const afterSend = (messageId: string, text?: string) => {
+              if (!track) return;
+              results.push({ messageId });
+              if (text) content.push(text);
+            };
+            try {
+              if (voice) {
+                await deliverVoicePayload({
+                  transport, target: message.channelId, payload, replyToId: message.id,
+                  media: await voiceMediaOptions(cfg), signal: abortSignal,
+                  textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
+                  afterSend,
+                });
+              } else {
+                let attachmentSent = false;
+                if (sources.length) {
+                  try {
+                    await deliverAttachmentPayload({
+                      transport, target: message.channelId, sources, text: payload.text, replyToId: message.id,
+                      media: await attachmentMediaOptions(cfg), signal: abortSignal,
+                      textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
+                      afterSend,
+                    });
+                    attachmentSent = true;
+                  } catch (error) {
+                    // Preserve automatic reply text if the batch was rejected before sending.
+                    // Never fall back after a failed or uncertain Fluxer POST.
+                    if (!(error instanceof OutboundAttachmentRejectedError) || !payload.text?.trim()) throw error;
+                    abortSignal.throwIfAborted();
+                    log("debug", "outbound_attachments_skipped");
+                  }
+                }
+                if (!attachmentSent) {
+                  if (!payload.text?.trim()) return { visibleReplySent: false };
+                  for (const chunk of runtime.text.chunkText(payload.text, textChunkLimit)) {
+                    if (abortSignal.aborted && !track) return;
+                    abortSignal.throwIfAborted();
+                    const id = await transport.send(message.channelId, chunk, message.id);
+                    afterSend(id, chunk);
+                    if (appendSummary && trackFinal) finalTextChunk = { id, text: chunk };
+                  }
                 }
               }
-              if (!attachmentSent) {
-                if (!payload.text?.trim()) return { visibleReplySent: false };
-                for (const chunk of runtime.text.chunkText(payload.text, textChunkLimit)) {
-                  if (abortSignal.aborted && !track) return;
-                  abortSignal.throwIfAborted();
-                  const id = await transport.send(message.channelId, chunk, message.id);
-                  afterSend(id, chunk);
-                  if (appendSummary && trackFinal) finalTextChunk = { id, text: chunk };
-                }
-              }
+            } catch (error) {
+              throw results.length ? sdk!.createChannelPartialDeliveryError(error, accepted()) : error;
             }
-          } catch (error) {
-            throw results.length ? sdk!.createChannelPartialDeliveryError(error, accepted()) : error;
-          }
-          if (track) {
-            if (!results.length) return { visibleReplySent: false };
-            const result = accepted();
-            // Keep only the last chunk of a plain text post, never a media
-            // caption. The observer pairs it with the SDK receipt by Fluxer ID.
-            if (trackFinal) lastSentFinalText = finalTextChunk;
-            return result;
-          }
-        },
-        ...(wantsRecap ? {
-          // Core calls this only once an attempt settles. Require a real Fluxer
-          // receipt and terminal content, not a queued final or supplemental notice.
-          onDelivered: async (payload: Parameters<typeof import("openclaw/plugin-sdk/reply-payload").isReplyPayloadTerminalContent>[0],
-            info: { kind: string },
-            result?: { visibleReplySent?: boolean; messageIds?: string[] }) => {
-            if (info.kind !== "final" || result?.visibleReplySent !== true) return;
-            const replyId = result.messageIds?.at(-1);
-            if (!replyId) return;
-            const { isReplyPayloadTerminalContent } = await import("openclaw/plugin-sdk/reply-payload");
-            if (isReplyPayloadTerminalContent(payload)) {
-              lastAcceptedFinalReply = {
-                id: replyId,
-                text: lastSentFinalText?.id === replyId ? lastSentFinalText.text : undefined,
-              };
+            if (track) {
+              if (!results.length) return { visibleReplySent: false };
+              const result = accepted();
+              // Keep only the last chunk of a plain text post, never a media
+              // caption. The observer pairs it with the SDK receipt by Fluxer ID.
+              if (trackFinal) lastSentFinalText = finalTextChunk;
+              return result;
             }
           },
-        } : {}),
-        onError: () => log("error", "reply_delivery_failed"),
-      },
-      assertAuthority: () => abortSignal.throwIfAborted(),
-      replyPipeline: {},
-      replyOptions: { abortSignal, ...card?.options },
-      record: { onRecordError: () => log("warn", "session_record_failed") },
-    });
-    // The observer qualifies the content; the SDK's completed dispatch result
-    // also rejects a later failed, partial, or transport-pending final.
-    const receipt = turn?.dispatchResult?.settledReceipt;
-    const final = receipt?.counts?.final;
-    if (!receipt?.hasPendingDelivery && final?.delivered > 0 &&
-        final.failedBeforeSend === 0 && final.failedAfterSend === 0) {
-      confirmedFinalReply = lastAcceptedFinalReply;
+          ...(wantsRecap ? {
+            // Core calls this only once an attempt settles. Require a real Fluxer
+            // receipt and terminal content, not a queued final or supplemental notice.
+            onDelivered: async (payload: Parameters<typeof import("openclaw/plugin-sdk/reply-payload").isReplyPayloadTerminalContent>[0],
+              info: { kind: string },
+              result?: { visibleReplySent?: boolean; messageIds?: string[] }) => {
+              if (info.kind !== "final" || result?.visibleReplySent !== true) return;
+              const replyId = result.messageIds?.at(-1);
+              if (!replyId) return;
+              const { isReplyPayloadTerminalContent } = await import("openclaw/plugin-sdk/reply-payload");
+              if (isReplyPayloadTerminalContent(payload)) {
+                lastAcceptedFinalReply = {
+                  id: replyId,
+                  text: lastSentFinalText?.id === replyId ? lastSentFinalText.text : undefined,
+                };
+              }
+            },
+          } : {}),
+          onError: () => log("error", "reply_delivery_failed"),
+        },
+        assertAuthority: () => abortSignal.throwIfAborted(),
+        replyPipeline: {},
+        replyOptions: { abortSignal, ...card?.options },
+        record: { onRecordError: () => log("warn", "session_record_failed") },
+      });
+      // The observer qualifies the content; the SDK's completed dispatch result
+      // also rejects a later failed, partial, or transport-pending final.
+      const receipt = turn?.dispatchResult?.settledReceipt;
+      const final = receipt?.counts?.final;
+      if (!receipt?.hasPendingDelivery && final?.delivered > 0 &&
+          final.failedBeforeSend === 0 && final.failedAfterSend === 0) {
+        confirmedFinalReply = lastAcceptedFinalReply;
+      }
+    } finally {
+      abortSignal.removeEventListener("abort", stopTyping);
+      stopTyping();
+      await card?.close(confirmedFinalReply);
     }
   } finally {
-    abortSignal.removeEventListener("abort", stopTyping);
-    stopTyping();
-    await card?.close(confirmedFinalReply);
+    discardStoredAttachments(stored);
   }
 }
 

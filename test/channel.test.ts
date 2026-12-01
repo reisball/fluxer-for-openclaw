@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { storeAttachments } from "../src/inbound-attachments.ts";
@@ -116,7 +116,7 @@ test("pre-dispatch abort removes only attachments still owned by this turn", asy
   const first = join(dir, "31.txt");
   const second = join(dir, "32.txt");
   const buildContext = async () => {
-    await rename(second, second + ".original");
+    await unlink(second);
     await writeFile(second, "replacement");
     ctl.abort();
     return {};

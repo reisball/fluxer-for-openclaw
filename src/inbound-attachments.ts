@@ -1,4 +1,4 @@
-import { lstatSync, unlinkSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, unlinkSync } from "node:fs";
 import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
 import { isSafeAttachmentFilename } from "./attachment-filename.ts";
 
@@ -52,27 +52,43 @@ export type StoredAttachment = {
   path: string;
 };
 
-// Media Store publishes unique paths. Record the identity before returning a
-// file so abandoning a turn cannot remove a replaced path.
-const publication = new WeakMap<StoredAttachment, { dev: bigint; ino: bigint }>();
+// Keep the inode pinned until rollback or SDK dispatch. A stat snapshot
+// alone is not ownership: an unlinked file's inode can be reused.
+const publication = new WeakMap<StoredAttachment, { fd: number; dev: bigint; ino: bigint }>();
 
 function rememberPublication(file: StoredAttachment) {
+  let fd: number | undefined;
   try {
-    const stat = lstatSync(file.path, { bigint: true });
-    if (stat.isFile()) publication.set(file, { dev: stat.dev, ino: stat.ino });
-  } catch { /* Missing paths cannot be safely rolled back. */ }
+    fd = openSync(file.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd, { bigint: true });
+    if (stat.isFile()) {
+      publication.set(file, { fd, dev: stat.dev, ino: stat.ino });
+      fd = undefined;
+    }
+  } catch { /* Missing/unopenable paths cannot be safely rolled back. */ }
+  finally { if (fd !== undefined) closeSync(fd); }
 }
 
-export function discardStoredAttachments(files: readonly StoredAttachment[]) {
+function settlePublications(files: readonly StoredAttachment[], discard: boolean) {
   for (const file of files) {
     const owner = publication.get(file);
     publication.delete(file);
     if (!owner) continue;
     try {
+      if (!discard) continue;
       const current = lstatSync(file.path, { bigint: true });
       if (current.isFile() && current.dev === owner.dev && current.ino === owner.ino) unlinkSync(file.path);
     } catch { /* The file may already be gone. */ }
+    finally { closeSync(owner.fd); }
   }
+}
+
+export function discardStoredAttachments(files: readonly StoredAttachment[]) {
+  settlePublications(files, true);
+}
+
+export function releaseStoredAttachments(files: readonly StoredAttachment[]) {
+  settlePublications(files, false);
 }
 
 // The public media-store SDK owns temporary files and publication.
@@ -201,7 +217,6 @@ export async function storeAttachments(
           ? Buffer.allocUnsafe(Math.min(size, MIME_SNIFF_BYTES))
           : undefined;
         let detectedMime: string | undefined;
-        const sniffJar = mimePrefix && /\.jar$/i.test(fileName);
         async function detectPrefix(buffer: Buffer, withHints: boolean) {
           const { detectMime } = await import("openclaw/plugin-sdk/media-mime");
           return detectMime({ buffer, ...(withHints ? { headerMime: mime || contentType, filePath: fileName } : {}) });
@@ -237,16 +252,14 @@ export async function storeAttachments(
           if (offset !== size || (imageType && head && tail && !matchesImageType(head, tail, size, imageType))) {
             throw new Error("Invalid Fluxer attachment body");
           }
-          if (mimePrefix) {
-            detectedMime = await detectPrefix(mimePrefix, true);
-          }
         }
         const checked = checkedBody();
         let writerMime = mime || contentType;
         let body = checked;
-        if (sniffJar) {
-          // The SDK writer only sniffs 16 KiB. Supply a JAR hint only if
-          // the public SDK detector confirms it from bytes, not its name.
+        if (mimePrefix) {
+          // Let the same SDK detector inspect the larger prefix before the
+          // writer chooses an extension. Only byte-confirmed MIME becomes a
+          // new writer hint; a name or response header alone cannot do so.
           let prefixBytes = 0;
           let rest: Uint8Array | undefined;
           while (prefixBytes < mimePrefix.length) {
@@ -256,11 +269,11 @@ export async function storeAttachments(
             prefixBytes += take;
             if (take < next.value.byteLength) rest = next.value.subarray(take);
           }
-          if (await detectPrefix(mimePrefix.subarray(0, prefixBytes), false) === "application/java-archive") {
-            writerMime = "application/java-archive";
-          }
+          const prefix = mimePrefix.subarray(0, prefixBytes);
+          detectedMime = await detectPrefix(prefix, true);
+          if (detectedMime && detectedMime === await detectPrefix(prefix, false)) writerMime = detectedMime;
           body = (async function* () {
-            yield mimePrefix!.subarray(0, prefixBytes);
+            yield prefix;
             if (rest) yield rest;
             yield* checked;
           })();
