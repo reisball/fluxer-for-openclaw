@@ -2,14 +2,14 @@ import { unlink } from "node:fs/promises";
 import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
 import { isSafeAttachmentFilename } from "./attachment-filename.ts";
 
-export const DEFAULT_ATTACHMENT_FILE_BYTES = 32 * 1024 * 1024;
-// Scan at most one Fluxer message worth of attachment metadata.
-const MAX_WIRE_ATTACHMENTS = 10;
+export const DEFAULT_ATTACHMENT_FILE_BYTES = 50_000_000;
+// Bound attachment metadata scanning independently of upstream limits.
+const MAX_WIRE_ATTACHMENTS = 50;
 // Bound disk writes per admitted message even when the operator raises defaults.
 export const MAX_ATTACHMENT_TRANSFER_BYTES = 500_000_000;
 export type InboundAttachmentLimits = Readonly<{ maxCount: number; maxFileBytes: number; maxTotalBytes: number }>;
 const defaultLimits: InboundAttachmentLimits = {
-  maxCount: MAX_WIRE_ATTACHMENTS, maxFileBytes: DEFAULT_ATTACHMENT_FILE_BYTES, maxTotalBytes: 64 * 1024 * 1024,
+  maxCount: MAX_WIRE_ATTACHMENTS, maxFileBytes: DEFAULT_ATTACHMENT_FILE_BYTES, maxTotalBytes: 200_000_000,
 };
 
 export function resolveInboundAttachmentLimits(raw: unknown): InboundAttachmentLimits | undefined {

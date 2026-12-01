@@ -47,9 +47,9 @@ Set these optional integers under `channels.fluxer-for-openclaw.inboundAttachmen
 
 | Setting | Default | Range |
 | --- | ---: | ---: |
-| `maxCount` | 10 | 1–10 |
-| `maxFileBytes` | 33,554,432 (32 MiB) | 1–500,000,000 |
-| `maxTotalBytes` | 67,108,864 (64 MiB) | 1–500,000,000 |
+| `maxCount` | 50 | 1–50 |
+| `maxFileBytes` | 50,000,000 (50 MB) | 1–500,000,000 |
+| `maxTotalBytes` | 200,000,000 (200 MB) | 1–500,000,000 |
 
 For example, to accept up to four files and allow a single file as large as 8 MiB:
 
@@ -57,6 +57,6 @@ For example, to accept up to four files and allow a single file as large as 8 Mi
 "inboundAttachments": { "maxCount": 4, "maxFileBytes": 8388608 }
 ```
 
-The limits are inclusive. `maxFileBytes` must not exceed `maxTotalBytes`, including when one value is left at its default. If you set a total below 32 MiB, also set the per-file limit to that total or less. Valid attachments are considered in message order; bytes read from rejected responses still count toward the shared budget. If a response exceeds its declared size, the adapter cancels it without retaining the excess chunk.
+The limits are inclusive. `maxFileBytes` must not exceed `maxTotalBytes`, including when one value is left at its default. If you set a total below 50 MB, also set the per-file limit to that total or less. Valid attachments are considered in message order; bytes read from rejected responses still count toward the shared budget. If a response exceeds its declared size, the adapter cancels it without retaining the excess chunk.
 
-These are local limits on metadata, transfer, and disk usage, not Fluxer upload allowances. The adapter examines at most the first 10 attachment entries and uses one ten-second deadline per message for downloading and saving them. Files stream to disk one at a time; the OpenClaw SDK publishes only completed files and removes temporary files after a failed transfer. [Fluxer Cloud](https://fluxer.com/plutonium) caps uploads at 25 MB per file for free accounts and 500 MB for Plutonium accounts, so a 29 MB attachment cannot be uploaded through a free Cloud account. Self-hosted instances enforce their own upload rules. OpenClaw’s extraction, media-understanding, and model limits still apply after receipt. These settings do not affect native voice messages or outgoing uploads.
+These are local limits on metadata, transfer, and disk usage, not Fluxer upload allowances. The adapter examines at most the first 50 attachment entries and uses one ten-second deadline per message for downloading and saving them. Files stream to disk one at a time; the OpenClaw SDK publishes only completed files and removes temporary files after a failed transfer. [Fluxer Cloud](https://fluxer.com/plutonium) caps uploads at 25 MB per file for free accounts and 500 MB for Plutonium accounts, so a 29 MB attachment cannot be uploaded through a free Cloud account. Self-hosted instances enforce their own upload rules. OpenClaw’s extraction, media-understanding, and model limits still apply after receipt. These settings do not affect native voice messages or outgoing uploads.

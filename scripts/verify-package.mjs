@@ -50,9 +50,9 @@ try {
   assert.ok(cfg.uiHints.statusCard.help && cfg.uiHints.statusCardSummary.help && cfg.uiHints.statusCardRecap.help && cfg.uiHints.statusCardMaxToolRows.help);
   assert.deepEqual(cfg.schema.properties.inboundAttachments, {
     type: "object", additionalProperties: false, properties: {
-      maxCount: { type: "integer", minimum: 1, maximum: 10, default: 10 },
-      maxFileBytes: { type: "integer", minimum: 1, maximum: 500000000, default: 33554432 },
-      maxTotalBytes: { type: "integer", minimum: 1, maximum: 500000000, default: 67108864 },
+      maxCount: { type: "integer", minimum: 1, maximum: 50, default: 50 },
+      maxFileBytes: { type: "integer", minimum: 1, maximum: 500000000, default: 50000000 },
+      maxTotalBytes: { type: "integer", minimum: 1, maximum: 500000000, default: 200000000 },
     },
   });
   assert.ok(cfg.uiHints.inboundAttachments.help);

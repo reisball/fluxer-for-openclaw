@@ -465,18 +465,17 @@ test("inbound attachment overrides preserve defaults and reject invalid settings
   const resolve = (inboundAttachments: unknown) => resolveAccount({ channels: {
     "fluxer-for-openclaw": { ...config.channels["fluxer-for-openclaw"], inboundAttachments },
   } }, { FLUXER_BOT_TOKEN: "fixture.token" });
-  const MiB = 1024 * 1024;
-  assert.deepEqual(account.inboundAttachmentLimits, { maxCount: 10, maxFileBytes: 32 * MiB, maxTotalBytes: 64 * MiB });
-  const valid = { maxCount: 10, maxFileBytes: 500_000_000, maxTotalBytes: 500_000_000 };
+  assert.deepEqual(account.inboundAttachmentLimits, { maxCount: 50, maxFileBytes: 50_000_000, maxTotalBytes: 200_000_000 });
+  const valid = { maxCount: 50, maxFileBytes: 500_000_000, maxTotalBytes: 500_000_000 };
   assert.deepEqual(resolve(valid).inboundAttachmentLimits, valid);
   assert.equal(configurationError(resolve(valid)), undefined);
   assert.deepEqual(resolve({ maxCount: 1 }).inboundAttachmentLimits,
-    { maxCount: 1, maxFileBytes: 32 * MiB, maxTotalBytes: 64 * MiB });
+    { maxCount: 1, maxFileBytes: 50_000_000, maxTotalBytes: 200_000_000 });
   assert.equal(configurationError(resolve({ maxFileBytes: 1, maxTotalBytes: 1 })), undefined);
   for (const invalid of [
-    null, [], "unlimited", { maxExtra: 1 }, { maxCount: 0 }, { maxCount: 11 },
+    null, [], "unlimited", { maxExtra: 1 }, { maxCount: 0 }, { maxCount: 51 },
     { maxCount: 1.5 }, { maxFileBytes: "5" }, { maxFileBytes: null }, { maxFileBytes: 0 },
     { maxFileBytes: Infinity }, { maxFileBytes: 500_000_001 }, { maxTotalBytes: 500_000_001 },
-    { maxTotalBytes: 0 }, { maxTotalBytes: 32 * MiB - 1 }, { maxFileBytes: 2, maxTotalBytes: 1 },
+    { maxTotalBytes: 0 }, { maxTotalBytes: 50_000_000 - 1 }, { maxFileBytes: 2, maxTotalBytes: 1 },
   ]) assert.match(configurationError(resolve(invalid))!, /^invalid inboundAttachments/);
 });

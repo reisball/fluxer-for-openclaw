@@ -103,9 +103,9 @@ const available = new Map([
   [inboundPdf.url, [pdf, inboundPdf]], [inboundPng.url, [png, inboundPng]],
   [inboundZip.url, [zipBytes, inboundZip]], [inboundJar.url, [jarBytes, inboundJar]], [inboundLargePng.url, [largePng, inboundLargePng]],
 ]);
-const tenImages = Array.from({ length: 10 }, (_, i) =>
+const fiftyImages = Array.from({ length: 50 }, (_, i) =>
   attachment(String(i + 60), "photo-" + i + ".png", "image/png", png));
-for (const item of tenImages) available.set(item.url, [png, item]);
+for (const item of fiftyImages) available.set(item.url, [png, item]);
 const largeSize = 29_000_000;
 const largeFile = { ...attachment("70", "large.bin", "application/octet-stream", png), size: largeSize };
 const truncatedFile = { ...attachment("71", "short.bin", "application/octet-stream", png), size: 130_000 };
@@ -541,14 +541,14 @@ try {
   assert.deepEqual(streamedContexts.get("22").media.map(({ kind, contentType }) => [kind, contentType]), [["image", "image/png"]]);
   assert.deepEqual(await readFile(largeImageContext.facts[0].path), largePng);
 
-  socket.message("23", { content: "", attachments: tenImages });
+  socket.message("23", { content: "", attachments: fiftyImages });
   await waitFor(() => dispatchedMessages.includes("23"));
   const imageFacts = attachmentDispatches.get("23").facts;
-  assert.deepEqual(downloads.slice(-10), tenImages.map(item => item.url));
-  assert.deepEqual(imageFacts.map(fact => fact.fileName), tenImages.map(item => item.filename));
-  assert.equal(new Set(imageFacts.map(fact => fact.path)).size, 10);
+  assert.deepEqual(downloads.slice(-50), fiftyImages.map(item => item.url));
+  assert.deepEqual(imageFacts.map(fact => fact.fileName), fiftyImages.map(item => item.filename));
+  assert.equal(new Set(imageFacts.map(fact => fact.path)).size, fiftyImages.length);
   assert.deepEqual(imageFacts.map(({ kind, contentType }) => [kind, contentType]),
-    tenImages.map(() => ["image", "image/png"]));
+    fiftyImages.map(() => ["image", "image/png"]));
   assert.deepEqual(streamedContexts.get("23").media.map(fact => fact.path), imageFacts.map(fact => fact.path));
   for (const { path } of imageFacts) assert.deepEqual(await readFile(path), png);
 
@@ -644,4 +644,4 @@ try {
   controller.abort();
   await started;
 }
-console.log("OpenClaw " + version + " packaged identity, routing, status-card, voice, image (including ten in one message) and generic attachment (including streamed 29 MB and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");
+console.log("OpenClaw " + version + " packaged identity, routing, status-card, voice, image (including fifty in one message) and generic attachment (including streamed 29 MB and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");
