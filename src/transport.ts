@@ -14,6 +14,7 @@ import type { AttachmentLimits } from "./attachment-limits.ts";
 import { downloadVoice, normalizeVoiceAttachment } from "./inbound-voice.ts";
 import type { DownloadedVoice, VoiceAttachment, VoiceEndpoints } from "./inbound-voice.ts";
 import { voiceLimitsFromDiscovery, type VoiceLimits } from "./outbound-voice.ts";
+import { MAX_ATTACHMENT_TRANSFER_BYTES } from "./attachment-limits.ts";
 import type { OutboundAttachment } from "./outbound-attachments.ts";
 
 export interface FluxerMessage {
@@ -413,10 +414,14 @@ export async function createTransport({
           flags: MessageFlags.SuppressEmbeds | (options?.silent ? MessageFlags.SuppressNotifications : 0),
           attachments: attachments.map(({ filename, contentType }, id) => ({ id, filename, content_type: contentType })),
         }));
-        attachments.forEach(({ bytes, contentType, filename }, id) => {
-          form.set(`files[${id}]`, new Blob([bytes], { type: contentType }), filename);
+        let bytes = 0;
+        attachments.forEach(({ blob, filename }, id) => {
+          form.set(`files[${id}]`, blob, filename);
+          bytes += blob.size;
         });
-        const result = await post(Routes.channelMessages(channelId), 10_000, form, options?.signal);
+        // Allow for a baseline response budget plus payload time at 1 MB/s.
+        const timeout = 10_000 + Math.ceil(Math.min(bytes, MAX_ATTACHMENT_TRANSFER_BYTES) / 1_000);
+        const result = await post(Routes.channelMessages(channelId), timeout, form, options?.signal);
         if (result.status === 403) throw new TransportError("fluxer_attachment_permission_denied");
         if (result.status === 413) throw new TransportError("fluxer_attachment_size_exceeded");
         if (result.status === 400) throw new TransportError("fluxer_attachment_rejected_by_instance");

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { stat } from "node:fs/promises";
-import { dirname } from "node:path";
+import { openAsBlob } from "node:fs";
+import { mkdtemp, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { after, before, test, type TestContext } from "node:test";
 import type { MediaStreamWriter } from "../src/inbound-attachments.ts";
@@ -717,7 +719,7 @@ test("sends images and caption in one native multipart reply without pinging", a
   Socket.sockets[0].ready();
   const transport = await promise;
   const bytes = Buffer.from("image fixture");
-  assert.equal(await transport.sendAttachments("20", [{ bytes, filename: "image-1.png", contentType: "image/png" }],
+  assert.equal(await transport.sendAttachments("20", [{ blob: new Blob([bytes], { type: "image/png" }), filename: "image-1.png", contentType: "image/png" }],
     "Caption", "10", { silent: true }), "101");
   const [post] = calls.filter(({ init }) => init.method === "POST");
   assert.equal(post.url, origin + "/api/v1/channels/20/messages");
@@ -741,9 +743,39 @@ test("rejects a refused image post without a retry or caption-only fallback", as
   await nextTurn();
   Socket.sockets[0].ready();
   const transport = await promise;
-  await assert.rejects(transport.sendAttachments("20", [{ bytes: Buffer.from("fixture"),
+  await assert.rejects(transport.sendAttachments("20", [{ blob: new Blob(["fixture"], { type: "image/png" }),
     filename: "image-1.png", contentType: "image/png" }], "Caption", "10"), /fluxer_attachment_size_exceeded/);
   assert.equal(calls.filter(({ init }) => init.method === "POST").length, 1);
+});
+
+test("gives a 200 MB attachment upload a payload-scaled deadline and aborts once", async (t) => {
+  const { calls, promise } = setup(t, { hangOnSend: true });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const timeout = new AbortController();
+  const budgets: number[] = [];
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    budgets.push(ms);
+    return timeout.signal;
+  });
+
+  // Like a staged large file, this sparse fixture is not buffered in memory.
+  const path = await mkdtemp(join(tmpdir(), "fluxer-test-"));
+  t.after(() => rm(path, { recursive: true, force: true }));
+  const file = join(path, "large.bin");
+  await writeFile(file, "");
+  await truncate(file, 200_000_000);
+  const blob = await openAsBlob(file, { type: "application/octet-stream" });
+  const result = transport.sendAttachments("20", [{
+    blob, filename: "large.bin", contentType: blob.type,
+  }], "Caption", "10");
+  assert.deepEqual(budgets, [210_000]);
+  timeout.abort(new DOMException("fixture timeout", "TimeoutError"));
+  await assert.rejects(result, /fluxer_request_aborted/);
+  const posts = calls.filter(({ init }) => init.method === "POST");
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].init.signal?.aborted, true);
 });
 
 test("sends one native multipart voice POST with a scoped, unpinged reply", async (t) => {

@@ -26,6 +26,10 @@ const mediaDir = getMediaDir();
 assert.equal(mediaDir, join(stateDir, "media"));
 const voiceDir = join(mediaDir, "tool-speech-synthesis");
 await mkdir(voiceDir, { recursive: true });
+const stagingRoot = join(stateDir, "tmp");
+await mkdir(stagingRoot, { mode: 0o700 });
+process.env.TMPDIR = stagingRoot;
+const assertStagingEmpty = async () => assert.deepEqual(await readdir(stagingRoot), []);
 await writeFile(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify({ logging: { file: join(stateDir, "fixture.log") } }));
 const autoWav = join(voiceDir, "tts.wav");
 const explicitWav = join(stateDir, "explicit.wav");
@@ -50,6 +54,14 @@ await Promise.all([
   writeFile(explicitText, textBytes), writeFile(unsafeText, textBytes), writeFile(explicitZip, zipBytes),
   writeFile(maxText, Buffer.alloc(maxBytes, 65)), writeFile(tooBigText, Buffer.alloc(maxBytes + 1, 65)),
 ]);
+const emptyText = join(stateDir, "empty.txt");
+const oneByteText = join(stateDir, "one.txt");
+await Promise.all([writeFile(emptyText, ""), writeFile(oneByteText, "x")]);
+const remoteDeclared = "https://93.184.215.14/declared.txt";
+const remoteStreamed = "https://93.184.215.14/streamed.txt";
+const remoteStalled = "https://93.184.215.14/stalled.txt";
+const remoteStallStarted = Promise.withResolvers();
+const remoteStallAborted = Promise.withResolvers();
 const origin = "https://fluxer.invalid";
 const gateway = "wss://fluxer.invalid/ws";
 const posts = [];
@@ -144,6 +156,32 @@ globalThis.WebSocket = class extends EventEmitter {
 };
 let cancellationBodyStarted = false;
 globalThis.fetch = async (url, init) => {
+  if (url === remoteStalled) {
+    return new Response(new ReadableStream({
+      start(stream) {
+        stream.enqueue(new Uint8Array([0x61]));
+        init.signal.addEventListener("abort", () => {
+          remoteStallAborted.resolve();
+          stream.error(init.signal.reason);
+        }, { once: true });
+        remoteStallStarted.resolve();
+      },
+    }), { headers: { "Content-Type": "text/plain" } });
+  }
+  if (url === remoteDeclared || url === remoteStreamed) {
+    // OpenClaw's guarded HTTP loader still validates the public literal IP.
+    // The fetch itself is synthetic; it does not open a socket.
+    const size = 800_000;
+    return new Response(new ReadableStream({
+      pull(stream) {
+        stream.enqueue(Buffer.alloc(size));
+        stream.close();
+      },
+    }), { headers: {
+      "Content-Type": "text/plain",
+      ...(url === remoteDeclared ? { "Content-Length": String(size) } : {}),
+    } });
+  }
   if (url === cancelledFile.url) {
     cancellationBodyStarted = true;
     return new Response(new ReadableStream({
@@ -186,7 +224,10 @@ globalThis.fetch = async (url, init) => {
       return new Response(null, { status: 204 });
     case origin + "/api/v1/channels/20/messages": {
       const n = posts.length;
-      posts.push(init.body);
+      const body = init.body instanceof FormData
+        ? await new Request(url, { method: "POST", body: init.body }).formData()
+        : init.body;
+      posts.push(body);
       traffic.push(`POST ${100 + n}`);
       if (failVoice && init.body instanceof FormData) throw new Error("Lost create response");
       if (failStatus && init.body instanceof FormData) return new Response(null, { status: failStatus });
@@ -208,6 +249,8 @@ globalThis.fetch = async (url, init) => {
       assert.fail("Unexpected network destination");
   }
 };
+// Mark the mock for the SDK so its guarded transport also uses the fixture.
+globalThis.fetch.mock = {};
 const { default: entry, plugin } = await import(pathToFileURL(join(staged, "dist/index.js")));
 const channel = "fluxer-for-openclaw";
 assert.equal(entry.id, channel);
@@ -303,6 +346,17 @@ const started = plugin.gateway.startAccount({
         if (["22", "23", "24", "25", "27", "28", "29"].includes(ctxPayload.MessageSid)) {
           streamedContexts.set(ctxPayload.MessageSid, ctxPayload);
           return { queuedFinal: false, counts: {} };
+        }
+        if (["86", "87"].includes(ctxPayload.MessageSid)) {
+          return dispatchChannelInboundTurn({
+            ...params,
+            dispatchReplyFromConfig: async ({ dispatcher }) => {
+              const queuedFinal = dispatcher.sendFinalReply(ctxPayload.MessageSid === "86"
+                ? { mediaUrl: remoteDeclared }
+                : { mediaUrl: remoteStreamed, text: "Keep this outbound caption" });
+              return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+            },
+          });
         }
         if (ctxPayload.MessageSid === "85") {
           return dispatchChannelInboundTurn({
@@ -681,6 +735,7 @@ try {
     ...explicitDocument, cfg: cappedCfg, payload: { mediaUrls: [explicitText, explicitPng, explicitZip] },
   }), /at most 2 attachments/);
   assert.equal(posts.length, beforeRejected);
+  await assertStagingEmpty();
 
   for (const [status, error] of [[400, "rejected_by_instance"], [403, "permission_denied"], [413, "size_exceeded"]]) {
     const before = posts.length;
@@ -690,6 +745,7 @@ try {
       new RegExp("fluxer_attachment_" + error));
     assert.equal(posts.length, before + 1);
     assert.equal(confirmed, 0);
+    await assertStagingEmpty();
   }
   socket.message("18");
   await Promise.race([automaticFailureSettled.promise, sleep(2500).then(() => assert.fail("Automatic upload did not settle"))]);
@@ -712,6 +768,107 @@ try {
   socket.message("85");
   await waitFor(() => posts.length === beforeCountNotice + 1);
   assertAttachmentNotice(posts.at(-1), "85", /at most 50 attachments per message/);
+
+  const beforeRemote = posts.length;
+  for (const mediaUrl of [remoteDeclared, remoteStreamed]) {
+    await assert.rejects(plugin.outbound.sendMedia({ ...explicitDocument, cfg: cappedCfg, mediaUrl,
+      text: undefined }), /at most 131072 bytes per file/);
+  }
+  assert.equal(posts.length, beforeRemote);
+  const oldLimits = resolved.outboundAttachmentLimits;
+  resolved.outboundAttachmentLimits = { maxCount: 2, maxFileBytes: maxBytes, maxTotalBytes: maxBytes };
+  try {
+    socket.message("86");
+    await waitFor(() => posts.length === beforeRemote + 1);
+    assertAttachmentNotice(posts.at(-1), "86", /at most 131072 bytes per file/);
+    socket.message("87");
+    await waitFor(() => posts.length === beforeRemote + 2);
+    assertAttachmentNotice(posts.at(-1), "87", /Keep this outbound caption\n\n.*at most 131072 bytes per file/);
+  } finally {
+    resolved.outboundAttachmentLimits = oldLimits;
+  }
+
+  const oneByteCfg = { ...cfg, channels: { ...cfg.channels, [channel]: {
+    ...cfg.channels[channel], outboundAttachments: { maxCount: 2, maxFileBytes: 1, maxTotalBytes: 1 },
+  } } };
+  for (const mediaUrls of [[emptyText, oneByteText], [oneByteText, emptyText]]) {
+    await plugin.outbound.sendPayload({ ...explicitDocument, cfg: oneByteCfg, payload: { mediaUrls } });
+    assert.deepEqual([0, 1].map(i => posts.at(-1).get("files[" + i + "]").size),
+      mediaUrls.map(path => Number(path === oneByteText)));
+  }
+
+  await assertStagingEmpty();
+
+  const beforeAmbiguous = posts.length;
+  failVoice = true;
+  await assert.rejects(plugin.outbound.sendPayload({ ...explicitDocument,
+    payload: { mediaUrls: [explicitText, explicitZip], text: "caption ".repeat(510) },
+  }), /fluxer_request_failed/);
+  failVoice = false;
+  assert.equal(posts.length, beforeAmbiguous + 1, "No caption chunk or retry after an ambiguous POST");
+  await assertStagingEmpty();
+
+  const originalTimeout = AbortSignal.timeout;
+  let preparationDeadline;
+  let preparationCount = 0;
+  AbortSignal.timeout = ms => {
+    if (ms !== 60_000) return originalTimeout(ms);
+    preparationCount++;
+    return preparationDeadline.signal;
+  };
+  const deadlinesStart = posts.length;
+  try {
+    preparationDeadline = new AbortController();
+    const hostStarted = Promise.withResolvers();
+    const hostLate = Promise.withResolvers();
+    const hostReads = [];
+    let handoffs = 0;
+    const hostSend = plugin.outbound.sendPayload({ ...explicitDocument,
+      onPlatformSendDispatch: () => handoffs++,
+      mediaAccess: { localRoots: [stateDir], async readFile(path) {
+        hostReads.push(path);
+        if (path === explicitZip) {
+          hostStarted.resolve();
+          return hostLate.promise;
+        }
+        return readFile(path);
+      } },
+      payload: { mediaUrls: [explicitText, explicitZip, oneByteText] },
+    });
+    try {
+      await waitFor(() => hostReads.includes(explicitZip));
+      await hostStarted.promise;
+      const [dir] = await readdir(stagingRoot);
+      const folder = join(stagingRoot, dir);
+      assert.equal((await stat(folder)).mode & 0o777, 0o700);
+      assert.deepEqual(await readdir(folder), ["0"]);
+      assert.equal((await stat(join(folder, "0"))).mode & 0o777, 0o600);
+      assert.deepEqual(await readFile(join(folder, "0")), textBytes);
+      preparationDeadline.abort(new DOMException("fixture timeout", "TimeoutError"));
+      await assert.rejects(hostSend, /fluxer_attachment_preparation_timeout/);
+      await assertStagingEmpty();
+    } finally {
+      hostLate.resolve(zipBytes);
+    }
+    await sleep(20);
+    assert.deepEqual(hostReads, [explicitText, explicitZip]);
+    assert.equal(handoffs, 0);
+    assert.equal(preparationCount, 1, "The whole batch must use just one preparation deadline");
+
+    preparationDeadline = new AbortController();
+    const remoteSend = plugin.outbound.sendPayload({ ...explicitDocument,
+      payload: { mediaUrls: [explicitText, remoteStalled, oneByteText] },
+    });
+    await Promise.race([remoteStallStarted.promise, sleep(2500).then(() => assert.fail("HTTP fixture did not start"))]);
+    preparationDeadline.abort(new DOMException("fixture timeout", "TimeoutError"));
+    await assert.rejects(remoteSend, /fluxer_attachment_preparation_timeout/);
+    await Promise.race([remoteStallAborted.promise, sleep(2500).then(() => assert.fail("SDK HTTP request was not aborted"))]);
+    assert.equal(preparationCount, 2);
+    await assertStagingEmpty();
+  } finally {
+    AbortSignal.timeout = originalTimeout;
+  }
+  assert.equal(posts.length, deadlinesStart);
 
   // Wait until actual SDK staging exists, then abort the channel while the body
   // is incomplete. A cancelled download must neither publish nor dispatch.
