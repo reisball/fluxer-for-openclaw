@@ -26,6 +26,10 @@ const mediaDir = getMediaDir();
 assert.equal(mediaDir, join(stateDir, "media"));
 const voiceDir = join(mediaDir, "tool-speech-synthesis");
 await mkdir(voiceDir, { recursive: true });
+const stagingRoot = join(stateDir, "tmp");
+await mkdir(stagingRoot, { mode: 0o700 });
+process.env.TMPDIR = stagingRoot;
+const assertStagingEmpty = async () => assert.deepEqual(await readdir(stagingRoot), []);
 await writeFile(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify({ logging: { file: join(stateDir, "fixture.log") } }));
 const autoWav = join(voiceDir, "tts.wav");
 const explicitWav = join(stateDir, "explicit.wav");
@@ -50,6 +54,14 @@ await Promise.all([
   writeFile(explicitText, textBytes), writeFile(unsafeText, textBytes), writeFile(explicitZip, zipBytes),
   writeFile(maxText, Buffer.alloc(maxBytes, 65)), writeFile(tooBigText, Buffer.alloc(maxBytes + 1, 65)),
 ]);
+const emptyText = join(stateDir, "empty.txt");
+const oneByteText = join(stateDir, "one.txt");
+await Promise.all([writeFile(emptyText, ""), writeFile(oneByteText, "x")]);
+const remoteDeclared = "https://93.184.215.14/declared.txt";
+const remoteStreamed = "https://93.184.215.14/streamed.txt";
+const remoteStalled = "https://93.184.215.14/stalled.txt";
+let remoteStallStarted = Promise.withResolvers();
+let remoteStallAborted = Promise.withResolvers();
 const origin = "https://fluxer.invalid";
 const gateway = "wss://fluxer.invalid/ws";
 const posts = [];
@@ -60,7 +72,12 @@ let socket;
 let failVoice;
 let failStatus;
 const attachmentDispatches = new Map();
-const automaticFailureSettled = Promise.withResolvers();
+const settledUploads = new Map();
+const observedUploadErrors = new Map();
+let stallUpload;
+let deliverAutomaticAttachment;
+let failPlain;
+const sendWithoutMessageId = Symbol("sendWithoutMessageId");
 const dispatchedMessages = [];
 const streamedContexts = new Map();
 const downloads = [];
@@ -144,6 +161,32 @@ globalThis.WebSocket = class extends EventEmitter {
 };
 let cancellationBodyStarted = false;
 globalThis.fetch = async (url, init) => {
+  if (url === remoteStalled) {
+    return new Response(new ReadableStream({
+      start(stream) {
+        stream.enqueue(new Uint8Array([0x61]));
+        init.signal.addEventListener("abort", () => {
+          remoteStallAborted.resolve();
+          stream.error(init.signal.reason);
+        }, { once: true });
+        remoteStallStarted.resolve();
+      },
+    }), { headers: { "Content-Type": "text/plain" } });
+  }
+  if (url === remoteDeclared || url === remoteStreamed) {
+    // OpenClaw's guarded HTTP loader still validates the public literal IP.
+    // The fetch itself is synthetic; it does not open a socket.
+    const size = 800_000;
+    return new Response(new ReadableStream({
+      pull(stream) {
+        stream.enqueue(Buffer.alloc(size));
+        stream.close();
+      },
+    }), { headers: {
+      "Content-Type": "text/plain",
+      ...(url === remoteDeclared ? { "Content-Length": String(size) } : {}),
+    } });
+  }
   if (url === cancelledFile.url) {
     cancellationBodyStarted = true;
     return new Response(new ReadableStream({
@@ -186,10 +229,22 @@ globalThis.fetch = async (url, init) => {
       return new Response(null, { status: 204 });
     case origin + "/api/v1/channels/20/messages": {
       const n = posts.length;
-      posts.push(init.body);
+      const multipart = init.body instanceof FormData || init.body instanceof ReadableStream;
+      const body = multipart ? await new Request(url, { ...init, signal: undefined }).formData() : init.body;
+      posts.push(body);
       traffic.push(`POST ${100 + n}`);
-      if (failVoice && init.body instanceof FormData) throw new Error("Lost create response");
-      if (failStatus && init.body instanceof FormData) return new Response(null, { status: failStatus });
+      if (failVoice && multipart) throw new Error("Lost create response");
+      if (multipart) {
+        if (stallUpload) {
+          stallUpload.resolve();
+          return new Promise((_, reject) => init.signal.addEventListener("abort",
+            () => reject(init.signal.reason), { once: true }));
+        }
+        if (failStatus === sendWithoutMessageId) return Response.json({ content: "DO-NOT-ECHO" });
+        if (failStatus) return new Response("DO-NOT-ECHO", { status: failStatus });
+      } else if (failPlain) {
+        return new Response(null, { status: 503 });
+      }
       return Response.json({ id: String(100 + n) });
     }
     case origin + "/api/v1/channels/20/messages/106":
@@ -208,6 +263,8 @@ globalThis.fetch = async (url, init) => {
       assert.fail("Unexpected network destination");
   }
 };
+// Mark the mock for the SDK so its guarded transport also uses the fixture.
+globalThis.fetch.mock = {};
 const { default: entry, plugin } = await import(pathToFileURL(join(staged, "dist/index.js")));
 const channel = "fluxer-for-openclaw";
 assert.equal(entry.id, channel);
@@ -251,7 +308,8 @@ const started = plugin.gateway.startAccount({
   getStatus: () => status, setStatus: (s) => { status = s; },
   channelRuntime: {
     routing: { resolveAgentRoute },
-    text: { chunkText: (text) => text === "Normal final reply" ? ["Normal final", "reply"] : [text] },
+    text: { chunkText: (text) => text === "Normal final reply" ? ["Normal final", "reply"] :
+      text === "Caption followed by continuation" ? ["Caption", "Continuation"] : [text] },
     inbound: {
       buildContext(args) {
         if (["15", "17", "21", "22", "23", "24", "25", "27"].includes(args.messageId)) {
@@ -304,7 +362,39 @@ const started = plugin.gateway.startAccount({
           streamedContexts.set(ctxPayload.MessageSid, ctxPayload);
           return { queuedFinal: false, counts: {} };
         }
-        if (["15", "17", "18", "21"].includes(ctxPayload.MessageSid)) {
+        if (["86", "87", "88", "89", "90"].includes(ctxPayload.MessageSid) ||
+            /^18[0-9]$/.test(ctxPayload.MessageSid)) {
+          const id = ctxPayload.MessageSid;
+          if (id === "90") deliverAutomaticAttachment = () => delivery.deliver({ mediaUrl: autoZip }, { kind: "final" });
+          const mediaUrl = { "86": remoteDeclared, "87": remoteStreamed, "88": explicitWav, "89": remoteStalled }[id] ?? autoZip;
+          const turn = await dispatchChannelInboundTurn({
+            ...params,
+            delivery: { ...delivery, onError(error, info) {
+              observedUploadErrors.set(id, error);
+              return delivery.onError(error, info);
+            } },
+            dispatchReplyFromConfig: async ({ dispatcher }) => {
+              const queuedFinal = dispatcher.sendFinalReply({
+                mediaUrl, text: id === "90" ? "Caption followed by continuation" : "DO-NOT-ECHO caption",
+              });
+              return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+            },
+          });
+          settledUploads.set(id, turn.dispatchResult.settledReceipt);
+          return turn;
+        }
+        if (ctxPayload.MessageSid === "85") {
+          return dispatchChannelInboundTurn({
+            ...params,
+            dispatchReplyFromConfig: async ({ dispatcher }) => {
+              const queuedFinal = dispatcher.sendFinalReply({
+                mediaUrls: Array.from({ length: 51 }, (_, i) => join(stateDir, `over-count-${i}.zip`)),
+              });
+              return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+            },
+          });
+        }
+        if (["15", "17", "21"].includes(ctxPayload.MessageSid)) {
           if (ctxPayload.MessageSid === "21") {
             assert.equal(ctxPayload.BodyForAgent, "Ordinary chatter");
             return { queuedFinal: false, counts: {} };
@@ -318,23 +408,19 @@ const started = plugin.gateway.startAccount({
             assert.deepEqual(ctxPayload.media.map(({ contentType }) => contentType), ["application/pdf", "image/png", "application/zip"]);
             assert.equal(ctxPayload.BodyForAgent, "Review these fixtures");
           }
-          try {
-            return await dispatchChannelInboundTurn({
-              ...params,
-              dispatchReplyFromConfig: async ({ dispatcher }) => {
-                const queuedFinal = dispatcher.sendFinalReply({ mediaUrl: autoZip, text: "Automatic ZIP caption" });
-                return { queuedFinal, counts: dispatcher.getQueuedCounts() };
-              },
-            });
-          } finally {
-            if (ctxPayload.MessageSid === "18") automaticFailureSettled.resolve();
-          }
+          return await dispatchChannelInboundTurn({
+            ...params,
+            dispatchReplyFromConfig: async ({ dispatcher }) => {
+              const queuedFinal = dispatcher.sendFinalReply({ mediaUrl: autoZip, text: "Automatic ZIP caption" });
+              return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+            },
+          });
         }
         assert.ok(!["16", "19", "20"].includes(ctxPayload.MessageSid), "Rejected attachment-only turn must not dispatch");
         try {
           // Simulates the released TTS payload after synthesis, not a provider call.
           const receipt = await delivery.deliver({ audioAsVoice: true, mediaUrl: autoWav, text: "Automatic reply" });
-          await delivery.deliver({ mediaUrl: autoWav, audioAsVoice: false, text: "Ordinary reply" });
+          await delivery.deliver({ text: "Ordinary reply" });
           inbound.resolve(receipt);
         } catch (error) {
           inbound.reject(error);
@@ -464,6 +550,9 @@ try {
   await waitFor(() => posts.length === 16);
   await assertImage(15, "14", "Automatic image caption");
 
+  const cappedCfg = { ...cfg, channels: { ...cfg.channels, [channel]: {
+    ...cfg.channels[channel], outboundAttachments: { maxCount: 2, maxFileBytes: maxBytes, maxTotalBytes: maxBytes },
+  } } };
   const imageHandoffs = [];
   const explicitImage = {
     cfg, to: "fluxer-for-openclaw:20", replyToId: "10", mediaUrl: explicitPng, text: "Explicit image caption",
@@ -494,14 +583,14 @@ try {
   await assert.rejects(plugin.outbound.sendMedia({ ...explicitImage, mediaAccess: { localRoots: [voiceDir] } }),
     /fluxer_attachment_media_load_rejected/);
   await assert.rejects(plugin.outbound.sendPayload({
-    ...explicitImage, payload: { mediaUrls: [explicitPng, tooBigText] },
-  }), /fluxer_attachment_media_load_rejected/);
+    ...explicitImage, cfg: cappedCfg, payload: { mediaUrls: [explicitPng, tooBigText] },
+  }), /bytes per message/);
   await assert.rejects(plugin.outbound.sendMedia({
     ...explicitImage, assertDirectAdapterHandoff: () => { throw new Error("send authority revoked"); },
   }), /send authority revoked/);
   assert.equal(posts.length, 19);
   failVoice = true;
-  await assert.rejects(plugin.outbound.sendMedia(explicitImage), /fluxer_request_failed/);
+  await assert.rejects(plugin.outbound.sendMedia(explicitImage), /fluxer_attachment_upload_unconfirmed/);
   assert.equal(posts.length, 20);
   failVoice = false;
   const offset = posts.length;
@@ -651,21 +740,25 @@ try {
   await plugin.outbound.sendMedia({ ...explicitDocument, mediaUrl: explicitWav });
   await assertFile(posts.at(-1), 0, "audio/wav", "explicit.wav", audio);
   assert.equal(voiceJson(posts.at(-1)).flags, 4100);
-  await plugin.outbound.sendMedia({ ...explicitDocument, mediaUrl: maxText });
+  await plugin.outbound.sendMedia({ ...explicitDocument, cfg: cappedCfg, mediaUrl: maxText });
   assert.equal(posts.at(-1).get("files[0]").size, maxBytes);
   const beforeRejected = posts.length;
   for (const [mediaUrl, pattern] of [
-    [tooBigText, /fluxer_attachment_media_load_rejected/],
+    [tooBigText, /bytes per file/],
     [unsafeText, /fluxer_attachment_filename_invalid/],
-  ]) await assert.rejects(plugin.outbound.sendMedia({ ...explicitDocument, mediaUrl }), pattern);
+  ]) await assert.rejects(plugin.outbound.sendMedia({ ...explicitDocument, cfg: cappedCfg, mediaUrl }), pattern);
   await assert.rejects(plugin.outbound.sendMedia({ ...explicitDocument, mediaAccess: { localRoots: [voiceDir] } }),
     /fluxer_attachment_media_load_rejected/);
   await assert.rejects(plugin.outbound.sendPayload({
-    ...explicitDocument, payload: { mediaUrls: [explicitText, maxText] },
-  }), /fluxer_attachment_media_load_rejected/);
+    ...explicitDocument, cfg: cappedCfg, payload: { mediaUrls: [explicitText, maxText] },
+  }), /bytes per message/);
+  await assert.rejects(plugin.outbound.sendPayload({
+    ...explicitDocument, cfg: cappedCfg, payload: { mediaUrls: [explicitText, explicitPng, explicitZip] },
+  }), /at most 2 attachments/);
   assert.equal(posts.length, beforeRejected);
+  await assertStagingEmpty();
 
-  for (const [status, error] of [[400, "rejected_by_instance"], [403, "permission_denied"], [413, "size_exceeded"]]) {
+  for (const [status, error] of [[400, "rejected_by_instance"], [401, "auth_failed"], [403, "permission_denied"], [413, "size_exceeded"]]) {
     const before = posts.length;
     failStatus = status;
     let confirmed = 0;
@@ -673,13 +766,266 @@ try {
       new RegExp("fluxer_attachment_" + error));
     assert.equal(posts.length, before + 1);
     assert.equal(confirmed, 0);
+    await assertStagingEmpty();
   }
-  socket.message("18");
-  await Promise.race([automaticFailureSettled.promise, sleep(2500).then(() => assert.fail("Automatic upload did not settle"))]);
-  assert.equal(posts.length, beforeRejected + 4);
+  const assertFailedAutomatic = async (id, before, extraPosts, reason) => {
+    await waitFor(() => settledUploads.has(id));
+    assert.equal(posts.length, before + extraPosts);
+    assert.equal(settledUploads.get(id).counts.final.delivered, 0, "A notice must not settle the attachments as delivered");
+    assert.equal(settledUploads.get(id).counts.final.failedAfterSend, 1, "The SDK must retain the visible notice as partial");
+    assert.equal(observedUploadErrors.get(id)?.code, "CHANNEL_PARTIAL_DELIVERY");
+    assert.deepEqual(observedUploadErrors.get(id).deliveryResult.messageIds, [String(99 + posts.length)]);
+    assertAttachmentNotice(posts.at(-1), id, reason);
+    await assertStagingEmpty();
+  };
+
+  let failureId = 180;
+  // All upload failures use the real automatic SDK dispatcher with mock I/O.
+  // Distinct inbound IDs avoid the queue's duplicate-event suppression.
+  for (const [status, lostResponse, reason] of [
+    [413, false, /^Fluxer rejected the attachment batch: .*size limit/],
+    [401, false, /^Fluxer rejected the attachment batch: .*authentication/],
+    [403, false, /^Fluxer rejected the attachment batch: .*permission/],
+    [400, false, /^Fluxer rejected the attachment batch[.].*upload limits/],
+    [429, false, /^Fluxer rejected the attachment batch: .*rate limited/],
+    [408, false, /^Could not confirm attachment delivery: .*timed out/],
+    [503, false, /^Could not confirm attachment delivery:/],
+    [sendWithoutMessageId, false, /^Could not confirm attachment delivery:/],
+    [undefined, true, /^Could not confirm attachment delivery:/],
+  ]) {
+    const id = String(failureId++);
+    const before = posts.length;
+    failStatus = status;
+    failVoice = lostResponse;
+    socket.message(id);
+    await assertFailedAutomatic(id, before, 2, reason);
+    assert.ok(posts.at(-2) instanceof FormData);
+    assert.equal(voiceJson(posts.at(-2)).message_reference.message_id, id);
+  }
+  failStatus = undefined;
+  failVoice = false;
   assert.ok(!dispatchedMessages.some(id => ["16", "19", "20"].includes(id)));
-  assert.ok(posts.at(-1) instanceof FormData);
-  assert.equal(voiceJson(posts.at(-1)).message_reference.message_id, "18");
+
+  const beforeUnreadable = posts.length;
+  socket.message("88");
+  await assertFailedAutomatic("88", beforeUnreadable, 1, /missing, could not be read, or access was denied/);
+
+  const beforePartial = posts.length;
+  failPlain = true;
+  socket.message("90");
+  await waitFor(() => settledUploads.has("90"));
+  failPlain = false;
+  assert.equal(posts.length, beforePartial + 2, "Confirmed upload plus one failed caption continuation, no notice or retry");
+  assert.ok(posts.at(-2) instanceof FormData);
+  assert.equal(settledUploads.get("90").counts.final.failedAfterSend, 1);
+  assert.deepEqual(observedUploadErrors.get("90")?.deliveryResult.messageIds, [String(98 + posts.length)]);
+
+  const beforeLargeUpload = posts.length;
+  await plugin.outbound.sendMedia({ ...explicitDocument, mediaUrl: largeFact.path,
+    mediaAccess: { localRoots: [inboundDir] } });
+  assert.equal(posts.length, beforeLargeUpload + 1);
+  const largeUpload = posts.at(-1).get("files[0]");
+  assert.equal(largeUpload.size, largeSize);
+  assert.equal(createHash("sha256").update(Buffer.from(await largeUpload.arrayBuffer())).digest("hex"),
+    createHash("sha256").update(await readFile(largeFact.path)).digest("hex"));
+
+
+  const beforeCountNotice = posts.length;
+  socket.message("85");
+  await waitFor(() => posts.length === beforeCountNotice + 1);
+  assertAttachmentNotice(posts.at(-1), "85", /at most 50 attachments per message/);
+
+  const beforeRemote = posts.length;
+  for (const mediaUrl of [remoteDeclared, remoteStreamed]) {
+    await assert.rejects(plugin.outbound.sendMedia({ ...explicitDocument, cfg: cappedCfg, mediaUrl,
+      text: undefined }), /at most 131072 bytes per file/);
+  }
+  assert.equal(posts.length, beforeRemote);
+  const oldLimits = resolved.outboundAttachmentSettings;
+  resolved.outboundAttachmentSettings = { ...oldLimits, maxCount: 2, maxFileBytes: maxBytes, maxTotalBytes: maxBytes };
+  try {
+    socket.message("86");
+    await waitFor(() => posts.length === beforeRemote + 1);
+    assertAttachmentNotice(posts.at(-1), "86", /at most 131072 bytes per file/);
+    socket.message("87");
+    await waitFor(() => posts.length === beforeRemote + 2);
+    assertAttachmentNotice(posts.at(-1), "87", /^The attachment batch was not sent: at most 131072 bytes per file\.$/);
+  } finally {
+    resolved.outboundAttachmentSettings = oldLimits;
+  }
+
+  const oneByteCfg = { ...cfg, channels: { ...cfg.channels, [channel]: {
+    ...cfg.channels[channel], outboundAttachments: { maxCount: 2, maxFileBytes: 1, maxTotalBytes: 1 },
+  } } };
+  for (const mediaUrls of [[emptyText, oneByteText], [oneByteText, emptyText]]) {
+    await plugin.outbound.sendPayload({ ...explicitDocument, cfg: oneByteCfg, payload: { mediaUrls } });
+    assert.deepEqual([0, 1].map(i => posts.at(-1).get("files[" + i + "]").size),
+      mediaUrls.map(path => Number(path === oneByteText)));
+  }
+
+  await assertStagingEmpty();
+
+  const beforeAmbiguous = posts.length;
+  failVoice = true;
+  await assert.rejects(plugin.outbound.sendPayload({ ...explicitDocument,
+    payload: { mediaUrls: [explicitText, explicitZip], text: "caption ".repeat(510) },
+  }), /fluxer_attachment_upload_unconfirmed: Could not confirm/);
+  failVoice = false;
+  assert.equal(posts.length, beforeAmbiguous + 1, "No caption chunk or retry after an ambiguous POST");
+  await assertStagingEmpty();
+
+  const originalTimeout = AbortSignal.timeout;
+  let preparationDeadline;
+  const preparationBudgets = [];
+  let uploadDeadline;
+  let observedUploadBudgets = 0;
+  // ZIP data gets 7s base + 2 ms per byte with the configured assumed rate.
+  const uploadMs = 7_000 + zipBytes.length * 2;
+  AbortSignal.timeout = ms => {
+    if (ms === uploadMs) {
+      observedUploadBudgets++;
+      return uploadDeadline.signal;
+    }
+    if (ms !== 300_000 && ms !== 17_000) return originalTimeout(ms);
+    preparationBudgets.push(ms);
+    return preparationDeadline.signal;
+  };
+  const timedSettings = {
+    preparationTimeoutSeconds: 17, uploadBaseTimeoutSeconds: 7, assumedUploadBitsPerSecond: 4_000,
+  };
+  const timedCfg = { ...cfg, channels: { ...cfg.channels, [channel]: {
+    ...cfg.channels[channel], outboundAttachments: timedSettings,
+  } } };
+  const deadlinesStart = posts.length;
+  try {
+    preparationDeadline = new AbortController();
+    const hostStarted = Promise.withResolvers();
+    const hostLate = Promise.withResolvers();
+    const hostReads = [];
+    let handoffs = 0;
+    const hostSend = plugin.outbound.sendPayload({ ...explicitDocument, cfg: timedCfg,
+      onPlatformSendDispatch: () => handoffs++,
+      mediaAccess: { localRoots: [stateDir], async readFile(path) {
+        hostReads.push(path);
+        if (path === explicitZip) {
+          hostStarted.resolve();
+          return hostLate.promise;
+        }
+        return readFile(path);
+      } },
+      payload: { mediaUrls: [explicitText, explicitZip, oneByteText] },
+    });
+    try {
+      await waitFor(() => hostReads.includes(explicitZip));
+      await hostStarted.promise;
+      const [dir] = await readdir(stagingRoot);
+      const folder = join(stagingRoot, dir);
+      assert.equal((await stat(folder)).mode & 0o777, 0o700);
+      assert.deepEqual(await readdir(folder), ["0"]);
+      assert.equal((await stat(join(folder, "0"))).mode & 0o777, 0o600);
+      assert.deepEqual(await readFile(join(folder, "0")), textBytes);
+      preparationDeadline.abort(new DOMException("fixture timeout", "TimeoutError"));
+      await assert.rejects(hostSend, /fluxer_attachment_preparation_timeout/);
+      await assertStagingEmpty();
+    } finally {
+      hostLate.resolve(zipBytes);
+    }
+    await sleep(20);
+    assert.deepEqual(hostReads, [explicitText, explicitZip]);
+    assert.equal(handoffs, 0);
+    assert.deepEqual(preparationBudgets, [17_000], "The whole batch must use just one configured preparation deadline");
+
+    preparationDeadline = new AbortController();
+    const remoteSend = plugin.outbound.sendPayload({ ...explicitDocument,
+      payload: { mediaUrls: [explicitText, remoteStalled, oneByteText] },
+    });
+    await Promise.race([remoteStallStarted.promise, sleep(2500).then(() => assert.fail("HTTP fixture did not start"))]);
+    preparationDeadline.abort(new DOMException("fixture timeout", "TimeoutError"));
+    await assert.rejects(remoteSend, /fluxer_attachment_preparation_timeout/);
+    await Promise.race([remoteStallAborted.promise, sleep(2500).then(() => assert.fail("SDK HTTP request was not aborted"))]);
+    assert.deepEqual(preparationBudgets, [17_000, 300_000]);
+    assert.equal(posts.length, deadlinesStart);
+    await assertStagingEmpty();
+
+    resolved.outboundAttachmentSettings = { ...oldLimits, ...timedSettings };
+    preparationDeadline = new AbortController();
+    remoteStallStarted = Promise.withResolvers();
+    remoteStallAborted = Promise.withResolvers();
+    socket.message("89");
+    await Promise.race([remoteStallStarted.promise, sleep(2500).then(() => assert.fail("HTTP fixture did not start"))]);
+    preparationDeadline.abort(new DOMException("fixture timeout", "TimeoutError"));
+    await assertFailedAutomatic("89", deadlinesStart, 1, /preparing the attachments took too long/);
+    await Promise.race([remoteStallAborted.promise, sleep(2500).then(() => assert.fail("SDK HTTP request was not aborted"))]);
+
+    for (const id of [undefined, "189"]) {
+      preparationDeadline = new AbortController();
+      uploadDeadline = new AbortController();
+      stallUpload = Promise.withResolvers();
+      const before = posts.length;
+      let sent;
+      if (id) socket.message(id);
+      else sent = assert.rejects(plugin.outbound.sendMedia({ ...explicitDocument, cfg: timedCfg, mediaUrl: explicitZip }), {
+        code: "fluxer_attachment_upload_timeout", message: /Could not confirm attachment delivery: .*timed out/,
+      });
+      await Promise.race([stallUpload.promise, sleep(2500).then(() => assert.fail("Attachment POST did not start"))]);
+      uploadDeadline.abort(new DOMException("fixture timeout", "TimeoutError"));
+      if (id) await assertFailedAutomatic(id, before, 2, /^Could not confirm attachment delivery: .*timed out/);
+      else {
+        await sent;
+        assert.equal(posts.length, before + 1);
+      }
+      stallUpload = undefined;
+    }
+    assert.equal(observedUploadBudgets, 2, "Both outbound paths must honor the configured upload deadline");
+    assert.deepEqual(preparationBudgets, [17_000, 300_000, 17_000, 17_000, 17_000]);
+    await assertStagingEmpty();
+  } finally {
+    AbortSignal.timeout = originalTimeout;
+    resolved.outboundAttachmentSettings = oldLimits;
+    stallUpload = undefined;
+  }
+
+  const userAbort = new AbortController();
+  const preDispatch = new AbortController();
+  const abortReason = new DOMException("DO-NOT-ECHO", "AbortError");
+  const userReceipts = [];
+  const beforeUserAbort = posts.length;
+  await assert.rejects(plugin.outbound.sendMedia({ ...explicitDocument, signal: preDispatch.signal,
+    onPlatformSendDispatch: () => preDispatch.abort(abortReason),
+    onDeliveryResult: result => userReceipts.push(result),
+  }), error => error === abortReason);
+  assert.equal(posts.length, beforeUserAbort);
+  await assertStagingEmpty();
+
+  stallUpload = Promise.withResolvers();
+  const cancelledSend = assert.rejects(plugin.outbound.sendMedia({ ...explicitDocument, signal: userAbort.signal,
+    onDeliveryResult: result => userReceipts.push(result),
+  }), {
+    code: "fluxer_attachment_upload_cancelled",
+    message: /^fluxer_attachment_upload_cancelled: Could not confirm attachment delivery: the Fluxer upload was cancelled[.]$/,
+  });
+  await Promise.race([stallUpload.promise, sleep(2500).then(() => assert.fail("Attachment POST did not start"))]);
+  userAbort.abort(abortReason);
+  await cancelledSend;
+  stallUpload = undefined;
+  assert.equal(posts.length, beforeUserAbort + 1);
+  assert.deepEqual(userReceipts, []);
+  await assertStagingEmpty();
+
+  const confirmedAbort = new AbortController();
+  const confirmedReceipts = [];
+  const beforeConfirmedAbort = posts.length;
+  const confirmed = await plugin.outbound.sendMedia({ ...explicitDocument, signal: confirmedAbort.signal,
+    text: "caption ".repeat(510),
+    onDeliveryResult: result => {
+      confirmedReceipts.push(result);
+      confirmedAbort.abort(abortReason);
+    },
+  });
+  assert.equal(confirmed.messageId, String(100 + beforeConfirmedAbort));
+  assert.deepEqual(confirmedReceipts, [confirmed]);
+  assert.equal(posts.length, beforeConfirmedAbort + 1, "Cancellation must stop remaining caption chunks");
+  await assertStagingEmpty();
 
   // Wait until actual SDK staging exists, then abort the channel while the body
   // is incomplete. A cancelled download must neither publish nor dispatch.
@@ -692,7 +1038,25 @@ try {
   assert.ok(await hasSecondStaging(), "The second attachment must reach native staging");
   assert.equal((await provisionalFiles()).filter(name => !name.endsWith(".tmp")).length, 1,
     "The first attachment must already be published");
+  // An explicit upload in flight must also stop on channel shutdown, without
+  // a retry or a notice posted to its target.
+  stallUpload = Promise.withResolvers();
+  const beforeShutdownUpload = posts.length;
+  const shutdownUpload = assert.rejects(plugin.outbound.sendMedia(explicitDocument), {
+    code: "fluxer_attachment_upload_cancelled",
+    message: /Could not confirm attachment delivery: .*cancelled/,
+  });
+  await Promise.race([stallUpload.promise, sleep(2500).then(() => assert.fail("Attachment POST did not start"))]);
+  // The pending inbound download occupies the serial queue. Exercise the
+  // automatic delivery callback captured from a previous real SDK dispatch.
+  const shutdownAutomatic = assert.rejects(deliverAutomaticAttachment(), {
+    code: "fluxer_attachment_upload_cancelled",
+  });
+  await waitFor(() => posts.length === beforeShutdownUpload + 2);
   controller.abort();
+  await Promise.all([shutdownUpload, shutdownAutomatic]);
+  assert.equal(posts.length, beforeShutdownUpload + 2, "Neither cancelled upload should produce a notice or retry");
+  await assertStagingEmpty();
   for (let i = 0; i < 250 && (await provisionalFiles()).length; i++) await sleep(10);
   assert.deepEqual((await readdir(inboundDir)).sort(), beforeCancel);
   assert.ok(!dispatchedMessages.includes("26"));
@@ -700,4 +1064,4 @@ try {
   controller.abort();
   await started;
 }
-console.log("OpenClaw " + version + " packaged identity, routing, status-card, voice, image (including fifty in one message) and generic attachment (including streamed 29 MB and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");
+console.log("OpenClaw " + version + " packaged identity, routing, status-card, voice, image (including fifty in one message) and generic attachment (including streamed 29 MB round-trip, outbound limits/deadlines, failure notices, and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");

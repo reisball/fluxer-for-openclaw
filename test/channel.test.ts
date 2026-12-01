@@ -544,3 +544,22 @@ test("inbound attachment overrides preserve defaults and reject invalid settings
     { maxTotalBytes: 0 }, { maxTotalBytes: 50_000_000 - 1 }, { maxFileBytes: 2, maxTotalBytes: 1 },
   ]) assert.match(configurationError(resolve(invalid))!, /^invalid inboundAttachments/);
 });
+
+test("outbound deadline settings accept only integers in the supported ranges", () => {
+  const resolve = (outboundAttachments: unknown) => resolveAccount({ channels: {
+    "fluxer-for-openclaw": { ...config.channels["fluxer-for-openclaw"], outboundAttachments },
+  } }, { FLUXER_BOT_TOKEN: "fixture.token" });
+  assert.deepEqual(account.outboundAttachmentSettings, {
+    ...account.inboundAttachmentLimits,
+    preparationTimeoutSeconds: 300, uploadBaseTimeoutSeconds: 30, assumedUploadBitsPerSecond: 2_000_000,
+  });
+  const overrides = { maxCount: 2, preparationTimeoutSeconds: 17,
+    uploadBaseTimeoutSeconds: 7, assumedUploadBitsPerSecond: 4_000 };
+  assert.deepEqual(resolve(overrides).outboundAttachmentSettings, { ...account.outboundAttachmentSettings, ...overrides });
+  for (const invalid of [
+    { preparationTimeoutSeconds: 0 }, { preparationTimeoutSeconds: 2_147_484 },
+    { uploadBaseTimeoutSeconds: "7" }, { uploadBaseTimeoutSeconds: 2_147_484 },
+    { assumedUploadBitsPerSecond: 1.5 }, { assumedUploadBitsPerSecond: Number.MAX_SAFE_INTEGER + 1 },
+    { invalidTimeout: 1 }, { maxFileBytes: 2, maxTotalBytes: 1 },
+  ]) assert.match(configurationError(resolve(invalid))!, /^invalid outboundAttachments/);
+});

@@ -1,14 +1,50 @@
+import { addAbortListener } from "node:events";
+import { openAsBlob } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AttachmentLimits, OutboundAttachmentSettings } from "./attachment-limits.ts";
 import { isSafeAttachmentFilename } from "./attachment-filename.ts";
 import type { MediaOptions, VoicePayload } from "./outbound-voice.ts";
+import { OutboundAttachmentError } from "./outbound-attachment-error.ts";
 import type { Transport } from "./transport.ts";
 
 const extensions = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" } as const;
 type ImageType = keyof typeof extensions;
-// Identifies batch rejections before any send is attempted.
-export class OutboundAttachmentRejectedError extends Error {}
 
-export type OutboundAttachment = { bytes: Buffer; contentType: string; filename: string };
+function limitError(limits: AttachmentLimits, key: keyof AttachmentLimits) {
+  const notices = {
+    maxCount: `The attachment batch was not sent: at most ${limits.maxCount} attachments per message.`,
+    maxFileBytes: `The attachment batch was not sent: at most ${limits.maxFileBytes} bytes per file.`,
+    maxTotalBytes: `The attachment batch was not sent: at most ${limits.maxTotalBytes} bytes per message.`,
+  };
+  return new OutboundAttachmentError("fluxer_attachment_limit_exceeded", notices[key]);
+}
+
+function sdkSizeExceeded(error: unknown) {
+  if (!(error instanceof Error)) return false;
+  const code = (error as Error & { code?: string }).code;
+  const causeCode = (error.cause as { code?: string } | undefined)?.code;
+  // Some SDK read paths report the checked size as a plain Error.
+  return code === "max_bytes" || code === "too-large" || causeCode === "too-large" ||
+    /^Media exceeds .+ limit(?:\s|$)/.test(error.message);
+}
+
+export type OutboundAttachment = { blob: Blob; contentType: string; filename: string };
+
+// The SDK forwards requestInit.signal to HTTP but its local and host readers
+// do not accept it. Stop waiting on an in-flight read without changing its
+// authorization or byte limit. A late result must never reach staging.
+async function untilAborted<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  const aborted = Promise.withResolvers<never>();
+  const listener = addAbortListener(signal, () => aborted.reject(signal.reason));
+  try {
+    return await Promise.race([aborted.promise, run()]);
+  } finally {
+    listener[Symbol.dispose]();
+  }
+}
 
 export function attachmentSources(payload: Pick<VoicePayload, "mediaUrl" | "mediaUrls">) {
   return [...new Set([payload.mediaUrl, ...(payload.mediaUrls ?? [])]
@@ -32,14 +68,15 @@ export async function attachmentMediaOptions(cfg: Config, host?: MediaOptions): 
 }
 
 export async function deliverAttachmentPayload({
-  transport, target, sources, text, replyToId, media, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
+  transport, target, sources, settings, text, replyToId, loadMediaOptions, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
 }: {
   transport: Transport;
   target: string;
   sources: readonly string[];
+  settings: OutboundAttachmentSettings | undefined;
   text?: string;
   replyToId?: string;
-  media: MediaOptions;
+  loadMediaOptions: () => Promise<MediaOptions>;
   signal: AbortSignal;
   silent?: boolean;
   textChunks: (text: string) => Iterable<string>;
@@ -48,56 +85,135 @@ export async function deliverAttachmentPayload({
   afterSend?: (messageId: string, text?: string) => Promise<void> | void;
 }) {
   signal.throwIfAborted();
-  if (!sources.length || sources.length > 10) throw new OutboundAttachmentRejectedError("fluxer_invalid_attachment_count");
-  const { loadOutboundMediaFromUrl } = await import("openclaw/plugin-sdk/outbound-media");
-  const { detectMime } = await import("openclaw/plugin-sdk/media-runtime");
-  const attachments: OutboundAttachment[] = [];
-  let remaining = transport.attachmentMaxBytes;
-  // Validate the entire batch before making the first post.
-  for (const source of sources) {
-    signal.throwIfAborted();
-    if (remaining <= 0) throw new OutboundAttachmentRejectedError("fluxer_attachment_size_exceeded");
-    let loaded: Awaited<ReturnType<typeof loadOutboundMediaFromUrl>>;
-    try {
-      loaded = await loadOutboundMediaFromUrl(source, {
-        ...media, maxBytes: remaining, optimizeImages: false,
-        requestInit: { signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) },
-      });
-    } catch {
-      signal.throwIfAborted();
-      throw new OutboundAttachmentRejectedError("fluxer_attachment_media_load_rejected");
-    }
-    const { buffer: bytes } = loaded;
-    // Keep established names for supported images; other files use the SDK's
-    // metadata and are sent unchanged, independently of model extraction.
-    const sniffed = await detectMime({ buffer: bytes });
-    if (sniffed && Object.hasOwn(extensions, sniffed)) {
-      const contentType = sniffed as ImageType;
-      attachments.push({ bytes, contentType, filename: `image-${attachments.length + 1}.${extensions[contentType]}` });
-    } else {
-      const filename = loaded.fileName ?? `attachment-${attachments.length + 1}`;
-      // Multipart serializes quotes differently from payload_json; keep names identical.
-      if (!isSafeAttachmentFilename(filename) || filename.includes('"') || Buffer.byteLength(filename) > 255) {
-        throw new OutboundAttachmentRejectedError("fluxer_attachment_filename_invalid");
-      }
-      attachments.push({ bytes, contentType: loaded.contentType ?? "application/octet-stream", filename });
-    }
-    remaining -= bytes.byteLength;
-  }
-  const chunks = text?.trim() ? [...textChunks(text)] : [];
-  const [caption, ...rest] = chunks;
-  const prepare = async () => {
-    signal.throwIfAborted();
-    await beforeSend?.();
-    signal.throwIfAborted();
+  if (!settings) throw new OutboundAttachmentError("fluxer_invalid_attachment_limits",
+    "The attachment batch was not sent: outbound attachment settings are invalid.");
+  if (!sources.length) throw new OutboundAttachmentError("fluxer_invalid_attachment_count",
+    "The attachment batch was not sent: no attachment was specified.");
+  if (sources.length > settings.maxCount) throw limitError(settings, "maxCount");
+  const batchLimits = settings;
+  const deadline = AbortSignal.timeout(settings.preparationTimeoutSeconds * 1_000);
+  const preparation = AbortSignal.any([signal, deadline]);
+  const [caption, ...rest] = text?.trim() ? [...textChunks(text)] : [];
+  const authorize = async (active: AbortSignal) => {
+    active.throwIfAborted();
+    if (beforeSend) await untilAborted(active, beforeSend);
+    active.throwIfAborted();
     assertSendAuthorized?.();
   };
-  await prepare();
-  const id = await transport.sendAttachments(target, attachments, caption, replyToId, { signal, silent });
+
+  let stagingDir: string | undefined;
+  async function prepareBatch() {
+    const [{ loadOutboundMediaFromUrl }, { detectMime }, media] = await untilAborted(preparation, () => Promise.all([
+      import("openclaw/plugin-sdk/outbound-media"), import("openclaw/plugin-sdk/media-runtime"), loadMediaOptions(),
+    ]));
+    try {
+      preparation.throwIfAborted();
+      // mkdtemp creates an owned, private directory; user filenames are wire
+      // metadata only. One SDK buffer at a time becomes a disk-backed Blob.
+      stagingDir = await mkdtemp(join(tmpdir(), "fluxer-outbound-"));
+    } catch {
+      preparation.throwIfAborted();
+      throw new OutboundAttachmentError("fluxer_attachment_staging_failed",
+        "The attachment batch was not sent: temporary upload staging failed.");
+    }
+
+    async function stage(source: string, path: string, position: number, remaining: number): Promise<OutboundAttachment> {
+      const limitingKey = remaining < batchLimits.maxFileBytes ? "maxTotalBytes" : "maxFileBytes";
+      const maxBytes = Math.min(remaining, batchLimits.maxFileBytes);
+      let loaded: Awaited<ReturnType<typeof loadOutboundMediaFromUrl>>;
+      try {
+        loaded = await untilAborted(preparation, () => loadOutboundMediaFromUrl(source, {
+          ...media, maxBytes: Math.max(1, maxBytes), optimizeImages: false, requestInit: { signal: preparation },
+        }));
+      } catch (error) {
+        preparation.throwIfAborted();
+        if (sdkSizeExceeded(error)) throw limitError(batchLimits, limitingKey);
+        throw new OutboundAttachmentError("fluxer_attachment_media_load_rejected",
+          "The attachment batch was not sent: an attachment was missing, could not be read, or access was denied.");
+      }
+      preparation.throwIfAborted();
+      const { buffer: bytes } = loaded;
+      // A one-byte SDK probe at an exhausted total still permits an empty file.
+      if (bytes.byteLength > maxBytes) throw limitError(batchLimits, limitingKey);
+      const sniffed = await untilAborted(preparation, () => detectMime({ buffer: bytes }));
+      const image = sniffed && Object.hasOwn(extensions, sniffed) ? sniffed as ImageType : undefined;
+      const filename = image ? `image-${position}.${extensions[image]}` : loaded.fileName ?? `attachment-${position}`;
+      // Multipart serializes quotes differently from payload_json; keep names identical.
+      if (!isSafeAttachmentFilename(filename) || filename.includes('"') || Buffer.byteLength(filename) > 255) {
+        throw new OutboundAttachmentError("fluxer_attachment_filename_invalid",
+          "The attachment batch was not sent: an attachment has an unsupported filename.");
+      }
+      const contentType = image ?? loaded.contentType ?? "application/octet-stream";
+      try {
+        preparation.throwIfAborted();
+        await writeFile(path, bytes, { mode: 0o600, flag: "wx", signal: preparation });
+        preparation.throwIfAborted();
+        return { blob: await openAsBlob(path, { type: contentType }), contentType, filename };
+      } catch {
+        preparation.throwIfAborted();
+        throw new OutboundAttachmentError("fluxer_attachment_staging_failed",
+          "The attachment batch was not sent: temporary upload staging failed.");
+      }
+    }
+
+    const attachments: OutboundAttachment[] = [];
+    let remaining = batchLimits.maxTotalBytes;
+    for (const [index, source] of sources.entries()) {
+      preparation.throwIfAborted();
+      const attachment = await stage(source, join(stagingDir, String(index)), index + 1, remaining);
+      remaining -= attachment.blob.size;
+      attachments.push(attachment);
+    }
+    return attachments;
+  }
+
+  let id: string;
+  try {
+    let attachments: OutboundAttachment[];
+    try {
+      try {
+        attachments = await prepareBatch();
+      } catch (error) {
+        preparation.throwIfAborted();
+        if (error instanceof OutboundAttachmentError) throw error;
+        throw new OutboundAttachmentError("fluxer_attachment_preparation_failed",
+          "The attachment batch was not sent: attachment preparation failed.");
+      }
+      await authorize(preparation);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (deadline.aborted) {
+        throw new OutboundAttachmentError("fluxer_attachment_preparation_timeout",
+          "The attachment batch was not sent: preparing the attachments took too long.");
+      }
+      throw error;
+    }
+    // The upload has its own budget. Preparation rejections cannot be raised
+    // after the transport has started its single POST.
+    id = await transport.sendAttachments(target, attachments, caption, replyToId, { signal, silent, timing: settings });
+  } finally {
+    if (stagingDir) {
+      try {
+        await rm(stagingDir, { recursive: true, force: true, maxRetries: 3 });
+      } catch {
+        // Never leak a local path or change a confirmed/ambiguous delivery
+        // outcome (a caller could retry a message that already reached Fluxer).
+        process.emitWarning("Could not remove Fluxer outbound attachment staging", { code: "FLUXER_STAGING_CLEANUP_FAILED" });
+      }
+    }
+  }
   await afterSend?.(id, caption);
   for (const chunk of rest) {
-    await prepare();
-    const textId = await transport.send(target, chunk, undefined, { signal, silent });
+    let textId: string;
+    try {
+      await authorize(signal);
+      textId = await transport.send(target, chunk, undefined, { signal, silent });
+    } catch (error) {
+      // Cancellation stops caption continuations, not the already confirmed
+      // attachment post. Return its receipt rather than implying no send.
+      if (signal.aborted) break;
+      throw error;
+    }
     await afterSend?.(textId, chunk);
   }
   return id;

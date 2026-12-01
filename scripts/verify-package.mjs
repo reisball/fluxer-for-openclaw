@@ -56,6 +56,16 @@ try {
     },
   });
   assert.ok(cfg.uiHints.inboundAttachments.help);
+  assert.deepEqual(cfg.schema.properties.outboundAttachments, {
+    ...cfg.schema.properties.inboundAttachments,
+    properties: {
+      ...cfg.schema.properties.inboundAttachments.properties,
+      preparationTimeoutSeconds: { type: "integer", minimum: 1, maximum: 2147483, default: 300 },
+      uploadBaseTimeoutSeconds: { type: "integer", minimum: 1, maximum: 2147483, default: 30 },
+      assumedUploadBitsPerSecond: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER, default: 2_000_000 },
+    },
+  });
+  assert.ok(cfg.uiHints.outboundAttachments.help);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/channel-core/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/media-understanding-runtime/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/outbound-media/);
@@ -66,7 +76,9 @@ try {
     const staged = join(temp, "package");
     const deps = join(staged, "node_modules");
     mkdirSync(deps);
-    symlinkSync(resolve("node_modules/@fluxerjs"), join(deps, "@fluxerjs"), "dir");
+    for (const dependency of ["@fluxerjs", "form-data-encoder"]) {
+      symlinkSync(resolve("node_modules", dependency), join(deps, dependency), "dir");
+    }
     symlinkSync(resolve(process.env.OPENCLAW_SDK_ROOT), join(deps, "openclaw"), "dir");
     execFileSync(process.execPath, ["scripts/smoke-channel-package.mjs", staged, join(temp, "state")], { stdio: "inherit" });
   }
