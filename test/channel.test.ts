@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { storeAttachments } from "../src/inbound-attachments.ts";
 import { registerHooks } from "node:module";
 import { setImmediate } from "node:timers/promises";
 import { acceptsChannel, configurationError, createLogger, createQueue, dispatchInbound, inboundTrigger, normalizeTarget, resolveAccount, resolveChannelAccount } from "../src/channel.ts";
@@ -55,7 +59,7 @@ test("two near-simultaneous authors keep native identities and reply targets in 
   let typingCount = 0;
   const controller = new AbortController();
   const transport = { botId: "44", signal: controller.signal, downloadVoice: async () => undefined, typing: async () => { typingCount++; }, stop: async () => {},
-    inGuild: async () => true, downloadAttachments: async () => [],
+    inGuild: async () => true, storeAttachments: async () => [],
     send: async (...args: unknown[]) => { sent.push(args); return "999"; } };
   const ctx = {
     account, cfg: config,
@@ -97,6 +101,45 @@ test("two near-simultaneous authors keep native identities and reply targets in 
   }
   assert.equal(typingCount, 2);
   assert.ok(!reports.includes("inbound_dispatch_failed"));
+});
+
+test("pre-dispatch abort removes only attachments still owned by this turn", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "fluxer-abort-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.mock.method(globalThis, "fetch", async () => new Response("a"));
+  const origin = "https://fluxer.example";
+  const attachments = ["31", "32"].map(id => ({
+    kind: "file" as const, id, fileName: id + ".txt", size: 1, contentType: "text/plain",
+    url: origin + "/media/attachments/22/" + id + "/" + id + ".txt",
+  }));
+  const ctl = new AbortController();
+  const first = join(dir, "31.txt");
+  const second = join(dir, "32.txt");
+  const buildContext = async () => {
+    await unlink(second);
+    await writeFile(second, "replacement");
+    ctl.abort();
+    return {};
+  };
+  const ctx = { account, cfg: config, channelRuntime: {
+    routing: { resolveAgentRoute: () => ({ agentId: account.agentId, matchedBy: "binding.peer" }) },
+    inbound: { buildContext, dispatch: () => assert.fail("aborted turn was dispatched") },
+  } };
+  const transport = {
+    botId: "44", signal: ctl.signal,
+    storeAttachments: () => storeAttachments(attachments, [origin], "22", ctl.signal,
+      async (stream, contentType, _dir, _limit, name) => {
+        for await (const _ of stream) { /* consume */ }
+        const path = join(dir, name!);
+        await writeFile(path, "a");
+        return { id: name!, path, size: 1, contentType };
+      }),
+  };
+  await dispatchInbound(ctx, transport as any, { ...message, inboundAttachments: {
+    attachments, unavailableFile: false,
+  } }, () => {});
+  assert.equal(await readFile(second, "utf8"), "replacement");
+  await assert.rejects(readFile(first), { code: "ENOENT" });
 });
 
 test("missing or mismatched bindings fail closed before context, typing or dispatch", async () => {
@@ -459,4 +502,23 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
       if (scenario === "delete fails") assert.deepEqual(reports, ["inbound_dispatched", "status_card_delete_failed"]);
     });
   }
+});
+
+test("inbound attachment overrides preserve defaults and reject invalid settings", () => {
+  const resolve = (inboundAttachments: unknown) => resolveAccount({ channels: {
+    "fluxer-for-openclaw": { ...config.channels["fluxer-for-openclaw"], inboundAttachments },
+  } }, { FLUXER_BOT_TOKEN: "fixture.token" });
+  assert.deepEqual(account.inboundAttachmentLimits, { maxCount: 50, maxFileBytes: 50_000_000, maxTotalBytes: 200_000_000 });
+  const valid = { maxCount: 50, maxFileBytes: 500_000_000, maxTotalBytes: 500_000_000 };
+  assert.deepEqual(resolve(valid).inboundAttachmentLimits, valid);
+  assert.equal(configurationError(resolve(valid)), undefined);
+  assert.deepEqual(resolve({ maxCount: 1 }).inboundAttachmentLimits,
+    { maxCount: 1, maxFileBytes: 50_000_000, maxTotalBytes: 200_000_000 });
+  assert.equal(configurationError(resolve({ maxFileBytes: 1, maxTotalBytes: 1 })), undefined);
+  for (const invalid of [
+    null, [], "unlimited", { maxExtra: 1 }, { maxCount: 0 }, { maxCount: 51 },
+    { maxCount: 1.5 }, { maxFileBytes: "5" }, { maxFileBytes: null }, { maxFileBytes: 0 },
+    { maxFileBytes: Infinity }, { maxFileBytes: 500_000_001 }, { maxTotalBytes: 500_000_001 },
+    { maxTotalBytes: 0 }, { maxTotalBytes: 50_000_000 - 1 }, { maxFileBytes: 2, maxTotalBytes: 1 },
+  ]) assert.match(configurationError(resolve(invalid))!, /^invalid inboundAttachments/);
 });

@@ -8,8 +8,8 @@ import {
   Routes,
 } from "@fluxerjs/core";
 import { GatewayCloseCodes, WebSocketManager, shouldReconnectOnClose } from "@fluxerjs/ws";
-import { downloadAttachments, normalizeAttachments } from "./inbound-attachments.ts";
-import type { DownloadedAttachment } from "./inbound-attachments.ts";
+import { storeAttachments, normalizeAttachments } from "./inbound-attachments.ts";
+import type { StoredAttachment, InboundAttachmentLimits, MediaStreamWriter } from "./inbound-attachments.ts";
 import { downloadVoice, normalizeVoiceAttachment } from "./inbound-voice.ts";
 import type { DownloadedVoice, VoiceAttachment, VoiceEndpoints } from "./inbound-voice.ts";
 import { voiceLimitsFromDiscovery, type VoiceLimits } from "./outbound-voice.ts";
@@ -48,12 +48,14 @@ export interface Transport {
   sendVoice(channelId: string, bytes: Buffer, metadata: { duration: number; waveform: string },
     replyToId?: string, options?: SendOptions): Promise<string>;
   typing(channelId: string): Promise<void>;
-  downloadAttachments(message: FluxerMessage): Promise<DownloadedAttachment[]>;
+  storeAttachments(message: FluxerMessage): Promise<StoredAttachment[]>;
   downloadVoice(message: FluxerMessage): Promise<DownloadedVoice | undefined>;
   stop(): Promise<void>;
 }
 
 interface TransportOptions {
+  saveMediaStream: MediaStreamWriter;
+  inboundAttachmentLimits?: InboundAttachmentLimits;
   origin: string;
   token: string;
   signal: AbortSignal;
@@ -83,7 +85,9 @@ function wireUser(value: unknown) {
   return { id: user.id, bot: user.bot === true, name: user.global_name ?? user.username };
 }
 
-function normalizeMessage(value: unknown, voiceEndpoints: VoiceEndpoints): FluxerMessage | undefined {
+function normalizeMessage(
+  value: unknown, voiceEndpoints: VoiceEndpoints, inboundAttachmentLimits?: InboundAttachmentLimits,
+): FluxerMessage | undefined {
   const data = record(value);
   if (!data || (data.type !== MessageType.Default && data.type !== MessageType.Reply)) return;
   if (!snowflake(data.id) || !snowflake(data.channel_id) || data.webhook_id != null) return;
@@ -129,7 +133,9 @@ function normalizeMessage(value: unknown, voiceEndpoints: VoiceEndpoints): Fluxe
   const attachment = voice && Array.isArray(data.attachments) && data.attachments.length === 1
     ? normalizeVoiceAttachment(data.attachments[0], voiceEndpoints, { channelId: data.channel_id, messageId: data.id })
     : undefined;
-  const inboundAttachments = voice ? undefined : normalizeAttachments(data.attachments, voiceEndpoints.mediaOrigins, data.channel_id);
+  const inboundAttachments = voice ? undefined : normalizeAttachments(
+    data.attachments, voiceEndpoints.mediaOrigins, data.channel_id, inboundAttachmentLimits,
+  );
   return {
     id: data.id, ...(guildId === undefined ? {} : { guildId }), channelId: data.channel_id,
     senderId: author.id, ...(senderName ? { senderName } : {}), senderIsBot: author.bot,
@@ -137,7 +143,7 @@ function normalizeMessage(value: unknown, voiceEndpoints: VoiceEndpoints): Fluxe
     ...(referenceId === undefined ? {} : { referenceId }),
     ...(referencedAuthorId === undefined ? {} : { referencedAuthorId }),
     ...(inboundAttachments && (inboundAttachments.attachments.length ||
-      inboundAttachments.unavailableFile) ? { inboundAttachments } : {}),
+      inboundAttachments.unavailableFile || inboundAttachments.limitViolation) ? { inboundAttachments } : {}),
     ...(voice ? { voiceMessage: attachment ? { attachment } : {} } : {}),
   };
 }
@@ -202,7 +208,9 @@ async function request(url: string, signal: AbortSignal, token?: string, method 
   }
 }
 
-export async function createTransport({ origin, token, signal, onMessage, onReady, onError }: TransportOptions): Promise<Transport> {
+export async function createTransport({
+  origin, token, signal, onMessage, onReady, onError, inboundAttachmentLimits, saveMediaStream,
+}: TransportOptions): Promise<Transport> {
   const bootstrap = endpoint(origin, "https:");
   if (!bootstrap || !/^https:\/\/[^/]+\/?$/i.test(origin)) {
     throw new TransportError("fluxer_origin_invalid");
@@ -315,7 +323,7 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
       if (lifetime.signal.aborted || !identified.has(shardId)) return;
       const frame = record(payload);
       if (frame?.op !== GatewayOpcodes.Dispatch || frame.t !== "MESSAGE_CREATE") return;
-      const message = normalizeMessage(frame.d, voiceEndpoints);
+      const message = normalizeMessage(frame.d, voiceEndpoints, inboundAttachmentLimits);
       if (!message) return;
       try { onMessage(message); } catch { report("fluxer_message_handler_failed"); }
     });
@@ -438,8 +446,11 @@ export async function createTransport({ origin, token, signal, onMessage, onRead
         if (result.status === 429) throw new TransportError("fluxer_rate_limited");
         if (result.status < 200 || result.status >= 300) throw new TransportError("fluxer_typing_unconfirmed");
       },
-      downloadAttachments(message) {
-        return downloadAttachments(message.inboundAttachments?.attachments ?? [], voiceEndpoints.mediaOrigins, message.channelId, lifetime.signal);
+      storeAttachments(message) {
+        return storeAttachments(
+          message.inboundAttachments?.attachments ?? [], voiceEndpoints.mediaOrigins,
+          message.channelId, lifetime.signal, saveMediaStream, inboundAttachmentLimits,
+        );
       },
       async downloadVoice(message) {
         if (message.voiceMessage?.attachment) {

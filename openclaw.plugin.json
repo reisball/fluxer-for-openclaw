@@ -99,6 +99,15 @@
             "maximum": 12,
             "default": 5
           },
+          "inboundAttachments": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "maxCount": { "type": "integer", "minimum": 1, "maximum": 50, "default": 50 },
+              "maxFileBytes": { "type": "integer", "minimum": 1, "maximum": 500000000, "default": 50000000 },
+              "maxTotalBytes": { "type": "integer", "minimum": 1, "maximum": 500000000, "default": 200000000 }
+            }
+          },
           "botLoop": {
             "type": "object",
             "additionalProperties": false,
@@ -199,6 +208,10 @@
         "statusCardMaxToolRows": {
           "label": "Maximum status card tool rows",
           "help": "Show 1–12 tool rows (default 5), running calls first. Does not cap the observed call count."
+        },
+        "inboundAttachments": {
+          "label": "Inbound attachment limits",
+          "help": "Shared by images and files. Sizes are in bytes; maxFileBytes cannot exceed maxTotalBytes."
         },
         "botLoop": {
           "label": "Bot loop limits"

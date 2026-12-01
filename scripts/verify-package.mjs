@@ -48,10 +48,19 @@ try {
   assert.deepEqual(cfg.schema.properties.statusCardRecap, { type: "boolean", default: false });
   assert.deepEqual(cfg.schema.properties.statusCardMaxToolRows, { type: "integer", minimum: 1, maximum: 12, default: 5 });
   assert.ok(cfg.uiHints.statusCard.help && cfg.uiHints.statusCardSummary.help && cfg.uiHints.statusCardRecap.help && cfg.uiHints.statusCardMaxToolRows.help);
+  assert.deepEqual(cfg.schema.properties.inboundAttachments, {
+    type: "object", additionalProperties: false, properties: {
+      maxCount: { type: "integer", minimum: 1, maximum: 50, default: 50 },
+      maxFileBytes: { type: "integer", minimum: 1, maximum: 500000000, default: 50000000 },
+      maxTotalBytes: { type: "integer", minimum: 1, maximum: 500000000, default: 200000000 },
+    },
+  });
+  assert.ok(cfg.uiHints.inboundAttachments.help);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/channel-core/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/media-understanding-runtime/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/outbound-media/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/channel-outbound/);
+  assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/media-store/);
   if (process.env.OPENCLAW_SDK_ROOT) {
     execFileSync("tar", ["-xf", archive, "-C", temp]);
     const staged = join(temp, "package");
