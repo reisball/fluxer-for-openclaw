@@ -1,4 +1,4 @@
-import type { FluxerMessage, Transport } from "./transport.ts";
+import { messageTextLimit, type FluxerMessage, type Transport } from "./transport.ts";
 import { attachmentFailureNotice, attachmentLimitNotice, discardStoredAttachments, releaseStoredAttachments } from "./inbound-attachments.ts";
 import { resolveAttachmentLimits, resolveOutboundAttachmentSettings } from "./attachment-limits.ts";
 import type { StoredAttachment } from "./inbound-attachments.ts";
@@ -32,6 +32,8 @@ export function resolveAccount(cfg: any, env = process.env) {
     botAllowFrom: (raw?.botAllowFrom ?? []) as string[],
     botRequireMention: raw?.botRequireMention ?? true,
     botLoop: raw?.botLoop,
+    replyToMode: raw?.replyToMode,
+    includeReplyContext: raw?.includeReplyContext === undefined ? false : raw.includeReplyContext,
     inboundAttachmentLimits: resolveAttachmentLimits(raw?.inboundAttachments),
     outboundAttachmentSettings: resolveOutboundAttachmentSettings(raw?.outboundAttachments),
     showVoiceTranscript: raw?.showVoiceTranscript === true,
@@ -88,6 +90,10 @@ export function configurationError(account: Account) {
       account.statusCardMaxToolRows > statusCardToolRows.maximum) {
     return "invalid status card tool row limit";
   }
+  if (account.replyToMode !== undefined && !["off", "first", "all"].includes(account.replyToMode)) {
+    return "invalid replyToMode";
+  }
+  if (typeof account.includeReplyContext !== "boolean") return "invalid includeReplyContext";
   if (!account.inboundAttachmentLimits) {
     return "invalid inboundAttachments: expected bounded integers and maxFileBytes at most maxTotalBytes";
   }
@@ -179,6 +185,30 @@ export function startTyping(transport: Transport, target: string, log: ReturnTyp
   const timer = setInterval(emit, typingEveryMs);
   timer.unref?.();
   return () => clearInterval(timer);
+}
+
+type ReplyModeConfig = Parameters<ReturnType<typeof import("openclaw/plugin-sdk/conversation-runtime")
+  .createTopLevelChannelReplyToModeResolver>>[0]["cfg"];
+
+async function resolveAutomaticReplyPlan(account: Account, cfg: ReplyModeConfig, startId: string) {
+  // Unset is not "all": legacy media continuations are ordinary posts.
+  if (account.replyToMode === undefined) return;
+  const [{ createTopLevelChannelReplyToModeResolver }, { createReplyReferencePlanner }] = await Promise.all([
+    import("openclaw/plugin-sdk/conversation-runtime"), import("openclaw/plugin-sdk/reply-runtime"),
+  ]);
+  const resolveMode = createTopLevelChannelReplyToModeResolver(channel);
+  return createReplyReferencePlanner({ replyToMode: resolveMode({ cfg, accountId, chatType: "channel" }), startId });
+}
+
+async function resolveReferencedText(message: FluxerMessage, account: Account, botId: string) {
+  const { referenceId, referencedAuthorId, referencedText } = message;
+  if (!account.includeReplyContext || !referencedText || !isId(referenceId) || !isId(referencedAuthorId)) return;
+  // Same-conversation human messages are in scope. Do not let replies surface
+  // otherwise unadmitted bots' text; our own bot's posts are also in scope.
+  if (referencedText.authorIsBot && referencedAuthorId !== botId && !account.botAllowFrom.includes(referencedAuthorId)) return;
+  const { truncateSanitizedExternalContent } = await import("openclaw/plugin-sdk/security-runtime");
+  const { text } = truncateSanitizedExternalContent(referencedText.content.trim(), messageTextLimit);
+  if (text.trim()) return { id: referenceId, body: text };
 }
 
 export async function dispatchInbound(
@@ -275,6 +305,8 @@ export async function dispatchInbound(
     if (abortSignal.aborted || (!transcript && !trigger.body && media.length === 0)) return;
     const body = transcript ? `[Fluxer voice message; untrusted transcript]\n${transcript}` : trigger.body ||
       (media.some(item => item.kind !== "image") ? "[file attached]" : "[image attached]");
+    const quote = await resolveReferencedText(message, account, transport.botId);
+    if (abortSignal.aborted) return;
     const ctxPayload = await runtime.inbound.buildContext({
       channel, accountId, messageId: message.id, from: address,
       sender: { id: message.senderId, name: message.senderName, isBot: message.senderIsBot, isSelf: false },
@@ -282,6 +314,7 @@ export async function dispatchInbound(
       route: { agentId: route.agentId, accountId, routeSessionKey: route.sessionKey },
       reply: { to: address, originatingTo: address, nativeChannelId: message.channelId, replyToId: message.referenceId },
       message: { body, bodyForAgent: body, rawBody: trigger.body },
+      ...(quote ? { supplemental: { quote } } : {}),
       ...(media.length ? { media } : {}),
       access: {
         commands: { authorized: false },
@@ -292,6 +325,8 @@ export async function dispatchInbound(
         },
       },
     });
+    if (abortSignal.aborted) return;
+    const replyPlan = await resolveAutomaticReplyPlan(account, cfg, message.id);
     if (abortSignal.aborted) return;
     // The card measures from here, after inbound preparation and just before SDK dispatch.
     const cardMode = account.statusCard;
@@ -328,20 +363,39 @@ export async function dispatchInbound(
             const track = voice || sources.length > 0 || trackFinal;
             const sdk = track ? await import("openclaw/plugin-sdk/channel-inbound") : undefined;
             let finalTextChunk: typeof lastSentFinalText;
-            const results: { messageId: string }[] = [];
+            const results: { messageId: string; replyToId?: string }[] = [];
             const content: string[] = [];
-            const accepted = () => sdk!.createAcceptedChannelDeliveryResult({
-              results, replyToId: message.id, content: content.join("\n"),
-            });
-            const afterSend = (messageId: string, text?: string) => {
-              if (!track) return;
-              results.push({ messageId });
+            const postReplyToId = replyPlan ? replyPlan.peek() : message.id;
+            const continuationReplyToId = replyPlan?.peek;
+            const accepted = () => {
+              const result = sdk!.createAcceptedChannelDeliveryResult({
+                results: results.map(({ messageId }) => ({ messageId })),
+                replyToId: results[0]?.replyToId, content: content.join("\n"),
+              });
+              // The SDK applies the aggregate reference (the first confirmed post's)
+              // to every bare result. Correct only the references of individual parts.
+              const refs = new Map(results.map(({ messageId, replyToId }) => [messageId, replyToId] as const));
+              for (const part of result.receipt.parts) {
+                if (!refs.has(part.platformMessageId)) continue;
+                const actual = refs.get(part.platformMessageId);
+                if (part.replyToId === actual) continue;
+                if (actual === undefined) delete part.replyToId;
+                else part.replyToId = actual;
+              }
+              return result;
+            };
+            const recordConfirmed = (messageId: string, replyToId: string | undefined, text?: string) => {
+              results.push({ messageId, replyToId });
               if (text) content.push(text);
+            };
+            const afterSend = (messageId: string, replyToId: string | undefined, text?: string) => {
+              replyPlan?.markSent();
+              if (track) recordConfirmed(messageId, replyToId, text);
             };
             try {
               if (voice) {
                 await deliverVoicePayload({
-                  transport, target: message.channelId, payload, replyToId: message.id,
+                  transport, target: message.channelId, payload, replyToId: postReplyToId, continuationReplyToId,
                   media: await voiceMediaOptions(cfg), signal: abortSignal,
                   textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
                   afterSend,
@@ -349,7 +403,7 @@ export async function dispatchInbound(
               } else if (sources.length) {
                 try {
                   await deliverAttachmentPayload({
-                    transport, target: message.channelId, sources, text: payload.text, replyToId: message.id,
+                    transport, target: message.channelId, sources, text: payload.text, replyToId: postReplyToId, continuationReplyToId,
                     settings: account.outboundAttachmentSettings,
                     loadMediaOptions: () => attachmentMediaOptions(cfg), signal: abortSignal,
                     textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
@@ -363,7 +417,7 @@ export async function dispatchInbound(
                       ? error.notice : "Could not send the attachment batch.";
                     try {
                       const id = await transport.send(message.channelId, notice, message.id, { signal: abortSignal });
-                      afterSend(id, notice);
+                      recordConfirmed(id, message.id, notice);
                     } catch {
                       if (!abortSignal.aborted) log("warn", "outbound_attachment_notice_failed");
                     }
@@ -377,8 +431,9 @@ export async function dispatchInbound(
                 for (const chunk of runtime.text.chunkText(payload.text, textChunkLimit)) {
                   if (abortSignal.aborted && !track) return;
                   abortSignal.throwIfAborted();
-                  const id = await transport.send(message.channelId, chunk, message.id);
-                  afterSend(id, chunk);
+                  const replyToId = replyPlan ? replyPlan.peek() : postReplyToId;
+                  const id = await transport.send(message.channelId, chunk, replyToId);
+                  afterSend(id, replyToId, chunk);
                   if (appendSummary && trackFinal) finalTextChunk = { id, text: chunk };
                 }
               }

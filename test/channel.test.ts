@@ -43,6 +43,17 @@ test("configuration rejects unsafe origins, missing tokens and nonnumeric target
   assert.equal(normalizeTarget("matrix:22"), undefined);
 });
 
+test("reply options default to legacy outgoing references and no incoming quote text", () => {
+  assert.equal(account.replyToMode, undefined);
+  assert.equal(account.includeReplyContext, false);
+  for (const mode of ["off", "first", "all"]) {
+    assert.equal(configurationError({ ...account, replyToMode: mode, includeReplyContext: true }), undefined);
+  }
+  assert.equal(configurationError({ ...account, replyToMode: "batched" }), "invalid replyToMode");
+  assert.equal(configurationError({ ...account, replyToMode: null }), "invalid replyToMode");
+  assert.equal(configurationError({ ...account, includeReplyContext: "true" as any }), "invalid includeReplyContext");
+});
+
 test("the legacy configuration key does not enable the renamed channel", () => {
   const legacyOnly = { channels: { fluxer: config.channels["fluxer-for-openclaw"] } };
   const legacy = resolveAccount(legacyOnly, { FLUXER_BOT_TOKEN: "fixture.token" });
@@ -324,8 +335,15 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
   // verification uses the actual 2026.11.12 SDK.
   const fixtures: Record<string, string> = {
     "openclaw/plugin-sdk/channel-inbound": `
-      export function createAcceptedChannelDeliveryResult({ results, content }) {
-        return { visibleReplySent: true, messageIds: results.map(r => r.messageId), content };
+      export function createAcceptedChannelDeliveryResult({ results, replyToId, content }) {
+        const messageIds = results.map(r => r.messageId);
+        return {
+          visibleReplySent: true, messageIds, content,
+          receipt: {
+            replyToId,
+            parts: messageIds.map((platformMessageId, index) => ({ platformMessageId, index, replyToId })),
+          },
+        };
       }
       export function createChannelPartialDeliveryError(error, deliveryResult) {
         return Object.assign(error, { deliveryResult });

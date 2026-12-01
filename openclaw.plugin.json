@@ -79,6 +79,14 @@
               }
             }
           },
+          "replyToMode": {
+            "type": "string",
+            "enum": ["off", "first", "all"]
+          },
+          "includeReplyContext": {
+            "type": "boolean",
+            "default": false
+          },
           "statusCard": {
             "type": "string",
             "enum": ["off", "plain", "icons", "detailed"],
@@ -204,6 +212,14 @@
         },
         "botRequireMention": {
           "label": "Require bot mentions"
+        },
+        "replyToMode": {
+          "label": "Automatic reply references",
+          "help": "Link no automatic posts, only the first post per turn, or all posts to the triggering message. Leave unset to keep the previous behavior."
+        },
+        "includeReplyContext": {
+          "label": "Include referenced message text",
+          "help": "Pass eligible text already provided by Fluxer for a same-channel reply to the agent as untrusted context. Off by default; never fetches the referenced message."
         },
         "showVoiceTranscript": {
           "label": "Show voice transcripts",

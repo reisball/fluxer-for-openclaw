@@ -68,7 +68,7 @@ export async function attachmentMediaOptions(cfg: Config, host?: MediaOptions): 
 }
 
 export async function deliverAttachmentPayload({
-  transport, target, sources, settings, text, replyToId, loadMediaOptions, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
+  transport, target, sources, settings, text, replyToId, continuationReplyToId, loadMediaOptions, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
 }: {
   transport: Transport;
   target: string;
@@ -76,13 +76,14 @@ export async function deliverAttachmentPayload({
   settings: OutboundAttachmentSettings | undefined;
   text?: string;
   replyToId?: string;
+  continuationReplyToId?: () => string | undefined;
   loadMediaOptions: () => Promise<MediaOptions>;
   signal: AbortSignal;
   silent?: boolean;
   textChunks: (text: string) => Iterable<string>;
   beforeSend?: () => Promise<void>;
   assertSendAuthorized?: () => void;
-  afterSend?: (messageId: string, text?: string) => Promise<void> | void;
+  afterSend?: (messageId: string, replyToId: string | undefined, text?: string) => Promise<void> | void;
 }) {
   signal.throwIfAborted();
   if (!settings) throw new OutboundAttachmentError("fluxer_invalid_attachment_limits",
@@ -202,19 +203,21 @@ export async function deliverAttachmentPayload({
       }
     }
   }
-  await afterSend?.(id, caption);
+  await afterSend?.(id, replyToId, caption);
   for (const chunk of rest) {
     let textId: string;
+    let chunkReplyToId: string | undefined;
     try {
       await authorize(signal);
-      textId = await transport.send(target, chunk, undefined, { signal, silent });
+      chunkReplyToId = continuationReplyToId?.();
+      textId = await transport.send(target, chunk, chunkReplyToId, { signal, silent });
     } catch (error) {
       // Cancellation stops caption continuations, not the already confirmed
       // attachment post. Return its receipt rather than implying no send.
       if (signal.aborted) break;
       throw error;
     }
-    await afterSend?.(textId, chunk);
+    await afterSend?.(textId, chunkReplyToId, chunk);
   }
   return id;
 }

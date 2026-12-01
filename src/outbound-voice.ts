@@ -103,19 +103,20 @@ export async function voiceMediaOptions(cfg: Parameters<typeof import("openclaw/
 }
 
 export async function deliverVoicePayload({
-  transport, target, payload, replyToId, media, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
+  transport, target, payload, replyToId, continuationReplyToId, media, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
 }: {
   transport: Transport;
   target: string;
   payload: VoicePayload;
   replyToId?: string;
+  continuationReplyToId?: () => string | undefined;
   media: MediaOptions;
   signal: AbortSignal;
   silent?: boolean;
   textChunks: (text: string) => Iterable<string>;
   beforeSend?: () => Promise<void>;
   assertSendAuthorized?: () => void;
-  afterSend?: (messageId: string, text?: string) => Promise<void> | void;
+  afterSend?: (messageId: string, replyToId: string | undefined, text?: string) => Promise<void> | void;
 }) {
   signal.throwIfAborted();
   const urls = [...new Set([payload.mediaUrl, ...(payload.mediaUrls ?? [])]
@@ -147,13 +148,14 @@ export async function deliverVoicePayload({
   signal.throwIfAborted();
   assertSendAuthorized?.();
   const voiceId = await transport.sendVoice(target, bytes, metadata, replyToId, { signal, silent });
-  await afterSend?.(voiceId);
+  await afterSend?.(voiceId, replyToId);
   for (const chunk of chunks) {
     await prepare();
     signal.throwIfAborted();
     assertSendAuthorized?.();
-    const textId = await transport.send(target, chunk, undefined, { signal, silent });
-    await afterSend?.(textId, chunk);
+    const chunkReplyToId = continuationReplyToId?.();
+    const textId = await transport.send(target, chunk, chunkReplyToId, { signal, silent });
+    await afterSend?.(textId, chunkReplyToId, chunk);
   }
   return voiceId;
 }
