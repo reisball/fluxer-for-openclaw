@@ -56,6 +56,8 @@ try {
     },
   });
   assert.ok(cfg.uiHints.inboundAttachments.help);
+  assert.deepEqual(cfg.schema.properties.outboundAttachments, cfg.schema.properties.inboundAttachments);
+  assert.ok(cfg.uiHints.outboundAttachments.help);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/channel-core/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/media-understanding-runtime/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/outbound-media/);

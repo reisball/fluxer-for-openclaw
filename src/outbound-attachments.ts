@@ -1,3 +1,4 @@
+import type { AttachmentLimits } from "./attachment-limits.ts";
 import { join } from "node:path";
 import { isSafeAttachmentFilename } from "./attachment-filename.ts";
 import type { MediaOptions, VoicePayload } from "./outbound-voice.ts";
@@ -6,7 +7,31 @@ import type { Transport } from "./transport.ts";
 const extensions = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" } as const;
 type ImageType = keyof typeof extensions;
 // Identifies batch rejections before any send is attempted.
-export class OutboundAttachmentRejectedError extends Error {}
+export class OutboundAttachmentRejectedError extends Error {
+  readonly notice?: string;
+  constructor(code: string, notice?: string) {
+    super(notice ? `${code}: ${notice}` : code);
+    this.notice = notice;
+  }
+}
+
+function limitError(limits: AttachmentLimits, key: keyof AttachmentLimits) {
+  const notices = {
+    maxCount: `The attachment batch was not sent: at most ${limits.maxCount} attachments per message.`,
+    maxFileBytes: `The attachment batch was not sent: at most ${limits.maxFileBytes} bytes per file.`,
+    maxTotalBytes: `The attachment batch was not sent: at most ${limits.maxTotalBytes} bytes per message.`,
+  };
+  return new OutboundAttachmentRejectedError("fluxer_attachment_limit_exceeded", notices[key]);
+}
+
+function sdkSizeExceeded(error: unknown) {
+  if (!(error instanceof Error)) return false;
+  const code = (error as Error & { code?: string }).code;
+  const causeCode = (error.cause as { code?: string } | undefined)?.code;
+  // Some SDK read paths report the checked size as a plain Error.
+  return code === "too-large" || causeCode === "too-large" ||
+    /^Media exceeds .+ limit(?:\s|$)/.test(error.message);
+}
 
 export type OutboundAttachment = { bytes: Buffer; contentType: string; filename: string };
 
@@ -32,11 +57,12 @@ export async function attachmentMediaOptions(cfg: Config, host?: MediaOptions): 
 }
 
 export async function deliverAttachmentPayload({
-  transport, target, sources, text, replyToId, media, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
+  transport, target, sources, limits, text, replyToId, media, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
 }: {
   transport: Transport;
   target: string;
   sources: readonly string[];
+  limits: AttachmentLimits | undefined;
   text?: string;
   replyToId?: string;
   media: MediaOptions;
@@ -48,26 +74,32 @@ export async function deliverAttachmentPayload({
   afterSend?: (messageId: string, text?: string) => Promise<void> | void;
 }) {
   signal.throwIfAborted();
-  if (!sources.length || sources.length > 10) throw new OutboundAttachmentRejectedError("fluxer_invalid_attachment_count");
+  if (!limits) throw new OutboundAttachmentRejectedError("fluxer_invalid_attachment_limits");
+  if (!sources.length) throw new OutboundAttachmentRejectedError("fluxer_invalid_attachment_count");
+  if (sources.length > limits.maxCount) throw limitError(limits, "maxCount");
   const { loadOutboundMediaFromUrl } = await import("openclaw/plugin-sdk/outbound-media");
   const { detectMime } = await import("openclaw/plugin-sdk/media-runtime");
   const attachments: OutboundAttachment[] = [];
-  let remaining = transport.attachmentMaxBytes;
+  let remaining = limits.maxTotalBytes;
   // Validate the entire batch before making the first post.
   for (const source of sources) {
     signal.throwIfAborted();
-    if (remaining <= 0) throw new OutboundAttachmentRejectedError("fluxer_attachment_size_exceeded");
+    if (remaining <= 0) throw limitError(limits, "maxTotalBytes");
+    const limitingKey = remaining < limits.maxFileBytes ? "maxTotalBytes" : "maxFileBytes";
+    const maxBytes = Math.min(remaining, limits.maxFileBytes);
     let loaded: Awaited<ReturnType<typeof loadOutboundMediaFromUrl>>;
     try {
       loaded = await loadOutboundMediaFromUrl(source, {
-        ...media, maxBytes: remaining, optimizeImages: false,
+        ...media, maxBytes, optimizeImages: false,
         requestInit: { signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) },
       });
-    } catch {
+    } catch (error) {
       signal.throwIfAborted();
+      if (sdkSizeExceeded(error)) throw limitError(limits, limitingKey);
       throw new OutboundAttachmentRejectedError("fluxer_attachment_media_load_rejected");
     }
     const { buffer: bytes } = loaded;
+    if (bytes.byteLength > maxBytes) throw limitError(limits, limitingKey);
     // Keep established names for supported images; other files use the SDK's
     // metadata and are sent unchanged, independently of model extraction.
     const sniffed = await detectMime({ buffer: bytes });

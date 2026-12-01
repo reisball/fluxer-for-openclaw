@@ -304,6 +304,17 @@ const started = plugin.gateway.startAccount({
           streamedContexts.set(ctxPayload.MessageSid, ctxPayload);
           return { queuedFinal: false, counts: {} };
         }
+        if (ctxPayload.MessageSid === "85") {
+          return dispatchChannelInboundTurn({
+            ...params,
+            dispatchReplyFromConfig: async ({ dispatcher }) => {
+              const queuedFinal = dispatcher.sendFinalReply({
+                mediaUrls: Array.from({ length: 51 }, (_, i) => join(stateDir, `over-count-${i}.zip`)),
+              });
+              return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+            },
+          });
+        }
         if (["15", "17", "18", "21"].includes(ctxPayload.MessageSid)) {
           if (ctxPayload.MessageSid === "21") {
             assert.equal(ctxPayload.BodyForAgent, "Ordinary chatter");
@@ -464,6 +475,9 @@ try {
   await waitFor(() => posts.length === 16);
   await assertImage(15, "14", "Automatic image caption");
 
+  const cappedCfg = { ...cfg, channels: { ...cfg.channels, [channel]: {
+    ...cfg.channels[channel], outboundAttachments: { maxCount: 2, maxFileBytes: maxBytes, maxTotalBytes: maxBytes },
+  } } };
   const imageHandoffs = [];
   const explicitImage = {
     cfg, to: "fluxer-for-openclaw:20", replyToId: "10", mediaUrl: explicitPng, text: "Explicit image caption",
@@ -494,8 +508,8 @@ try {
   await assert.rejects(plugin.outbound.sendMedia({ ...explicitImage, mediaAccess: { localRoots: [voiceDir] } }),
     /fluxer_attachment_media_load_rejected/);
   await assert.rejects(plugin.outbound.sendPayload({
-    ...explicitImage, payload: { mediaUrls: [explicitPng, tooBigText] },
-  }), /fluxer_attachment_media_load_rejected/);
+    ...explicitImage, cfg: cappedCfg, payload: { mediaUrls: [explicitPng, tooBigText] },
+  }), /bytes per message/);
   await assert.rejects(plugin.outbound.sendMedia({
     ...explicitImage, assertDirectAdapterHandoff: () => { throw new Error("send authority revoked"); },
   }), /send authority revoked/);
@@ -651,18 +665,21 @@ try {
   await plugin.outbound.sendMedia({ ...explicitDocument, mediaUrl: explicitWav });
   await assertFile(posts.at(-1), 0, "audio/wav", "explicit.wav", audio);
   assert.equal(voiceJson(posts.at(-1)).flags, 4100);
-  await plugin.outbound.sendMedia({ ...explicitDocument, mediaUrl: maxText });
+  await plugin.outbound.sendMedia({ ...explicitDocument, cfg: cappedCfg, mediaUrl: maxText });
   assert.equal(posts.at(-1).get("files[0]").size, maxBytes);
   const beforeRejected = posts.length;
   for (const [mediaUrl, pattern] of [
-    [tooBigText, /fluxer_attachment_media_load_rejected/],
+    [tooBigText, /bytes per file/],
     [unsafeText, /fluxer_attachment_filename_invalid/],
-  ]) await assert.rejects(plugin.outbound.sendMedia({ ...explicitDocument, mediaUrl }), pattern);
+  ]) await assert.rejects(plugin.outbound.sendMedia({ ...explicitDocument, cfg: cappedCfg, mediaUrl }), pattern);
   await assert.rejects(plugin.outbound.sendMedia({ ...explicitDocument, mediaAccess: { localRoots: [voiceDir] } }),
     /fluxer_attachment_media_load_rejected/);
   await assert.rejects(plugin.outbound.sendPayload({
-    ...explicitDocument, payload: { mediaUrls: [explicitText, maxText] },
-  }), /fluxer_attachment_media_load_rejected/);
+    ...explicitDocument, cfg: cappedCfg, payload: { mediaUrls: [explicitText, maxText] },
+  }), /bytes per message/);
+  await assert.rejects(plugin.outbound.sendPayload({
+    ...explicitDocument, cfg: cappedCfg, payload: { mediaUrls: [explicitText, explicitPng, explicitZip] },
+  }), /at most 2 attachments/);
   assert.equal(posts.length, beforeRejected);
 
   for (const [status, error] of [[400, "rejected_by_instance"], [403, "permission_denied"], [413, "size_exceeded"]]) {
@@ -680,6 +697,21 @@ try {
   assert.ok(!dispatchedMessages.some(id => ["16", "19", "20"].includes(id)));
   assert.ok(posts.at(-1) instanceof FormData);
   assert.equal(voiceJson(posts.at(-1)).message_reference.message_id, "18");
+  failStatus = undefined;
+  const beforeLargeUpload = posts.length;
+  await plugin.outbound.sendMedia({ ...explicitDocument, mediaUrl: largeFact.path,
+    mediaAccess: { localRoots: [inboundDir] } });
+  assert.equal(posts.length, beforeLargeUpload + 1);
+  const largeUpload = posts.at(-1).get("files[0]");
+  assert.equal(largeUpload.size, largeSize);
+  assert.equal(createHash("sha256").update(Buffer.from(await largeUpload.arrayBuffer())).digest("hex"),
+    createHash("sha256").update(await readFile(largeFact.path)).digest("hex"));
+
+
+  const beforeCountNotice = posts.length;
+  socket.message("85");
+  await waitFor(() => posts.length === beforeCountNotice + 1);
+  assertAttachmentNotice(posts.at(-1), "85", /at most 50 attachments per message/);
 
   // Wait until actual SDK staging exists, then abort the channel while the body
   // is incomplete. A cancelled download must neither publish nor dispatch.
@@ -700,4 +732,4 @@ try {
   controller.abort();
   await started;
 }
-console.log("OpenClaw " + version + " packaged identity, routing, status-card, voice, image (including fifty in one message) and generic attachment (including streamed 29 MB and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");
+console.log("OpenClaw " + version + " packaged identity, routing, status-card, voice, image (including fifty in one message) and generic attachment (including streamed 29 MB round-trip, outbound limits, and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");

@@ -9,7 +9,8 @@ import {
 } from "@fluxerjs/core";
 import { GatewayCloseCodes, WebSocketManager, shouldReconnectOnClose } from "@fluxerjs/ws";
 import { storeAttachments, normalizeAttachments } from "./inbound-attachments.ts";
-import type { InboundAttachmentLimits, MediaStreamWriter } from "./inbound-attachments.ts";
+import type { MediaStreamWriter } from "./inbound-attachments.ts";
+import type { AttachmentLimits } from "./attachment-limits.ts";
 import { downloadVoice, normalizeVoiceAttachment } from "./inbound-voice.ts";
 import type { DownloadedVoice, VoiceAttachment, VoiceEndpoints } from "./inbound-voice.ts";
 import { voiceLimitsFromDiscovery, type VoiceLimits } from "./outbound-voice.ts";
@@ -41,7 +42,6 @@ export interface Transport {
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
   editText(channelId: string, messageId: string, text: string): Promise<void>;
   deleteMessage(channelId: string, messageId: string): Promise<void>;
-  readonly attachmentMaxBytes: number;
   sendAttachments(channelId: string, attachments: readonly OutboundAttachment[], caption?: string,
     replyToId?: string, options?: SendOptions): Promise<string>;
   readonly voiceLimits: VoiceLimits;
@@ -55,7 +55,7 @@ export interface Transport {
 
 interface TransportOptions {
   saveMediaStream: MediaStreamWriter;
-  inboundAttachmentLimits?: InboundAttachmentLimits;
+  inboundAttachmentLimits?: AttachmentLimits;
   origin: string;
   token: string;
   signal: AbortSignal;
@@ -86,7 +86,7 @@ function wireUser(value: unknown) {
 }
 
 function normalizeMessage(
-  value: unknown, voiceEndpoints: VoiceEndpoints, inboundAttachmentLimits?: InboundAttachmentLimits,
+  value: unknown, voiceEndpoints: VoiceEndpoints, inboundAttachmentLimits?: AttachmentLimits,
 ): FluxerMessage | undefined {
   const data = record(value);
   if (!data || (data.type !== MessageType.Default && data.type !== MessageType.Reply)) return;
@@ -403,7 +403,6 @@ export async function createTransport({
         if (result.status === 429) throw new TransportError("fluxer_rate_limited");
         if (result.status !== 204) throw new TransportError("fluxer_delete_unconfirmed");
       },
-      attachmentMaxBytes: voiceLimits.maxBytes,
       async sendAttachments(channelId, attachments, caption, replyToId, options) {
         const envelope = messageEnvelope(channelId, replyToId);
         if (caption !== undefined) validateText(caption);

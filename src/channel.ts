@@ -1,5 +1,6 @@
 import type { FluxerMessage, Transport } from "./transport.ts";
-import { attachmentFailureNotice, attachmentLimitNotice, discardStoredAttachments, releaseStoredAttachments, resolveInboundAttachmentLimits } from "./inbound-attachments.ts";
+import { attachmentFailureNotice, attachmentLimitNotice, discardStoredAttachments, releaseStoredAttachments } from "./inbound-attachments.ts";
+import { resolveAttachmentLimits } from "./attachment-limits.ts";
 import type { StoredAttachment } from "./inbound-attachments.ts";
 import { transcribeVoice } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
@@ -30,7 +31,8 @@ export function resolveAccount(cfg: any, env = process.env) {
     botAllowFrom: (raw?.botAllowFrom ?? []) as string[],
     botRequireMention: raw?.botRequireMention ?? true,
     botLoop: raw?.botLoop,
-    inboundAttachmentLimits: resolveInboundAttachmentLimits(raw?.inboundAttachments),
+    inboundAttachmentLimits: resolveAttachmentLimits(raw?.inboundAttachments),
+    outboundAttachmentLimits: resolveAttachmentLimits(raw?.outboundAttachments),
     statusCard: raw?.statusCard === undefined ? "off" : raw.statusCard,
     statusCardSummary: raw?.statusCardSummary === undefined ? true : raw.statusCardSummary,
     statusCardSummaryPlacement: raw?.statusCardSummaryPlacement === undefined ? "append" : raw.statusCardSummaryPlacement,
@@ -86,6 +88,9 @@ export function configurationError(account: Account) {
   }
   if (!account.inboundAttachmentLimits) {
     return "invalid inboundAttachments: expected bounded integers and maxFileBytes at most maxTotalBytes";
+  }
+  if (!account.outboundAttachmentLimits) {
+    return "invalid outboundAttachments: expected bounded integers and maxFileBytes at most maxTotalBytes";
   }
   if (!account.token) return "FLUXER_BOT_TOKEN is required in the Gateway environment";
 }
@@ -330,10 +335,12 @@ export async function dispatchInbound(
                 });
               } else {
                 let attachmentSent = false;
+                let fallbackText = payload.text;
                 if (sources.length) {
                   try {
                     await deliverAttachmentPayload({
                       transport, target: message.channelId, sources, text: payload.text, replyToId: message.id,
+                      limits: account.outboundAttachmentLimits,
                       media: await attachmentMediaOptions(cfg), signal: abortSignal,
                       textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
                       afterSend,
@@ -342,14 +349,15 @@ export async function dispatchInbound(
                   } catch (error) {
                     // Preserve automatic reply text if the batch was rejected before sending.
                     // Never fall back after a failed or uncertain Fluxer POST.
-                    if (!(error instanceof OutboundAttachmentRejectedError) || !payload.text?.trim()) throw error;
+                    if (!(error instanceof OutboundAttachmentRejectedError) || (!payload.text?.trim() && !error.notice)) throw error;
+                    if (error.notice) fallbackText = [payload.text?.trim(), error.notice].filter(Boolean).join("\n\n");
                     abortSignal.throwIfAborted();
                     log("debug", "outbound_attachments_skipped");
                   }
                 }
                 if (!attachmentSent) {
-                  if (!payload.text?.trim()) return { visibleReplySent: false };
-                  for (const chunk of runtime.text.chunkText(payload.text, textChunkLimit)) {
+                  if (!fallbackText?.trim()) return { visibleReplySent: false };
+                  for (const chunk of runtime.text.chunkText(fallbackText, textChunkLimit)) {
                     if (abortSignal.aborted && !track) return;
                     abortSignal.throwIfAborted();
                     const id = await transport.send(message.channelId, chunk, message.id);

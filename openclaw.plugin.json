@@ -108,6 +108,15 @@
               "maxTotalBytes": { "type": "integer", "minimum": 1, "maximum": 500000000, "default": 200000000 }
             }
           },
+          "outboundAttachments": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "maxCount": { "type": "integer", "minimum": 1, "maximum": 50, "default": 50 },
+              "maxFileBytes": { "type": "integer", "minimum": 1, "maximum": 500000000, "default": 50000000 },
+              "maxTotalBytes": { "type": "integer", "minimum": 1, "maximum": 500000000, "default": 200000000 }
+            }
+          },
           "botLoop": {
             "type": "object",
             "additionalProperties": false,
@@ -211,6 +220,10 @@
         },
         "inboundAttachments": {
           "label": "Inbound attachment limits",
+          "help": "Shared by images and files. Sizes are in bytes; maxFileBytes cannot exceed maxTotalBytes."
+        },
+        "outboundAttachments": {
+          "label": "Outbound attachment limits",
           "help": "Shared by images and files. Sizes are in bytes; maxFileBytes cannot exceed maxTotalBytes."
         },
         "botLoop": {

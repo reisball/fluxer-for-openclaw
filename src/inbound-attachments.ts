@@ -2,31 +2,9 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, unlinkSync } from
 import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
 import { isSafeAttachmentFilename } from "./attachment-filename.ts";
 
-export const DEFAULT_ATTACHMENT_FILE_BYTES = 50_000_000;
-// Bound attachment metadata scanning independently of upstream limits.
-const MAX_WIRE_ATTACHMENTS = 50;
-// Bound disk writes per admitted message even when the operator raises defaults.
-export const MAX_ATTACHMENT_TRANSFER_BYTES = 500_000_000;
-export type InboundAttachmentLimits = Readonly<{ maxCount: number; maxFileBytes: number; maxTotalBytes: number }>;
-const defaultLimits: InboundAttachmentLimits = {
-  maxCount: MAX_WIRE_ATTACHMENTS, maxFileBytes: DEFAULT_ATTACHMENT_FILE_BYTES, maxTotalBytes: 200_000_000,
-};
+import { defaultAttachmentLimits, DEFAULT_ATTACHMENT_FILE_BYTES, MAX_WIRE_ATTACHMENTS, MAX_ATTACHMENT_TRANSFER_BYTES, type AttachmentLimits } from "./attachment-limits.ts";
+export { DEFAULT_ATTACHMENT_FILE_BYTES } from "./attachment-limits.ts";
 
-export function resolveInboundAttachmentLimits(raw: unknown): InboundAttachmentLimits | undefined {
-  if (raw === undefined) return { ...defaultLimits };
-  if (!raw || typeof raw !== "object" || Array.isArray(raw) ||
-      Object.keys(raw).some(key => !Object.hasOwn(defaultLimits, key))) return;
-  const read = (key: keyof InboundAttachmentLimits, max: number) => {
-    const value = Object.hasOwn(raw, key) ? (raw as Record<string, unknown>)[key] : defaultLimits[key];
-    return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max ? value : undefined;
-  };
-  const maxCount = read("maxCount", MAX_WIRE_ATTACHMENTS);
-  const maxFileBytes = read("maxFileBytes", MAX_ATTACHMENT_TRANSFER_BYTES);
-  const maxTotalBytes = read("maxTotalBytes", MAX_ATTACHMENT_TRANSFER_BYTES);
-  if (maxCount === undefined || maxFileBytes === undefined || maxTotalBytes === undefined ||
-      maxFileBytes > maxTotalBytes) return;
-  return { maxCount, maxFileBytes, maxTotalBytes };
-}
 // Match the native detector's previous buffer-path sniff window; the stream
 // writer uses only 16 KiB. Retain at most this prefix of one generic file.
 const MIME_SNIFF_BYTES = 1024 * 1024;
@@ -98,9 +76,9 @@ function baseMime(value: unknown) {
   return typeof value === "string" ? value.split(";", 1)[0].trim().toLowerCase() : "";
 }
 
-type AttachmentLimitViolation = keyof InboundAttachmentLimits;
+type AttachmentLimitViolation = keyof AttachmentLimits;
 
-function attachmentLimitViolation(raw: unknown[], limits: InboundAttachmentLimits): AttachmentLimitViolation | undefined {
+function attachmentLimitViolation(raw: unknown[], limits: AttachmentLimits): AttachmentLimitViolation | undefined {
   if (raw.length > limits.maxCount) return "maxCount";
   let total = 0;
   for (const entry of raw) {
@@ -112,7 +90,7 @@ function attachmentLimitViolation(raw: unknown[], limits: InboundAttachmentLimit
   if (total > limits.maxTotalBytes) return "maxTotalBytes";
 }
 
-export function attachmentLimitNotice(limit: AttachmentLimitViolation, limits = defaultLimits) {
+export function attachmentLimitNotice(limit: AttachmentLimitViolation, limits = defaultAttachmentLimits) {
   const formatBytes = (bytes: number) => bytes >= 1_000_000 && bytes % 1_000_000 === 0
     ? `${bytes / 1_000_000} MB` : `${bytes} bytes`;
   const count = `${limits.maxCount} attachments`;
@@ -149,7 +127,7 @@ function attachmentResponseFailure(status: number): AttachmentFailure | undefine
 }
 
 export function normalizeAttachments(
-  raw: unknown, origins: readonly string[], channelId: string, limits = defaultLimits,
+  raw: unknown, origins: readonly string[], channelId: string, limits = defaultAttachmentLimits,
 ): { attachments: InboundAttachment[]; failures: Set<AttachmentFailure>; limitViolation?: AttachmentLimitViolation } {
   const attachments: InboundAttachment[] = [];
   const seen = new Set<string>();
@@ -219,7 +197,7 @@ export async function storeAttachments(
   channelId: string,
   lifetime: AbortSignal,
   saveMediaStream: MediaStreamWriter,
-  limits = defaultLimits,
+  limits = defaultAttachmentLimits,
 ): Promise<{ stored: StoredAttachment[]; failures: Set<AttachmentFailure> }> {
   // One shared deadline including response headers, streamed bodies and storage.
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
