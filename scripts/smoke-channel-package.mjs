@@ -142,8 +142,10 @@ globalThis.WebSocket = class extends EventEmitter {
   }
   close() { this.readyState = 3; }
 };
+let cancellationBodyStarted = false;
 globalThis.fetch = async (url, init) => {
   if (url === cancelledFile.url) {
+    cancellationBodyStarted = true;
     return new Response(new ReadableStream({
       start(stream) {
         // Pass the sniff prefix so native staging is active when cancelled.
@@ -670,9 +672,10 @@ try {
   const beforeCancel = (await readdir(inboundDir)).sort();
   socket.message("26", { content: "<@99> Never dispatch", attachments: [inboundZip, cancelledFile] });
   const provisionalFiles = async () => (await readdir(inboundDir)).filter(name => !beforeCancel.includes(name));
-  const hasStaging = async () => (await provisionalFiles()).some(name => name.endsWith(".tmp"));
-  for (let i = 0; i < 250 && !await hasStaging(); i++) await sleep(10);
-  assert.ok(await hasStaging(), "The second attachment must reach native staging");
+  const hasSecondStaging = async () => cancellationBodyStarted &&
+    (await provisionalFiles()).some(name => name.endsWith(".tmp"));
+  for (let i = 0; i < 250 && !await hasSecondStaging(); i++) await sleep(10);
+  assert.ok(await hasSecondStaging(), "The second attachment must reach native staging");
   assert.equal((await provisionalFiles()).filter(name => !name.endsWith(".tmp")).length, 1,
     "The first attachment must already be published");
   controller.abort();
