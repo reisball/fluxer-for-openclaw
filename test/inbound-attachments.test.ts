@@ -157,15 +157,14 @@ test("generic files and images share admission, regardless of extension or missi
     { ...wire("31", "café.zip", zipBytes.length), content_type: null },
     wire("32", longUnicodeImage),
     wire("33", "résumé.TXT", textBytes.length, "text/plain; charset=UTF-8"),
-    wire("34", "fourth.pdf", 700, "application/pdf"),
-  ], [origin], channelId, { maxCount: 3, maxFileBytes: 800, maxTotalBytes: 3200 });
+    wire("34", "../fourth.pdf", 700, "application/pdf"),
+  ], [origin], channelId, { maxCount: 4, maxFileBytes: 800, maxTotalBytes: 3200 });
   assert.deepEqual(mixed.attachments.map(({ kind, fileName, contentType }) => [kind, fileName, contentType]),
     [["file", "café.zip", "application/octet-stream"], ["image", longUnicodeImage, "image/png"],
       ["file", "résumé.TXT", "text/plain"]]);
   assert.equal(mixed.unavailableFile, true);
   for (const bad of [
     wire("34", "../a.zip", zipBytes.length, "application/zip"),
-    wire("34", "a.zip", DEFAULT_ATTACHMENT_FILE_BYTES + 1, "application/zip"),
     { ...wire("34", "a.zip", zipBytes.length, "application/zip"), expired: true },
     { ...wire("34", "a.zip", zipBytes.length, "application/zip"), url: "https://other.invalid/a.zip" },
   ]) assert.deepEqual(normalizeAttachments([bad], [origin], channelId),
@@ -208,7 +207,7 @@ test("generic file download rechecks approved origin and filename before I/O", a
 
 test("overrides admit more images, including a file exactly at the byte limit", async t => {
   const limits = { maxCount: 4, maxFileBytes: png.length, maxTotalBytes: 4 * png.length };
-  const raw = [wire("31", "too-big.png", png.length + 1), ...["32", "33", "34", "35", "36"].map(id => wire(id))];
+  const raw = ["32", "33", "34", "35"].map(id => wire(id));
   const normalized = normalizeAttachments(raw, [origin], channelId, limits).attachments;
   assert.deepEqual(normalized.map(item => item.id), ["32", "33", "34", "35"]);
   const fetch = t.mock.method(globalThis, "fetch", async () =>
@@ -224,7 +223,7 @@ test("shared total override counts failed bytes and skips a non-fitting attachme
   const candidates = [
     wire("31"), wire("32"), wire("33", "bytes.txt", smallFile.length, "text/plain"),
   ];
-  const normalized = normalizeAttachments(candidates, [origin], channelId, limits).attachments;
+  const normalized = normalizeAttachments(candidates, [origin], channelId).attachments;
   const calls: string[] = [];
   t.mock.method(globalThis, "fetch", async (url: string) => {
     calls.push(url);
@@ -236,4 +235,15 @@ test("shared total override counts failed bytes and skips a non-fitting attachme
     { kind: "file", contentType: "text/plain", fileName: "bytes.txt", bytes: smallFile },
   ]);
   assert.deepEqual(calls, [candidates[0].url, candidates[2].url]);
+});
+
+test("over-limit attachment metadata rejects the whole batch", () => {
+  const limits = { maxCount: 2, maxFileBytes: 10, maxTotalBytes: 15 };
+  for (const [sizes, limitViolation] of [
+    [[1, 1, 1], "maxCount"], [[1, 11], "maxFileBytes"], [[8, 8], "maxTotalBytes"],
+  ] as const) {
+    const raw = sizes.map((size, index) => wire(String(31 + index), undefined, size));
+    assert.deepEqual(normalizeAttachments(raw, [origin], channelId, limits),
+      { attachments: [], unavailableFile: false, limitViolation });
+  }
 });

@@ -143,7 +143,7 @@ function normalizeMessage(
     ...(referenceId === undefined ? {} : { referenceId }),
     ...(referencedAuthorId === undefined ? {} : { referencedAuthorId }),
     ...(inboundAttachments && (inboundAttachments.attachments.length ||
-      inboundAttachments.unavailableFile) ? { inboundAttachments } : {}),
+      inboundAttachments.unavailableFile || inboundAttachments.limitViolation) ? { inboundAttachments } : {}),
     ...(voice ? { voiceMessage: attachment ? { attachment } : {} } : {}),
   };
 }

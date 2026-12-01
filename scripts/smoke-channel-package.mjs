@@ -533,6 +533,23 @@ try {
   assert.deepEqual(downloads.slice(4), [inboundZip.url, missing.url, missing.url]);
   assert.equal(posts.length, offset + 1);
 
+  // Reply directly out of the transport, with no fetch or agent dispatch.
+  const beforeRejection = downloads.length;
+  for (const [id, attachments, reason] of [
+    ["81", [...fiftyImages, inboundZip], "50 attachments"],
+    ["82", [{ ...largeFile, size: 50_000_001 }], "50 MB per file"],
+    ["83", Array.from({ length: 5 }, (_, i) => ({ ...largeFile, id: String(800 + i), size: 50_000_000 })), "200 MB per message"],
+  ]) {
+    const nextPost = posts.length;
+    socket.message(id, { content: "", attachments });
+    await waitFor(() => posts.length === nextPost + 1);
+    const notice = JSON.parse(posts[nextPost]);
+    assert.ok(notice.content.includes("limit of " + reason));
+    assert.equal(notice.message_reference.message_id, id);
+    assert.ok(!dispatchedMessages.includes(id));
+    assert.equal(downloads.length, beforeRejection);
+  }
+
   socket.message("22", { content: "", attachments: [inboundLargePng] });
   await waitFor(() => dispatchedMessages.includes("22"));
   assert.equal(downloads.at(-1), inboundLargePng.url);
@@ -570,6 +587,7 @@ try {
   await waitFor(() => dispatchedMessages.includes("27"));
   const [jarFact] = streamedContexts.get("27").media;
   assert.equal(jarFact.contentType, "application/java-archive");
+  assert.match(jarFact.path, /\.jar$/);
   assert.deepEqual(await readFile(jarFact.path), jarBytes);
 
   const inboundDir = join(mediaDir, "inbound");
@@ -585,7 +603,8 @@ try {
 
 
   const explicitDocument = { ...explicitImage, mediaUrl: explicitText, text: "Explicit TXT caption" };
-  assert.equal((await plugin.outbound.sendMedia(explicitDocument)).messageId, String(100 + offset + 1));
+  const expectedDocumentId = String(100 + posts.length);
+  assert.equal((await plugin.outbound.sendMedia(explicitDocument)).messageId, expectedDocumentId);
   await assertFile(posts.at(-1), 0, "text/plain", "rapport été.TXT", textBytes);
   assert.equal(voiceJson(posts.at(-1)).content, "Explicit TXT caption");
   assert.equal(voiceJson(posts.at(-1)).message_reference.message_id, "10");

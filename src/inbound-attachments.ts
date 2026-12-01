@@ -1,4 +1,4 @@
-import { unlink } from "node:fs/promises";
+import { lstatSync, unlinkSync } from "node:fs";
 import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
 import { isSafeAttachmentFilename } from "./attachment-filename.ts";
 
@@ -52,6 +52,29 @@ export type StoredAttachment = {
   path: string;
 };
 
+// Media Store publishes unique paths. Record the identity before returning a
+// file so abandoning a turn cannot remove a replaced path.
+const publication = new WeakMap<StoredAttachment, { dev: bigint; ino: bigint }>();
+
+function rememberPublication(file: StoredAttachment) {
+  try {
+    const stat = lstatSync(file.path, { bigint: true });
+    if (stat.isFile()) publication.set(file, { dev: stat.dev, ino: stat.ino });
+  } catch { /* Missing paths cannot be safely rolled back. */ }
+}
+
+export function discardStoredAttachments(files: readonly StoredAttachment[]) {
+  for (const file of files) {
+    const owner = publication.get(file);
+    publication.delete(file);
+    if (!owner) continue;
+    try {
+      const current = lstatSync(file.path, { bigint: true });
+      if (current.isFile() && current.dev === owner.dev && current.ino === owner.ino) unlinkSync(file.path);
+    } catch { /* The file may already be gone. */ }
+  }
+}
+
 // The public media-store SDK owns temporary files and publication.
 export type MediaStreamWriter = typeof import("openclaw/plugin-sdk/media-store").saveMediaStream;
 
@@ -59,14 +82,40 @@ function baseMime(value: unknown) {
   return typeof value === "string" ? value.split(";", 1)[0].trim().toLowerCase() : "";
 }
 
+type AttachmentLimitViolation = keyof InboundAttachmentLimits;
+
+function attachmentLimitViolation(raw: unknown[], limits: InboundAttachmentLimits): AttachmentLimitViolation | undefined {
+  if (raw.length > limits.maxCount) return "maxCount";
+  let total = 0;
+  for (const entry of raw) {
+    const size = (entry as { size?: unknown } | null)?.size;
+    if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 1) continue;
+    if (size > limits.maxFileBytes) return "maxFileBytes";
+    total += size;
+  }
+  if (total > limits.maxTotalBytes) return "maxTotalBytes";
+}
+
+export function attachmentLimitNotice(limit: AttachmentLimitViolation, limits = defaultLimits) {
+  const formatBytes = (bytes: number) => bytes >= 1_000_000 && bytes % 1_000_000 === 0
+    ? `${bytes / 1_000_000} MB` : `${bytes} bytes`;
+  const count = `${limits.maxCount} attachments`;
+  const file = `${formatBytes(limits.maxFileBytes)} per file`;
+  const total = `${formatBytes(limits.maxTotalBytes)} per message`;
+  const exceeded = { maxCount: count, maxFileBytes: file, maxTotalBytes: total }[limit];
+  return `I couldn’t process this message: it exceeds the attachment limit of ${exceeded}. Limits: ${count}, ${file}, ${total}. Please split the attachments or send smaller files.`;
+}
+
 export function normalizeAttachments(
   raw: unknown, origins: readonly string[], channelId: string, limits = defaultLimits,
-) {
+): { attachments: InboundAttachment[]; unavailableFile: boolean; limitViolation?: AttachmentLimitViolation } {
   const attachments: InboundAttachment[] = [];
   const seen = new Set<string>();
   let unavailableFile = false;
   if (!Array.isArray(raw) || !SNOWFLAKE.test(channelId)) return { attachments, unavailableFile };
-  for (const value of raw.slice(0, MAX_WIRE_ATTACHMENTS)) {
+  const limitViolation = attachmentLimitViolation(raw, limits);
+  if (limitViolation) return { attachments, unavailableFile, limitViolation };
+  for (const value of raw) {
     if (typeof value !== "object" || value === null || Array.isArray(value)) continue;
     const { id, filename, size, content_type, url, expired, expires_at } = value;
     if (typeof id !== "string" || !SNOWFLAKE.test(id) || seen.has(id)) continue;
@@ -152,6 +201,11 @@ export async function storeAttachments(
           ? Buffer.allocUnsafe(Math.min(size, MIME_SNIFF_BYTES))
           : undefined;
         let detectedMime: string | undefined;
+        const sniffJar = mimePrefix && /\.jar$/i.test(fileName);
+        async function detectPrefix(buffer: Buffer, withHints: boolean) {
+          const { detectMime } = await import("openclaw/plugin-sdk/media-mime");
+          return detectMime({ buffer, ...(withHints ? { headerMime: mime || contentType, filePath: fileName } : {}) });
+        }
         async function* checkedBody() {
           // Keep the existing image container checks without retaining the file.
           const head = imageType && Buffer.alloc(24);
@@ -184,13 +238,38 @@ export async function storeAttachments(
             throw new Error("Invalid Fluxer attachment body");
           }
           if (mimePrefix) {
-            const { detectMime } = await import("openclaw/plugin-sdk/media-mime");
-            detectedMime = await detectMime({ buffer: mimePrefix, headerMime: mime || contentType, filePath: fileName });
+            detectedMime = await detectPrefix(mimePrefix, true);
           }
         }
-        const saved = await saveMediaStream(checkedBody(), mime || contentType, "inbound", size, fileName,
+        const checked = checkedBody();
+        let writerMime = mime || contentType;
+        let body = checked;
+        if (sniffJar) {
+          // The SDK writer only sniffs 16 KiB. Supply a JAR hint only if
+          // the public SDK detector confirms it from bytes, not its name.
+          let prefixBytes = 0;
+          let rest: Uint8Array | undefined;
+          while (prefixBytes < mimePrefix.length) {
+            const next = await checked.next();
+            if (next.done) break;
+            const take = Math.min(next.value.byteLength, mimePrefix.length - prefixBytes);
+            prefixBytes += take;
+            if (take < next.value.byteLength) rest = next.value.subarray(take);
+          }
+          if (await detectPrefix(mimePrefix.subarray(0, prefixBytes), false) === "application/java-archive") {
+            writerMime = "application/java-archive";
+          }
+          body = (async function* () {
+            yield mimePrefix!.subarray(0, prefixBytes);
+            if (rest) yield rest;
+            yield* checked;
+          })();
+        }
+        const saved = await saveMediaStream(body, writerMime, "inbound", size, fileName,
           undefined, { assertCommitAllowed: () => signal.throwIfAborted(), durable: true });
-        stored.push({ kind, path: saved.path, contentType: imageType ?? detectedMime ?? saved.contentType ?? (mime || contentType), fileName });
+        const file = { kind, path: saved.path, contentType: imageType ?? detectedMime ?? saved.contentType ?? (mime || contentType), fileName };
+        rememberPublication(file);
+        stored.push(file);
       } finally {
         void reader.cancel().catch(() => {});
       }
@@ -199,6 +278,6 @@ export async function storeAttachments(
   if (!lifetime.aborted) return stored;
   // The SDK rolls back the active stream. Its successfully committed siblings
   // still belong to this abandoned batch, which never hands their paths off.
-  await Promise.allSettled(stored.map(({ path }) => unlink(path)));
+  discardStoredAttachments(stored);
   return [];
 }
