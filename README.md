@@ -11,12 +11,10 @@ A plugin that connects OpenClaw to Fluxer.
 
 Requires Node.js 22.16+ and OpenClaw 2026.11.12 or newer. The package is `@reisball/fluxer-for-openclaw`; the plugin and channel ID is `fluxer-for-openclaw`.
 
-**OpenClaw versions tested in CI** (packaged adapter smoke tests with mocked Fluxer I/O):
+**Tested OpenClaw versions:**
 
-- `2026.11.12` (stable)
-- `2026.12.1-beta.3` (prerelease)
-
-Voice playback was also tested live with `2026.12.1-beta.4` on an earlier plugin build (see [#62](https://github.com/reisball/fluxer-for-openclaw/issues/62) for the duration display issue).
+- `2026.11.12` (CI)
+- `2026.12.1-beta.4` (live voice playback)
 
 Download the plugin archive from [GitHub Releases](https://github.com/reisball/fluxer-for-openclaw/releases), or build it from source below. To install the 0.2.0 archive:
 
