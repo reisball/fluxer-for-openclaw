@@ -1091,13 +1091,13 @@ try {
   assert.equal(voiceTurns.get("192"), agentVoiceBody);
   assert.equal(await readFile(callLog, "utf8"), "11", "Exactly one transcription per voice message");
   const transcriptPosts = posts.slice(beforeTranscript).map(post => JSON.parse(post));
-  const label = "Voice transcript:\n";
+  const label = "📝 ";
   assert.ok(transcriptPosts.length > 1, "The fixture transcript must exercise native chunking");
   assert.deepEqual(transcriptPosts.map(post => post.content.slice(label.length)).join(" "), voiceTranscript);
   for (const post of transcriptPosts) {
     assert.ok(post.content.startsWith(label) && post.content.length <= 1900);
     assert.deepEqual(post.allowed_mentions, { parse: [], replied_user: false });
-    assert.deepEqual(post.message_reference, { channel_id: "20", message_id: "192" });
+    assert.equal(Object.hasOwn(post, "message_reference"), false);
   }
   await assertStagingEmpty();
 

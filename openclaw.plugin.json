@@ -223,7 +223,7 @@
         },
         "showVoiceTranscript": {
           "label": "Show voice transcripts",
-          "help": "Post successful transcripts as replies to the original voice message in the same Fluxer conversation (off by default)."
+          "help": "Post successful transcripts as regular messages prefixed with 📝 in the same Fluxer conversation (off by default)."
         },
         "statusCard": {
           "label": "Live status card",

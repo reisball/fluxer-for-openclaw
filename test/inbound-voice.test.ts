@@ -245,19 +245,18 @@ test("transcript display is opt-in and uses the existing result and native chunk
     const transcript = chunks.join(" ");
     const chunker = t.mock.method(p.ctx.channelRuntime.text, "chunkText", () => chunks);
     const transcribe = t.mock.fn(async () => ({ text: transcript }));
-    // This voice message is itself a reply. The notice must target the voice,
-    // not the older message that it references.
+    // Even when the voice message is a reply, the transcript is a normal post.
     const reply = { ...voice, referenceId: "95", referencedAuthorId: "44" };
     await dispatchInbound(p.ctx, p.transport, reply, p.log, undefined, transcribe);
     assert.equal(p.account.showVoiceTranscript, showVoiceTranscript === true);
     assert.equal(transcribe.mock.callCount(), 1);
     assert.equal(p.dispatched.length, 1);
     assert.equal(p.contexts[0].message.body, "[Fluxer voice message; untrusted transcript]\n" + transcript);
-    const label = "Voice transcript:\n";
+    const label = "📝 ";
     assert.deepEqual(chunker.mock.calls.map(call => call.arguments), showVoiceTranscript
       ? [[transcript, textChunkLimit - label.length]] : []);
     assert.deepEqual(p.sent, showVoiceTranscript
-      ? chunks.map(chunk => [voice.channelId, label + chunk, voice.id, { signal: p.controller.signal }]) : []);
+      ? chunks.map(chunk => [voice.channelId, label + chunk, undefined, { signal: p.controller.signal }]) : []);
   }
 });
 
