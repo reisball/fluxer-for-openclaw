@@ -159,7 +159,7 @@ globalThis.fetch = async (url, init) => {
     assert.equal(init.credentials, "omit");
     assert.equal(new Headers(init.headers).get("Authorization"), null);
     assert.equal(init.redirect, "error");
-    if (url === missing.url) return new Response(null, { status: 410 });
+    if (url === missing.url) return new Response("This content is no longer available.", { status: 404 });
     if (url === largeFile.url || url === truncatedFile.url) {
       let offset = 0;
       const end = url === largeFile.url ? largeSize : chunkSize;
@@ -311,12 +311,12 @@ const started = plugin.gateway.startAccount({
           }
           if (ctxPayload.MessageSid === "17") {
             assert.deepEqual(ctxPayload.media.map(({ contentType }) => contentType), ["application/zip"]);
-            assert.equal(ctxPayload.BodyForAgent, "[file attached]\n\n[One or more Fluxer attachments were unavailable.]");
+            assert.equal(ctxPayload.BodyForAgent, "[file attached]");
             return { queuedFinal: false, counts: {} };
           }
           if (ctxPayload.MessageSid === "15") {
             assert.deepEqual(ctxPayload.media.map(({ contentType }) => contentType), ["application/pdf", "image/png", "application/zip"]);
-            assert.equal(ctxPayload.BodyForAgent, "Review these fixtures\n\n[One or more Fluxer attachments were unavailable.]");
+            assert.equal(ctxPayload.BodyForAgent, "Review these fixtures");
           }
           try {
             return await dispatchChannelInboundTurn({
@@ -514,21 +514,27 @@ try {
     assert.deepEqual(Buffer.from(await file.arrayBuffer()), expectBytes);
   };
   socket.message("15", { content: "<@99> Review these fixtures", attachments: [inboundPdf, inboundPng, inboundZip, missing] });
-  await waitFor(() => posts.length === offset + 1);
+  await waitFor(() => posts.length === offset + 2);
+  const assertAttachmentNotice = (post, id, reason) => {
+    const { content, message_reference } = JSON.parse(post);
+    assert.equal(message_reference.message_id, id);
+    assert.match(content, reason);
+    assert.doesNotMatch(content, /DO-NOT-ECHO|https?:/);
+  };
+  assertAttachmentNotice(posts[offset], "15", /no longer available/);
   const { facts, raw, agent } = attachmentDispatches.get("15");
   assert.equal(raw, "Review these fixtures");
   assert.doesNotMatch(agent, /DO-NOT-ECHO/);
   assert.deepEqual(facts.map(({ kind, fileName }) => [kind, fileName]),
     [[undefined, inboundPdf.filename], ["image", inboundPng.filename], [undefined, inboundZip.filename]]);
   for (const [index, bytes] of [pdf, png, zipBytes].entries()) assert.deepEqual(await readFile(facts[index].path), bytes);
-  await assertFile(posts[offset], 0, "application/zip", "données.zip", zipBytes);
-  assert.equal(voiceJson(posts[offset]).content, "Automatic ZIP caption");
-  assert.equal(voiceJson(posts[offset]).message_reference.message_id, "15");
+  await assertFile(posts[offset + 1], 0, "application/zip", "données.zip", zipBytes);
+  assert.equal(voiceJson(posts[offset + 1]).content, "Automatic ZIP caption");
+  assert.equal(voiceJson(posts[offset + 1]).message_reference.message_id, "15");
   assert.deepEqual(downloads, [inboundPdf.url, inboundPng.url, inboundZip.url, missing.url]);
 
-  // Attachment-only still uses ordinary scope and mention rules. Unavailable
-  // files don't cause a standalone notice, scoped or otherwise.
-  socket.message("19", { content: "", mentions: [], attachments: [inboundZip] });
+  // Unmentioned attachment-only messages still do not download or send when mention is required.
+  socket.message("19", { content: "", mentions: [], attachments: [missing] });
   socket.message("16", { content: "<@99>", attachments: [rejected] });
   await sleep(20);
   assert.deepEqual(downloads, [inboundPdf.url, inboundPng.url, inboundZip.url, missing.url]);
@@ -536,13 +542,19 @@ try {
   socket.message("17", { content: "", mentions: [], attachments: [inboundZip, missing] });
   await waitFor(() => attachmentDispatches.has("17") && downloads.length === 6);
   assert.equal(attachmentDispatches.get("17").body, "[file attached]");
-  assert.equal(attachmentDispatches.get("17").agent, "[file attached]\n\n[One or more Fluxer attachments were unavailable.]");
+  assert.equal(attachmentDispatches.get("17").agent, "[file attached]");
   socket.message("20", { content: "", mentions: [], attachments: [missing] });
+  socket.message("20", { content: "", mentions: [], attachments: [missing] }); // Gateway replay must not duplicate the notice.
   socket.message("21", { content: "Ordinary chatter", mentions: [], attachments: [rejected] });
   await waitFor(() => dispatchedMessages.includes("21"));
   assert.equal(attachmentDispatches.get("21").agent, "Ordinary chatter");
   assert.deepEqual(downloads.slice(4), [inboundZip.url, missing.url, missing.url]);
-  assert.equal(posts.length, offset + 1);
+  assert.equal(posts.length, offset + 6);
+  assertAttachmentNotice(posts[offset + 2], "16", /couldn’t read/);
+  assertAttachmentNotice(posts[offset + 3], "17", /no longer available/);
+  assertAttachmentNotice(posts[offset + 4], "20", /no longer available/);
+  assertAttachmentNotice(posts[offset + 5], "21", /couldn’t read/);
+  assert.ok(!dispatchedMessages.includes("16") && !dispatchedMessages.includes("19") && !dispatchedMessages.includes("20"));
 
   // Reply directly out of the transport, with no fetch or agent dispatch.
   const beforeRejection = downloads.length;
@@ -614,12 +626,14 @@ try {
 
   const inboundDir = join(mediaDir, "inbound");
   const filesBeforeFailure = (await readdir(inboundDir)).sort();
+  const beforeTruncationNotice = posts.length;
   socket.message("25", { content: "<@99> Keep this caption", attachments: [truncatedFile] });
   await waitFor(() => dispatchedMessages.includes("25"));
   assert.equal(downloads.at(-1), truncatedFile.url);
   assert.ok(!streamedContexts.get("25").media?.length);
-  assert.equal(streamedContexts.get("25").BodyForAgent,
-    "Keep this caption\n\n[One or more Fluxer attachments were unavailable.]");
+  assert.equal(streamedContexts.get("25").BodyForAgent, "Keep this caption");
+  assert.equal(posts.length, beforeTruncationNotice + 1);
+  assertAttachmentNotice(posts.at(-1), "25", /couldn’t read/);
   assert.deepEqual((await readdir(inboundDir)).sort(), filesBeforeFailure,
     "A truncated stream must leave neither a published file nor a temporary file");
 

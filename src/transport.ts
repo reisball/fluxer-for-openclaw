@@ -9,7 +9,7 @@ import {
 } from "@fluxerjs/core";
 import { GatewayCloseCodes, WebSocketManager, shouldReconnectOnClose } from "@fluxerjs/ws";
 import { storeAttachments, normalizeAttachments } from "./inbound-attachments.ts";
-import type { StoredAttachment, InboundAttachmentLimits, MediaStreamWriter } from "./inbound-attachments.ts";
+import type { InboundAttachmentLimits, MediaStreamWriter } from "./inbound-attachments.ts";
 import { downloadVoice, normalizeVoiceAttachment } from "./inbound-voice.ts";
 import type { DownloadedVoice, VoiceAttachment, VoiceEndpoints } from "./inbound-voice.ts";
 import { voiceLimitsFromDiscovery, type VoiceLimits } from "./outbound-voice.ts";
@@ -48,7 +48,7 @@ export interface Transport {
   sendVoice(channelId: string, bytes: Buffer, metadata: { duration: number; waveform: string },
     replyToId?: string, options?: SendOptions): Promise<string>;
   typing(channelId: string): Promise<void>;
-  storeAttachments(message: FluxerMessage): Promise<StoredAttachment[]>;
+  storeAttachments(message: FluxerMessage): ReturnType<typeof storeAttachments>;
   downloadVoice(message: FluxerMessage): Promise<DownloadedVoice | undefined>;
   stop(): Promise<void>;
 }
@@ -143,7 +143,7 @@ function normalizeMessage(
     ...(referenceId === undefined ? {} : { referenceId }),
     ...(referencedAuthorId === undefined ? {} : { referencedAuthorId }),
     ...(inboundAttachments && (inboundAttachments.attachments.length ||
-      inboundAttachments.unavailableFile || inboundAttachments.limitViolation) ? { inboundAttachments } : {}),
+      inboundAttachments.failures.size || inboundAttachments.limitViolation) ? { inboundAttachments } : {}),
     ...(voice ? { voiceMessage: attachment ? { attachment } : {} } : {}),
   };
 }
