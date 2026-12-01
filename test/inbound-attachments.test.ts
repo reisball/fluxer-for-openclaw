@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { downloadAttachments, MAX_ATTACHMENT_BYTES, normalizeAttachments } from "../src/inbound-attachments.ts";
+import { storeAttachments, DEFAULT_ATTACHMENT_FILE_BYTES, normalizeAttachments } from "../src/inbound-attachments.ts";
 
 import { fixturePdf, textBytes } from "./fixtures/documents.ts";
 import { zipBytes } from "./fixtures/archive.ts";
@@ -20,15 +20,30 @@ function normalizeFiles(raw: unknown, origin: string, channelId: string) {
   return normalizeAttachments(raw, [origin], channelId).attachments;
 }
 
+async function captureAttachments(
+  items: Parameters<typeof storeAttachments>[0], origins: string[], channelId: string, signal: AbortSignal,
+  limits?: Parameters<typeof storeAttachments>[5],
+) {
+  const buffers: Buffer[] = [];
+  const stored = await storeAttachments(items, origins, channelId, signal, async (stream, contentType) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) chunks.push(Buffer.from(chunk as Uint8Array));
+    const buffer = Buffer.concat(chunks);
+    const id = String(buffers.push(buffer) - 1);
+    return { id, path: id, size: buffer.length, contentType };
+  }, limits);
+  return stored.map(({ path, ...file }) => ({ ...file, bytes: buffers[Number(path)] }));
+}
+
 function run(raw: unknown, signal = new AbortController().signal) {
-  return downloadAttachments(normalizeFiles(raw, origin, channelId), [origin], channelId, signal);
+  return captureAttachments(normalizeFiles(raw, origin, channelId), [origin], channelId, signal);
 }
 
 test("only same-origin exact current-channel CDN attachments with valid metadata normalize", () => {
   const item = wire();
   for (const bad of [
     { id: 31 }, { id: "0" }, { filename: "/" }, { filename: "im\u0000age.png" }, { filename: "extra.png" },
-    { size: MAX_ATTACHMENT_BYTES + 1 }, { size: 0 }, { size: 1.5 }, { size: "1" }, { size: Infinity },
+    { size: DEFAULT_ATTACHMENT_FILE_BYTES + 1 }, { size: 0 }, { size: 1.5 }, { size: "1" }, { size: Infinity },
     { expired: true }, { expired: "false" }, { expires_at: "yesterday" }, { expires_at: "2000-01-01T00:00:00Z" },
     { url: null, proxy_url: item.url }, { url: item.url + "#" }, { url: item.url.replace("https:", "http:") },
     { url: item.url.replace("fluxer.invalid", "u:p@fluxer.invalid") },
@@ -46,7 +61,7 @@ test("only same-origin exact current-channel CDN attachments with valid metadata
   const direct = { ...wire("34"), url: origin + "/attachments/22/34/photo.png" };
   assert.deepEqual(normalizeFiles([null, item, item, encoded, direct, wire("35")], origin, channelId)
     .map(attachment => [attachment.id, attachment.fileName, attachment.url]),
-    [["31", "photo.png", item.url], ["33", encoded.filename, encoded.url], ["34", "photo.png", direct.url]]);
+    [["31", "photo.png", item.url], ["33", encoded.filename, encoded.url], ["34", "photo.png", direct.url], ["35", "photo.png", wire("35").url]]);
 });
 
 test("downloads genuine PNG, JPEG and WebP in order, without credentials or redirect following", async t => {
@@ -54,7 +69,6 @@ test("downloads genuine PNG, JPEG and WebP in order, without credentials or redi
     { ...wire(), url: wire().url + signed },
     wire("32", "second.jpg", jpeg.length, "image/jpeg"),
     wire("33", "third.webp", webp.length, "image/webp"),
-    wire("34"),
   ];
   const fixtures = [png, jpeg, webp];
   let index = 0;
@@ -66,7 +80,13 @@ test("downloads genuine PNG, JPEG and WebP in order, without credentials or redi
     assert.equal(init.credentials, "omit");
     assert.equal(new Headers(init.headers).has("Authorization"), false);
     assert.equal(new Headers(init.headers).has("Cookie"), false);
-    return new Response(bytes, { headers: { "Content-Type": candidate.content_type, "Content-Length": String(bytes.length) } });
+    // Deliberately fragment both headers and trailers across chunk boundaries.
+    return new Response(new ReadableStream({
+      start(controller) {
+        for (let offset = 0; offset < bytes.length; offset += 3) controller.enqueue(bytes.subarray(offset, offset + 3));
+        controller.close();
+      },
+    }), { headers: { "Content-Type": candidate.content_type, "Content-Length": String(bytes.length) } });
   });
   assert.deepEqual(await run(candidates), candidates.slice(0, 3).map((item, i) => ({
     kind: "image", fileName: item.filename, contentType: item.content_type, bytes: fixtures[i],
@@ -101,11 +121,8 @@ test("bad MIME, bytes, size, redirects and unavailable responses are never retur
   assert.deepEqual(await run([item]), []);
 });
 
-test("shared transfer cap counts bytes even for rejected downloads and rejects oversized streams", async t => {
-  const fetch = t.mock.method(globalThis, "fetch", async () =>
-    new Response(Buffer.alloc(MAX_ATTACHMENT_BYTES), { headers: { "Content-Type": "image/png" } }));
-  assert.deepEqual(await run([wire("31", "a.png", MAX_ATTACHMENT_BYTES), wire("32", "b.png", MAX_ATTACHMENT_BYTES), wire("33")]), []);
-  assert.equal(fetch.mock.callCount(), 2);
+test("oversized streams are rejected and cancelled", async t => {
+  const fetch = t.mock.method(globalThis, "fetch");
 
   let cancelled = false;
   fetch.mock.mockImplementationOnce(async () => new Response(new ReadableStream({
@@ -141,14 +158,14 @@ test("generic files and images share admission, regardless of extension or missi
     wire("32", longUnicodeImage),
     wire("33", "résumé.TXT", textBytes.length, "text/plain; charset=UTF-8"),
     wire("34", "fourth.pdf", 700, "application/pdf"),
-  ], [origin], channelId);
+  ], [origin], channelId, { maxCount: 3, maxFileBytes: 800, maxTotalBytes: 3200 });
   assert.deepEqual(mixed.attachments.map(({ kind, fileName, contentType }) => [kind, fileName, contentType]),
     [["file", "café.zip", "application/octet-stream"], ["image", longUnicodeImage, "image/png"],
       ["file", "résumé.TXT", "text/plain"]]);
   assert.equal(mixed.unavailableFile, true);
   for (const bad of [
     wire("34", "../a.zip", zipBytes.length, "application/zip"),
-    wire("34", "a.zip", MAX_ATTACHMENT_BYTES + 1, "application/zip"),
+    wire("34", "a.zip", DEFAULT_ATTACHMENT_FILE_BYTES + 1, "application/zip"),
     { ...wire("34", "a.zip", zipBytes.length, "application/zip"), expired: true },
     { ...wire("34", "a.zip", zipBytes.length, "application/zip"), url: "https://other.invalid/a.zip" },
   ]) assert.deepEqual(normalizeAttachments([bad], [origin], channelId),
@@ -184,8 +201,8 @@ test("generic file download rechecks approved origin and filename before I/O", a
   const fetch = t.mock.method(globalThis, "fetch", async () => new Response(fixturePdf()));
   const [file] = normalizeAttachments([wire("31", "safe.zip", zipBytes.length, "application/zip")], [origin], channelId).attachments;
   assert.ok(file);
-  assert.deepEqual(await downloadAttachments([file], ["https://other.invalid"], channelId, new AbortController().signal), []);
-  assert.deepEqual(await downloadAttachments([{ ...file, fileName: "bad/name.zip" }], [origin], channelId, new AbortController().signal), []);
+  assert.deepEqual(await captureAttachments([file], ["https://other.invalid"], channelId, new AbortController().signal), []);
+  assert.deepEqual(await captureAttachments([{ ...file, fileName: "bad/name.zip" }], [origin], channelId, new AbortController().signal), []);
   assert.equal(fetch.mock.callCount(), 0);
 });
 
@@ -196,7 +213,7 @@ test("overrides admit more images, including a file exactly at the byte limit", 
   assert.deepEqual(normalized.map(item => item.id), ["32", "33", "34", "35"]);
   const fetch = t.mock.method(globalThis, "fetch", async () =>
     new Response(png, { headers: { "Content-Type": "image/png" } }));
-  const adapted = await downloadAttachments(normalized, [origin], channelId, new AbortController().signal, limits);
+  const adapted = await captureAttachments(normalized, [origin], channelId, new AbortController().signal, limits);
   assert.deepEqual(adapted.map(item => item.bytes), [png, png, png, png]);
   assert.equal(fetch.mock.callCount(), 4);
 });
@@ -215,7 +232,7 @@ test("shared total override counts failed bytes and skips a non-fitting attachme
       ? new Response(Buffer.alloc(png.length), { headers: { "Content-Type": "image/png" } })
       : new Response(smallFile, { headers: { "Content-Type": "text/plain" } });
   });
-  assert.deepEqual(await downloadAttachments(normalized, [origin], channelId, new AbortController().signal, limits), [
+  assert.deepEqual(await captureAttachments(normalized, [origin], channelId, new AbortController().signal, limits), [
     { kind: "file", contentType: "text/plain", fileName: "bytes.txt", bytes: smallFile },
   ]);
   assert.deepEqual(calls, [candidates[0].url, candidates[2].url]);

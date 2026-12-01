@@ -1,6 +1,6 @@
 import type { FluxerMessage, Transport } from "./transport.ts";
 import { resolveInboundAttachmentLimits } from "./inbound-attachments.ts";
-import type { DownloadedAttachment } from "./inbound-attachments.ts";
+import type { StoredAttachment } from "./inbound-attachments.ts";
 import { transcribeVoice } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
 import { deliverVoicePayload, voiceMediaOptions, type VoicePayload } from "./outbound-voice.ts";
@@ -219,24 +219,13 @@ export async function dispatchInbound(
   if (!message.voiceMessage && inbound && !abortSignal.aborted) {
     const savedCounts = { image: 0, file: 0 };
     if (inbound.attachments.length) {
-      const downloaded = await transport.downloadAttachments(message);
-      for (const { bytes, fileName, contentType, kind } of downloaded) {
-        if (abortSignal.aborted) return;
-        try {
-          const saved = await runtime.media.saveMediaBuffer(bytes, contentType, "inbound", account.inboundAttachmentLimits.maxFileBytes, fileName,
-            undefined, { assertCommitAllowed: () => abortSignal.throwIfAborted() });
-          // Keep the existing image path; for generic bytes let the SDK
-          // determine MIME and classify the media fact for downstream use.
-          media.push({ path: saved.path, contentType: kind === "image" ? contentType : saved.contentType ?? contentType,
-            fileName, ...(kind === "image" ? { kind } : {}) });
-          savedCounts[kind]++;
-        } catch {
-          // SDK errors can include paths. Keep the caption and good siblings.
-        }
+      for (const { path, fileName, contentType, kind } of await transport.storeAttachments(message)) {
+        media.push({ path, contentType, fileName, ...(kind === "image" ? { kind } : {}) });
+        savedCounts[kind]++;
       }
     }
     if (abortSignal.aborted) return;
-    const missed = (kind: DownloadedAttachment["kind"]) =>
+    const missed = (kind: StoredAttachment["kind"]) =>
       savedCounts[kind] < inbound.attachments.filter(item => item.kind === kind).length;
     if (missed("image")) log("debug", "inbound_images_skipped");
     unavailableFile = inbound.unavailableFile || missed("file");

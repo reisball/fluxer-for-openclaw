@@ -103,9 +103,9 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "maxCount": { "type": "integer", "minimum": 1, "maximum": 10, "default": 3 },
-              "maxFileBytes": { "type": "integer", "minimum": 1, "maximum": 10485760, "default": 5242880 },
-              "maxTotalBytes": { "type": "integer", "minimum": 1, "maximum": 10485760, "default": 10485760 }
+              "maxCount": { "type": "integer", "minimum": 1, "maximum": 10, "default": 10 },
+              "maxFileBytes": { "type": "integer", "minimum": 1, "maximum": 500000000, "default": 33554432 },
+              "maxTotalBytes": { "type": "integer", "minimum": 1, "maximum": 500000000, "default": 67108864 }
             }
           },
           "botLoop": {

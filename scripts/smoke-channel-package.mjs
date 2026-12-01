@@ -1,7 +1,9 @@
 // Runs against an extracted package with the pinned SDK and mocked Fluxer I/O.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { EventEmitter } from "node:events";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -60,6 +62,7 @@ let failStatus;
 const attachmentDispatches = new Map();
 const automaticFailureSettled = Promise.withResolvers();
 const dispatchedMessages = [];
+const streamedContexts = new Map();
 const downloads = [];
 const attachment = (id, filename, content_type, bytes) => ({
   id, filename, content_type, size: bytes.length,
@@ -67,8 +70,7 @@ const attachment = (id, filename, content_type, bytes) => ({
 });
 const inboundPdf = attachment("31", "café report.PDF", "application/pdf", pdf);
 const inboundPng = attachment("32", "photo.png", "image/png", png);
-// A valid PNG with a text chunk, exactly one byte over the SDK's default
-// saveMediaBuffer limit. Fluxer traffic remains mocked.
+// A valid PNG with a text chunk, one byte over the media store's default cap.
 const maxInboundFileBytes = 5 * 1024 * 1024 + 1;
 const pngText = Buffer.alloc(maxInboundFileBytes - png.length, 65);
 pngText.writeUInt32BE(pngText.length - 12);
@@ -83,6 +85,17 @@ const available = new Map([
   [inboundPdf.url, [pdf, inboundPdf]], [inboundPng.url, [png, inboundPng]],
   [inboundZip.url, [zipBytes, inboundZip]], [inboundLargePng.url, [largePng, inboundLargePng]],
 ]);
+const tenImages = Array.from({ length: 10 }, (_, i) =>
+  attachment(String(i + 60), "photo-" + i + ".png", "image/png", png));
+for (const item of tenImages) available.set(item.url, [png, item]);
+const largeSize = 29_000_000;
+const largeFile = { ...attachment("70", "large.bin", "application/octet-stream", png), size: largeSize };
+const truncatedFile = { ...attachment("71", "short.bin", "application/octet-stream", png), size: 130_000 };
+const cancelledFile = { ...truncatedFile, id: "72", url: truncatedFile.url.replace("/71/", "/72/") };
+const chunkSize = 64 * 1024;
+function largeChunk(offset) {
+  return Buffer.alloc(Math.min(chunkSize, largeSize - offset), offset / chunkSize % 251);
+}
 globalThis.WebSocket = class extends EventEmitter {
   readyState = 1;
   constructor(url) {
@@ -104,12 +117,32 @@ globalThis.WebSocket = class extends EventEmitter {
   close() { this.readyState = 3; }
 };
 globalThis.fetch = async (url, init) => {
-  if (available.has(url) || url === missing.url) {
+  if (url === cancelledFile.url) {
+    return new Response(new ReadableStream({
+      start(stream) {
+        stream.enqueue(largeChunk(0));
+        init.signal.addEventListener("abort", () => stream.error(init.signal.reason), { once: true });
+      },
+    }), { headers: { "Content-Type": "application/octet-stream" } });
+  }
+  if (available.has(url) || [missing.url, largeFile.url, truncatedFile.url].includes(url)) {
     downloads.push(url);
     assert.equal(init.credentials, "omit");
     assert.equal(new Headers(init.headers).get("Authorization"), null);
     assert.equal(init.redirect, "error");
     if (url === missing.url) return new Response(null, { status: 410 });
+    if (url === largeFile.url || url === truncatedFile.url) {
+      let offset = 0;
+      const end = url === largeFile.url ? largeSize : chunkSize;
+      return new Response(new ReadableStream({
+        pull(stream) {
+          if (offset >= end) return stream.close();
+          const chunk = largeChunk(offset);
+          offset += chunk.length;
+          stream.enqueue(chunk);
+        },
+      }), { headers: { "Content-Type": "application/octet-stream" } });
+    }
     const [bytes, item] = available.get(url);
     return new Response(bytes, { headers: { "Content-Type": item.content_type } });
   }
@@ -161,7 +194,6 @@ assert.equal(typeof plugin.outbound.sendMedia, "function");
 const cfg = {
   channels: { [channel]: {
     enabled: true, origin, guildId: "30", channelId: "20", agentId: "fixture",
-    inboundAttachments: { maxFileBytes: maxInboundFileBytes, maxTotalBytes: 6 * 1024 * 1024 },
   } },
   bindings: [{ agentId: "fixture", match: { channel, accountId: "default", guildId: "30" } }],
 };
@@ -190,10 +222,10 @@ const started = plugin.gateway.startAccount({
   getStatus: () => status, setStatus: (s) => { status = s; },
   channelRuntime: {
     routing: { resolveAgentRoute },
-    text: { chunkText: (text) => text === "Normal final reply" ? ["Normal final", "reply"] : [text] }, media: { saveMediaBuffer },
+    text: { chunkText: (text) => text === "Normal final reply" ? ["Normal final", "reply"] : [text] },
     inbound: {
       buildContext(args) {
-        if (["15", "17", "21", "22"].includes(args.messageId)) {
+        if (["15", "17", "21", "22", "23", "24", "25"].includes(args.messageId)) {
           attachmentDispatches.set(args.messageId, { facts: args.media, body: args.message.body, raw: args.message.rawBody, agent: args.message.bodyForAgent });
         }
         return buildChannelInboundEventContext(args);
@@ -239,8 +271,8 @@ const started = plugin.gateway.startAccount({
             },
           });
         }
-        if (ctxPayload.MessageSid === "22") {
-          assert.deepEqual(ctxPayload.media.map(({ kind, contentType }) => [kind, contentType]), [["image", "image/png"]]);
+        if (["22", "23", "24", "25"].includes(ctxPayload.MessageSid)) {
+          streamedContexts.set(ctxPayload.MessageSid, ctxPayload);
           return { queuedFinal: false, counts: {} };
         }
         if (["15", "17", "18", "21"].includes(ctxPayload.MessageSid)) {
@@ -463,24 +495,24 @@ try {
   await assertFile(posts[offset], 0, "application/zip", "données.zip", zipBytes);
   assert.equal(voiceJson(posts[offset]).content, "Automatic ZIP caption");
   assert.equal(voiceJson(posts[offset]).message_reference.message_id, "15");
-  assert.deepEqual(downloads, [inboundPdf.url, inboundPng.url, inboundZip.url]);
+  assert.deepEqual(downloads, [inboundPdf.url, inboundPng.url, inboundZip.url, missing.url]);
 
   // Attachment-only still uses ordinary scope and mention rules. Unavailable
   // files don't cause a standalone notice, scoped or otherwise.
   socket.message("19", { content: "", mentions: [], attachments: [inboundZip] });
   socket.message("16", { content: "<@99>", attachments: [rejected] });
   await sleep(20);
-  assert.deepEqual(downloads, [inboundPdf.url, inboundPng.url, inboundZip.url]);
+  assert.deepEqual(downloads, [inboundPdf.url, inboundPng.url, inboundZip.url, missing.url]);
   resolved.requireMention = false;
   socket.message("17", { content: "", mentions: [], attachments: [inboundZip, missing] });
-  await waitFor(() => attachmentDispatches.has("17") && downloads.length === 5);
+  await waitFor(() => attachmentDispatches.has("17") && downloads.length === 6);
   assert.equal(attachmentDispatches.get("17").body, "[file attached]");
   assert.equal(attachmentDispatches.get("17").agent, "[file attached]\n\n[One or more Fluxer attachments were unavailable.]");
   socket.message("20", { content: "", mentions: [], attachments: [missing] });
   socket.message("21", { content: "Ordinary chatter", mentions: [], attachments: [rejected] });
   await waitFor(() => dispatchedMessages.includes("21"));
   assert.equal(attachmentDispatches.get("21").agent, "Ordinary chatter");
-  assert.deepEqual(downloads.slice(3), [inboundZip.url, missing.url, missing.url]);
+  assert.deepEqual(downloads.slice(4), [inboundZip.url, missing.url, missing.url]);
   assert.equal(posts.length, offset + 1);
 
   socket.message("22", { content: "", attachments: [inboundLargePng] });
@@ -488,7 +520,45 @@ try {
   assert.equal(downloads.at(-1), inboundLargePng.url);
   const largeImageContext = attachmentDispatches.get("22");
   assert.equal(largeImageContext.body, "[image attached]");
+  assert.deepEqual(streamedContexts.get("22").media.map(({ kind, contentType }) => [kind, contentType]), [["image", "image/png"]]);
   assert.deepEqual(await readFile(largeImageContext.facts[0].path), largePng);
+
+  socket.message("23", { content: "", attachments: tenImages });
+  await waitFor(() => dispatchedMessages.includes("23"));
+  const imageFacts = attachmentDispatches.get("23").facts;
+  assert.deepEqual(downloads.slice(-10), tenImages.map(item => item.url));
+  assert.deepEqual(imageFacts.map(fact => fact.fileName), tenImages.map(item => item.filename));
+  assert.equal(new Set(imageFacts.map(fact => fact.path)).size, 10);
+  assert.deepEqual(imageFacts.map(({ kind, contentType }) => [kind, contentType]),
+    tenImages.map(() => ["image", "image/png"]));
+  assert.deepEqual(streamedContexts.get("23").media.map(fact => fact.path), imageFacts.map(fact => fact.path));
+  for (const { path } of imageFacts) assert.deepEqual(await readFile(path), png);
+
+  socket.message("24", { content: "", attachments: [largeFile] });
+  await waitFor(() => dispatchedMessages.includes("24"));
+  const [largeFact] = attachmentDispatches.get("24").facts;
+  assert.equal(attachmentDispatches.get("24").body, "[file attached]");
+  assert.equal(largeFact.fileName, largeFile.filename);
+  assert.deepEqual(streamedContexts.get("24").media.map(fact => fact.path), [largeFact.path]);
+  assert.equal((await stat(largeFact.path)).size, largeSize);
+  assert.equal(downloads.at(-1), largeFile.url);
+  const expectedHash = createHash("sha256");
+  for (let offset = 0; offset < largeSize; offset += chunkSize) expectedHash.update(largeChunk(offset));
+  const storedHash = createHash("sha256");
+  for await (const chunk of createReadStream(largeFact.path)) storedHash.update(chunk);
+  assert.equal(storedHash.digest("hex"), expectedHash.digest("hex"));
+
+  const inboundDir = join(mediaDir, "inbound");
+  const filesBeforeFailure = (await readdir(inboundDir)).sort();
+  socket.message("25", { content: "<@99> Keep this caption", attachments: [truncatedFile] });
+  await waitFor(() => dispatchedMessages.includes("25"));
+  assert.equal(downloads.at(-1), truncatedFile.url);
+  assert.ok(!streamedContexts.get("25").media?.length);
+  assert.equal(streamedContexts.get("25").BodyForAgent,
+    "Keep this caption\n\n[One or more Fluxer attachments were unavailable.]");
+  assert.deepEqual((await readdir(inboundDir)).sort(), filesBeforeFailure,
+    "A truncated stream must leave neither a published file nor a temporary file");
+
 
   const explicitDocument = { ...explicitImage, mediaUrl: explicitText, text: "Explicit TXT caption" };
   assert.equal((await plugin.outbound.sendMedia(explicitDocument)).messageId, String(100 + offset + 1));
@@ -531,8 +601,20 @@ try {
   assert.ok(!dispatchedMessages.some(id => ["16", "19", "20"].includes(id)));
   assert.ok(posts.at(-1) instanceof FormData);
   assert.equal(voiceJson(posts.at(-1)).message_reference.message_id, "18");
+
+  // Wait until actual SDK staging exists, then abort the channel while the body
+  // is incomplete. A cancelled download must neither publish nor dispatch.
+  const beforeCancel = (await readdir(inboundDir)).sort();
+  socket.message("26", { content: "<@99> Never dispatch", attachments: [cancelledFile] });
+  const provisionalFiles = async () => (await readdir(inboundDir)).filter(name => !beforeCancel.includes(name));
+  for (let i = 0; i < 250 && !(await provisionalFiles()).length; i++) await sleep(10);
+  assert.ok((await provisionalFiles()).length, "The native writer must stage data before cancellation");
+  controller.abort();
+  for (let i = 0; i < 250 && (await provisionalFiles()).length; i++) await sleep(10);
+  assert.deepEqual((await readdir(inboundDir)).sort(), beforeCancel);
+  assert.ok(!dispatchedMessages.includes("26"));
 } finally {
   controller.abort();
   await started;
 }
-console.log("OpenClaw " + version + " packaged identity, routing, status-card, voice, image and generic attachment smoke passed (mock Fluxer)");
+console.log("OpenClaw " + version + " packaged identity, routing, status-card, voice, image (including ten in one message) and generic attachment (including streamed 29 MB and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");

@@ -4,6 +4,7 @@ import { stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { after, before, test, type TestContext } from "node:test";
+import type { MediaStreamWriter } from "../src/inbound-attachments.ts";
 import { createTransport, type FluxerMessage } from "../src/transport.ts";
 import { dispatchInbound, inboundTrigger, resolveAccount } from "../src/channel.ts";
 import { nativeWav } from "./fixtures/voice.ts";
@@ -58,6 +59,7 @@ function setup(t: TestContext, overrides: {
   editResult?: object;
   hangOnSend?: boolean;
   media?: (url: string) => Response;
+  saveMediaStream?: MediaStreamWriter;
 } = {}) {
   const startupOrigin = overrides.origin ?? origin;
   const api = overrides.api ?? origin + "/api";
@@ -100,13 +102,21 @@ function setup(t: TestContext, overrides: {
     throw new Error("Unexpected URL (no network fallback)");
   });
   t.after(() => controller.abort());
+  const storedBytes: Buffer[] = [];
   const promise = createTransport({
+    saveMediaStream: overrides.saveMediaStream ?? (async (stream, contentType) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of stream) chunks.push(Buffer.from(chunk as Uint8Array));
+      const bytes = Buffer.concat(chunks);
+      const id = String(storedBytes.push(bytes));
+      return { id, path: "/mock/inbound/" + id, size: bytes.length, contentType };
+    }),
     origin: startupOrigin, token, signal: controller.signal,
     onMessage: (message) => messages.push(message),
     onReady: () => events.push("ready"),
     onError: (event) => events.push(event),
   });
-  return { calls, messages, events, controller, promise };
+  return { calls, messages, events, controller, promise, storedBytes };
 }
 
 test("discovers on the configured origin without auth and waits for verified READY", async (t) => {
@@ -334,9 +344,22 @@ test("verified current images reach stock SDK media facts only after all inbound
   };
   let mediaAvailable = true;
   let saveAvailable = true;
+  let saveAttempts = 0;
   const { calls, messages, promise, controller } = setup(t, {
     media: () => mediaAvailable ? new Response(png, { headers: { "Content-Type": "image/png" } }) :
       new Response(null, { status: 404 }),
+    async saveMediaStream(stream, mime, dir, maxBytes, fileName) {
+      saveAttempts++;
+      if (!saveAvailable) throw new Error("private SDK error");
+      assert.equal(mime, "image/png");
+      assert.equal(dir, "inbound");
+      assert.equal(maxBytes, png.length);
+      assert.equal(fileName, "photo.png");
+      const chunks: Buffer[] = [];
+      for await (const chunk of stream) chunks.push(Buffer.from(chunk as Uint8Array));
+      assert.deepEqual(Buffer.concat(chunks), png);
+      return { path: "/mock/inbound/photo.png", id: "photo.png", size: png.length };
+    },
   });
   await nextTurn();
   const [socket] = Socket.sockets;
@@ -348,23 +371,10 @@ test("verified current images reach stock SDK media facts only after all inbound
   let matchedBy = "binding.peer";
   const contexts: any[] = [];
   const logs: string[] = [];
-  let saveAttempts = 0;
   const ctx = {
     account, cfg, abortSignal: controller.signal,
     channelRuntime: {
       routing: { resolveAgentRoute: () => ({ agentId: "fixture", sessionKey: "fixture-session", matchedBy }) },
-      media: {
-        saveMediaBuffer: async (bytes: Buffer, mime: string, dir: string, maxBytes: number, fileName: string) => {
-          saveAttempts++;
-          if (!saveAvailable) throw new Error("private SDK error");
-          assert.deepEqual(bytes, png);
-          assert.equal(mime, "image/png");
-          assert.equal(dir, "inbound");
-          assert.equal(maxBytes, 5 * 1024 * 1024);
-          assert.equal(fileName, "photo.png");
-          return { path: "/mock/inbound/photo.png" };
-        },
-      },
       inbound: {
         buildContext: (facts: any) => facts,
         dispatch: async ({ ctxPayload }: any) => { contexts.push(ctxPayload); },
@@ -471,7 +481,7 @@ for (const official of [true, false]) {
   test(`generic attachment media origins (official=${official})`, async t => {
     const bytes = Buffer.from("%PDF-1.4\n%%EOF\n");
     const configured = official ? "https://fluxer.app" : origin;
-    const { calls, messages, promise } = setup(t, {
+    const { calls, messages, promise, storedBytes } = setup(t, {
       ...(official ? { origin: configured, api: "https://api.fluxer.app", gateway: "wss://gateway.fluxer.app" } : {}),
       media: () => new Response(bytes, { headers: { "content-type": "application/pdf" } }),
     });
@@ -487,7 +497,8 @@ for (const official of [true, false]) {
     socket.dispatch("MESSAGE_CREATE", { ...message, attachments });
     const admitted = official ? attachments.slice(0, 2) : attachments.slice(0, 1);
     assert.deepEqual(messages[0].inboundAttachments?.attachments.map(item => item.url), admitted.map(item => item.url));
-    assert.deepEqual((await transport.downloadAttachments(messages[0])).map(item => item.bytes), admitted.map(() => bytes));
+    assert.equal((await transport.storeAttachments(messages[0])).length, admitted.length);
+    assert.deepEqual(storedBytes, admitted.map(() => bytes));
     const downloads = calls.filter(({ url }) => url.includes("/attachments/"));
     assert.deepEqual(downloads.map(({ url, init }) => [
       url, init.redirect, init.credentials, new Headers(init.headers).get("Authorization"),

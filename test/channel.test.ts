@@ -55,7 +55,7 @@ test("two near-simultaneous authors keep native identities and reply targets in 
   let typingCount = 0;
   const controller = new AbortController();
   const transport = { botId: "44", signal: controller.signal, downloadVoice: async () => undefined, typing: async () => { typingCount++; }, stop: async () => {},
-    inGuild: async () => true, downloadAttachments: async () => [],
+    inGuild: async () => true, storeAttachments: async () => [],
     send: async (...args: unknown[]) => { sent.push(args); return "999"; } };
   const ctx = {
     account, cfg: config,
@@ -466,17 +466,17 @@ test("inbound attachment overrides preserve defaults and reject invalid settings
     "fluxer-for-openclaw": { ...config.channels["fluxer-for-openclaw"], inboundAttachments },
   } }, { FLUXER_BOT_TOKEN: "fixture.token" });
   const MiB = 1024 * 1024;
-  assert.deepEqual(account.inboundAttachmentLimits, { maxCount: 3, maxFileBytes: 5 * MiB, maxTotalBytes: 10 * MiB });
-  const valid = { maxCount: 10, maxFileBytes: 10 * MiB, maxTotalBytes: 10 * MiB };
+  assert.deepEqual(account.inboundAttachmentLimits, { maxCount: 10, maxFileBytes: 32 * MiB, maxTotalBytes: 64 * MiB });
+  const valid = { maxCount: 10, maxFileBytes: 500_000_000, maxTotalBytes: 500_000_000 };
   assert.deepEqual(resolve(valid).inboundAttachmentLimits, valid);
   assert.equal(configurationError(resolve(valid)), undefined);
   assert.deepEqual(resolve({ maxCount: 1 }).inboundAttachmentLimits,
-    { maxCount: 1, maxFileBytes: 5 * MiB, maxTotalBytes: 10 * MiB });
+    { maxCount: 1, maxFileBytes: 32 * MiB, maxTotalBytes: 64 * MiB });
   assert.equal(configurationError(resolve({ maxFileBytes: 1, maxTotalBytes: 1 })), undefined);
   for (const invalid of [
     null, [], "unlimited", { maxExtra: 1 }, { maxCount: 0 }, { maxCount: 11 },
     { maxCount: 1.5 }, { maxFileBytes: "5" }, { maxFileBytes: null }, { maxFileBytes: 0 },
-    { maxFileBytes: Infinity }, { maxFileBytes: 10 * MiB + 1 }, { maxTotalBytes: 10 * MiB + 1 },
-    { maxTotalBytes: 0 }, { maxTotalBytes: 5 * MiB - 1 }, { maxFileBytes: 2, maxTotalBytes: 1 },
+    { maxFileBytes: Infinity }, { maxFileBytes: 500_000_001 }, { maxTotalBytes: 500_000_001 },
+    { maxTotalBytes: 0 }, { maxTotalBytes: 32 * MiB - 1 }, { maxFileBytes: 2, maxTotalBytes: 1 },
   ]) assert.match(configurationError(resolve(invalid))!, /^invalid inboundAttachments/);
 });

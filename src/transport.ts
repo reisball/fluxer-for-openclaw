@@ -8,8 +8,8 @@ import {
   Routes,
 } from "@fluxerjs/core";
 import { GatewayCloseCodes, WebSocketManager, shouldReconnectOnClose } from "@fluxerjs/ws";
-import { downloadAttachments, normalizeAttachments } from "./inbound-attachments.ts";
-import type { DownloadedAttachment, InboundAttachmentLimits } from "./inbound-attachments.ts";
+import { storeAttachments, normalizeAttachments } from "./inbound-attachments.ts";
+import type { StoredAttachment, InboundAttachmentLimits, MediaStreamWriter } from "./inbound-attachments.ts";
 import { downloadVoice, normalizeVoiceAttachment } from "./inbound-voice.ts";
 import type { DownloadedVoice, VoiceAttachment, VoiceEndpoints } from "./inbound-voice.ts";
 import { voiceLimitsFromDiscovery, type VoiceLimits } from "./outbound-voice.ts";
@@ -48,12 +48,13 @@ export interface Transport {
   sendVoice(channelId: string, bytes: Buffer, metadata: { duration: number; waveform: string },
     replyToId?: string, options?: SendOptions): Promise<string>;
   typing(channelId: string): Promise<void>;
-  downloadAttachments(message: FluxerMessage): Promise<DownloadedAttachment[]>;
+  storeAttachments(message: FluxerMessage): Promise<StoredAttachment[]>;
   downloadVoice(message: FluxerMessage): Promise<DownloadedVoice | undefined>;
   stop(): Promise<void>;
 }
 
 interface TransportOptions {
+  saveMediaStream: MediaStreamWriter;
   inboundAttachmentLimits?: InboundAttachmentLimits;
   origin: string;
   token: string;
@@ -208,7 +209,7 @@ async function request(url: string, signal: AbortSignal, token?: string, method 
 }
 
 export async function createTransport({
-  origin, token, signal, onMessage, onReady, onError, inboundAttachmentLimits,
+  origin, token, signal, onMessage, onReady, onError, inboundAttachmentLimits, saveMediaStream,
 }: TransportOptions): Promise<Transport> {
   const bootstrap = endpoint(origin, "https:");
   if (!bootstrap || !/^https:\/\/[^/]+\/?$/i.test(origin)) {
@@ -445,10 +446,10 @@ export async function createTransport({
         if (result.status === 429) throw new TransportError("fluxer_rate_limited");
         if (result.status < 200 || result.status >= 300) throw new TransportError("fluxer_typing_unconfirmed");
       },
-      downloadAttachments(message) {
-        return downloadAttachments(
+      storeAttachments(message) {
+        return storeAttachments(
           message.inboundAttachments?.attachments ?? [], voiceEndpoints.mediaOrigins,
-          message.channelId, lifetime.signal, inboundAttachmentLimits,
+          message.channelId, lifetime.signal, saveMediaStream, inboundAttachmentLimits,
         );
       },
       async downloadVoice(message) {

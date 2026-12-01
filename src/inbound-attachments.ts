@@ -1,14 +1,14 @@
 import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
 import { isSafeAttachmentFilename } from "./attachment-filename.ts";
 
-export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
-// Preserve the existing wire scan and transfer ceilings. These are local
-// resource budgets, not Fluxer upload or OpenClaw model limits.
+export const DEFAULT_ATTACHMENT_FILE_BYTES = 32 * 1024 * 1024;
+// Scan at most one Fluxer message worth of attachment metadata.
 const MAX_WIRE_ATTACHMENTS = 10;
-const MAX_TRANSFER_BYTES = 10 * 1024 * 1024;
+// Bound disk writes per admitted message even when the operator raises defaults.
+export const MAX_ATTACHMENT_TRANSFER_BYTES = 500_000_000;
 export type InboundAttachmentLimits = Readonly<{ maxCount: number; maxFileBytes: number; maxTotalBytes: number }>;
 const defaultLimits: InboundAttachmentLimits = {
-  maxCount: 3, maxFileBytes: MAX_ATTACHMENT_BYTES, maxTotalBytes: MAX_TRANSFER_BYTES,
+  maxCount: MAX_WIRE_ATTACHMENTS, maxFileBytes: DEFAULT_ATTACHMENT_FILE_BYTES, maxTotalBytes: 64 * 1024 * 1024,
 };
 
 export function resolveInboundAttachmentLimits(raw: unknown): InboundAttachmentLimits | undefined {
@@ -20,8 +20,8 @@ export function resolveInboundAttachmentLimits(raw: unknown): InboundAttachmentL
     return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max ? value : undefined;
   };
   const maxCount = read("maxCount", MAX_WIRE_ATTACHMENTS);
-  const maxFileBytes = read("maxFileBytes", MAX_TRANSFER_BYTES);
-  const maxTotalBytes = read("maxTotalBytes", MAX_TRANSFER_BYTES);
+  const maxFileBytes = read("maxFileBytes", MAX_ATTACHMENT_TRANSFER_BYTES);
+  const maxTotalBytes = read("maxTotalBytes", MAX_ATTACHMENT_TRANSFER_BYTES);
   if (maxCount === undefined || maxFileBytes === undefined || maxTotalBytes === undefined ||
       maxFileBytes > maxTotalBytes) return;
   return { maxCount, maxFileBytes, maxTotalBytes };
@@ -40,12 +40,15 @@ export type InboundAttachment = AttachmentFormat & {
   expiresAt?: number;
 };
 
-export type DownloadedAttachment = {
+export type StoredAttachment = {
   kind: AttachmentFormat["kind"];
   contentType: AttachmentFormat["contentType"];
   fileName: string;
-  bytes: Buffer;
+  path: string;
 };
+
+// The public media-store SDK owns MIME detection, temporary files and publication.
+export type MediaStreamWriter = typeof import("openclaw/plugin-sdk/media-store").saveMediaStream;
 
 function baseMime(value: unknown) {
   return typeof value === "string" ? value.split(";", 1)[0].trim().toLowerCase() : "";
@@ -89,35 +92,36 @@ export function normalizeAttachments(
 const pngMagic = Buffer.from("89504e470d0a1a0a", "hex");
 const pngEnd = Buffer.from("0000000049454e44ae426082", "hex");
 
-function matchesImageType(bytes: Buffer, contentType: ImageType) {
+function matchesImageType(head: Buffer, tail: Buffer, size: number, contentType: ImageType) {
   // Check the format's byte markers independently of all MIME metadata. This
   // identifies a container, not whether the full image can be decoded.
   if (contentType === "image/png") {
-    return bytes.length >= 45 && bytes.subarray(0, 8).equals(pngMagic) &&
-      bytes.readUInt32BE(8) === 13 && bytes.toString("latin1", 12, 16) === "IHDR" &&
-      bytes.readUInt32BE(16) > 0 && bytes.readUInt32BE(20) > 0 && bytes.subarray(-12).equals(pngEnd);
+    return size >= 45 && head.subarray(0, 8).equals(pngMagic) &&
+      head.readUInt32BE(8) === 13 && head.toString("latin1", 12, 16) === "IHDR" &&
+      head.readUInt32BE(16) > 0 && head.readUInt32BE(20) > 0 && tail.equals(pngEnd);
   }
   if (contentType === "image/jpeg") {
-    return bytes.length >= 12 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff &&
-      bytes[3] > 0xbf && bytes[3] < 0xff && bytes.at(-2) === 0xff && bytes.at(-1) === 0xd9;
+    return size >= 12 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff &&
+      head[3] > 0xbf && head[3] < 0xff && tail.at(-2) === 0xff && tail.at(-1) === 0xd9;
   }
-  return bytes.length >= 20 && bytes.toString("latin1", 0, 4) === "RIFF" &&
-    bytes.readUInt32LE(4) === bytes.length - 8 && bytes.toString("latin1", 8, 12) === "WEBP" &&
-    ["VP8 ", "VP8L", "VP8X"].includes(bytes.toString("latin1", 12, 16)) &&
-    bytes.readUInt32LE(16) > 0 && bytes.readUInt32LE(16) <= bytes.length - 20;
+  return size >= 20 && head.toString("latin1", 0, 4) === "RIFF" &&
+    head.readUInt32LE(4) === size - 8 && head.toString("latin1", 8, 12) === "WEBP" &&
+    ["VP8 ", "VP8L", "VP8X"].includes(head.toString("latin1", 12, 16)) &&
+    head.readUInt32LE(16) > 0 && head.readUInt32LE(16) <= size - 20;
 }
 
-export async function downloadAttachments(
+export async function storeAttachments(
   attachments: readonly InboundAttachment[],
   origins: readonly string[],
   channelId: string,
   lifetime: AbortSignal,
+  saveMediaStream: MediaStreamWriter,
   limits = defaultLimits,
-): Promise<DownloadedAttachment[]> {
-  // One shared deadline including response headers and streamed bodies.
+): Promise<StoredAttachment[]> {
+  // One shared deadline including response headers, streamed bodies and storage.
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
   let remaining = limits.maxTotalBytes;
-  const downloaded: DownloadedAttachment[] = [];
+  const stored: StoredAttachment[] = [];
   for (const attachment of attachments.slice(0, limits.maxCount)) {
     const { id, fileName, size, contentType, url, expiresAt, kind } = attachment;
     const imageType = kind === "image" ? attachment.contentType : undefined;
@@ -139,26 +143,42 @@ export async function downloadAttachments(
       }
       const reader = response.body.getReader();
       try {
-        const bytes = Buffer.allocUnsafe(size);
-        let offset = 0;
-        while (!signal.aborted) {
-          const { done, value } = await reader.read();
-          if (done) {
-            if (!signal.aborted && offset === size && (!imageType || matchesImageType(bytes, imageType))) {
-              downloaded.push({ kind, bytes, contentType: mime || contentType, fileName });
+        async function* checkedBody() {
+          // Keep the existing image container checks without retaining the file.
+          const head = imageType && Buffer.alloc(24);
+          const tail = imageType && Buffer.alloc(12);
+          let offset = 0;
+          while (true) {
+            signal.throwIfAborted();
+            const { done, value } = await reader.read();
+            signal.throwIfAborted();
+            if (done) break;
+            // Rejected responses still consume the shared transfer budget.
+            remaining = Math.max(0, remaining - value.byteLength);
+            if (value.byteLength > size - offset) throw new Error("Fluxer attachment exceeded declared size");
+            if (head && tail) {
+              if (offset < head.length) head.set(value.subarray(0, head.length - offset), offset);
+              if (value.byteLength >= tail.length) tail.set(value.subarray(-tail.length));
+              else {
+                tail.copyWithin(0, value.byteLength);
+                tail.set(value, tail.length - value.byteLength);
+              }
             }
-            break;
+            offset += value.byteLength;
+            yield value;
           }
-          // Also charge bytes from rejected responses to the per-message budget.
-          remaining = Math.max(0, remaining - value.byteLength);
-          if (value.byteLength > size - offset) break;
-          bytes.set(value, offset);
-          offset += value.byteLength;
+          // Throw before the SDK publishes its temporary file.
+          if (offset !== size || (imageType && head && tail && !matchesImageType(head, tail, size, imageType))) {
+            throw new Error("Invalid Fluxer attachment body");
+          }
         }
+        const saved = await saveMediaStream(checkedBody(), mime || contentType, "inbound", size, fileName,
+          undefined, { assertCommitAllowed: () => signal.throwIfAborted(), durable: true });
+        stored.push({ kind, path: saved.path, contentType: imageType ?? saved.contentType ?? (mime || contentType), fileName });
       } finally {
         void reader.cancel().catch(() => {});
       }
     } catch { /* Failed, timed-out or redirected downloads are unavailable. */ }
   }
-  return lifetime.aborted ? [] : downloaded;
+  return lifetime.aborted ? [] : stored;
 }

@@ -1,4 +1,5 @@
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
+import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 import { buildChannelProgressDraftLine } from "openclaw/plugin-sdk/channel-outbound";
 import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.ts";
 import { createBotLoopGuard } from "./bot-loop.ts";
@@ -61,7 +62,7 @@ export const plugin = {
       if (starting || liveAccounts.has(accountId)) throw new Error("Fluxer account already running");
       const sdk = ctx.channelRuntime;
       if (!sdk?.inbound?.buildContext || !sdk.inbound.dispatch || !sdk?.routing?.resolveAgentRoute ||
-          !sdk?.text?.chunkText || !sdk?.media?.saveMediaBuffer) {
+          !sdk?.text?.chunkText) {
         throw new Error("Fluxer: incompatible OpenClaw channel runtime");
       }
       const log = createLogger(ctx);
@@ -80,7 +81,7 @@ export const plugin = {
       try {
         transport = await createTransport({
           origin: ctx.account.origin, token: ctx.account.token, signal: ctx.abortSignal,
-          inboundAttachmentLimits: ctx.account.inboundAttachmentLimits,
+          inboundAttachmentLimits: ctx.account.inboundAttachmentLimits, saveMediaStream,
           onReady: () => {
             if (ctx.abortSignal.aborted) return;
             ready = true;
