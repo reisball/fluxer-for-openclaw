@@ -54,6 +54,10 @@
             "type": "boolean",
             "default": false
           },
+          "voiceTranscriptReply": {
+            "type": "boolean",
+            "default": false
+          },
           "botAllowFrom": {
             "type": "array",
             "uniqueItems": true,
@@ -224,6 +228,10 @@
         "showVoiceTranscript": {
           "label": "Show voice transcripts",
           "help": "Post successful transcripts as regular messages prefixed with 📝 in the same Fluxer conversation (off by default)."
+        },
+        "voiceTranscriptReply": {
+          "label": "Post voice transcripts as replies",
+          "help": "When voice transcripts are enabled, link each transcript post to the original voice message without notifying its author (off by default)."
         },
         "statusCard": {
           "label": "Live status card",
