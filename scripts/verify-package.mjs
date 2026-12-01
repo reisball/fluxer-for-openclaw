@@ -76,7 +76,9 @@ try {
     const staged = join(temp, "package");
     const deps = join(staged, "node_modules");
     mkdirSync(deps);
-    symlinkSync(resolve("node_modules/@fluxerjs"), join(deps, "@fluxerjs"), "dir");
+    for (const dependency of ["@fluxerjs", "form-data-encoder"]) {
+      symlinkSync(resolve("node_modules", dependency), join(deps, dependency), "dir");
+    }
     symlinkSync(resolve(process.env.OPENCLAW_SDK_ROOT), join(deps, "openclaw"), "dir");
     execFileSync(process.execPath, ["scripts/smoke-channel-package.mjs", staged, join(temp, "state")], { stdio: "inherit" });
   }

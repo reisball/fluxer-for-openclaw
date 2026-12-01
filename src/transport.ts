@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   DEFAULT_INSTANCE_ENDPOINTS,
   GatewayOpcodes,
@@ -7,6 +8,7 @@ import {
   MessageType,
   Routes,
 } from "@fluxerjs/core";
+import { FormDataEncoder } from "form-data-encoder";
 import { GatewayCloseCodes, WebSocketManager, shouldReconnectOnClose } from "@fluxerjs/ws";
 import { storeAttachments, normalizeAttachments } from "./inbound-attachments.ts";
 import type { MediaStreamWriter } from "./inbound-attachments.ts";
@@ -187,22 +189,30 @@ function validatedDiscovery(value: unknown, origin: string) {
 
 async function request(url: string, signal: AbortSignal, token?: string, method = "GET", body?: object) {
   try {
-    const multipart = body instanceof FormData;
+    const upload = body instanceof FormDataEncoder ? body : undefined;
+    const multipart = upload || body instanceof FormData;
     const response = await fetch(url, {
       method, signal, redirect: "error",
       headers: {
         Accept: "application/json",
         ...(token ? { Authorization: `Bot ${token}` } : {}),
+        ...upload?.headers,
         ...(body && !multipart ? { "Content-Type": "application/json" } : {}),
       },
-      ...(body ? { body: multipart ? body : JSON.stringify(body) } : {}),
+      // Native fetch may replay FormData on 421. A stream has no reusable
+      // source, while the encoder still supplies the exact multipart length.
+      ...(upload ? { body: ReadableStream.from(upload.encode()), duplex: "half" as const }
+        : body ? { body: body instanceof FormData ? body : JSON.stringify(body) } : {}),
     });
     if (response.ok) {
       const text = await response.text();
       return { status: response.status, data: text ? JSON.parse(text) as unknown : undefined };
     }
     // Don't expose bodies, endpoint URLs, SDK errors or abort reasons to callers.
-    await response.body?.cancel();
+    // A non-2xx status already received remains usable even if discarding
+    // the irrelevant response body races with cancellation.
+    if (upload) await response.body?.cancel().catch(() => {});
+    else await response.body?.cancel();
     return { status: response.status, data: undefined };
   } catch {
     if (signal.aborted) throw new TransportError("fluxer_request_aborted");
@@ -420,17 +430,21 @@ export async function createTransport({
           form.set(`files[${id}]`, blob, filename);
           bytes += blob.size;
         });
+        const upload = new FormDataEncoder(form, "fluxer-" + randomBytes(18).toString("hex"));
         options?.signal?.throwIfAborted();
+        requireActive();
         const deadline = AbortSignal.timeout(attachmentUploadTimeoutMs(bytes, options?.timing));
         const active = AbortSignal.any([lifetime.signal, deadline, ...(options?.signal ? [options.signal] : [])]);
         let result: Awaited<ReturnType<typeof request>>;
         try {
-          result = await request(api + Routes.channelMessages(channelId), active, token, "POST", form);
+          result = await request(api + Routes.channelMessages(channelId), active, token, "POST", upload);
         } catch {
-          options?.signal?.throwIfAborted();
-          requireActive();
-          if (deadline.aborted) throw new OutboundAttachmentError("fluxer_attachment_upload_timeout",
-            "Could not confirm attachment delivery: the Fluxer upload timed out.");
+          if (deadline.aborted && active.reason === deadline.reason) {
+            throw new OutboundAttachmentError("fluxer_attachment_upload_timeout",
+              "Could not confirm attachment delivery: the Fluxer upload timed out.");
+          }
+          if (active.aborted) throw new OutboundAttachmentError("fluxer_attachment_upload_cancelled",
+            "Could not confirm attachment delivery: the Fluxer upload was cancelled.");
           throw new OutboundAttachmentError("fluxer_attachment_upload_unconfirmed",
             "Could not confirm attachment delivery: the Fluxer upload did not return a usable response.");
         }

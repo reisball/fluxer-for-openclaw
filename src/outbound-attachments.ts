@@ -204,8 +204,16 @@ export async function deliverAttachmentPayload({
   }
   await afterSend?.(id, caption);
   for (const chunk of rest) {
-    await authorize(signal);
-    const textId = await transport.send(target, chunk, undefined, { signal, silent });
+    let textId: string;
+    try {
+      await authorize(signal);
+      textId = await transport.send(target, chunk, undefined, { signal, silent });
+    } catch (error) {
+      // Cancellation stops caption continuations, not the already confirmed
+      // attachment post. Return its receipt rather than implying no send.
+      if (signal.aborted) break;
+      throw error;
+    }
     await afterSend?.(textId, chunk);
   }
   return id;

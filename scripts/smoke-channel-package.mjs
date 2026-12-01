@@ -75,6 +75,7 @@ const attachmentDispatches = new Map();
 const settledUploads = new Map();
 const observedUploadErrors = new Map();
 let stallUpload;
+let deliverAutomaticAttachment;
 let failPlain;
 const sendWithoutMessageId = Symbol("sendWithoutMessageId");
 const dispatchedMessages = [];
@@ -228,13 +229,12 @@ globalThis.fetch = async (url, init) => {
       return new Response(null, { status: 204 });
     case origin + "/api/v1/channels/20/messages": {
       const n = posts.length;
-      const body = init.body instanceof FormData
-        ? await new Request(url, { method: "POST", body: init.body }).formData()
-        : init.body;
+      const multipart = init.body instanceof FormData || init.body instanceof ReadableStream;
+      const body = multipart ? await new Request(url, { ...init, signal: undefined }).formData() : init.body;
       posts.push(body);
       traffic.push(`POST ${100 + n}`);
-      if (failVoice && init.body instanceof FormData) throw new Error("Lost create response");
-      if (init.body instanceof FormData) {
+      if (failVoice && multipart) throw new Error("Lost create response");
+      if (multipart) {
         if (stallUpload) {
           stallUpload.resolve();
           return new Promise((_, reject) => init.signal.addEventListener("abort",
@@ -365,6 +365,7 @@ const started = plugin.gateway.startAccount({
         if (["86", "87", "88", "89", "90"].includes(ctxPayload.MessageSid) ||
             /^18[0-9]$/.test(ctxPayload.MessageSid)) {
           const id = ctxPayload.MessageSid;
+          if (id === "90") deliverAutomaticAttachment = () => delivery.deliver({ mediaUrl: autoZip }, { kind: "final" });
           const mediaUrl = { "86": remoteDeclared, "87": remoteStreamed, "88": explicitWav, "89": remoteStalled }[id] ?? autoZip;
           const turn = await dispatchChannelInboundTurn({
             ...params,
@@ -984,6 +985,48 @@ try {
     stallUpload = undefined;
   }
 
+  const userAbort = new AbortController();
+  const preDispatch = new AbortController();
+  const abortReason = new DOMException("DO-NOT-ECHO", "AbortError");
+  const userReceipts = [];
+  const beforeUserAbort = posts.length;
+  await assert.rejects(plugin.outbound.sendMedia({ ...explicitDocument, signal: preDispatch.signal,
+    onPlatformSendDispatch: () => preDispatch.abort(abortReason),
+    onDeliveryResult: result => userReceipts.push(result),
+  }), error => error === abortReason);
+  assert.equal(posts.length, beforeUserAbort);
+  await assertStagingEmpty();
+
+  stallUpload = Promise.withResolvers();
+  const cancelledSend = assert.rejects(plugin.outbound.sendMedia({ ...explicitDocument, signal: userAbort.signal,
+    onDeliveryResult: result => userReceipts.push(result),
+  }), {
+    code: "fluxer_attachment_upload_cancelled",
+    message: /^fluxer_attachment_upload_cancelled: Could not confirm attachment delivery: the Fluxer upload was cancelled[.]$/,
+  });
+  await Promise.race([stallUpload.promise, sleep(2500).then(() => assert.fail("Attachment POST did not start"))]);
+  userAbort.abort(abortReason);
+  await cancelledSend;
+  stallUpload = undefined;
+  assert.equal(posts.length, beforeUserAbort + 1);
+  assert.deepEqual(userReceipts, []);
+  await assertStagingEmpty();
+
+  const confirmedAbort = new AbortController();
+  const confirmedReceipts = [];
+  const beforeConfirmedAbort = posts.length;
+  const confirmed = await plugin.outbound.sendMedia({ ...explicitDocument, signal: confirmedAbort.signal,
+    text: "caption ".repeat(510),
+    onDeliveryResult: result => {
+      confirmedReceipts.push(result);
+      confirmedAbort.abort(abortReason);
+    },
+  });
+  assert.equal(confirmed.messageId, String(100 + beforeConfirmedAbort));
+  assert.deepEqual(confirmedReceipts, [confirmed]);
+  assert.equal(posts.length, beforeConfirmedAbort + 1, "Cancellation must stop remaining caption chunks");
+  await assertStagingEmpty();
+
   // Wait until actual SDK staging exists, then abort the channel while the body
   // is incomplete. A cancelled download must neither publish nor dispatch.
   const beforeCancel = (await readdir(inboundDir)).sort();
@@ -999,11 +1042,20 @@ try {
   // a retry or a notice posted to its target.
   stallUpload = Promise.withResolvers();
   const beforeShutdownUpload = posts.length;
-  const shutdownUpload = assert.rejects(plugin.outbound.sendMedia(explicitDocument), { name: "AbortError" });
+  const shutdownUpload = assert.rejects(plugin.outbound.sendMedia(explicitDocument), {
+    code: "fluxer_attachment_upload_cancelled",
+    message: /Could not confirm attachment delivery: .*cancelled/,
+  });
   await Promise.race([stallUpload.promise, sleep(2500).then(() => assert.fail("Attachment POST did not start"))]);
+  // The pending inbound download occupies the serial queue. Exercise the
+  // automatic delivery callback captured from a previous real SDK dispatch.
+  const shutdownAutomatic = assert.rejects(deliverAutomaticAttachment(), {
+    code: "fluxer_attachment_upload_cancelled",
+  });
+  await waitFor(() => posts.length === beforeShutdownUpload + 2);
   controller.abort();
-  await shutdownUpload;
-  assert.equal(posts.length, beforeShutdownUpload + 1);
+  await Promise.all([shutdownUpload, shutdownAutomatic]);
+  assert.equal(posts.length, beforeShutdownUpload + 2, "Neither cancelled upload should produce a notice or retry");
   await assertStagingEmpty();
   for (let i = 0; i < 250 && (await provisionalFiles()).length; i++) await sleep(10);
   assert.deepEqual((await readdir(inboundDir)).sort(), beforeCancel);

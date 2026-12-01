@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { openAsBlob } from "node:fs";
+import { createServer } from "node:http";
 import { mkdtemp, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -40,6 +41,7 @@ class Socket extends EventEmitter {
 }
 
 const originalSocket = globalThis.WebSocket;
+const originalFetch = globalThis.fetch;
 before(() => { globalThis.WebSocket = Socket as unknown as typeof WebSocket; });
 after(() => { globalThis.WebSocket = originalSocket; });
 
@@ -60,6 +62,7 @@ function setup(t: TestContext, overrides: {
   deleteStatus?: number;
   editResult?: object;
   hangOnSend?: boolean;
+  onSend?: (url: string, init: RequestInit) => Promise<Response>;
   media?: (url: string) => Response;
   saveMediaStream?: MediaStreamWriter;
 } = {}) {
@@ -88,6 +91,7 @@ function setup(t: TestContext, overrides: {
       return new Response(null, { status: 403 });
     }
     if (request === api.replace(/\/$/, "") + "/v1/channels/20/messages") {
+      if (overrides.onSend) return overrides.onSend(request, init);
       if (overrides.hangOnSend) {
         return new Promise((_, reject) => {
           init.signal?.addEventListener("abort", () => reject(new Error(token)), { once: true });
@@ -723,8 +727,8 @@ test("sends images and caption in one native multipart reply without pinging", a
     "Caption", "10", { silent: true }), "101");
   const [post] = calls.filter(({ init }) => init.method === "POST");
   assert.equal(post.url, origin + "/api/v1/channels/20/messages");
-  assert.equal(new Headers(post.init.headers).get("Content-Type"), null);
-  const form = post.init.body as FormData;
+  assert.match(new Headers(post.init.headers).get("Content-Type")!, /^multipart\/form-data; boundary=/);
+  const form = await new Request(post.url, post.init).formData();
   assert.deepEqual([...form.keys()], ["payload_json", "files[0]"]);
   assert.deepEqual(JSON.parse(form.get("payload_json") as string), {
     content: "Caption", flags: 4100,
@@ -746,6 +750,86 @@ test("rejects a refused image post without a retry or caption-only fallback", as
   await assert.rejects(transport.sendAttachments("20", [{ blob: new Blob(["fixture"], { type: "image/png" }),
     filename: "image-1.png", contentType: "image/png" }], "Caption", "10"), /fluxer_attachment_size_exceeded/);
   assert.equal(calls.filter(({ init }) => init.method === "POST").length, 1);
+});
+
+test("attachment 421, redirect and connection loss never replay an on-wire multipart POST", async (t) => {
+  const requests: { method?: string; url?: string; headers: Headers; body: Buffer }[] = [];
+  let outcome: "rejection" | "redirect" | "lost" = "rejection";
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push({ method: req.method, url: req.url, headers: new Headers(req.headers as Record<string, string>),
+      body: Buffer.concat(chunks) });
+    if (outcome === "lost") req.socket.destroy();
+    else if (outcome === "redirect") res.writeHead(307, { location: "/must-not-follow" }).end();
+    else res.writeHead(421).end("DO-NOT-ECHO");
+  });
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  const { promise } = setup(t, {
+    onSend: (url, init) => originalFetch("http://127.0.0.1:" + port + new URL(url).pathname, init),
+  });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const bytes = Buffer.from([0, 0xFE, 1, 0xFF]);
+  const filename = "rapport été.dat";
+  const send = () => transport.sendAttachments("20", [{
+    blob: new Blob([bytes]), filename, contentType: "application/octet-stream",
+  }], "Résumé", "10");
+  await assert.rejects(send(), (error: Error) => {
+    assert.match(error.message, /^fluxer_attachment_rejected_by_instance:/);
+    assert.doesNotMatch(error.message, /DO-NOT-ECHO/);
+    return true;
+  });
+  assert.equal(requests.length, 1, "Must not replay a multipart POST on HTTP 421");
+  const [{ method, url, headers, body }] = requests;
+  assert.equal(method, "POST");
+  assert.equal(url, "/api/v1/channels/20/messages");
+  assert.equal(headers.get("authorization"), "Bot " + token);
+  assert.equal(headers.get("content-length"), String(body.length));
+  assert.equal(headers.get("transfer-encoding"), null);
+  const fields = await new Response(body, { headers }).formData();
+  assert.equal(JSON.parse(fields.get("payload_json") as string).content, "Résumé");
+  const file = fields.get("files[0]") as File;
+  assert.equal(file.name, filename);
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), bytes);
+
+  for (const mode of ["redirect", "lost"] as const) {
+    outcome = mode;
+    const before = requests.length;
+    await assert.rejects(send(), { code: "fluxer_attachment_upload_unconfirmed",
+      message: /Could not confirm attachment delivery:/ });
+    assert.equal(requests.length, before + 1);
+    assert.equal(requests.at(-1)?.url, "/api/v1/channels/20/messages");
+  }
+});
+
+test("attachment cancellation distinguishes no dispatch from unknown delivery", async (t) => {
+  const { calls, promise, controller } = setup(t, { hangOnSend: true });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const files = [{ blob: new Blob(["fixture"]), filename: "file.bin", contentType: "application/octet-stream" }];
+  const abort = new AbortController();
+  const reason = new DOMException("private caller cancellation", "AbortError");
+  abort.abort(reason);
+  await assert.rejects(transport.sendAttachments("20", files, undefined, undefined, { signal: abort.signal }),
+    error => error === reason);
+  assert.equal(calls.filter(({ init }) => init.method === "POST").length, 0);
+
+  const pending = new AbortController();
+  const userSend = transport.sendAttachments("20", files, undefined, undefined, { signal: pending.signal });
+  pending.abort(reason);
+  const unknown = { code: "fluxer_attachment_upload_cancelled",
+    message: /^fluxer_attachment_upload_cancelled: Could not confirm attachment delivery: .*cancelled[.]$/ };
+  await assert.rejects(userSend, unknown);
+
+  const shutdownSend = transport.sendAttachments("20", files);
+  controller.abort();
+  await assert.rejects(shutdownSend, unknown);
+  assert.equal(calls.filter(({ init }) => init.method === "POST").length, 2);
 });
 
 test("gives a 200 MB attachment upload a payload-scaled deadline and aborts once", async (t) => {
