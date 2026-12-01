@@ -80,10 +80,28 @@ const largePng = Buffer.concat([png.subarray(0, -12), pngText, png.subarray(-12)
 const inboundLargePng = attachment("36", "large.png", "image/png", largePng);
 const inboundZip = attachment("33", "résumé.zip", "application/zip", zipBytes);
 const rejected = { ...inboundZip, id: "34", url: "https://other.invalid/attachments/20/34/rejected.zip" };
+// Two uncompressed ZIP local entries, with the JAR marker beyond 16 KiB.
+function zipEntry(name, text) {
+  const nameBytes = Buffer.from(name);
+  const bytes = Buffer.from(text);
+  const header = Buffer.alloc(30);
+  header.writeUInt32LE(0x04034b50);
+  header.writeUInt16LE(20, 4);
+  header.writeUInt32LE(crc32(bytes), 14);
+  header.writeUInt32LE(bytes.length, 18);
+  header.writeUInt32LE(bytes.length, 22);
+  header.writeUInt16LE(nameBytes.length, 26);
+  return Buffer.concat([header, nameBytes, bytes]);
+}
+const jarBytes = Buffer.concat([
+  zipEntry("data.txt", "a".repeat(32 * 1024)),
+  zipEntry("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\n\r\n"),
+]);
+const inboundJar = attachment("37", "sample.jar", "application/octet-stream", jarBytes);
 const missing = attachment("35", "DO-NOT-ECHO.pdf", "application/pdf", pdf);
 const available = new Map([
   [inboundPdf.url, [pdf, inboundPdf]], [inboundPng.url, [png, inboundPng]],
-  [inboundZip.url, [zipBytes, inboundZip]], [inboundLargePng.url, [largePng, inboundLargePng]],
+  [inboundZip.url, [zipBytes, inboundZip]], [inboundJar.url, [jarBytes, inboundJar]], [inboundLargePng.url, [largePng, inboundLargePng]],
 ]);
 const tenImages = Array.from({ length: 10 }, (_, i) =>
   attachment(String(i + 60), "photo-" + i + ".png", "image/png", png));
@@ -225,7 +243,7 @@ const started = plugin.gateway.startAccount({
     text: { chunkText: (text) => text === "Normal final reply" ? ["Normal final", "reply"] : [text] },
     inbound: {
       buildContext(args) {
-        if (["15", "17", "21", "22", "23", "24", "25"].includes(args.messageId)) {
+        if (["15", "17", "21", "22", "23", "24", "25", "27"].includes(args.messageId)) {
           attachmentDispatches.set(args.messageId, { facts: args.media, body: args.message.body, raw: args.message.rawBody, agent: args.message.bodyForAgent });
         }
         return buildChannelInboundEventContext(args);
@@ -271,7 +289,7 @@ const started = plugin.gateway.startAccount({
             },
           });
         }
-        if (["22", "23", "24", "25"].includes(ctxPayload.MessageSid)) {
+        if (["22", "23", "24", "25", "27"].includes(ctxPayload.MessageSid)) {
           streamedContexts.set(ctxPayload.MessageSid, ctxPayload);
           return { queuedFinal: false, counts: {} };
         }
@@ -548,6 +566,12 @@ try {
   for await (const chunk of createReadStream(largeFact.path)) storedHash.update(chunk);
   assert.equal(storedHash.digest("hex"), expectedHash.digest("hex"));
 
+  socket.message("27", { content: "", attachments: [inboundJar] });
+  await waitFor(() => dispatchedMessages.includes("27"));
+  const [jarFact] = streamedContexts.get("27").media;
+  assert.equal(jarFact.contentType, "application/java-archive");
+  assert.deepEqual(await readFile(jarFact.path), jarBytes);
+
   const inboundDir = join(mediaDir, "inbound");
   const filesBeforeFailure = (await readdir(inboundDir)).sort();
   socket.message("25", { content: "<@99> Keep this caption", attachments: [truncatedFile] });
@@ -605,10 +629,13 @@ try {
   // Wait until actual SDK staging exists, then abort the channel while the body
   // is incomplete. A cancelled download must neither publish nor dispatch.
   const beforeCancel = (await readdir(inboundDir)).sort();
-  socket.message("26", { content: "<@99> Never dispatch", attachments: [cancelledFile] });
+  socket.message("26", { content: "<@99> Never dispatch", attachments: [inboundZip, cancelledFile] });
   const provisionalFiles = async () => (await readdir(inboundDir)).filter(name => !beforeCancel.includes(name));
-  for (let i = 0; i < 250 && !(await provisionalFiles()).length; i++) await sleep(10);
-  assert.ok((await provisionalFiles()).length, "The native writer must stage data before cancellation");
+  const hasStaging = async () => (await provisionalFiles()).some(name => name.endsWith(".tmp"));
+  for (let i = 0; i < 250 && !await hasStaging(); i++) await sleep(10);
+  assert.ok(await hasStaging(), "The second attachment must reach native staging");
+  assert.equal((await provisionalFiles()).filter(name => !name.endsWith(".tmp")).length, 1,
+    "The first attachment must already be published");
   controller.abort();
   for (let i = 0; i < 250 && (await provisionalFiles()).length; i++) await sleep(10);
   assert.deepEqual((await readdir(inboundDir)).sort(), beforeCancel);

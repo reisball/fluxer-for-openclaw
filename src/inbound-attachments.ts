@@ -1,3 +1,4 @@
+import { unlink } from "node:fs/promises";
 import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
 import { isSafeAttachmentFilename } from "./attachment-filename.ts";
 
@@ -26,6 +27,10 @@ export function resolveInboundAttachmentLimits(raw: unknown): InboundAttachmentL
       maxFileBytes > maxTotalBytes) return;
   return { maxCount, maxFileBytes, maxTotalBytes };
 }
+// Match the native detector's previous buffer-path sniff window; the stream
+// writer uses only 16 KiB. Retain at most this prefix of one generic file.
+const MIME_SNIFF_BYTES = 1024 * 1024;
+const STREAM_SNIFF_BYTES = 16 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 10_000;
 const SNOWFLAKE = /^[1-9][0-9]{0,19}$/;
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
@@ -47,7 +52,7 @@ export type StoredAttachment = {
   path: string;
 };
 
-// The public media-store SDK owns MIME detection, temporary files and publication.
+// The public media-store SDK owns temporary files and publication.
 export type MediaStreamWriter = typeof import("openclaw/plugin-sdk/media-store").saveMediaStream;
 
 function baseMime(value: unknown) {
@@ -143,6 +148,10 @@ export async function storeAttachments(
       }
       const reader = response.body.getReader();
       try {
+        const mimePrefix = !imageType && size > STREAM_SNIFF_BYTES
+          ? Buffer.allocUnsafe(Math.min(size, MIME_SNIFF_BYTES))
+          : undefined;
+        let detectedMime: string | undefined;
         async function* checkedBody() {
           // Keep the existing image container checks without retaining the file.
           const head = imageType && Buffer.alloc(24);
@@ -164,6 +173,9 @@ export async function storeAttachments(
                 tail.set(value, tail.length - value.byteLength);
               }
             }
+            if (mimePrefix && offset < mimePrefix.length) {
+              mimePrefix.set(value.subarray(0, mimePrefix.length - offset), offset);
+            }
             offset += value.byteLength;
             yield value;
           }
@@ -171,14 +183,22 @@ export async function storeAttachments(
           if (offset !== size || (imageType && head && tail && !matchesImageType(head, tail, size, imageType))) {
             throw new Error("Invalid Fluxer attachment body");
           }
+          if (mimePrefix) {
+            const { detectMime } = await import("openclaw/plugin-sdk/media-mime");
+            detectedMime = await detectMime({ buffer: mimePrefix, headerMime: mime || contentType, filePath: fileName });
+          }
         }
         const saved = await saveMediaStream(checkedBody(), mime || contentType, "inbound", size, fileName,
           undefined, { assertCommitAllowed: () => signal.throwIfAborted(), durable: true });
-        stored.push({ kind, path: saved.path, contentType: imageType ?? saved.contentType ?? (mime || contentType), fileName });
+        stored.push({ kind, path: saved.path, contentType: imageType ?? detectedMime ?? saved.contentType ?? (mime || contentType), fileName });
       } finally {
         void reader.cancel().catch(() => {});
       }
     } catch { /* Failed, timed-out or redirected downloads are unavailable. */ }
   }
-  return lifetime.aborted ? [] : stored;
+  if (!lifetime.aborted) return stored;
+  // The SDK rolls back the active stream. Its successfully committed siblings
+  // still belong to this abandoned batch, which never hands their paths off.
+  await Promise.allSettled(stored.map(({ path }) => unlink(path)));
+  return [];
 }
