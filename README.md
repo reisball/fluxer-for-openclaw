@@ -11,13 +11,13 @@ A plugin that connects OpenClaw to Fluxer.
 
 Requires Node.js 22.16+ and OpenClaw 2026.11.12 or newer. Tested with OpenClaw 2026.11.12; we test newer versions as they become available. The package is `@reisball/fluxer-for-openclaw`; the plugin and channel ID is `fluxer-for-openclaw`.
 
-To install a built archive:
+Download the plugin archive from [GitHub Releases](https://github.com/reisball/fluxer-for-openclaw/releases), or build it from source below. To install the 0.2.0 archive:
 
 ```sh
-openclaw plugins install ./reisball-fluxer-for-openclaw-0.1.0.tgz
+openclaw plugins install ./reisball-fluxer-for-openclaw-0.2.0.tgz
 ```
 
-Follow the [setup guide](docs/setup.md) to create the bot, bind your agent, and test the connection. It also covers voice, attachment limits, and optional status cards.
+Follow the [setup guide](docs/setup.md) to create the bot, bind your agent, and test the connection. It also covers reply settings, voice transcripts, attachment limits, and optional status cards.
 
 ## Build from source
 
