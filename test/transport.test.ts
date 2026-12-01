@@ -500,7 +500,7 @@ test("admitted turns get one safe attachment failure notice while usable input s
   assert.equal(posts[0].content.match(/no longer available/gi)?.length, 1);
   assert.match(posts[1].content, /no longer available/i);
   assert.match(posts[2].content, /couldn’t read/i);
-  assert.equal(posts[1].content, posts[3].content);
+  assert.equal(posts[2].content, posts[3].content);
   assert.doesNotMatch(JSON.stringify({ posts, contexts, logs: log.mock.calls.map(call => call.arguments) }),
     /hidden\.invalid|PRIVATE|@everyone|instance\.invalid/);
   assert.equal(responseBodyRead, false);

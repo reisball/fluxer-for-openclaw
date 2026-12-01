@@ -177,7 +177,7 @@ export function normalizeAttachments(
     if (!isSafeAttachmentFilename(filename) || typeof size !== "number" || !Number.isSafeInteger(size) ||
         size < 1 || size > limits.maxFileBytes || (expired !== undefined && expired !== false) ||
         expiresAt === null || attachments.length === limits.maxCount) {
-      failures.add(expired === true ? "unavailable" : "unreadable");
+      failures.add("unreadable");
       continue;
     }
     const approvedUrl = publicMediaUrl(url, origins, channelId, id, filename);
