@@ -335,8 +335,15 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
   // verification uses the actual 2026.11.12 SDK.
   const fixtures: Record<string, string> = {
     "openclaw/plugin-sdk/channel-inbound": `
-      export function createAcceptedChannelDeliveryResult({ results, content }) {
-        return { visibleReplySent: true, messageIds: results.map(r => r.messageId), content };
+      export function createAcceptedChannelDeliveryResult({ results, replyToId, content }) {
+        const messageIds = results.map(r => r.messageId);
+        return {
+          visibleReplySent: true, messageIds, content,
+          receipt: {
+            replyToId,
+            parts: messageIds.map((platformMessageId, index) => ({ platformMessageId, index, replyToId })),
+          },
+        };
       }
       export function createChannelPartialDeliveryError(error, deliveryResult) {
         return Object.assign(error, { deliveryResult });

@@ -66,6 +66,7 @@ let remoteStallAborted = Promise.withResolvers();
 const origin = "https://fluxer.invalid";
 const gateway = "wss://fluxer.invalid/ws";
 const posts = [];
+const confirmedPosts = new Map();
 const deletes = [];
 const edits = [];
 const traffic = [];
@@ -249,10 +250,12 @@ globalThis.fetch = async (url, init) => {
         }
         if (failStatus === sendWithoutMessageId) return Response.json({ content: "DO-NOT-ECHO" });
         if (failStatus) return new Response("DO-NOT-ECHO", { status: failStatus });
-      } else if (failPlain) {
+      } else if (failPlain === true || (failPlain && JSON.parse(body).content === failPlain)) {
         return new Response(null, { status: 503 });
       }
-      return Response.json({ id: String(100 + n) });
+      const id = String(100 + n);
+      confirmedPosts.set(id, body);
+      return Response.json({ id });
     }
     case origin + "/api/v1/channels/20/messages/106":
     case origin + "/api/v1/channels/20/messages/110":
@@ -452,6 +455,17 @@ const waitFor = async (predicate) => {
   assert.ok(predicate(), `Unexpected mocked Fluxer traffic: ${traffic.join(", ")}`);
 };
 const voiceJson = (form) => JSON.parse(form.get("payload_json"));
+const replyId = post => (typeof post === "string" ? JSON.parse(post) : voiceJson(post)).message_reference?.message_id;
+function assertReceiptRefs(result, ids, label) {
+  const expected = ids.map(id => {
+    assert.ok(confirmedPosts.has(id), `Expected a confirmed Fluxer POST for ID ${id}`);
+    return [id, replyId(confirmedPosts.get(id))];
+  });
+  assert.deepEqual(result.messageIds, ids, label);
+  assert.equal(result.receipt.replyToId, expected[0]?.[1], `${label}: aggregate keeps the first confirmed reference`);
+  assert.deepEqual(result.receipt.parts.map(part => [part.platformMessageId, part.replyToId]), expected,
+    `${label}: per-message references match confirmed Fluxer POSTs`);
+}
 try {
   await waitFor(() => socket);
   socket.ready();
@@ -792,7 +806,7 @@ try {
     assert.equal(settledUploads.get(id).counts.final.delivered, 0, "A notice must not settle the attachments as delivered");
     assert.equal(settledUploads.get(id).counts.final.failedAfterSend, 1, "The SDK must retain the visible notice as partial");
     assert.equal(observedUploadErrors.get(id)?.code, "CHANNEL_PARTIAL_DELIVERY");
-    assert.deepEqual(observedUploadErrors.get(id).deliveryResult.messageIds, [String(99 + posts.length)]);
+    assertReceiptRefs(observedUploadErrors.get(id).deliveryResult, [String(99 + posts.length)], "attachment failure notice");
     assertAttachmentNotice(posts.at(-1), id, reason);
     await assertStagingEmpty();
   };
@@ -836,7 +850,7 @@ try {
   assert.equal(posts.length, beforePartial + 2, "Confirmed upload plus one failed caption continuation, no notice or retry");
   assert.ok(posts.at(-2) instanceof FormData);
   assert.equal(settledUploads.get("90").counts.final.failedAfterSend, 1);
-  assert.deepEqual(observedUploadErrors.get("90")?.deliveryResult.messageIds, [String(98 + posts.length)]);
+  assertReceiptRefs(observedUploadErrors.get("90").deliveryResult, [String(98 + posts.length)], "partial attachment upload");
 
   const beforeLargeUpload = posts.length;
   await plugin.outbound.sendMedia({ ...explicitDocument, mediaUrl: largeFact.path,
@@ -1153,6 +1167,7 @@ for (const mode of [undefined, "off", "first", "all"]) {
   const modeConfig = {
     ...cfg, channels: { [channel]: { ...cfg.channels[channel], replyToMode: mode,
       includeReplyContext: withQuote, statusCard: withCard ? "plain" : "off", statusCardSummary: false,
+      statusCardRecap: withCard,
       botAllowFrom: ["57"],
     } },
   };
@@ -1204,7 +1219,21 @@ for (const mode of [undefined, "off", "first", "all"]) {
               } finally {
                 failPlain = false;
               }
-              await params.delivery.deliver({ text: "successful|continuation" }, { kind: "final" });
+              receipts.push(await params.delivery.deliver({ text: "successful|continuation" }, { kind: "final" }));
+            } else if (id === "320" || id === "321") {
+              const payload = id === "320"
+                ? { mediaUrl: autoZip, text: "caption|continuation|failed caption" }
+                : { audioAsVoice: true, mediaUrl: autoWav, text: "continuation|failed caption" };
+              failPlain = "failed caption";
+              try {
+                await assert.rejects(params.delivery.deliver(payload, { kind: "final" }), error => {
+                  assert.equal(error.code, "CHANNEL_PARTIAL_DELIVERY");
+                  receipts.push(error.deliveryResult);
+                  return true;
+                });
+              } finally {
+                failPlain = false;
+              }
             }
             out.resolve({ ctxPayload, receipts });
           } catch (error) {
@@ -1214,7 +1243,6 @@ for (const mode of [undefined, "off", "first", "all"]) {
       },
     },
   });
-  const replyId = post => (typeof post === "string" ? JSON.parse(post) : voiceJson(post)).message_reference?.message_id;
   async function turn(id, fields = {}) {
     const out = Object.assign(Promise.withResolvers(), { offset: posts.length });
     turns.set(id, out);
@@ -1222,7 +1250,8 @@ for (const mode of [undefined, "off", "first", "all"]) {
     socket.message(id, fields);
     const result = await Promise.race([out.promise, sleep(2500).then(() => assert.fail(`No reply-mode dispatch: ${mode ?? "unset"} ${id}`))]);
     if (withCard && id === "301") await waitFor(() => deletes.includes(replyTestCardId));
-    return { ...result, refs: posts.slice(out.offset).map(replyId) };
+    const ids = posts.slice(out.offset).map((_, i) => String(100 + out.offset + i));
+    return { ...result, ids, refs: posts.slice(out.offset).map(replyId) };
   }
   try {
     await waitFor(() => socket);
@@ -1243,8 +1272,20 @@ for (const mode of [undefined, "off", "first", "all"]) {
         (mode === "first" && i === 0) ? id : undefined);
       assert.deepEqual(actual, withCard && id === "301" ? [id, ...expected] : expected, mode + " " + id);
     }
-    assert.equal(attachmentReply.receipts[0].receipt.replyToId ?? undefined, mode === "off" ? undefined : "302");
-    if (mode === "first") assert.deepEqual((await turn("319")).refs, ["319", "319", undefined]);
+    assertReceiptRefs(attachmentReply.receipts[0], attachmentReply.ids.slice(0, 2), `${mode} file and caption`);
+    assertReceiptRefs(voice.receipts[0], voice.ids.slice(0, 3), `${mode} voice and captions`);
+    if (mode === "first") {
+      const trackedText = await turn("319");
+      assert.deepEqual(trackedText.refs, ["319", "319", undefined]);
+      assertReceiptRefs(trackedText.receipts[0], trackedText.ids.slice(1), "first tracked text chunks after failed attempt");
+    }
+    if (mode === undefined || mode === "first") {
+      for (const id of ["320", "321"]) {
+        const partial = await turn(id);
+        assert.deepEqual(partial.refs, [id, undefined, undefined]);
+        assertReceiptRefs(partial.receipts[0], partial.ids.slice(0, 2), `${mode} partial ${id}`);
+      }
+    }
 
     if (withQuote) {
       for (const [id, patch, expected] of [

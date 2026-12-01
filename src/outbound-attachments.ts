@@ -83,7 +83,7 @@ export async function deliverAttachmentPayload({
   textChunks: (text: string) => Iterable<string>;
   beforeSend?: () => Promise<void>;
   assertSendAuthorized?: () => void;
-  afterSend?: (messageId: string, text?: string) => Promise<void> | void;
+  afterSend?: (messageId: string, replyToId: string | undefined, text?: string) => Promise<void> | void;
 }) {
   signal.throwIfAborted();
   if (!settings) throw new OutboundAttachmentError("fluxer_invalid_attachment_limits",
@@ -203,19 +203,21 @@ export async function deliverAttachmentPayload({
       }
     }
   }
-  await afterSend?.(id, caption);
+  await afterSend?.(id, replyToId, caption);
   for (const chunk of rest) {
     let textId: string;
+    let chunkReplyToId: string | undefined;
     try {
       await authorize(signal);
-      textId = await transport.send(target, chunk, continuationReplyToId?.(), { signal, silent });
+      chunkReplyToId = continuationReplyToId?.();
+      textId = await transport.send(target, chunk, chunkReplyToId, { signal, silent });
     } catch (error) {
       // Cancellation stops caption continuations, not the already confirmed
       // attachment post. Return its receipt rather than implying no send.
       if (signal.aborted) break;
       throw error;
     }
-    await afterSend?.(textId, chunk);
+    await afterSend?.(textId, chunkReplyToId, chunk);
   }
   return id;
 }

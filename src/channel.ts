@@ -363,22 +363,34 @@ export async function dispatchInbound(
             const track = voice || sources.length > 0 || trackFinal;
             const sdk = track ? await import("openclaw/plugin-sdk/channel-inbound") : undefined;
             let finalTextChunk: typeof lastSentFinalText;
-            const results: { messageId: string }[] = [];
+            const results: { messageId: string; replyToId?: string }[] = [];
             const content: string[] = [];
-            // The SDK receipt has one reference for the whole payload. Use
-            // the first successful post's reference, not the last chunk's.
-            let firstReplyToId: string | undefined;
-            let postReplyToId = replyPlan ? replyPlan.peek() : message.id;
+            const postReplyToId = replyPlan ? replyPlan.peek() : message.id;
             const continuationReplyToId = replyPlan?.peek;
-            const accepted = () => sdk!.createAcceptedChannelDeliveryResult({
-              results, replyToId: firstReplyToId, content: content.join("\n"),
-            });
-            const afterSend = (messageId: string, text?: string) => {
-              replyPlan?.markSent();
-              if (!track) return;
-              if (!results.length) firstReplyToId = postReplyToId;
-              results.push({ messageId });
+            const accepted = () => {
+              const result = sdk!.createAcceptedChannelDeliveryResult({
+                results: results.map(({ messageId }) => ({ messageId })),
+                replyToId: results[0]?.replyToId, content: content.join("\n"),
+              });
+              // The SDK applies the aggregate reference (the first confirmed post's)
+              // to every bare result. Correct only the references of individual parts.
+              const refs = new Map(results.map(({ messageId, replyToId }) => [messageId, replyToId] as const));
+              for (const part of result.receipt.parts) {
+                if (!refs.has(part.platformMessageId)) continue;
+                const actual = refs.get(part.platformMessageId);
+                if (part.replyToId === actual) continue;
+                if (actual === undefined) delete part.replyToId;
+                else part.replyToId = actual;
+              }
+              return result;
+            };
+            const recordConfirmed = (messageId: string, replyToId: string | undefined, text?: string) => {
+              results.push({ messageId, replyToId });
               if (text) content.push(text);
+            };
+            const afterSend = (messageId: string, replyToId: string | undefined, text?: string) => {
+              replyPlan?.markSent();
+              if (track) recordConfirmed(messageId, replyToId, text);
             };
             try {
               if (voice) {
@@ -405,9 +417,7 @@ export async function dispatchInbound(
                       ? error.notice : "Could not send the attachment batch.";
                     try {
                       const id = await transport.send(message.channelId, notice, message.id, { signal: abortSignal });
-                      results.push({ messageId: id });
-                      firstReplyToId = message.id;
-                      content.push(notice);
+                      recordConfirmed(id, message.id, notice);
                     } catch {
                       if (!abortSignal.aborted) log("warn", "outbound_attachment_notice_failed");
                     }
@@ -421,9 +431,9 @@ export async function dispatchInbound(
                 for (const chunk of runtime.text.chunkText(payload.text, textChunkLimit)) {
                   if (abortSignal.aborted && !track) return;
                   abortSignal.throwIfAborted();
-                  if (replyPlan) postReplyToId = replyPlan.peek();
-                  const id = await transport.send(message.channelId, chunk, postReplyToId);
-                  afterSend(id, chunk);
+                  const replyToId = replyPlan ? replyPlan.peek() : postReplyToId;
+                  const id = await transport.send(message.channelId, chunk, replyToId);
+                  afterSend(id, replyToId, chunk);
                   if (appendSummary && trackFinal) finalTextChunk = { id, text: chunk };
                 }
               }
