@@ -5,6 +5,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { crc32 } from "node:zlib";
 import { nativeWav } from "../test/fixtures/voice.ts";
 import { fixturePdf, textBytes } from "../test/fixtures/documents.ts";
 import { zipBytes } from "../test/fixtures/archive.ts";
@@ -66,10 +67,22 @@ const attachment = (id, filename, content_type, bytes) => ({
 });
 const inboundPdf = attachment("31", "café report.PDF", "application/pdf", pdf);
 const inboundPng = attachment("32", "photo.png", "image/png", png);
+// A valid PNG with a text chunk, exactly one byte over the SDK's default
+// saveMediaBuffer limit. Fluxer traffic remains mocked.
+const maxInboundFileBytes = 5 * 1024 * 1024 + 1;
+const pngText = Buffer.alloc(maxInboundFileBytes - png.length, 65);
+pngText.writeUInt32BE(pngText.length - 12);
+pngText.write("tEXtComment\0", 4);
+pngText.writeUInt32BE(crc32(pngText.subarray(4, -4)), pngText.length - 4);
+const largePng = Buffer.concat([png.subarray(0, -12), pngText, png.subarray(-12)]);
+const inboundLargePng = attachment("36", "large.png", "image/png", largePng);
 const inboundZip = attachment("33", "résumé.zip", "application/zip", zipBytes);
 const rejected = { ...inboundZip, id: "34", url: "https://other.invalid/attachments/20/34/rejected.zip" };
 const missing = attachment("35", "DO-NOT-ECHO.pdf", "application/pdf", pdf);
-const available = new Map([[inboundPdf.url, [pdf, inboundPdf]], [inboundPng.url, [png, inboundPng]], [inboundZip.url, [zipBytes, inboundZip]]]);
+const available = new Map([
+  [inboundPdf.url, [pdf, inboundPdf]], [inboundPng.url, [png, inboundPng]],
+  [inboundZip.url, [zipBytes, inboundZip]], [inboundLargePng.url, [largePng, inboundLargePng]],
+]);
 globalThis.WebSocket = class extends EventEmitter {
   readyState = 1;
   constructor(url) {
@@ -146,7 +159,10 @@ assert.deepEqual(plugin.capabilities.tts.voice, {
 });
 assert.equal(typeof plugin.outbound.sendMedia, "function");
 const cfg = {
-  channels: { [channel]: { enabled: true, origin, guildId: "30", channelId: "20", agentId: "fixture" } },
+  channels: { [channel]: {
+    enabled: true, origin, guildId: "30", channelId: "20", agentId: "fixture",
+    inboundAttachments: { maxFileBytes: maxInboundFileBytes, maxTotalBytes: 6 * 1024 * 1024 },
+  } },
   bindings: [{ agentId: "fixture", match: { channel, accountId: "default", guildId: "30" } }],
 };
 const routeInput = { cfg, channel, accountId: "default", peer: { kind: "channel", id: "20" }, guildId: "30" };
@@ -177,7 +193,7 @@ const started = plugin.gateway.startAccount({
     text: { chunkText: (text) => text === "Normal final reply" ? ["Normal final", "reply"] : [text] }, media: { saveMediaBuffer },
     inbound: {
       buildContext(args) {
-        if (["15", "17", "21"].includes(args.messageId)) {
+        if (["15", "17", "21", "22"].includes(args.messageId)) {
           attachmentDispatches.set(args.messageId, { facts: args.media, body: args.message.body, raw: args.message.rawBody, agent: args.message.bodyForAgent });
         }
         return buildChannelInboundEventContext(args);
@@ -222,6 +238,10 @@ const started = plugin.gateway.startAccount({
               return { queuedFinal, counts: dispatcher.getQueuedCounts() };
             },
           });
+        }
+        if (ctxPayload.MessageSid === "22") {
+          assert.deepEqual(ctxPayload.media.map(({ kind, contentType }) => [kind, contentType]), [["image", "image/png"]]);
+          return { queuedFinal: false, counts: {} };
         }
         if (["15", "17", "18", "21"].includes(ctxPayload.MessageSid)) {
           if (ctxPayload.MessageSid === "21") {
@@ -462,6 +482,13 @@ try {
   assert.equal(attachmentDispatches.get("21").agent, "Ordinary chatter");
   assert.deepEqual(downloads.slice(3), [inboundZip.url, missing.url, missing.url]);
   assert.equal(posts.length, offset + 1);
+
+  socket.message("22", { content: "", attachments: [inboundLargePng] });
+  await waitFor(() => dispatchedMessages.includes("22"));
+  assert.equal(downloads.at(-1), inboundLargePng.url);
+  const largeImageContext = attachmentDispatches.get("22");
+  assert.equal(largeImageContext.body, "[image attached]");
+  assert.deepEqual(await readFile(largeImageContext.facts[0].path), largePng);
 
   const explicitDocument = { ...explicitImage, mediaUrl: explicitText, text: "Explicit TXT caption" };
   assert.equal((await plugin.outbound.sendMedia(explicitDocument)).messageId, String(100 + offset + 1));

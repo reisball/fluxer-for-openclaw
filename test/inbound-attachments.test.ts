@@ -188,3 +188,35 @@ test("generic file download rechecks approved origin and filename before I/O", a
   assert.deepEqual(await downloadAttachments([{ ...file, fileName: "bad/name.zip" }], [origin], channelId, new AbortController().signal), []);
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+test("overrides admit more images, including a file exactly at the byte limit", async t => {
+  const limits = { maxCount: 4, maxFileBytes: png.length, maxTotalBytes: 4 * png.length };
+  const raw = [wire("31", "too-big.png", png.length + 1), ...["32", "33", "34", "35", "36"].map(id => wire(id))];
+  const normalized = normalizeAttachments(raw, [origin], channelId, limits).attachments;
+  assert.deepEqual(normalized.map(item => item.id), ["32", "33", "34", "35"]);
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    new Response(png, { headers: { "Content-Type": "image/png" } }));
+  const adapted = await downloadAttachments(normalized, [origin], channelId, new AbortController().signal, limits);
+  assert.deepEqual(adapted.map(item => item.bytes), [png, png, png, png]);
+  assert.equal(fetch.mock.callCount(), 4);
+});
+
+test("shared total override counts failed bytes and skips a non-fitting attachment before fetch", async t => {
+  const smallFile = Buffer.from([1, 2]);
+  const limits = { maxCount: 3, maxFileBytes: png.length, maxTotalBytes: png.length + smallFile.length };
+  const candidates = [
+    wire("31"), wire("32"), wire("33", "bytes.txt", smallFile.length, "text/plain"),
+  ];
+  const normalized = normalizeAttachments(candidates, [origin], channelId, limits).attachments;
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    calls.push(url);
+    return url === candidates[0].url
+      ? new Response(Buffer.alloc(png.length), { headers: { "Content-Type": "image/png" } })
+      : new Response(smallFile, { headers: { "Content-Type": "text/plain" } });
+  });
+  assert.deepEqual(await downloadAttachments(normalized, [origin], channelId, new AbortController().signal, limits), [
+    { kind: "file", contentType: "text/plain", fileName: "bytes.txt", bytes: smallFile },
+  ]);
+  assert.deepEqual(calls, [candidates[0].url, candidates[2].url]);
+});

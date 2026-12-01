@@ -80,6 +80,7 @@ export const plugin = {
       try {
         transport = await createTransport({
           origin: ctx.account.origin, token: ctx.account.token, signal: ctx.abortSignal,
+          inboundAttachmentLimits: ctx.account.inboundAttachmentLimits,
           onReady: () => {
             if (ctx.abortSignal.aborted) return;
             ready = true;

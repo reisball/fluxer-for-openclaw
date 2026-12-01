@@ -2,9 +2,30 @@ import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
 import { isSafeAttachmentFilename } from "./attachment-filename.ts";
 
 export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
-const MAX_MESSAGE_BYTES = 10 * 1024 * 1024;
-const MAX_ATTACHMENTS = 3;
+// Preserve the existing wire scan and transfer ceilings. These are local
+// resource budgets, not Fluxer upload or OpenClaw model limits.
 const MAX_WIRE_ATTACHMENTS = 10;
+const MAX_TRANSFER_BYTES = 10 * 1024 * 1024;
+export type InboundAttachmentLimits = Readonly<{ maxCount: number; maxFileBytes: number; maxTotalBytes: number }>;
+const defaultLimits: InboundAttachmentLimits = {
+  maxCount: 3, maxFileBytes: MAX_ATTACHMENT_BYTES, maxTotalBytes: MAX_TRANSFER_BYTES,
+};
+
+export function resolveInboundAttachmentLimits(raw: unknown): InboundAttachmentLimits | undefined {
+  if (raw === undefined) return { ...defaultLimits };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) ||
+      Object.keys(raw).some(key => !Object.hasOwn(defaultLimits, key))) return;
+  const read = (key: keyof InboundAttachmentLimits, max: number) => {
+    const value = Object.hasOwn(raw, key) ? (raw as Record<string, unknown>)[key] : defaultLimits[key];
+    return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max ? value : undefined;
+  };
+  const maxCount = read("maxCount", MAX_WIRE_ATTACHMENTS);
+  const maxFileBytes = read("maxFileBytes", MAX_TRANSFER_BYTES);
+  const maxTotalBytes = read("maxTotalBytes", MAX_TRANSFER_BYTES);
+  if (maxCount === undefined || maxFileBytes === undefined || maxTotalBytes === undefined ||
+      maxFileBytes > maxTotalBytes) return;
+  return { maxCount, maxFileBytes, maxTotalBytes };
+}
 const DOWNLOAD_TIMEOUT_MS = 10_000;
 const SNOWFLAKE = /^[1-9][0-9]{0,19}$/;
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
@@ -30,7 +51,9 @@ function baseMime(value: unknown) {
   return typeof value === "string" ? value.split(";", 1)[0].trim().toLowerCase() : "";
 }
 
-export function normalizeAttachments(raw: unknown, origins: readonly string[], channelId: string) {
+export function normalizeAttachments(
+  raw: unknown, origins: readonly string[], channelId: string, limits = defaultLimits,
+) {
   const attachments: InboundAttachment[] = [];
   const seen = new Set<string>();
   let unavailableFile = false;
@@ -46,8 +69,8 @@ export function normalizeAttachments(raw: unknown, origins: readonly string[], c
       : { kind: "file", contentType: mime || "application/octet-stream" };
     const expiresAt = attachmentExpiry(expires_at);
     if (!isSafeAttachmentFilename(filename) || typeof size !== "number" || !Number.isSafeInteger(size) ||
-        size < 1 || size > MAX_ATTACHMENT_BYTES || (expired !== undefined && expired !== false) ||
-        expiresAt === null || attachments.length === MAX_ATTACHMENTS) {
+        size < 1 || size > limits.maxFileBytes || (expired !== undefined && expired !== false) ||
+        expiresAt === null || attachments.length === limits.maxCount) {
       if (format.kind === "file") unavailableFile = true;
       continue;
     }
@@ -89,16 +112,17 @@ export async function downloadAttachments(
   origins: readonly string[],
   channelId: string,
   lifetime: AbortSignal,
+  limits = defaultLimits,
 ): Promise<DownloadedAttachment[]> {
   // One shared deadline including response headers and streamed bodies.
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
-  let remaining = MAX_MESSAGE_BYTES;
+  let remaining = limits.maxTotalBytes;
   const downloaded: DownloadedAttachment[] = [];
-  for (const attachment of attachments.slice(0, MAX_ATTACHMENTS)) {
+  for (const attachment of attachments.slice(0, limits.maxCount)) {
     const { id, fileName, size, contentType, url, expiresAt, kind } = attachment;
     const imageType = kind === "image" ? attachment.contentType : undefined;
     if (signal.aborted || remaining === 0) break;
-    if (size > remaining || size < 1 || size > MAX_ATTACHMENT_BYTES || !Number.isSafeInteger(size) ||
+    if (size > remaining || size < 1 || size > limits.maxFileBytes || !Number.isSafeInteger(size) ||
         (expiresAt !== undefined && expiresAt <= Date.now()) ||
         !isSafeAttachmentFilename(fileName) || !publicMediaUrl(url, origins, channelId, id, fileName)) continue;
     try {

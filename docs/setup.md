@@ -36,7 +36,27 @@ Apply the config and send a message in Fluxer. The bot should reply to that mess
 Settings below go under `channels.fluxer-for-openclaw`.
 
 - **Text:** The bot responds in accessible community channels without a mention by default. Use `channels` to allow specific channel IDs, `requireMention: true` to require a mention or reply to the bot, and `botAllowFrom` to accept specific other bots. To send text with OpenClaw's `message` tool, use `channel: "fluxer-for-openclaw"` and `target: "fluxer-for-openclaw:<channel-id>"`.
-- **Receiving attachments:** Files share a limit of 3 attachments, 5 MiB per file, and 10 MiB total per message. Downloads use original attachment links on the configured Fluxer origin, or the pinned media host for official Fluxer Cloud. The bot keeps the caption and any usable siblings if a file is unavailable. Standard channel and mention rules still apply. The adapter passes the bytes to OpenClaw; format recognition, extraction, and model limits are separate from transport.
+- **Receiving attachments:** Images and other files share the [inbound attachment limits](#inbound-attachment-limits). Downloads use original attachment links on the configured Fluxer origin, or the pinned media host for official Fluxer Cloud. The bot keeps the caption and any usable siblings if a file is unavailable. Standard channel and mention rules still apply. The adapter passes the bytes to OpenClaw; format recognition, extraction, and model limits are separate from transport.
 - **Sending attachments:** Use automatic replies or the `message` tool with `media`. Optional text is a caption. A single upload can include up to 10 files and 10 MiB combined, or less if the instance has a lower limit. The `message` tool can also send files in separate posts. Generic files use the safe filename supplied by OpenClaw's media loader (automatically staged filenames may be sanitized). OpenClaw's media access policy and the Fluxer instance's upload rules still apply.
 - **Voice:** Incoming native Fluxer recordings (WAV or M4A) use OpenClaw's configured audio transcription. To send a native voice note, use `message` with `media` and `asVoice: true` and provide a 16-bit PCM WAV file. Automatic spoken replies require an OpenClaw TTS provider that outputs PCM WAV.
 - **Status cards:** Off by default. Set `statusCard` to `"plain"`, `"icons"`, or `"detailed"` to show elapsed time and tool activity in a temporary message. Detailed mode adds progress when OpenClaw supplies it for the channel. Set `statusCardMaxToolRows` to 1–12 (default 5). The short summary is on when cards are enabled and appends to the last text reply when possible. Set `statusCardSummary: false` to turn it off or `statusCardSummaryPlacement: "reply"` for a separate reply. The detailed recap is off unless `statusCardRecap` is enabled.
+
+### Inbound attachment limits
+
+Set these optional integers under `channels.fluxer-for-openclaw.inboundAttachments`. Omit the object to keep the defaults.
+
+| Setting | Default | Range |
+| --- | ---: | ---: |
+| `maxCount` | 3 | 1–10 |
+| `maxFileBytes` | 5,242,880 (5 MiB) | 1–10,485,760 |
+| `maxTotalBytes` | 10,485,760 (10 MiB) | 1–10,485,760 |
+
+For example, to accept up to four files and allow a single file as large as 8 MiB:
+
+```json
+"inboundAttachments": { "maxCount": 4, "maxFileBytes": 8388608 }
+```
+
+The limits are inclusive. `maxFileBytes` must not exceed `maxTotalBytes`, including when one value is left at its default. If you set a total below 5 MiB, also set the per-file limit to that total or less. Valid attachments are considered in message order; bytes read from rejected responses still count toward the shared budget. If a response exceeds its declared size, the adapter cancels it without retaining the excess chunk.
+
+These are Gateway resource limits for scanning attachment metadata and buffering bytes before handing them to OpenClaw. The adapter examines at most the first 10 attachment entries and retains at most 10 MiB of attachment data and uses one ten-second download deadline per message. Fluxer enforces its own upload rules, and OpenClaw's extraction, media-understanding, and model limits still apply after receipt. These settings do not affect native voice messages or outgoing uploads.

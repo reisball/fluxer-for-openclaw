@@ -1,5 +1,5 @@
 import type { FluxerMessage, Transport } from "./transport.ts";
-import { MAX_ATTACHMENT_BYTES } from "./inbound-attachments.ts";
+import { resolveInboundAttachmentLimits } from "./inbound-attachments.ts";
 import type { DownloadedAttachment } from "./inbound-attachments.ts";
 import { transcribeVoice } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
@@ -30,6 +30,7 @@ export function resolveAccount(cfg: any, env = process.env) {
     botAllowFrom: (raw?.botAllowFrom ?? []) as string[],
     botRequireMention: raw?.botRequireMention ?? true,
     botLoop: raw?.botLoop,
+    inboundAttachmentLimits: resolveInboundAttachmentLimits(raw?.inboundAttachments),
     statusCard: raw?.statusCard === undefined ? "off" : raw.statusCard,
     statusCardSummary: raw?.statusCardSummary === undefined ? true : raw.statusCardSummary,
     statusCardSummaryPlacement: raw?.statusCardSummaryPlacement === undefined ? "append" : raw.statusCardSummaryPlacement,
@@ -82,6 +83,9 @@ export function configurationError(account: Account) {
   if (!Number.isInteger(account.statusCardMaxToolRows) || account.statusCardMaxToolRows < statusCardToolRows.minimum ||
       account.statusCardMaxToolRows > statusCardToolRows.maximum) {
     return "invalid status card tool row limit";
+  }
+  if (!account.inboundAttachmentLimits) {
+    return "invalid inboundAttachments: expected bounded integers and maxFileBytes at most maxTotalBytes";
   }
   if (!account.token) return "FLUXER_BOT_TOKEN is required in the Gateway environment";
 }
@@ -219,7 +223,7 @@ export async function dispatchInbound(
       for (const { bytes, fileName, contentType, kind } of downloaded) {
         if (abortSignal.aborted) return;
         try {
-          const saved = await runtime.media.saveMediaBuffer(bytes, contentType, "inbound", MAX_ATTACHMENT_BYTES, fileName,
+          const saved = await runtime.media.saveMediaBuffer(bytes, contentType, "inbound", account.inboundAttachmentLimits.maxFileBytes, fileName,
             undefined, { assertCommitAllowed: () => abortSignal.throwIfAborted() });
           // Keep the existing image path; for generic bytes let the SDK
           // determine MIME and classify the media fact for downstream use.
