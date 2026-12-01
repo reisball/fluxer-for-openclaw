@@ -42,6 +42,8 @@ try {
   });
   assert.deepEqual(cfg.schema.properties.includeReplyContext, { type: "boolean", default: false });
   assert.ok(cfg.uiHints.replyToMode.help && cfg.uiHints.includeReplyContext.help);
+  assert.deepEqual(cfg.schema.properties.showVoiceTranscript, { type: "boolean", default: false });
+  assert.ok(cfg.uiHints.showVoiceTranscript.label && cfg.uiHints.showVoiceTranscript.help);
   assert.deepEqual(cfg.schema.properties.statusCard, {
     type: "string", enum: ["off", "plain", "icons", "detailed"], default: "off",
   });

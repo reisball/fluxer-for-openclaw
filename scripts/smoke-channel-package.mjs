@@ -22,6 +22,7 @@ assert.ok(["2026.11.12", "2026.12.1-beta.3"].includes(version), "Use a pinned SD
 const { getMediaDir, encodePngRgba, saveMediaBuffer } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/media-runtime.js")));
 const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-inbound.js")));
 const { resolveAgentRoute } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/routing.js")));
+const { chunkText } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/reply-runtime.js")));
 const mediaDir = getMediaDir();
 assert.equal(mediaDir, join(stateDir, "media"));
 const voiceDir = join(mediaDir, "tool-speech-synthesis");
@@ -130,6 +131,10 @@ const available = new Map([
   [inboundZip.url, [zipBytes, inboundZip]], [inboundJar.url, [jarBytes, inboundJar]],
   [inboundDocx.url, [docxBytes, inboundDocx]], [mislabeledZip.url, [zipBytes, mislabeledZip]], [inboundLargePng.url, [largePng, inboundLargePng]],
 ]);
+const inboundVoice = attachment("40", "recording.wav", "audio/wav", audio);
+available.set(inboundVoice.url, [audio, inboundVoice]);
+const voiceTranscript = "<@40> <@&41> @everyone " + "fixture transcript ".repeat(120).trim();
+const voiceTurns = new Map();
 const fiftyImages = Array.from({ length: 50 }, (_, i) =>
   attachment(String(i + 60), "photo-" + i + ".png", "image/png", png));
 for (const item of fiftyImages) available.set(item.url, [png, item]);
@@ -305,6 +310,7 @@ const controller = new AbortController();
 let status = {};
 const inbound = Promise.withResolvers();
 const resolved = plugin.config.resolveAccount(cfg);
+assert.equal(resolved.showVoiceTranscript, false);
 assert.equal(resolved.statusCard, "off");
 assert.equal(resolved.statusCardSummary, true);
 assert.equal(resolved.statusCardSummaryPlacement, "append");
@@ -316,8 +322,8 @@ const started = plugin.gateway.startAccount({
   getStatus: () => status, setStatus: (s) => { status = s; },
   channelRuntime: {
     routing: { resolveAgentRoute },
-    text: { chunkText: (text) => text === "Normal final reply" ? ["Normal final", "reply"] :
-      text === "Caption followed by continuation" ? ["Caption", "Continuation"] : [text] },
+    text: { chunkText: (text, limit) => text === "Normal final reply" ? ["Normal final", "reply"] :
+      text === "Caption followed by continuation" ? ["Caption", "Continuation"] : text === voiceTranscript ? chunkText(text, limit) : [text] },
     inbound: {
       buildContext(args) {
         if (["15", "17", "21", "22", "23", "24", "25", "27"].includes(args.messageId)) {
@@ -334,6 +340,10 @@ const started = plugin.gateway.startAccount({
         assert.equal(ctxPayload.From, "fluxer-for-openclaw:20");
         assert.equal(ctxPayload.To, "fluxer-for-openclaw:20");
         assert.equal(ctxPayload.SessionKey, route.sessionKey);
+        if (["191", "192"].includes(ctxPayload.MessageSid)) {
+          voiceTurns.set(ctxPayload.MessageSid, ctxPayload.BodyForAgent);
+          return { queuedFinal: false, counts: {} };
+        }
         if (ctxPayload.MessageSid === "11" || ctxPayload.MessageSid === "12") {
           replyOptions.onPreparedAgentRunStart({ runId: "fixture", transcriptStart: null });
           replyOptions.onItemEvent({ kind: "tool", toolCallId: "alpha", phase: "update", name: "web_search",
@@ -1035,6 +1045,48 @@ try {
   assert.equal(posts.length, beforeConfirmedAbort + 1, "Cancellation must stop remaining caption chunks");
   await assertStagingEmpty();
 
+  // Exercise the packaged voice path with the pinned SDK and a synthetic
+  // local transcriber. Use the same WAV and transcript with display off and on.
+  const callLog = join(stateDir, "transcriber-calls");
+  const fixtureCommand = join(stateDir, "transcriber.cjs");
+  await writeFile(fixtureCommand, `
+    const { appendFileSync, readFileSync } = require("node:fs");
+    if (readFileSync(process.argv[2]).subarray(0, 4).toString() !== "RIFF") process.exit(1);
+    appendFileSync(${JSON.stringify(callLog)}, "1");
+    process.stdout.write(${JSON.stringify(voiceTranscript)});
+  `);
+  cfg.tools = { media: {
+    audio: { enabled: true, echoTranscript: true },
+    models: [{ type: "cli", capabilities: ["audio"], command: process.execPath, args: [fixtureCommand, "{{MediaPath}}"] }],
+  } };
+  const voiceFields = { type: 19, content: "", mentions: [], flags: 8192, attachments: [inboundVoice],
+    message_reference: { channel_id: "20", message_id: "10" },
+    referenced_message: { id: "10", channel_id: "20", author: { id: "99", bot: true } } };
+  const beforeTranscript = posts.length;
+  const agentVoiceBody = "[Fluxer voice message; untrusted transcript]\n" + voiceTranscript;
+  socket.message("191", voiceFields);
+  await waitFor(() => voiceTurns.has("191"));
+  assert.equal(voiceTurns.get("191"), agentVoiceBody);
+  assert.equal(posts.length, beforeTranscript, "Display defaults to off regardless of tools.media.audio.echoTranscript");
+  resolved.showVoiceTranscript = plugin.config.resolveAccount({
+    ...cfg, channels: { [channel]: { ...cfg.channels[channel], showVoiceTranscript: true } },
+  }).showVoiceTranscript;
+  assert.equal(resolved.showVoiceTranscript, true);
+  socket.message("192", voiceFields);
+  await waitFor(() => voiceTurns.has("192"));
+  assert.equal(voiceTurns.get("192"), agentVoiceBody);
+  assert.equal(await readFile(callLog, "utf8"), "11", "Exactly one transcription per voice message");
+  const transcriptPosts = posts.slice(beforeTranscript).map(post => JSON.parse(post));
+  const label = "Voice transcript:\n";
+  assert.ok(transcriptPosts.length > 1, "The fixture transcript must exercise native chunking");
+  assert.deepEqual(transcriptPosts.map(post => post.content.slice(label.length)).join(" "), voiceTranscript);
+  for (const post of transcriptPosts) {
+    assert.ok(post.content.startsWith(label) && post.content.length <= 1900);
+    assert.deepEqual(post.allowed_mentions, { parse: [], replied_user: false });
+    assert.deepEqual(post.message_reference, { channel_id: "20", message_id: "192" });
+  }
+  await assertStagingEmpty();
+
   // Wait until actual SDK staging exists, then abort the channel while the body
   // is incomplete. A cancelled download must neither publish nor dispatch.
   const beforeCancel = (await readdir(inboundDir)).sort();
@@ -1238,4 +1290,4 @@ for (const mode of [undefined, "off", "first", "all"]) {
     replyTestCardId = undefined;
   }
 }
-console.log("OpenClaw " + version + " packaged identity, routing, reply modes and context, status-card, voice, image (including fifty in one message) and generic attachment (including streamed 29 MB round-trip, outbound limits/deadlines, failure notices, and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");
+console.log("OpenClaw " + version + " packaged identity, routing, reply modes and context, status-card, voice (including opt-in inbound transcript display), image (including fifty in one message) and generic attachment (including streamed 29 MB round-trip, outbound limits/deadlines, failure notices, and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");

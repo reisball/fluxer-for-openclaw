@@ -36,6 +36,7 @@ export function resolveAccount(cfg: any, env = process.env) {
     includeReplyContext: raw?.includeReplyContext === undefined ? false : raw.includeReplyContext,
     inboundAttachmentLimits: resolveAttachmentLimits(raw?.inboundAttachments),
     outboundAttachmentSettings: resolveOutboundAttachmentSettings(raw?.outboundAttachments),
+    showVoiceTranscript: raw?.showVoiceTranscript === true,
     statusCard: raw?.statusCard === undefined ? "off" : raw.statusCard,
     statusCardSummary: raw?.statusCardSummary === undefined ? true : raw.statusCardSummary,
     statusCardSummaryPlacement: raw?.statusCardSummaryPlacement === undefined ? "append" : raw.statusCardSummaryPlacement,
@@ -258,6 +259,17 @@ export async function dispatchInbound(
         if (!abortSignal.aborted) log("error", "reply_delivery_failed");
       }
       return;
+    }
+    if (account.showVoiceTranscript) {
+      const label = "Voice transcript:\n";
+      try {
+        for (const chunk of runtime.text.chunkText(transcript, textChunkLimit - label.length)) {
+          abortSignal.throwIfAborted();
+          await transport.send(message.channelId, label + chunk, message.id, { signal: abortSignal });
+        }
+      } catch {
+        if (!abortSignal.aborted) log("warn", "inbound_voice_transcript_notice_failed");
+      }
     }
   }
   let stored: StoredAttachment[] = [];
