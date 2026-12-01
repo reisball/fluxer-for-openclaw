@@ -399,7 +399,6 @@ test("verified current images reach stock SDK media facts only after all inbound
   const original = { id: "18", channel_id: "20", guild_id: "30", author: { id: "99", bot: true }, attachments: [attachment] };
   await dispatch({ attachments: [], embeds: [{ image: { url: attachment.url } }], message_snapshots: [{ attachments: [attachment] }] });
   await dispatch({ attachments: [], type: 19, mentions: [], message_reference: reference, referenced_message: original });
-  await dispatch({ attachments: [{ ...attachment, url: origin + "/api/v1/channels/20/attachments/55/photo.png?mid=10" }] });
   assert.equal(calls.length, startCalls);
   assert.equal(saveAttempts, 0);
   assert.deepEqual(contexts, []);
@@ -426,13 +425,90 @@ test("verified current images reach stock SDK media facts only after all inbound
   assert.equal(contexts.length, 3);
   assert.equal(saveAttempts, 3);
 
-  const fetches = calls.slice(startCalls).filter(({ url }) => !url.endsWith("/typing"));
+  const fetches = calls.slice(startCalls).filter(({ url }) => url.includes("/attachments/"));
   assert.equal(fetches.length, 5);
   assert.ok(fetches.every(({ url, init }) => url === attachment.url &&
     init.redirect === "error" && init.credentials === "omit" && !new Headers(init.headers).has("Authorization")));
   assert.equal(JSON.stringify(contexts).includes(attachment.url), false);
   assert.ok(logs.includes("inbound_images_skipped"));
   assert.equal(logs.join("").includes("private SDK error"), false);
+});
+
+test("admitted turns get one safe attachment failure notice while usable input still dispatches", async t => {
+  const leak = "PRIVATE https://hidden.invalid/signed-link @everyone";
+  let responseBodyRead = false;
+  let responseBodyCancelled = 0;
+  const { calls, messages, promise, storedBytes } = setup(t, {
+    media: url => {
+      const id = Number(url.split("/").at(-2));
+      if (id === 60) return new Response("a");
+      const status = ({ 61: 404, 62: 404, 63: 413, 64: 415, 65: 502 } as Record<number, number>)[id];
+      return new Response(new ReadableStream({
+        pull(controller) {
+          responseBodyRead = true;
+          controller.enqueue(Buffer.from(id === 61 ? "This content is no longer available." : leak));
+          controller.close();
+        },
+        cancel() { responseBodyCancelled++; },
+      }, { highWaterMark: 0 }), { status, headers: { "content-type": "text/plain; charset=utf-8" } });
+    },
+  });
+  const attachments = [60, 61, 62, 63, 64, 65, 66].map(id => ({
+    id: String(id), filename: `${id}.txt`, size: 1, content_type: "text/plain",
+    url: `${origin}/attachments/20/${id}/${id}.txt`, ...(id === 66 ? { expired: true } : {}),
+  }));
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  const transport = await promise;
+  const cfg = { channels: { "fluxer-for-openclaw": { enabled: true, origin, guildId: "30", channelId: "20",
+    agentId: "fixture", botAllowFrom: ["40"] } } };
+  let matchedBy = "binding.peer";
+  const contexts: any[] = [];
+  const account = resolveAccount(cfg, { FLUXER_BOT_TOKEN: token });
+  const ctx = { account, cfg, channelRuntime: {
+    routing: { resolveAgentRoute: () => ({ agentId: "fixture", sessionKey: "fixture", matchedBy }) },
+    inbound: { buildContext: (facts: any) => facts,
+      dispatch: async ({ ctxPayload }: any) => { contexts.push(ctxPayload); } },
+  } };
+  const log = t.mock.fn();
+  async function dispatch(id: string, patch: Record<string, unknown> = {}) {
+    socket.dispatch("MESSAGE_CREATE", { ...message, id, content: "", attachments: [attachments[1]], ...patch });
+    await dispatchInbound(ctx, transport, messages.at(-1)!, log, () => false);
+  }
+  const startupCalls = calls.length;
+  await dispatch("100", { mentions: [] });
+  await dispatch("101", { guild_id: "31" });
+  await dispatch("102", { author: { id: "40", bot: true } });
+  await dispatch("103", { mentions: [], attachments: [attachments[6]] });
+  matchedBy = "default";
+  await dispatch("104");
+  matchedBy = "binding.peer";
+  assert.equal(calls.length, startupCalls);
+  assert.deepEqual(contexts, []);
+
+  await dispatch("105", { content: "<@99> Keep the caption", attachments });
+  await dispatch("106");
+  await dispatch("107", { attachments: [attachments[5]] });
+  await dispatch("108", { attachments: [attachments[6]] });
+  const posts = calls.filter(({ url }) => url.endsWith("/messages")).map(({ init }) =>
+    JSON.parse(String(init.body)));
+  assert.equal(posts.length, 4);
+  assert.deepEqual(posts.map(post => post.message_reference?.message_id), ["105", "106", "107", "108"]);
+  assert.match(posts[0].content, /too large/i);
+  assert.match(posts[0].content, /file type/i);
+  assert.equal(posts[0].content.match(/no longer available/gi)?.length, 1);
+  assert.match(posts[1].content, /no longer available/i);
+  assert.match(posts[2].content, /couldn’t read/i);
+  assert.equal(posts[1].content, posts[3].content);
+  assert.doesNotMatch(JSON.stringify({ posts, contexts, logs: log.mock.calls.map(call => call.arguments) }),
+    /hidden\.invalid|PRIVATE|@everyone|instance\.invalid/);
+  assert.equal(responseBodyRead, false);
+  assert.equal(responseBodyCancelled, 7);
+  assert.deepEqual(storedBytes, [Buffer.from("a")]);
+  assert.equal(contexts.length, 1);
+  assert.deepEqual(contexts[0].message, { body: "Keep the caption", bodyForAgent: "Keep the caption", rawBody: "Keep the caption" });
+  assert.deepEqual(contexts[0].media.map((item: any) => item.fileName), ["60.txt"]);
 });
 
 test("voice gateway detection needs the native flag and empty text; approved downloads isolate auth", async (t) => {
@@ -497,7 +573,7 @@ for (const official of [true, false]) {
     socket.dispatch("MESSAGE_CREATE", { ...message, attachments });
     const admitted = official ? attachments.slice(0, 2) : attachments.slice(0, 1);
     assert.deepEqual(messages[0].inboundAttachments?.attachments.map(item => item.url), admitted.map(item => item.url));
-    assert.equal((await transport.storeAttachments(messages[0])).length, admitted.length);
+    assert.equal((await transport.storeAttachments(messages[0])).stored.length, admitted.length);
     assert.deepEqual(storedBytes, admitted.map(() => bytes));
     const downloads = calls.filter(({ url }) => url.includes("/attachments/"));
     assert.deepEqual(downloads.map(({ url, init }) => [

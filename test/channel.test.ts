@@ -59,7 +59,7 @@ test("two near-simultaneous authors keep native identities and reply targets in 
   let typingCount = 0;
   const controller = new AbortController();
   const transport = { botId: "44", signal: controller.signal, downloadVoice: async () => undefined, typing: async () => { typingCount++; }, stop: async () => {},
-    inGuild: async () => true, storeAttachments: async () => [],
+    inGuild: async () => true, storeAttachments: async () => ({ stored: [], failures: new Set() }),
     send: async (...args: unknown[]) => { sent.push(args); return "999"; } };
   const ctx = {
     account, cfg: config,
@@ -136,10 +136,32 @@ test("pre-dispatch abort removes only attachments still owned by this turn", asy
       }),
   };
   await dispatchInbound(ctx, transport as any, { ...message, inboundAttachments: {
-    attachments, unavailableFile: false,
+    attachments, failures: new Set(),
   } }, () => {});
   assert.equal(await readFile(second, "utf8"), "replacement");
   await assert.rejects(readFile(first), { code: "ENOENT" });
+});
+
+test("a failed attachment notice is not retried and does not drop the caption", async t => {
+  const send = t.mock.fn(async () => { throw new Error("private response"); });
+  const log = t.mock.fn();
+  const context = t.mock.fn((facts: unknown) => facts);
+  const dispatch = t.mock.fn(async () => {});
+  const ctx = { account, cfg: config, channelRuntime: {
+    routing: { resolveAgentRoute: () => ({ agentId: account.agentId, matchedBy: "binding.peer" }) },
+    inbound: { buildContext: context, dispatch },
+  } };
+  const transport = {
+    botId: "44", signal: new AbortController().signal, send, typing: async () => {},
+  };
+  await dispatchInbound(ctx, transport as any, { ...message, inboundAttachments: {
+    attachments: [], failures: new Set(["unreadable"]),
+  } }, log);
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(dispatch.mock.callCount(), 1);
+  assert.deepEqual((context.mock.calls[0].arguments[0] as any).message, { body: "One", rawBody: "One", bodyForAgent: "One" });
+  assert.ok(log.mock.calls.some(call => call.arguments[1] === "inbound_attachment_notice_failed"));
+  assert.doesNotMatch(JSON.stringify(log.mock.calls.map(call => call.arguments)), /private response/);
 });
 
 test("missing or mismatched bindings fail closed before context, typing or dispatch", async () => {

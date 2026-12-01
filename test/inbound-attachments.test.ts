@@ -25,7 +25,7 @@ async function captureAttachments(
   limits?: Parameters<typeof storeAttachments>[5],
 ) {
   const buffers: Buffer[] = [];
-  const stored = await storeAttachments(items, origins, channelId, signal, async (stream, contentType) => {
+  const { stored } = await storeAttachments(items, origins, channelId, signal, async (stream, contentType) => {
     const chunks: Buffer[] = [];
     for await (const chunk of stream) chunks.push(Buffer.from(chunk as Uint8Array));
     const buffer = Buffer.concat(chunks);
@@ -162,13 +162,13 @@ test("generic files and images share admission, regardless of extension or missi
   assert.deepEqual(mixed.attachments.map(({ kind, fileName, contentType }) => [kind, fileName, contentType]),
     [["file", "café.zip", "application/octet-stream"], ["image", longUnicodeImage, "image/png"],
       ["file", "résumé.TXT", "text/plain"]]);
-  assert.equal(mixed.unavailableFile, true);
+  assert.deepEqual(mixed.failures, new Set(["unreadable"]));
   for (const bad of [
     wire("34", "../a.zip", zipBytes.length, "application/zip"),
     { ...wire("34", "a.zip", zipBytes.length, "application/zip"), expired: true },
     { ...wire("34", "a.zip", zipBytes.length, "application/zip"), url: "https://other.invalid/a.zip" },
   ]) assert.deepEqual(normalizeAttachments([bad], [origin], channelId),
-    { attachments: [], unavailableFile: true });
+    { attachments: [], failures: new Set([("expired" in bad && bad.expired) ? "unavailable" : "unreadable"]) });
 });
 
 test("copies ZIP and arbitrary document bytes unchanged, retaining good siblings after a failed transfer", async t => {
@@ -244,6 +244,6 @@ test("over-limit attachment metadata rejects the whole batch", () => {
   ] as const) {
     const raw = sizes.map((size, index) => wire(String(31 + index), undefined, size));
     assert.deepEqual(normalizeAttachments(raw, [origin], channelId, limits),
-      { attachments: [], unavailableFile: false, limitViolation });
+      { attachments: [], failures: new Set(), limitViolation });
   }
 });

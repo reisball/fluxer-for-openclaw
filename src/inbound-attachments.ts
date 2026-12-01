@@ -122,19 +122,52 @@ export function attachmentLimitNotice(limit: AttachmentLimitViolation, limits = 
   return `I couldn’t process this message: it exceeds the attachment limit of ${exceeded}. Limits: ${count}, ${file}, ${total}. Please split the attachments or send smaller files.`;
 }
 
+const attachmentFailureText = {
+  unavailable: "no longer available from Fluxer",
+  oversized: "too large for Fluxer to serve",
+  unsupported: "file type rejected by Fluxer",
+  unreadable: "couldn’t be read",
+} as const;
+type AttachmentFailure = keyof typeof attachmentFailureText;
+
+export function attachmentFailureNotice(failures: ReadonlySet<AttachmentFailure>) {
+  if (failures.size === 1 && failures.has("unreadable")) return "I couldn’t read one or more Fluxer attachments.";
+  const reasons = [...failures].map(reason => attachmentFailureText[reason]);
+  return `Some Fluxer attachments couldn’t be processed: ${reasons.join("; ")}.`;
+}
+
+function attachmentResponseFailure(status: number): AttachmentFailure | undefined {
+  // The Fluxer Media Proxy uses 404 for both missing files and signed-link
+  // refusals. Do not guess which or read/forward the response body. Other
+  // deployments may also return the standard 410, 413 or 415 statuses.
+  switch (status) {
+    case 404:
+    case 410: return "unavailable";
+    case 413: return "oversized";
+    case 415: return "unsupported";
+  }
+}
+
 export function normalizeAttachments(
   raw: unknown, origins: readonly string[], channelId: string, limits = defaultLimits,
-): { attachments: InboundAttachment[]; unavailableFile: boolean; limitViolation?: AttachmentLimitViolation } {
+): { attachments: InboundAttachment[]; failures: Set<AttachmentFailure>; limitViolation?: AttachmentLimitViolation } {
   const attachments: InboundAttachment[] = [];
   const seen = new Set<string>();
-  let unavailableFile = false;
-  if (!Array.isArray(raw) || !SNOWFLAKE.test(channelId)) return { attachments, unavailableFile };
+  const failures = new Set<AttachmentFailure>();
+  if (!Array.isArray(raw) || !SNOWFLAKE.test(channelId)) return { attachments, failures };
   const limitViolation = attachmentLimitViolation(raw, limits);
-  if (limitViolation) return { attachments, unavailableFile, limitViolation };
+  if (limitViolation) return { attachments, failures, limitViolation };
   for (const value of raw) {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) continue;
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      failures.add("unreadable");
+      continue;
+    }
     const { id, filename, size, content_type, url, expired, expires_at } = value;
-    if (typeof id !== "string" || !SNOWFLAKE.test(id) || seen.has(id)) continue;
+    if (typeof id !== "string" || !SNOWFLAKE.test(id)) {
+      failures.add("unreadable");
+      continue;
+    }
+    if (seen.has(id)) continue;
     const mime = baseMime(content_type);
     const imageType = IMAGE_TYPES.find(type => type === mime);
     const format: AttachmentFormat = imageType
@@ -144,19 +177,19 @@ export function normalizeAttachments(
     if (!isSafeAttachmentFilename(filename) || typeof size !== "number" || !Number.isSafeInteger(size) ||
         size < 1 || size > limits.maxFileBytes || (expired !== undefined && expired !== false) ||
         expiresAt === null || attachments.length === limits.maxCount) {
-      if (format.kind === "file") unavailableFile = true;
+      failures.add(expired === true ? "unavailable" : "unreadable");
       continue;
     }
     const approvedUrl = publicMediaUrl(url, origins, channelId, id, filename);
     if (!approvedUrl) {
-      if (format.kind === "file") unavailableFile = true;
+      failures.add("unreadable");
       continue;
     }
     seen.add(id);
     attachments.push({ ...format, id, fileName: filename, size, url: approvedUrl,
       ...(expiresAt === undefined ? {} : { expiresAt }) });
   }
-  return { attachments, unavailableFile };
+  return { attachments, failures };
 }
 
 const pngMagic = Buffer.from("89504e470d0a1a0a", "hex");
@@ -187,11 +220,13 @@ export async function storeAttachments(
   lifetime: AbortSignal,
   saveMediaStream: MediaStreamWriter,
   limits = defaultLimits,
-): Promise<StoredAttachment[]> {
+): Promise<{ stored: StoredAttachment[]; failures: Set<AttachmentFailure> }> {
   // One shared deadline including response headers, streamed bodies and storage.
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
   let remaining = limits.maxTotalBytes;
   const stored: StoredAttachment[] = [];
+  const failures = new Set<AttachmentFailure>();
+  let explained = 0;
   for (const attachment of attachments.slice(0, limits.maxCount)) {
     const { id, fileName, size, contentType, url, expiresAt, kind } = attachment;
     const imageType = kind === "image" ? attachment.contentType : undefined;
@@ -209,6 +244,11 @@ export async function storeAttachments(
           (encoding !== null && encoding.toLowerCase() !== "identity") ||
           (declared !== null && (!/^\d+$/.test(declared) || Number(declared) !== size)) || !response.body) {
         void response.body?.cancel().catch(() => {});
+        const reason = !response.redirected && attachmentResponseFailure(response.status);
+        if (reason) {
+          failures.add(reason);
+          explained++;
+        }
         continue;
       }
       const reader = response.body.getReader();
@@ -288,9 +328,12 @@ export async function storeAttachments(
       }
     } catch { /* Failed, timed-out or redirected downloads are unavailable. */ }
   }
-  if (!lifetime.aborted) return stored;
+  if (!lifetime.aborted) {
+    if (stored.length + explained < attachments.length) failures.add("unreadable");
+    return { stored, failures };
+  }
   // The SDK rolls back the active stream. Its successfully committed siblings
   // still belong to this abandoned batch, which never hands their paths off.
   discardStoredAttachments(stored);
-  return [];
+  return { stored: [], failures: new Set() };
 }
