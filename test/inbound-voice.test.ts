@@ -3,7 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import test from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { createQueue, dispatchInbound, inboundTrigger, resolveAccount } from "../src/channel.ts";
+import { createQueue, dispatchInbound, inboundTrigger, resolveAccount, textChunkLimit } from "../src/channel.ts";
 import { downloadVoice, MAX_VOICE_BYTES, normalizeVoiceAttachment, type VoiceTranscriber } from "../src/inbound-voice.ts";
 import type { FluxerMessage, Transport } from "../src/transport.ts";
 import { mp4SoundContainer, nativeWav } from "./fixtures/voice.ts";
@@ -140,10 +140,11 @@ test("a single download deadline and transport lifetime cover the streamed body"
   assert.equal(await downloadVoice(attachment, endpoints, scope, "test-hidden", life.signal), undefined);
 });
 
-function pipeline(variant?: { disabled?: boolean; binding?: string; downloadFails?: boolean; mention?: boolean }) {
+function pipeline(variant?: { disabled?: boolean; binding?: string; downloadFails?: boolean; mention?: boolean; showVoiceTranscript?: boolean }) {
   const cfg = {
     channels: { "fluxer-for-openclaw": { enabled: true, origin, guildId: "11", channelId: "22", agentId: "voice-agent",
-      requireMention: variant?.mention ?? false, botAllowFrom: ["33"] } },
+      requireMention: variant?.mention ?? false, botAllowFrom: ["33"],
+      ...(variant?.showVoiceTranscript === undefined ? {} : { showVoiceTranscript: variant.showVoiceTranscript }) } },
     tools: { media: { audio: { enabled: !variant?.disabled, echoTranscript: true } } },
   };
   const account = resolveAccount(cfg, { FLUXER_BOT_TOKEN: "test-hidden" });
@@ -167,6 +168,7 @@ function pipeline(variant?: { disabled?: boolean; binding?: string; downloadFail
     account, cfg,
     channelRuntime: {
       routing: { resolveAgentRoute: () => route },
+      text: { chunkText: (text: string, _limit: number) => [text] },
       inbound: {
         buildContext: (facts: any) => (contexts.push(facts), facts),
         dispatch: async (params: any) => { dispatched.push(params); },
@@ -189,7 +191,7 @@ test("voice policy rejection precedes every download and transcription", async (
     [{}, { ...voice, senderIsBot: true, mentionedIds: ["44"] }],
     [{ binding: "other" }, voice],
   ] as const) {
-    const p = pipeline(variant);
+    const p = pipeline({ ...variant, showVoiceTranscript: true });
     await dispatchInbound(p.ctx, p.transport, message as FluxerMessage, p.log, () => false, transcriber);
     assert.deepEqual(p.calls, []);
     assert.deepEqual(p.sent, []);
@@ -236,9 +238,65 @@ test("duplicate gateway delivery dispatches one labeled, non-command transcript 
   await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
 });
 
+test("transcript display is opt-in and uses the existing result and native chunker", async (t) => {
+  for (const showVoiceTranscript of [undefined, false, true]) {
+    const p = pipeline({ showVoiceTranscript });
+    const chunks = ["This is <@44>", "and @everyone"];
+    const transcript = chunks.join(" ");
+    const chunker = t.mock.method(p.ctx.channelRuntime.text, "chunkText", () => chunks);
+    const transcribe = t.mock.fn(async () => ({ text: transcript }));
+    // This voice message is itself a reply. The notice must target the voice,
+    // not the older message that it references.
+    const reply = { ...voice, referenceId: "95", referencedAuthorId: "44" };
+    await dispatchInbound(p.ctx, p.transport, reply, p.log, undefined, transcribe);
+    assert.equal(p.account.showVoiceTranscript, showVoiceTranscript === true);
+    assert.equal(transcribe.mock.callCount(), 1);
+    assert.equal(p.dispatched.length, 1);
+    assert.equal(p.contexts[0].message.body, "[Fluxer voice message; untrusted transcript]\n" + transcript);
+    const label = "Voice transcript:\n";
+    assert.deepEqual(chunker.mock.calls.map(call => call.arguments), showVoiceTranscript
+      ? [[transcript, textChunkLimit - label.length]] : []);
+    assert.deepEqual(p.sent, showVoiceTranscript
+      ? chunks.map(chunk => [voice.channelId, label + chunk, voice.id, { signal: p.controller.signal }]) : []);
+  }
+});
+
+test("a failed transcript notice does not interrupt the turn or leak the error", async (t) => {
+  const p = pipeline({ showVoiceTranscript: true });
+  const chunker = t.mock.method(p.ctx.channelRuntime.text, "chunkText", () => ["first", "second"]);
+  const send = t.mock.method(p.transport, "send", async () => { throw new Error("private response"); });
+  await dispatchInbound(p.ctx, p.transport, voice, p.log, undefined, async () => ({ text: "first second" }));
+  assert.equal(chunker.mock.callCount(), 1);
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(p.contexts[0].message.body, "[Fluxer voice message; untrusted transcript]\nfirst second");
+  assert.equal(p.dispatched.length, 1);
+  assert.deepEqual(p.logs.filter(event => event !== "inbound_dispatched"), ["inbound_voice_transcript_notice_failed"]);
+});
+
+test("channel shutdown during the first transcript post stops later chunks and dispatch", { timeout: 2000 }, async (t) => {
+  const p = pipeline({ showVoiceTranscript: true });
+  const entered = Promise.withResolvers<void>();
+  t.mock.method(p.ctx.channelRuntime.text, "chunkText", () => ["first", "second"]);
+  const send = t.mock.method(p.transport, "send", async (_channel, _text, _reply, options) => {
+    assert.equal(options?.signal, p.controller.signal);
+    entered.resolve();
+    await new Promise((_, reject) => options!.signal!.addEventListener("abort",
+      () => reject(new Error("private response")), { once: true }));
+    return "999";
+  });
+  const pending = dispatchInbound(p.ctx, p.transport, voice, p.log, undefined, async () => ({ text: "first second" }));
+  await entered.promise;
+  p.controller.abort();
+  await pending;
+  assert.equal(send.mock.callCount(), 1);
+  assert.deepEqual(p.contexts, []);
+  assert.deepEqual(p.dispatched, []);
+  assert.deepEqual(p.logs, []);
+});
+
 test("an admitted unavailable or disabled voice sends one linked failure, with no leaked details or turn", async () => {
   for (const scenario of ["invalid", "download", "disabled", "empty", "provider"] as const) {
-    const p = pipeline({ disabled: scenario === "disabled", downloadFails: scenario === "download" });
+    const p = pipeline({ disabled: scenario === "disabled", downloadFails: scenario === "download", showVoiceTranscript: true });
     let scratch: string | undefined;
     const transcription: VoiceTranscriber = async ({ filePath }) => {
       scratch = filePath;
@@ -257,7 +315,7 @@ test("an admitted unavailable or disabled voice sends one linked failure, with n
 });
 
 test("shutdown cancels in-flight transcription, removes scratch and sends no reply", async () => {
-  const p = pipeline();
+  const p = pipeline({ showVoiceTranscript: true });
   let scratch!: string;
   let entered!: () => void;
   const started = new Promise<void>((resolve) => { entered = resolve; });
