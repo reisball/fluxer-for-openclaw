@@ -37,6 +37,8 @@ try {
   assert.ok(Object.hasOwn(cfg.uiHints, "botAllowFrom"));
   assert.ok(Object.hasOwn(cfg.schema.properties, "requireMention"));
   assert.ok(!Object.hasOwn(cfg.schema.properties, "token"));
+  assert.deepEqual(cfg.schema.properties.showVoiceTranscript, { type: "boolean", default: false });
+  assert.ok(cfg.uiHints.showVoiceTranscript.label && cfg.uiHints.showVoiceTranscript.help);
   assert.deepEqual(cfg.schema.properties.statusCard, {
     type: "string", enum: ["off", "plain", "icons", "detailed"], default: "off",
   });

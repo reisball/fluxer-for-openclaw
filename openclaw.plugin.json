@@ -50,6 +50,10 @@
           "botRequireMention": {
             "type": "boolean"
           },
+          "showVoiceTranscript": {
+            "type": "boolean",
+            "default": false
+          },
           "botAllowFrom": {
             "type": "array",
             "uniqueItems": true,
@@ -200,6 +204,10 @@
         },
         "botRequireMention": {
           "label": "Require bot mentions"
+        },
+        "showVoiceTranscript": {
+          "label": "Show voice transcripts",
+          "help": "Post successful transcripts as replies to the original voice message in the same Fluxer conversation (off by default)."
         },
         "statusCard": {
           "label": "Live status card",
