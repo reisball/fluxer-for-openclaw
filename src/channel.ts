@@ -261,11 +261,11 @@ export async function dispatchInbound(
       return;
     }
     if (account.showVoiceTranscript) {
-      const label = "Voice transcript:\n";
+      const label = "📝 ";
       try {
         for (const chunk of runtime.text.chunkText(transcript, textChunkLimit - label.length)) {
           abortSignal.throwIfAborted();
-          await transport.send(message.channelId, label + chunk, message.id, { signal: abortSignal });
+          await transport.send(message.channelId, label + chunk, undefined, { signal: abortSignal });
         }
       } catch {
         if (!abortSignal.aborted) log("warn", "inbound_voice_transcript_notice_failed");
