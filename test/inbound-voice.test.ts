@@ -140,11 +140,12 @@ test("a single download deadline and transport lifetime cover the streamed body"
   assert.equal(await downloadVoice(attachment, endpoints, scope, "test-hidden", life.signal), undefined);
 });
 
-function pipeline(variant?: { disabled?: boolean; binding?: string; downloadFails?: boolean; mention?: boolean; showVoiceTranscript?: boolean }) {
+function pipeline(variant?: { disabled?: boolean; binding?: string; downloadFails?: boolean; mention?: boolean; showVoiceTranscript?: boolean; voiceTranscriptReply?: boolean }) {
   const cfg = {
     channels: { "fluxer-for-openclaw": { enabled: true, origin, guildId: "11", channelId: "22", agentId: "voice-agent",
       requireMention: variant?.mention ?? false, botAllowFrom: ["33"],
-      ...(variant?.showVoiceTranscript === undefined ? {} : { showVoiceTranscript: variant.showVoiceTranscript }) } },
+      ...(variant?.showVoiceTranscript === undefined ? {} : { showVoiceTranscript: variant.showVoiceTranscript }),
+      voiceTranscriptReply: variant?.voiceTranscriptReply } },
     tools: { media: { audio: { enabled: !variant?.disabled, echoTranscript: true } } },
   };
   const account = resolveAccount(cfg, { FLUXER_BOT_TOKEN: "test-hidden" });
@@ -239,13 +240,13 @@ test("duplicate gateway delivery dispatches one labeled, non-command transcript 
 });
 
 test("transcript display is opt-in and uses the existing result and native chunker", async (t) => {
-  for (const showVoiceTranscript of [undefined, false, true]) {
-    const p = pipeline({ showVoiceTranscript });
+  for (const [showVoiceTranscript, voiceTranscriptReply] of [[undefined, undefined], [false, true], [true, undefined], [true, false], [true, true]]) {
+    const p = pipeline({ showVoiceTranscript, voiceTranscriptReply });
     const chunks = ["This is <@44>", "and @everyone"];
     const transcript = chunks.join(" ");
     const chunker = t.mock.method(p.ctx.channelRuntime.text, "chunkText", () => chunks);
     const transcribe = t.mock.fn(async () => ({ text: transcript }));
-    // Even when the voice message is a reply, the transcript is a normal post.
+    // A transcript reply must link to the voice message, not its referenced parent.
     const reply = { ...voice, referenceId: "95", referencedAuthorId: "44" };
     await dispatchInbound(p.ctx, p.transport, reply, p.log, undefined, transcribe);
     assert.equal(p.account.showVoiceTranscript, showVoiceTranscript === true);
@@ -256,7 +257,7 @@ test("transcript display is opt-in and uses the existing result and native chunk
     assert.deepEqual(chunker.mock.calls.map(call => call.arguments), showVoiceTranscript
       ? [[transcript, textChunkLimit - label.length]] : []);
     assert.deepEqual(p.sent, showVoiceTranscript
-      ? chunks.map(chunk => [voice.channelId, label + chunk, undefined, { signal: p.controller.signal }]) : []);
+      ? chunks.map(chunk => [voice.channelId, label + chunk, voiceTranscriptReply ? voice.id : undefined, { signal: p.controller.signal }]) : []);
   }
 });
 

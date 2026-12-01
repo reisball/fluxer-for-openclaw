@@ -37,6 +37,7 @@ export function resolveAccount(cfg: any, env = process.env) {
     inboundAttachmentLimits: resolveAttachmentLimits(raw?.inboundAttachments),
     outboundAttachmentSettings: resolveOutboundAttachmentSettings(raw?.outboundAttachments),
     showVoiceTranscript: raw?.showVoiceTranscript === true,
+    voiceTranscriptReply: raw?.voiceTranscriptReply === true,
     statusCard: raw?.statusCard === undefined ? "off" : raw.statusCard,
     statusCardSummary: raw?.statusCardSummary === undefined ? true : raw.statusCardSummary,
     statusCardSummaryPlacement: raw?.statusCardSummaryPlacement === undefined ? "append" : raw.statusCardSummaryPlacement,
@@ -265,7 +266,7 @@ export async function dispatchInbound(
       try {
         for (const chunk of runtime.text.chunkText(transcript, textChunkLimit - label.length)) {
           abortSignal.throwIfAborted();
-          await transport.send(message.channelId, label + chunk, undefined, { signal: abortSignal });
+          await transport.send(message.channelId, label + chunk, account.voiceTranscriptReply ? message.id : undefined, { signal: abortSignal });
         }
       } catch {
         if (!abortSignal.aborted) log("warn", "inbound_voice_transcript_notice_failed");
