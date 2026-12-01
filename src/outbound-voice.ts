@@ -103,12 +103,13 @@ export async function voiceMediaOptions(cfg: Parameters<typeof import("openclaw/
 }
 
 export async function deliverVoicePayload({
-  transport, target, payload, replyToId, media, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
+  transport, target, payload, replyToId, continuationReplyToId, media, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
 }: {
   transport: Transport;
   target: string;
   payload: VoicePayload;
   replyToId?: string;
+  continuationReplyToId?: () => string | undefined;
   media: MediaOptions;
   signal: AbortSignal;
   silent?: boolean;
@@ -152,7 +153,7 @@ export async function deliverVoicePayload({
     await prepare();
     signal.throwIfAborted();
     assertSendAuthorized?.();
-    const textId = await transport.send(target, chunk, undefined, { signal, silent });
+    const textId = await transport.send(target, chunk, continuationReplyToId?.(), { signal, silent });
     await afterSend?.(textId, chunk);
   }
   return voiceId;

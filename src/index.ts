@@ -81,7 +81,8 @@ export const plugin = {
       try {
         transport = await createTransport({
           origin: ctx.account.origin, token: ctx.account.token, signal: ctx.abortSignal,
-          inboundAttachmentLimits: ctx.account.inboundAttachmentLimits, saveMediaStream,
+          inboundAttachmentLimits: ctx.account.inboundAttachmentLimits,
+          includeReplyContext: ctx.account.includeReplyContext, saveMediaStream,
           onReady: () => {
             if (ctx.abortSignal.aborted) return;
             ready = true;

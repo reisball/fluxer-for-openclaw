@@ -68,7 +68,7 @@ export async function attachmentMediaOptions(cfg: Config, host?: MediaOptions): 
 }
 
 export async function deliverAttachmentPayload({
-  transport, target, sources, settings, text, replyToId, loadMediaOptions, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
+  transport, target, sources, settings, text, replyToId, continuationReplyToId, loadMediaOptions, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
 }: {
   transport: Transport;
   target: string;
@@ -76,6 +76,7 @@ export async function deliverAttachmentPayload({
   settings: OutboundAttachmentSettings | undefined;
   text?: string;
   replyToId?: string;
+  continuationReplyToId?: () => string | undefined;
   loadMediaOptions: () => Promise<MediaOptions>;
   signal: AbortSignal;
   silent?: boolean;
@@ -207,7 +208,7 @@ export async function deliverAttachmentPayload({
     let textId: string;
     try {
       await authorize(signal);
-      textId = await transport.send(target, chunk, undefined, { signal, silent });
+      textId = await transport.send(target, chunk, continuationReplyToId?.(), { signal, silent });
     } catch (error) {
       // Cancellation stops caption continuations, not the already confirmed
       // attachment post. Return its receipt rather than implying no send.

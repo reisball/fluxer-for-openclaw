@@ -41,6 +41,21 @@ Settings below go under `channels.fluxer-for-openclaw`.
 - **Voice:** Incoming native Fluxer recordings (WAV or M4A) use OpenClaw's configured audio transcription. To send a native voice note, use `message` with `media` and `asVoice: true` and provide a 16-bit PCM WAV file. Automatic spoken replies require an OpenClaw TTS provider that outputs PCM WAV.
 - **Status cards:** Off by default. Set `statusCard` to `"plain"`, `"icons"`, or `"detailed"` to show elapsed time and tool activity in a temporary message. Detailed mode adds progress when OpenClaw supplies it for the channel. Set `statusCardMaxToolRows` to 1–12 (default 5). The short summary is on when cards are enabled and appends to the last text reply when possible. Set `statusCardSummary: false` to turn it off or `statusCardSummaryPlacement: "reply"` for a separate reply. The detailed recap is off unless `statusCardRecap` is enabled.
 
+### Reply references and context
+
+Set these independent options under `channels.fluxer-for-openclaw`:
+
+| Option | Behavior |
+| --- | --- |
+| `replyToMode: "off"` | Post automatic replies without a Fluxer reply reference. |
+| `replyToMode: "first"` | Link only the first successfully sent automatic post in each turn to the triggering message. |
+| `replyToMode: "all"` | Link every automatic post in the turn, including text chunks and media caption continuations, to the triggering message. |
+| `includeReplyContext: true` | Give the agent the text of a validated same-channel reply target as untrusted context, only when Fluxer already supplies it. Off by default. |
+
+Omitting `replyToMode` keeps the previous behavior: text chunks and the initial attachment or voice post link to the triggering message, but media caption continuations are ordinary posts. Status cards, their summaries, adapter-generated error notices, and explicit `message` tool references are unchanged; they do not consume the first automatic reply slot.
+
+Quoted context never fetches the original or includes its attachments. Text from bots outside `botAllowFrom` is omitted, except for the connected bot itself. Missing or ineligible text does not change the reply ID, mention checks, or bot-reply detection.
+
 ### Attachment limits
 
 Set these optional integers under `channels.fluxer-for-openclaw.inboundAttachments` or `channels.fluxer-for-openclaw.outboundAttachments`. Both directions have the same defaults and can be configured independently.

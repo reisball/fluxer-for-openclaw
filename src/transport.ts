@@ -30,6 +30,7 @@ export interface FluxerMessage {
   text: string;
   mentionedIds: string[];
   referencedAuthorId?: string;
+  referencedText?: { content: string; authorIsBot: boolean };
   referenceId?: string;
   inboundAttachments?: ReturnType<typeof normalizeAttachments>;
   voiceMessage?: { attachment?: VoiceAttachment };
@@ -60,6 +61,7 @@ export interface Transport {
 interface TransportOptions {
   saveMediaStream: MediaStreamWriter;
   inboundAttachmentLimits?: AttachmentLimits;
+  includeReplyContext?: boolean;
   origin: string;
   token: string;
   signal: AbortSignal;
@@ -90,7 +92,7 @@ function wireUser(value: unknown) {
 }
 
 function normalizeMessage(
-  value: unknown, voiceEndpoints: VoiceEndpoints, inboundAttachmentLimits?: AttachmentLimits,
+  value: unknown, voiceEndpoints: VoiceEndpoints, inboundAttachmentLimits?: AttachmentLimits, includeReplyContext?: boolean,
 ): FluxerMessage | undefined {
   const data = record(value);
   if (!data || (data.type !== MessageType.Default && data.type !== MessageType.Reply)) return;
@@ -110,6 +112,7 @@ function normalizeMessage(
 
   let referenceId: string | undefined;
   let referencedAuthorId: string | undefined;
+  let referencedText: FluxerMessage["referencedText"];
   if (data.type === MessageType.Reply) {
     const reference = record(data.message_reference);
     if (!reference || !snowflake(reference.message_id) || reference.channel_id !== data.channel_id ||
@@ -123,6 +126,11 @@ function normalizeMessage(
       const originalAuthor = wireUser(original.author);
       if (!originalAuthor) return;
       referencedAuthorId = originalAuthor.id;
+      if (includeReplyContext && original.id !== data.id &&
+          (original.type === MessageType.Default || original.type === MessageType.Reply) &&
+          typeof original.content === "string" && original.content.trim()) {
+        referencedText = { content: original.content, authorIsBot: originalAuthor.bot };
+      }
     }
   }
 
@@ -146,6 +154,7 @@ function normalizeMessage(
     text: data.content, mentionedIds: [...mentionedIds],
     ...(referenceId === undefined ? {} : { referenceId }),
     ...(referencedAuthorId === undefined ? {} : { referencedAuthorId }),
+    ...(referencedText === undefined ? {} : { referencedText }),
     ...(inboundAttachments && (inboundAttachments.attachments.length ||
       inboundAttachments.failures.size || inboundAttachments.limitViolation) ? { inboundAttachments } : {}),
     ...(voice ? { voiceMessage: attachment ? { attachment } : {} } : {}),
@@ -221,7 +230,7 @@ async function request(url: string, signal: AbortSignal, token?: string, method 
 }
 
 export async function createTransport({
-  origin, token, signal, onMessage, onReady, onError, inboundAttachmentLimits, saveMediaStream,
+  origin, token, signal, onMessage, onReady, onError, inboundAttachmentLimits, includeReplyContext, saveMediaStream,
 }: TransportOptions): Promise<Transport> {
   const bootstrap = endpoint(origin, "https:");
   if (!bootstrap || !/^https:\/\/[^/]+\/?$/i.test(origin)) {
@@ -335,7 +344,7 @@ export async function createTransport({
       if (lifetime.signal.aborted || !identified.has(shardId)) return;
       const frame = record(payload);
       if (frame?.op !== GatewayOpcodes.Dispatch || frame.t !== "MESSAGE_CREATE") return;
-      const message = normalizeMessage(frame.d, voiceEndpoints, inboundAttachmentLimits);
+      const message = normalizeMessage(frame.d, voiceEndpoints, inboundAttachmentLimits, includeReplyContext);
       if (!message) return;
       try { onMessage(message); } catch { report("fluxer_message_handler_failed"); }
     });
