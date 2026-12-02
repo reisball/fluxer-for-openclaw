@@ -4,7 +4,7 @@ import type { FluxerReaction } from "./transport.ts";
 export type MenuCommand = "model" | "think" | "reasoning" | "verbose";
 export type MenuStage = { command: MenuCommand; provider?: string };
 export type MenuSource = { channelId: string; userId: string; guildId?: string; messageId: string };
-type ResolvedMenu = { owner: MenuOwner; title: string; choices: readonly MenuChoice<string>[]; assertAuthorizedCurrent?: () => void };
+type ResolvedMenu = { owner: MenuOwner; title: string; notice?: string; choices: readonly MenuChoice<string>[]; assertAuthorizedCurrent?: () => void };
 type MenuPage = { source: MenuSource; stage: MenuStage; index: number };
 
 export function sameMenuSession(a: MenuOwner, b: MenuOwner) {
@@ -15,7 +15,7 @@ export function sameMenuSession(a: MenuOwner, b: MenuOwner) {
 export function createReactionMenuController<Opening>(deps: {
   signal: AbortSignal;
   resolve(source: MenuSource, stage: MenuStage, interaction: { opening: Opening } | { reaction: FluxerReaction; expected: MenuOwner }): Promise<ResolvedMenu | undefined>;
-  send(source: MenuSource, text: string): Promise<string>;
+  send(source: MenuSource, text: string, notice?: string): Promise<string>;
   apply(reaction: FluxerReaction, stage: MenuStage, value: string, expected: MenuOwner): Promise<void>;
 }) {
   const registry = createReactionMenus<string, MenuPage>();
@@ -25,9 +25,16 @@ export function createReactionMenuController<Opening>(deps: {
     const rendered = reactionMenuPage(menu.choices, page.index);
     if (!rendered || deps.signal.aborted) return false;
     menu.assertAuthorizedCurrent?.();
-    const id = await deps.send(source, `${menu.title}\n\n${rendered.text}`);
-    if (!deps.signal.aborted && !registry.add(id, menu.owner, rendered.actions, page)) {
+    const slot = registry.reserve();
+    if (!slot) {
       await deps.send(source, "Too many active menus. Try again in a moment.");
+      return true;
+    }
+    try {
+      const id = await deps.send(source, `${menu.title}\n\n${rendered.text}`, menu.notice);
+      if (!deps.signal.aborted) slot.add(id, menu.owner, rendered.actions, page);
+    } finally {
+      slot.release();
     }
     return true;
   }

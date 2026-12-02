@@ -472,14 +472,14 @@ async function dispatchInboundTurn(
         ...(command ? { commandBody: command.candidate.body } : {}) },
       ...(command ? {
         command: { kind: "text-slash", name: command.candidate.name, body: command.candidate.body, authorized: true },
-      } : {
-        // Explicit allowFrom is independent of CommandAuthorized in core.
-        // Do not let another command, a transcript, or an allowed bot regain that authority.
+      } : message.senderIsBot || message.voiceMessage || inbound ? {
+        // Keep bot, attachment and transcript turns literal even with explicit allowFrom.
         extra: { CommandInterpretationSuppressed: true },
-      }),
+      } : {}),
       ...(quote ? { supplemental: { quote } } : {}),
       ...(media.length ? { media } : {}),
       access: {
+        // Ordinary human text retains native command detection and authorization.
         commands: { authorized: !!command },
         mentions: {
           canDetectMention: true, wasMentioned: trigger.mention || trigger.reply, requireMention: trigger.requireMention,

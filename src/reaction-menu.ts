@@ -27,13 +27,32 @@ export function reactionMenuPage<T>(choices: readonly MenuChoice<T>[], index = 0
 
 export function createReactionMenus<T, Context = undefined>(ttlMs = 120_000, now = Date.now) {
   const active = new Map<string, { owner: MenuOwner; actions: ReadonlyMap<string, Selection<T>>; context?: Context; expiresAt: number }>();
-  return {
-    add(messageId: string, owner: MenuOwner, actions: ReadonlyMap<string, Selection<T>>, context?: Context) {
-      const t = now();
-      for (const [id, menu] of active) if (menu.expiresAt <= t) active.delete(id);
-      if (active.size >= 256) return false;
-      active.set(messageId, { owner: { ...owner }, actions, context, expiresAt: t + ttlMs });
+  let pending = 0;
+  function reserve() {
+    const t = now();
+    for (const [id, menu] of active) if (menu.expiresAt <= t) active.delete(id);
+    if (active.size + pending >= 256) return;
+    pending++;
+    let reserved = true;
+    function release() {
+      if (!reserved) return false;
+      reserved = false;
+      pending--;
       return true;
+    }
+    return {
+      release,
+      add(messageId: string, owner: MenuOwner, actions: ReadonlyMap<string, Selection<T>>, context?: Context) {
+        if (!release()) return false;
+        active.set(messageId, { owner: { ...owner }, actions, context, expiresAt: now() + ttlMs });
+        return true;
+      },
+    };
+  }
+  return {
+    reserve,
+    add(messageId: string, owner: MenuOwner, actions: ReadonlyMap<string, Selection<T>>, context?: Context) {
+      return reserve()?.add(messageId, owner, actions, context) ?? false;
     },
     claim(messageId: string, actor: { channelId: string; userId: string; emoji: string }, accept?: (context: Context) => boolean) {
       const menu = active.get(messageId);

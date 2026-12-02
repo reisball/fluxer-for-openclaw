@@ -165,6 +165,11 @@ globalThis.WebSocket = class extends EventEmitter {
       type: 0, content: "Hello <@99>", mentions: [{ id: "99" }], ...fields,
     } }));
   }
+  react(messageId, userId, emoji) {
+    this.emit("message", JSON.stringify({ op: 0, t: "MESSAGE_REACTION_ADD", s: 2, d: {
+      guild_id: "30", channel_id: "20", message_id: messageId, user_id: userId, emoji: { id: null, name: emoji },
+    } }));
+  }
   close() { this.readyState = 3; }
 };
 let cancellationBodyStarted = false;
@@ -450,9 +455,9 @@ const started = plugin.gateway.startAccount({
     },
   },
 });
-const waitFor = async (predicate) => {
+const waitFor = async (predicate, label = "Unexpected mocked Fluxer traffic") => {
   for (let i = 0; i < 250 && !predicate(); i++) await sleep(10);
-  assert.ok(predicate(), `Unexpected mocked Fluxer traffic: ${traffic.join(", ")}`);
+  assert.ok(predicate(), `${label}: ${traffic.join(", ")}`);
 };
 const voiceJson = (form) => JSON.parse(form.get("payload_json"));
 const replyId = post => (typeof post === "string" ? JSON.parse(post) : voiceJson(post)).message_reference?.message_id;
@@ -1331,4 +1336,65 @@ for (const mode of [undefined, "off", "first", "all"]) {
     replyTestCardId = undefined;
   }
 }
-console.log("OpenClaw " + version + " packaged identity, routing, reply modes and context, status-card, voice (including opt-in inbound transcript display), image (including fifty in one message) and generic attachment (including streamed 29 MB round-trip, outbound limits/deadlines, failure notices, and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");
+// Use the pinned SDK's real session store, command authorization, menu
+// resolver and inbound context. Only Fluxer I/O and the final dispatch to
+// core's command transaction are mocked here.
+{
+  const commandCfg = { ...cfg, commands: { allowFrom: { [channel]: ["40"] } } };
+  const { upsertSessionEntry, resolveStorePath } = await import(
+    pathToFileURL(join(sdkPath, "dist/plugin-sdk/session-store-runtime.js"))
+  );
+  await upsertSessionEntry({
+    agentId: route.agentId, sessionKey: route.sessionKey,
+    storePath: resolveStorePath(commandCfg.session?.store, { agentId: route.agentId }),
+    entry: { sessionId: "verbose-menu-fixture", updatedAt: Date.now(), verboseLevel: "full" },
+  });
+  const cancel = new AbortController();
+  const commandTurns = [];
+  status = {};
+  socket = undefined;
+  const running = plugin.gateway.startAccount({
+    cfg: commandCfg, account: plugin.config.resolveAccount(commandCfg), abortSignal: cancel.signal,
+    getStatus: () => status, setStatus: s => { status = s; },
+    channelRuntime: {
+      routing: { resolveAgentRoute },
+      text: { chunkText },
+      inbound: {
+        buildContext: buildChannelInboundEventContext,
+        async dispatch({ ctxPayload }) {
+          commandTurns.push(ctxPayload);
+          return { queuedFinal: false, counts: {} };
+        },
+      },
+    },
+  });
+  try {
+    await waitFor(() => socket);
+    socket.ready();
+    await waitFor(() => status.connected);
+    const offset = posts.length;
+    socket.message("401", { content: "/verbose <@99>" });
+    // The following ungranted request is both the auth negative control and
+    // a queue barrier: the authorized menu must be registered before it runs.
+    socket.message("402", { content: "/verbose <@99>", author: { id: "41" } });
+    await waitFor(() => commandTurns.some(turn => turn.MessageSid === "402"), "No ungranted /verbose dispatch");
+    assert.deepEqual(commandTurns.map(turn => turn.MessageSid), ["402"], "Authorized /verbose must open a menu instead");
+    assert.equal(commandTurns[0].CommandAuthorized, false);
+    assert.equal(posts.length, offset + 1, "Only the authorized request may send a menu");
+    const menuId = String(100 + offset);
+    const menuText = JSON.parse(confirmedPosts.get(menuId)).content;
+    assert.match(menuText, /Current verbose level: full\b/);
+    assert.match(menuText, /^1️⃣ on$\n^2️⃣ off$\n^3️⃣ full$/m);
+    socket.react(menuId, "40", "2️⃣");
+    await waitFor(() => commandTurns.length > 1, "No native command dispatch from the /verbose reaction");
+    const [, selection] = commandTurns;
+    assert.equal(selection.CommandAuthorized, true);
+    assert.equal(selection.CommandBody, "/verbose off");
+    assert.equal(selection.SenderId, "40");
+    assert.equal(selection.SessionKey, route.sessionKey);
+  } finally {
+    cancel.abort();
+    await running;
+  }
+}
+console.log("OpenClaw " + version + " packaged identity, routing, reply modes and context, status-card, native /verbose reaction menu, voice (including opt-in inbound transcript display), image (including fifty in one message) and generic attachment (including streamed 29 MB round-trip, outbound limits/deadlines, failure notices, and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");

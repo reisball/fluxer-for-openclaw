@@ -119,7 +119,8 @@ Fluxer still enforces its own upload rules and can reject a batch that fits the 
 ### Session settings menus
 
 Enable OpenClaw text commands and grant command access to the intended Fluxer
-users by ID. Access to chat alone does not grant command access.
+users by ID. Access to chat alone does not grant command access. This is a
+native command grant, not a menu-only permission.
 
 ```json
 {
@@ -133,12 +134,15 @@ users by ID. Access to chat alone does not grant command access.
 ```
 
 In an allowed channel, use `/model` to choose a provider and then a model.
-Use `/think`, `/reasoning`, or `/verbose` to choose a setting. React to the
-bot's current menu message with the numbered emoji shown next to your choice.
+Pay attention to OpenClaw's route, billing, and sign-in information before
+selecting a model. Use `/think`, `/reasoning`, or `/verbose` to choose a
+setting. Menus show the current setting when known. React to the bot's
+current menu message with the numbered emoji shown next to your choice.
 The original requester can use each menu message once, within two minutes.
-Use 9️⃣ and 🔟 to change pages when shown. An uninitialized session or a model
-route whose thinking levels cannot be resolved ahead of time can fall back
-to OpenClaw's text command response.
+Use 9️⃣ and 🔟 to change pages when shown. An uninitialized session, an
+unavailable model catalog, or a model route whose thinking levels cannot
+be resolved ahead of time can fall back to OpenClaw's text command
+response. If the catalog changes while you're choosing, reopen the menu.
 
 Reopen a menu after resetting or replacing the session. Fluxer checks the
 session again before applying a choice. For `/think`, `/reasoning` and

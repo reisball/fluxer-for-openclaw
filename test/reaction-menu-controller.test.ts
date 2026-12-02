@@ -59,3 +59,11 @@ test("applies each setting once; revoked, stopped and reset sessions do not appl
     assert.deepEqual(menu.applied, []);
   }
 });
+
+test("capacity is reserved before posting; over-capacity menus never appear", async () => {
+  const menu = fixture();
+  for (let i = 0; i < 255; i++) await menu.open(source, "verbose", undefined);
+  await Promise.all([menu.open(source, "verbose", undefined), menu.open(source, "verbose", undefined)]);
+  assert.equal(menu.posts.filter(post => post.startsWith("verbose")).length, 256);
+  assert.equal(menu.posts.filter(post => post.startsWith("Too many")).length, 1);
+});

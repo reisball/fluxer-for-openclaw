@@ -1,0 +1,136 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { createFluxerReactionMenus } from "../src/reaction-menu-sdk.ts";
+import { resolveAccount } from "../src/channel.ts";
+
+const hook = registerHooks({
+  resolve(specifier, context, next) {
+    if (!specifier.startsWith("openclaw/plugin-sdk/")) return next(specifier, context);
+    const name = specifier.split("/").at(-1);
+    const exports: Record<string, string[]> = {
+      "runtime-config-snapshot": ["getRuntimeConfigSnapshot"],
+      "command-auth-native": ["resolveCommandAuthorizationAsync", "findCommandByNativeName",
+        "resolveCommandArgMenuAsync", "formatCommandArgMenuTitle"],
+      "session-store-runtime": ["getSessionEntryAsync", "resolveStorePath"],
+      "models-provider-runtime": ["buildPreparedModelsProviderData"],
+      "model-session-runtime": ["resolveSessionModelRef", "applySessionModelSelection"],
+      "reply-chunking": ["chunkText"],
+    };
+    if (!name || !exports[name]) return next(specifier, context);
+    const src = exports[name].map(key =>
+      `export const ${key} = (...args) => globalThis.__fluxerMenuSdk[${JSON.stringify(key)}](...args);`).join("\n");
+    return { url: "data:text/javascript," + encodeURIComponent(src), shortCircuit: true };
+  },
+});
+test.after(() => hook.deregister());
+
+function fixture() {
+  const channel = "fluxer-for-openclaw";
+  const cfg = { channels: { [channel]: { enabled: true, origin: "https://example.invalid",
+    guildId: "10", channelId: "20", agentId: "fixture" } } };
+  const route = { agentId: "fixture", sessionKey: "fixture:20", matchedBy: "binding.guild" };
+  const entry = { sessionId: "one", lifecycleRevision: "rev", reasoningLevel: "on", verboseLevel: "off" };
+  const notice = "API-key usage is billed separately from a Claude subscription.";
+  const catalog = {
+    providers: ["anthropic"], byProvider: new Map([["anthropic", new Set(["api", "cli"] as const)]]),
+    refreshWarning: "Catalog refresh warning.",
+    modelMenu: { byProvider: new Map([["anthropic", { notice, available: 1 }]]),
+      modelNames: new Map([["anthropic/api", "API · Example"], ["anthropic/cli", "Sign-in needed — Claude CLI · Example"]]) },
+    modelNames: new Map(), modelCatalog: [], resolvedDefault: undefined,
+  };
+  const posts: string[] = [];
+  const requests: any[] = [];
+  const log: string[] = [];
+  let unavailable = false;
+  let rejected = false;
+  let modelRef: { provider: string; model: string } | undefined;
+  (globalThis as any).__fluxerMenuSdk = {
+    getRuntimeConfigSnapshot: () => undefined,
+    resolveCommandAuthorizationAsync: async () => ({
+      providerId: channel, isAuthorizedSender: true, assertAuthorizedCurrent() {},
+    }),
+    getSessionEntryAsync: async () => entry,
+    resolveStorePath: () => "/fixture/sessions.json",
+    buildPreparedModelsProviderData: async () => {
+      if (unavailable) throw new Error("Model catalog is not ready");
+      return catalog;
+    },
+    resolveSessionModelRef: () => modelRef,
+    applySessionModelSelection: async (params: any) => {
+      requests.push(params);
+      return rejected ? { status: "rejected", message: "Model selection is locked." }
+        : { status: "applied", effectiveModelRef: "anthropic/api", agentRuntime: "pi" };
+    },
+    findCommandByNativeName: (key: string) => ({ key }),
+    resolveCommandArgMenuAsync: async ({ command }: any) => ({ arg: { name: "level" },
+      choices: [{ value: "off", label: "Off" }, { value: "on", label: "On" }],
+      title: command.key === "verbose" ? "Current verbose level: off" : undefined }),
+    formatCommandArgMenuTitle: ({ menu }: any) => menu.title,
+    chunkText: (s: string) => [s],
+  };
+  const transport: any = { botId: "99", signal: new AbortController().signal,
+    async send(_channel: string, value: string) { posts.push(value); return String(100 + posts.length); } };
+  const menus = createFluxerReactionMenus({ cfg, account: resolveAccount(cfg), channelRuntime: {
+    routing: { resolveAgentRoute: () => route },
+  } }, transport, (_level: string, event: string) => log.push(event));
+  return {
+    notice, posts, requests, log, setUnavailable: () => { unavailable = true; },
+    setRejected: () => { rejected = true; },
+    setCurrent: (model: string) => { modelRef = { provider: "anthropic", model }; },
+    open: (name: "model" | "reasoning" | "verbose") => menus.onMenu({ name, route,
+      message: { id: "1", channelId: "20", guildId: "10", senderId: "30",
+        senderIsBot: false, text: "/" + name, mentionedIds: [] }, assertAuthorizedCurrent() {} }),
+    react: (messageId: string, emoji = "1️⃣") => menus.react({ messageId, emoji,
+      channelId: "20", guildId: "10", userId: "30" }),
+  };
+}
+
+test("carries native billing, sign-in and refresh info through both model menu stages", async () => {
+  const menu = fixture();
+  menu.setCurrent("cli");
+  await menu.open("model");
+  assert.ok(menu.posts[0].includes(menu.notice));
+  assert.match(menu.posts[0], /Catalog refresh warning/);
+  await menu.react("101");
+  assert.ok(menu.posts[1].includes(menu.notice));
+  assert.match(menu.posts[1], /Selecting a model also applies its configured runtime/);
+  assert.match(menu.posts[1], /API · Example/);
+  assert.match(menu.posts[1], /Sign-in needed — Claude CLI · Example.*current/i);
+});
+
+test("supports a beta session with no default and forwards native selection results", async () => {
+  for (const rejected of [false, true]) {
+    const menu = fixture();
+    if (rejected) menu.setRejected();
+    await menu.open("model");
+    await menu.react("101");
+    await menu.react("102");
+    assert.equal(menu.requests.length, 1);
+    assert.equal(menu.requests[0].defaultModel, undefined);
+    assert.equal(menu.requests[0].defaultProvider, "anthropic");
+    assert.equal(menu.requests[0].request.isDefault, false);
+    assert.match(menu.posts[2], rejected ? /Model selection is locked/ : /Model set to anthropic\/api/);
+  }
+});
+
+test("shows current native or stored settings", async () => {
+  const menu = fixture();
+  await menu.open("verbose");
+  assert.match(menu.posts[0], /Current verbose level: off/);
+  await menu.open("reasoning");
+  assert.match(menu.posts[1], /Current reasoning level: on/);
+});
+
+test("catalog errors fall back on open and prompt a retry for an already claimed menu", async () => {
+  const opening = fixture();
+  opening.setUnavailable();
+  assert.equal(await opening.open("model"), false);
+  assert.deepEqual(opening.posts, []);
+  const reacting = fixture();
+  await reacting.open("model");
+  reacting.setUnavailable();
+  await reacting.react("101");
+  assert.match(reacting.posts[1], /Open the menu again/i);
+  assert.deepEqual(reacting.requests, []);
+});

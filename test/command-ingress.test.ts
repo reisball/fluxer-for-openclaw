@@ -7,7 +7,7 @@ import type { FluxerCommandIngress } from "../src/channel.ts";
 import type { FluxerMessage, FluxerReaction, Transport } from "../src/transport.ts";
 import { channel } from "../src/identity.ts";
 
-const cfg = { channels: { [channel]: { guildId: "11", channelId: "22", agentId: "example" } } };
+const cfg = { channels: { [channel]: { guildId: "11", channelId: "22", agentId: "example", botAllowFrom: ["55"] } } };
 const account = resolveAccount(cfg);
 const route = { agentId: "example", sessionKey: "agent:example:fluxer-for-openclaw:channel:22", matchedBy: "binding.peer" };
 const message: FluxerMessage = {
@@ -62,14 +62,19 @@ test("only authorized, scoped, text-only bare commands can open menus", async ()
   state.allowed = false;
   await dispatchInbound(ctx, transport, message, log, undefined, undefined, undefined, deps);
   assert.deepEqual(open, ["model"]);
-  assert.equal(dispatched[0].ctxPayload.extra.CommandInterpretationSuppressed, true);
-  assert.equal(dispatched[0].ctxPayload.access.commands.authorized, false);
+  assert.equal(dispatched.length, 1);
+  const { ctxPayload } = dispatched[0];
+  assert.equal(ctxPayload.extra?.CommandInterpretationSuppressed, undefined);
+  assert.equal(ctxPayload.command, undefined);
+  assert.equal(ctxPayload.message.rawBody, "/model");
+  assert.equal(ctxPayload.access.commands.authorized, false);
 });
 
-test("in-scope arguments go to OpenClaw; unrelated and compound commands are literal turns", async () => {
+test("in-scope arguments go to OpenClaw; other human text keeps the native command pipeline", async () => {
   const { ctx, transport, deps, dispatched, authorization } = harness();
   deps.onMenu = async () => assert.fail("non-menu input must not open a menu");
-  for (const text of ["/think high", "/new", "/think high /new"]) {
+  const nativeInputs = ["/new", "/t high", "/think high /new", "ordinary chat"];
+  for (const text of ["/think high", ...nativeInputs]) {
     await dispatchInbound(ctx, transport, { ...message, text }, log, undefined, undefined, undefined, deps);
   }
   assert.equal(authorization.length, 1);
@@ -77,7 +82,42 @@ test("in-scope arguments go to OpenClaw; unrelated and compound commands are lit
     kind: "text-slash", name: "think", body: "/think high", authorized: true,
   });
   assert.equal(dispatched[0].ctxPayload.access.commands.authorized, true);
-  for (const { ctxPayload } of dispatched.slice(1)) assert.equal(ctxPayload.extra.CommandInterpretationSuppressed, true);
+  assert.equal(dispatched.length, 1 + nativeInputs.length);
+  for (const [index, { ctxPayload }] of dispatched.slice(1).entries()) {
+    assert.equal(ctxPayload.extra?.CommandInterpretationSuppressed, undefined);
+    assert.equal(ctxPayload.command, undefined);
+    assert.equal(ctxPayload.message.commandBody, undefined);
+    assert.equal(ctxPayload.message.rawBody, nativeInputs[index]);
+    assert.equal(ctxPayload.access.commands.authorized, false);
+  }
+});
+
+test("bot, attachment and transcript turns cannot open menus or feed the native command pipeline", async () => {
+  const { ctx, transport, deps, dispatched, authorization } = harness();
+  deps.onMenu = async () => assert.fail("non-text turn must not open a menu");
+  transport.storeAttachments = async () => ({ stored: [], failures: new Set() });
+  transport.downloadVoice = async () => ({ format: "wav", bytes: Buffer.from("audio") });
+  for (const input of [
+    { ...message, senderId: "55", senderIsBot: true },
+    { ...message, inboundAttachments: {
+      attachments: [{ kind: "image", id: "77", url: "https://fluxer.example/test",
+        fileName: "fixture.png", contentType: "image/png", size: 1 }],
+      failures: new Set<never>(),
+    } },
+    { ...message, text: "", voiceMessage: { attachment: {
+      id: "77", url: "https://fluxer.example/test", fileName: "fixture.wav", format: "wav" as const, size: 1,
+    } } },
+  ] satisfies FluxerMessage[]) {
+    await dispatchInbound(ctx, transport, input, log, () => true, async () => ({ text: "/model" }), undefined, deps);
+  }
+  assert.equal(authorization.length, 0);
+  assert.equal(dispatched.length, 3);
+  assert.match(dispatched[2].ctxPayload.message.bodyForAgent, /untrusted transcript\]\n\/model$/);
+  for (const { ctxPayload } of dispatched) {
+    assert.equal(ctxPayload.extra?.CommandInterpretationSuppressed, true);
+    assert.equal(ctxPayload.command, undefined);
+    assert.equal(ctxPayload.access.commands.authorized, false);
+  }
 });
 
 test("reaction dispatch uses verified actor and exact route/session; denies stale or unrelated input", async () => {
