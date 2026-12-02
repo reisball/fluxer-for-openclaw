@@ -62,7 +62,7 @@ export function createStatusCard(params: {
   toolRowLimit?: number;
   transport: Pick<Transport, "send" | "editText" | "deleteMessage" | "signal">;
   target: string;
-  replyTo: string;
+  replyTo?: string;
   toolPresentation: (name: string) => StatusToolPresentation | undefined;
   onError: (event: "status_card_delivery_failed" | "status_card_delete_failed" | "status_card_recap_failed" | "status_card_summary_edit_failed") => void;
 }) {

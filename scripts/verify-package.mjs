@@ -49,6 +49,8 @@ try {
   assert.deepEqual(cfg.schema.properties.statusCard, {
     type: "string", enum: ["off", "plain", "icons", "detailed"], default: "off",
   });
+  assert.deepEqual(cfg.schema.properties.statusCardReply, { type: "boolean", default: false });
+  assert.ok(cfg.uiHints.statusCardReply.label && cfg.uiHints.statusCardReply.help);
   assert.deepEqual(cfg.schema.properties.statusCardSummary, { type: "boolean", default: true });
   assert.deepEqual(cfg.schema.properties.statusCardSummaryPlacement, {
     type: "string", enum: ["reply", "append"], default: "append",
