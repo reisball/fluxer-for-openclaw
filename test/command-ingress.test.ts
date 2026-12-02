@@ -92,6 +92,20 @@ test("in-scope arguments go to OpenClaw; other human text keeps the native comma
   }
 });
 
+test("status uses native authorization and dispatch without a menu", async () => {
+  const { ctx, transport, deps, state, dispatched } = harness();
+  deps.onMenu = async () => assert.fail("status must not open a menu");
+  for (const allowed of [true, false]) {
+    state.allowed = allowed;
+    await dispatchInbound(ctx, transport, { ...message, text: "/Status" }, log, undefined, undefined, undefined, deps);
+  }
+  assert.deepEqual(dispatched[0].ctxPayload.command, {
+    kind: "text-slash", name: "status", body: "/status", authorized: true,
+  });
+  assert.equal(dispatched[1].ctxPayload.command, undefined);
+  assert.equal(dispatched[1].ctxPayload.access.commands.authorized, false);
+});
+
 test("bot, attachment and transcript turns cannot open menus or feed the native command pipeline", async () => {
   const { ctx, transport, deps, dispatched, authorization } = harness();
   deps.onMenu = async () => assert.fail("non-text turn must not open a menu");
