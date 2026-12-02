@@ -1,6 +1,6 @@
 {
   "name": "@reisball/fluxer-for-openclaw",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Native Fluxer messaging channel for OpenClaw",
   "private": true,
   "type": "module",

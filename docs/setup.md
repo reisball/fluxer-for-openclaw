@@ -29,7 +29,30 @@
 }
 ```
 
-Apply the config and send a message in Fluxer. The bot should reply to that message. If it does not, check `openclaw channels status` and the Gateway logs. Set `logLevel` to `"debug"` in the channel config for more detail.
+Apply the config and send a text message in Fluxer. The bot should answer with a linked reply. If it does not, check `openclaw channels status` and the Gateway logs. Set `logLevel` to `"debug"` in the channel config for more detail.
+
+## Optional configuration for 0.2.0
+
+The basic setup above does not require these settings. To try the new options, merge the keys you want into your existing `channels.fluxer-for-openclaw` entry; keep your bot, agent, and binding settings.
+
+```json
+{
+  "channels": {
+    "fluxer-for-openclaw": {
+      "replyToMode": "first",
+      "includeReplyContext": true,
+      "showVoiceTranscript": true,
+      "voiceTranscriptReply": false,
+      "inboundAttachments": { "maxCount": 4, "maxFileBytes": 8388608 },
+      "outboundAttachments": { "maxCount": 4, "maxFileBytes": 8388608 }
+    }
+  }
+}
+```
+
+This example links the first automatic reply, lets the agent see eligible quoted text, posts visible voice transcripts separately, and limits incoming and outgoing attachments to four files of up to 8 MiB each. Set `voiceTranscriptReply` to `true` to link a transcript to the original recording without changing how the agent replies. Enable `showVoiceTranscript` only if transcripts should be visible to everyone who can read the conversation.
+
+See [reply references](#reply-references-and-context), [attachment limits](#attachment-limits), and [outbound deadlines](#outbound-attachment-deadlines) for defaults and other values.
 
 ## Features and options
 
@@ -54,6 +77,8 @@ Set these independent options under `channels.fluxer-for-openclaw`:
 | `includeReplyContext: true` | Give the agent the text of a validated same-channel reply target as untrusted context, only when Fluxer already supplies it. Off by default. |
 
 Omitting `replyToMode` keeps the previous behavior: text chunks and the initial attachment or voice post link to the triggering message, but media caption continuations are ordinary posts. Status cards, their summaries, adapter-generated error notices, and explicit `message` tool references are unchanged; they do not consume the first automatic reply slot.
+
+When the agent sends a voice note explicitly through the `message` tool, `replyToMode` does not apply; pass the original message ID as `replyTo` to link the note. In normal use, a voice response may be sent without that link even with `replyToMode: "first"`. See [issue #67](https://github.com/reisball/fluxer-for-openclaw/issues/67).
 
 Quoted context never fetches the original or includes its attachments. Text from bots outside `botAllowFrom` is omitted, except for the connected bot itself. Missing or ineligible text does not change the reply ID, mention checks, or bot-reply detection.
 
