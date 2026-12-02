@@ -168,6 +168,7 @@ export function resolveAccount(cfg: any, env = process.env) {
     showVoiceTranscript: raw?.showVoiceTranscript === true,
     voiceTranscriptReply: raw?.voiceTranscriptReply === true,
     statusCard: raw?.statusCard === undefined ? "off" : raw.statusCard,
+    statusCardReply: raw?.statusCardReply === undefined ? false : raw.statusCardReply,
     statusCardSummary: raw?.statusCardSummary === undefined ? true : raw.statusCardSummary,
     statusCardSummaryPlacement: raw?.statusCardSummaryPlacement === undefined ? "append" : raw.statusCardSummaryPlacement,
     statusCardRecap: raw?.statusCardRecap === undefined ? false : raw.statusCardRecap,
@@ -210,8 +211,8 @@ export function configurationError(account: Account) {
     return "agentId must name the intended OpenClaw agent";
   }
   if (!statusCardModes.includes(account.statusCard) || typeof account.statusCardSummary !== "boolean" ||
-      typeof account.statusCardRecap !== "boolean") {
-    return "invalid status card mode, summary or recap";
+      typeof account.statusCardRecap !== "boolean" || typeof account.statusCardReply !== "boolean") {
+    return "invalid status card mode, reply, summary or recap";
   }
   if (!statusCardSummaryPlacements.includes(account.statusCardSummaryPlacement)) {
     return "invalid status card summary placement";
@@ -500,7 +501,7 @@ async function dispatchInboundTurn(
       ? createStatusCard({
         mode: cardMode, summary: account.statusCardSummary, summaryPlacement: account.statusCardSummaryPlacement,
         recap: account.statusCardRecap === true, transport,
-        target: message.channelId, replyTo: message.id, toolPresentation,
+        target: message.channelId, replyTo: account.statusCardReply ? message.id : undefined, toolPresentation,
         toolRowLimit: account.statusCardMaxToolRows,
         onError: event => log("warn", event),
       })

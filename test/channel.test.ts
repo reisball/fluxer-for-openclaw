@@ -259,7 +259,9 @@ test("status options default off and reject invalid account settings", () => {
   for (const limit of [null, "8", 0, 1.5, 13]) {
     assert.match(configurationError(withLimit(limit))!, /status card tool row limit/);
   }
-  assert.equal(configurationError({ ...account, statusCard: "detailed" }), undefined);
+  assert.equal(account.statusCardReply, false);
+  assert.equal(configurationError({ ...account, statusCard: "detailed", statusCardReply: true }), undefined);
+  assert.match(configurationError({ ...account, statusCardReply: null })!, /status card/);
   assert.match(configurationError({ ...account, statusCard: null })!, /status card/);
   assert.match(configurationError({ ...account, statusCard: "other" })!, /status card/);
   assert.equal(account.statusCardSummary, true);
@@ -322,7 +324,7 @@ test("inbound status writes stay bound to their own destination and never block 
     ["22", "Reply 101", "101"], ["23", "Reply 102", "102"], ["24", "Reply 103", "103"],
   ]);
   assert.deepEqual(sent.filter(e => !e[1].startsWith("Reply")).map(([target, , reply]) => [target, reply]).sort(), [
-    ["22", "101"], ["23", "102"],
+    ["22", undefined], ["23", undefined],
   ]);
   assert.deepEqual(deleted, [["22", "202"]]);
   assert.equal(reports.filter(e => e === "status_card_delivery_failed").length, 1);
@@ -380,6 +382,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
       let summaryReplyTo: string | undefined;
       let postedId = 0;
       const edits: { id: string; text: string }[] = [];
+      const cardReply = scenario === "both";
       const append = scenario.startsWith("append") || ["pending", "queued", "partial final", "failed final",
         "missing settled receipt", "dispatch throws"].includes(scenario);
       const voice = scenario === "append voice" || scenario === "append voice with caption";
@@ -412,7 +415,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
         async send(_target: string, text: string, replyTo: string, options?: { silent?: boolean }) {
           if (options?.silent) {
             if (/^(?:⏳ Working ·|✅|🛠️)/.test(text)) {
-              assert.equal(replyTo, message.id);
+              assert.equal(replyTo, cardReply ? message.id : undefined);
               actions.push("card");
               return "201";
             }
@@ -421,6 +424,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
             actions.push("summary");
             return "202";
           }
+          assert.equal(replyTo, voice && text === last ? undefined : message.id);
           actions.push(text);
           if (text === last) {
             enteredLastSend.resolve();
@@ -436,7 +440,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
         },
       } as any;
       const ctx = {
-        account: { ...account, statusCard: "icons",
+        account: { ...account, statusCard: "icons", ...(cardReply ? { statusCardReply: true } : {}),
           statusCardSummary: !["details only", "neither", "append without summary"].includes(scenario),
           statusCardSummaryPlacement: scenario === "append" ? account.statusCardSummaryPlacement : append ? "append" : "reply",
           statusCardRecap: ["both", "details only", "append and recap", "append ambiguous edit"].includes(scenario) },
