@@ -14,6 +14,7 @@ Requires Node.js 22.16+ and OpenClaw 2026.11.12 or newer. The package is `@reisb
 **Tested OpenClaw versions:**
 
 - `2026.11.12`
+- `2026.11.13`
 - `2026.12.1-beta.4`
 
 Download the plugin archive from [GitHub Releases](https://github.com/reisball/fluxer-for-openclaw/releases), or build it from source below. To install the 0.2.0 archive:
