@@ -1272,7 +1272,7 @@ for (const mode of [undefined, "off", "first", "all"]) {
     ]) {
       const expected = mode === undefined ? legacy : legacy.map((_, i) => mode === "all" ||
         (mode === "first" && i === 0) ? id : undefined);
-      assert.deepEqual(actual, withCard && id === "301" ? [id, ...expected] : expected, mode + " " + id);
+      assert.deepEqual(actual, withCard && id === "301" ? [undefined, ...expected] : expected, mode + " " + id);
     }
     assertReceiptRefs(attachmentReply.receipts[0], attachmentReply.ids.slice(0, 2), `${mode} file and caption`);
     assertReceiptRefs(voice.receipts[0], voice.ids.slice(0, 3), `${mode} voice and captions`);
