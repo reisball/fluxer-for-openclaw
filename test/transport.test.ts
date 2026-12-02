@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { after, before, test, type TestContext } from "node:test";
 import type { MediaStreamWriter } from "../src/inbound-attachments.ts";
-import { createTransport, type FluxerMessage } from "../src/transport.ts";
+import { createTransport, type FluxerMessage, type FluxerReaction } from "../src/transport.ts";
 import { dispatchInbound, inboundTrigger, resolveAccount } from "../src/channel.ts";
 import { nativeWav } from "./fixtures/voice.ts";
 
@@ -65,6 +65,7 @@ function setup(t: TestContext, overrides: {
   onSend?: (url: string, init: RequestInit) => Promise<Response>;
   media?: (url: string) => Response;
   saveMediaStream?: MediaStreamWriter;
+  onReaction?: (reaction: FluxerReaction) => void | Promise<void>;
 } = {}) {
   const startupOrigin = overrides.origin ?? origin;
   const api = overrides.api ?? origin + "/api";
@@ -119,6 +120,7 @@ function setup(t: TestContext, overrides: {
     }),
     origin: startupOrigin, token, signal: controller.signal,
     onMessage: (message) => messages.push(message),
+    onReaction: overrides.onReaction,
     onReady: () => events.push("ready"),
     onError: (event) => events.push(event),
   });
@@ -141,6 +143,10 @@ test("discovers on the configured origin without auth and waits for verified REA
   socket.ready();
   const transport = await promise;
   assert.equal(transport.botId, "99");
+  socket.dispatch("MESSAGE_REACTION_ADD", {
+    user_id: "40", channel_id: "20", message_id: "10", emoji: { name: "1️⃣" },
+  });
+  assert.deepEqual(messages, []);
   assert.deepEqual(events, ["ready"]);
   assert.deepEqual(calls.map(({ url, init }) => [url, new Headers(init.headers).get("Authorization"), init.redirect]), [
     [origin + "/.well-known/fluxer", null, "error"],
@@ -194,6 +200,113 @@ test("normalizes native sender, mention IDs, DMs, and scoped reply metadata", as
   ]) socket.dispatch("MESSAGE_CREATE", { ...message, ...malformed });
   socket.dispatch("MESSAGE_UPDATE", message);
   assert.equal(messages.length, 4);
+});
+
+const reaction = {
+  user_id: "40", channel_id: "20", message_id: "10", guild_id: "30", emoji: { name: "1️⃣" },
+};
+
+test("delivers only opted-in wire reaction additions from a READY shard without changing messages", async (t) => {
+  const reactions: FluxerReaction[] = [];
+  const { calls, messages, promise } = setup(t, { onReaction: (event) => { reactions.push(event); } });
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.dispatch("MESSAGE_REACTION_ADD", reaction);
+  assert.deepEqual(reactions, []);
+  socket.ready();
+  const transport = await promise;
+  socket.dispatch("MESSAGE_REACTION_ADD", reaction);
+  socket.dispatch("MESSAGE_REACTION_ADD", { ...reaction, guild_id: undefined, emoji: { id: null, name: "🔟" } });
+  socket.dispatch("MESSAGE_REACTION_REMOVE", reaction);
+  socket.dispatch("MESSAGE_REACTION_REMOVE_ALL", reaction);
+  socket.dispatch("MESSAGE_REACTION_REMOVE_EMOJI", reaction);
+  socket.dispatch("MESSAGE_CREATE", message);
+  assert.deepEqual(reactions, [
+    { userId: "40", channelId: "20", messageId: "10", guildId: "30", emoji: "1️⃣" },
+    { userId: "40", channelId: "20", messageId: "10", emoji: "🔟" },
+  ]);
+  assert.equal(messages.length, 1);
+  assert.equal(calls.length, 2, "reaction delivery needs no REST request");
+  await transport.stop();
+  socket.dispatch("MESSAGE_REACTION_ADD", reaction);
+  assert.equal(reactions.length, 2);
+});
+
+test("validates batch scope and each ordered addition independently", async (t) => {
+  const reactions: FluxerReaction[] = [];
+  const { promise } = setup(t, { onReaction: (event) => { reactions.push(event); } });
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  await promise;
+
+  const scope = { channel_id: "20", message_id: "10", guild_id: "30" };
+  const entry = { user_id: "40", emoji: { name: "1️⃣" } };
+  socket.dispatch("MESSAGE_REACTION_ADD_MANY", {
+    ...scope,
+    reactions: [
+      { ...entry, member: { user: { id: "40" } } },
+      null, { member: { user: { id: "40" } }, emoji: entry.emoji },
+      { ...entry, member: { user: { id: "41" } } },
+      { ...entry, message_id: "123" },
+      { ...entry, emoji: { id: "123", name: "2️⃣" } },
+      { ...entry, emoji: { name: "3⃣" } },
+      { user_id: "42", emoji: { name: "👍🏽" } },
+    ],
+  });
+  for (const batch of [
+    { ...scope, reactions: entry },
+    { ...scope, reactions: [entry], user_id: "42" },
+    { ...scope, guild_id: 30, reactions: [entry] },
+    { ...scope, message_id: undefined, reactions: [{ ...entry, message_id: "10" }] },
+    { ...scope, reactions: Array(513).fill(entry) },
+  ]) socket.dispatch("MESSAGE_REACTION_ADD_MANY", batch);
+  assert.deepEqual(reactions, [
+    { userId: "40", channelId: "20", messageId: "10", guildId: "30", emoji: "1️⃣" },
+    { userId: "40", channelId: "20", messageId: "10", guildId: "30", emoji: "3⃣" },
+    { userId: "42", channelId: "20", messageId: "10", guildId: "30", emoji: "👍🏽" },
+  ]);
+});
+
+test("rejects malformed or ambiguous single reaction additions", async (t) => {
+  const reactions: FluxerReaction[] = [];
+  const { promise } = setup(t, { onReaction: (event) => { reactions.push(event); } });
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  await promise;
+  for (const changes of [
+    { user_id: 40 }, { channel_id: "020" }, { message_id: "0" },
+    { message_id: "18446744073709551616" }, { guild_id: "" },
+    { user_id: undefined, member: { user: { id: "40" } } },
+    { member: { user: { id: "41" } } }, { reactions: [] },
+    { emoji: "1️⃣" }, { emoji: { id: "42", name: "1️⃣" } }, { emoji: { id: false, name: "1️⃣" } },
+    { emoji: { name: "1️⃣", animated: true } }, { emoji: { name: "\uFE0F" } },
+    { emoji: { name: "1" } }, { emoji: { name: "foo" } }, { emoji: { name: " 1️⃣" } },
+    { emoji: { name: "1️⃣2️⃣" } }, { emoji: { name: "1️⃣\u200D" } },
+  ]) socket.dispatch("MESSAGE_REACTION_ADD", { ...reaction, ...changes });
+  assert.deepEqual(reactions, []);
+});
+
+test("contains reaction callback errors without leaking them or interrupting later delivery", async (t) => {
+  const { events, messages, promise } = setup(t, {
+    onReaction: ({ emoji }) => {
+      if (emoji === "1️⃣") throw new Error(token);
+      return Promise.reject(new Error(token));
+    },
+  });
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  await promise;
+  socket.dispatch("MESSAGE_REACTION_ADD_MANY", {
+    channel_id: "20", message_id: "10",
+    reactions: [{ user_id: "40", emoji: { name: "1️⃣" } }, { user_id: "40", emoji: { name: "2️⃣" } }],
+  });
+  socket.dispatch("MESSAGE_CREATE", message);
+  await nextTurn();
+  assert.deepEqual(events, ["ready", "fluxer_reaction_handler_failed", "fluxer_reaction_handler_failed"]);
+  assert.equal(messages.length, 1);
 });
 
 test("sends unpinged native reply and plain messages; typing uses the scoped route", async (t) => {

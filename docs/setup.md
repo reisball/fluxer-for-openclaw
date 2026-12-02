@@ -115,3 +115,32 @@ Automatic replies and the `message` tool both use these optional integer setting
 Preparation has one deadline for the entire batch, not one per file. The adapter stages validated files in a private temporary directory and then makes a single upload attempt. The upload deadline is the base time plus the total attachment bytes × 8 ÷ assumed bits per second (rounded up to a millisecond and capped at Node's timer ceiling, about 24.9 days). With defaults, 200 MB (200,000,000 bytes) gets 830 seconds for upload. The assumed rate is a timeout calculation, not a measured speed or a bandwidth throttle. Lower it if uploads need more time on a slower connection.
 
 Fluxer still enforces its own upload rules and can reject a batch that fits the local limits. If an automatic attachment reply fails while the channel is active, the adapter attempts to post a short notice rather than sending the original caption by itself. It does not send a notice on shutdown. The explicit `message` tool returns an error instead. If Fluxer does not confirm delivery, including when a send is cancelled after upload has started, check the destination before trying again; the adapter does not retry the attachment POST. These settings do not affect inbound attachments, text-only messages, or native voice messages.
+
+### Session settings menus
+
+Enable OpenClaw text commands and grant command access to the intended Fluxer
+users by ID. Access to chat alone does not grant command access.
+
+```json
+{
+  "commands": {
+    "text": true,
+    "allowFrom": {
+      "fluxer-for-openclaw": ["YOUR_FLUXER_USER_ID"]
+    }
+  }
+}
+```
+
+In an allowed channel, use `/model` to choose a provider and then a model.
+Use `/think`, `/reasoning`, or `/verbose` to choose a setting. React to the
+bot's current menu message with the numbered emoji shown next to your choice.
+The original requester can use each menu message once, within two minutes.
+Use 9️⃣ and 🔟 to change pages when shown. An uninitialized session or a model
+route whose thinking levels cannot be resolved ahead of time can fall back
+to OpenClaw's text command response.
+
+Reopen a menu after resetting or replacing the session. Fluxer checks the
+session again before applying a choice. For `/think`, `/reasoning` and
+`/verbose`, a reset that happens between the last check and OpenClaw applying
+the command can still make the setting land in the new session.
