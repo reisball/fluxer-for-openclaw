@@ -296,7 +296,7 @@ test("real SDK keeps command and owner authorization scoped on final context", {
   }
 });
 
-test("the SDK live snapshot invalidates an ordinary turn prepared with a bare identity", {
+test("inbound authority follows the SDK live snapshot before and during turn preparation", {
   skip: !sdkRoot && "Set OPENCLAW_SDK_ROOT to a pinned OpenClaw SDK checkout.",
 }, async (t) => {
   const snapshotUrl = pathToFileURL(join(sdkRoot!, "dist", "plugin-sdk", "runtime-config-snapshot.js")).href;
@@ -309,15 +309,46 @@ test("the SDK live snapshot invalidates an ordinary turn prepared with a bare id
 
   const config = structuredClone(cfg) as any;
   Object.assign(config.channels[channel], { enabled: true, origin: "https://first.invalid" });
-  setRuntimeConfigSnapshot(config);
-  const { ctx, transport, dispatched } = harness(getRuntimeConfigSnapshot());
-  ctx.channelRuntime.inbound.buildContext = input => {
+  const launch = () => {
+    setRuntimeConfigSnapshot(config);
+    return harness(getRuntimeConfigSnapshot());
+  };
+  const dispatch = (fixture: ReturnType<typeof launch>, body: string) =>
+    dispatchInbound(fixture.ctx, fixture.transport, { ...message, text: body },
+      log, undefined, undefined, undefined, {});
+  const addOrigin = () => {
     const changed = structuredClone(config);
     changed.channels[channel].accounts = { other: { enabled: true, origin: "https://second.invalid" } };
     setRuntimeConfigSnapshot(changed);
-    return input;
   };
-  await assert.rejects(dispatchInbound(ctx, transport, { ...message, text: "ordinary chat" },
-    log, undefined, undefined, undefined, {}), /command account scope changed/);
-  assert.deepEqual(dispatched, []);
+
+  await t.test("publish second origin before turn preparation", async () => {
+    const fixture = launch();
+    addOrigin();
+    await dispatch(fixture, "ordinary chat");
+    assert.equal(fixture.dispatched.length, 1);
+    assert.equal(fixture.dispatched[0].ctxPayload.extra.SenderId, "default:33");
+  });
+
+  await t.test("publish second origin during turn preparation", async () => {
+    const fixture = launch();
+    fixture.ctx.channelRuntime.inbound.buildContext = input => { addOrigin(); return input; };
+    await assert.rejects(dispatch(fixture, "ordinary chat"), /command account scope changed/);
+    assert.deepEqual(fixture.dispatched, []);
+  });
+
+  await t.test("unrelated reload before preparation, disable at native handoff", async () => {
+    const fixture = launch();
+    const refreshed = { ...structuredClone(config), commands: { text: true } };
+    setRuntimeConfigSnapshot(refreshed);
+    const beforeHandoff = fixture.ctx.channelRuntime.inbound.dispatch;
+    fixture.ctx.channelRuntime.inbound.dispatch = async input => {
+      const disabled = structuredClone(refreshed);
+      disabled.channels[channel].enabled = false;
+      setRuntimeConfigSnapshot(disabled);
+      return beforeHandoff(input);
+    };
+    await assert.rejects(dispatch(fixture, "ordinary chat"), /command account scope changed/);
+    assert.deepEqual(fixture.dispatched, []);
+  });
 });

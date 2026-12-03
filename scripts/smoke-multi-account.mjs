@@ -369,6 +369,18 @@ try {
     registry.channels.push({ pluginId: channel, plugin, source: join(staged, "dist/index.js") });
     setActivePluginRegistry(registry, "fluxer-fixture");
     try {
+      // The global owner list names the provider before the Fluxer account.
+      // An account key can also be the name of another provider.
+      const { resolveCommandAuthorizationAsync } = await sdk("command-auth-native");
+      const ownerCfg = { commands: { ownerAllowFrom: [channel + ":discord:33"] } };
+      for (const [provider, sender, expected] of [[channel, "discord:33", true], ["discord", "33", false]]) {
+        const owner = await resolveCommandAuthorizationAsync({
+          cfg: ownerCfg, commandAuthorized: false,
+          ctx: { Provider: provider, Surface: provider, OriginatingChannel: provider,
+            ChatType: "channel", SenderId: sender, From: provider + ":channel:20", CommandAuthorized: false },
+        });
+        assert.equal(owner.senderIsOwner, expected, provider + " owner scope");
+      }
       await checkNativeDelivery(hostModule);
       if (nativeModules.tools) {
         const { t: createOpenClawTools } = await hostModule(nativeModules.tools);

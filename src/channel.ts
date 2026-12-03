@@ -70,10 +70,13 @@ function accountCommandScope(cfg: RoutingConfig, account: Account) {
 }
 
 async function prepareInboundSender(ctx: any, senderId: string, deps?: CommandDeps, potentialCommand = true) {
-  // The gateway supplies command ingress for every turn, so ordinary messages
-  // also read and recheck the same live topology as commands.
-  const readConfig = deps?.authorize || (!deps && !potentialCommand) ? () => ctx.cfg as RoutingConfig :
-    (await import("openclaw/plugin-sdk/runtime-config-snapshot")).createRuntimeConfigReader(ctx.cfg);
+  // Gateway account contexts retain their launch config. Read the published
+  // snapshot even when it has already changed before this turn starts.
+  let readConfig = () => ctx.cfg as RoutingConfig;
+  if (!deps?.authorize && (deps || potentialCommand)) {
+    const { getRuntimeConfigSnapshot } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
+    readConfig = () => (getRuntimeConfigSnapshot() ?? ctx.cfg) as RoutingConfig;
+  }
   const cfg = readConfig();
   const scope = accountCommandScope(cfg, ctx.account);
   if (!scope) return;

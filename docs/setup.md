@@ -319,8 +319,11 @@ If they span multiple origins, including disabled accounts, use
 Use `default` for the top-level bot and the account key for a named bot.
 The same rule applies to the global fallback `commands.allowFrom["*"]`:
 a bare Fluxer user ID does not grant command access in a multi-origin setup.
-Use the account-qualified IDs for explicit Fluxer owners in
-`commands.ownerAllowFrom` too; owner checks also apply to ordinary messages.
+For explicit Fluxer owners in `commands.ownerAllowFrom`, include the channel
+prefix: `fluxer-for-openclaw:ACCOUNT_ID:USER_ID`, for example
+`"fluxer-for-openclaw:work-bot:234567890123456789"`. This global list uses the
+first prefix as the channel identifier, so do not use an account-only prefix
+there. Owner checks also apply to ordinary messages.
 An explicit `"*"` **entry** still grants commands to any otherwise admitted
 sender in its scope. These settings do not change the raw IDs used by the DM
 `allowFrom` list or by pairing.
