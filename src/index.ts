@@ -4,7 +4,7 @@ import { buildChannelProgressDraftLine, createChannelDeliveryAccumulator, create
 import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.ts";
 import { createBotLoopGuard } from "./bot-loop.ts";
-import { createDmReplyAuthority, type PrepareSend } from "./dm-reply-authority.ts";
+import { assertNoDmReplyMarker, createDmReplyAuthority, type PrepareSend } from "./dm-reply-authority.ts";
 import { createTransport } from "./transport.ts";
 import type { Transport } from "./transport.ts";
 import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
@@ -68,8 +68,10 @@ export const plugin = {
       if (!id || !account.enabled) return null;
       const direct = accountRuns.get(account.accountId)?.dmReplies?.findActiveConversation(id, ctx.agentId);
       if (direct) {
+        // Use the admitted turn's scoped key as-is. The exact-recipient flag
+        // lets Core substitute a binding-scoped key that can omit the account.
         return {
-          sessionKey: direct.sessionKey, baseSessionKey: direct.sessionKey, recipientSessionExact: true,
+          sessionKey: direct.sessionKey, baseSessionKey: direct.sessionKey,
           peer: { kind: "direct" as const, id: direct.senderId }, chatType: "direct" as const,
           from: `${targetPrefix}${direct.senderId}`, to: `${targetPrefix}${id}`,
         };
@@ -192,6 +194,7 @@ export const plugin = {
   actions: {
     describeMessageTool: () => ({ actions: ["send"] as const }),
     async prepareSendPayload(input: Parameters<PrepareSend>[0]) {
+      assertNoDmReplyMarker(input.payload);
       const prepared = await accountRuns.get(input.ctx.accountId ?? accountId)?.dmReplies?.prepareSendPayload(input);
       // Preserve Core's unhooked presentation fallback for ordinary sends.
       return prepared ?? (normalizeMessagePresentation(input.payload.presentation) ? input.payload : undefined);
@@ -204,6 +207,7 @@ export const plugin = {
       return sendOutboundText(ctx, await resolveOutboundTarget(ctx));
     },
     async sendMedia(ctx: any) {
+      assertNoDmReplyMarker(ctx.payload);
       return plugin.outbound.sendPayload({
         ...ctx, payload: { text: ctx.text, mediaUrl: ctx.mediaUrl },
       });
@@ -282,7 +286,10 @@ async function resolveOutboundTarget(ctx: any) {
   const live = accountRuns.get(account.accountId);
   const transport = live?.transport;
   const dm = live?.dmReplies?.resolveSend(ctx.cfg, target, ctx.replyToId, ctx.payload);
-  if (!dm && !acceptsChannel(account, target)) throw new Error("Fluxer target outside configured channel");
+  if (!dm) {
+    assertNoDmReplyMarker(ctx.payload);
+    if (!acceptsChannel(account, target)) throw new Error("Fluxer target outside configured channel");
+  }
   const assertConnected = () => {
     if (!live || !transport || transport.signal.aborted ||
         live.account.origin !== account.origin || live.account.token !== account.token) {

@@ -20,12 +20,14 @@ const native = {
     runner: "message-action-runner-CvbfJ67B.mjs", tools: "openclaw-tools-CWxeo_zi.mjs",
     turn: "message-action-turn-capability-BVGooYl8.mjs", mint: "r", revoke: "l",
     route: "agent-runner-utils-BZQEQOYI.mjs",
+    outboundSession: "outbound-session-GAjuxExT.mjs", deliveryPlan: "agent-delivery-CV_67IZL.mjs",
   },
   "2026.12.1": {
     registry: "runtime-Bp-aPyRe.mjs", empty: "registry-empty-BemZ6KCg.mjs",
     runner: "message-action-runner-BGitXzOe.mjs", tools: "openclaw-tools-D9no2XGP.mjs",
     turn: "message-action-turn-capability-Dw-84tos.mjs", mint: "i", revoke: "u",
     route: "agent-runner-utils-Bul36HgK.mjs",
+    outboundSession: "outbound-session-CXmgom1e.mjs", deliveryPlan: "agent-delivery-C2K1ajT3.mjs",
   },
 }[version];
 assert.ok(native, "Update native smoke bindings for " + version);
@@ -36,6 +38,8 @@ const { n: runMessageAction } = await hostModule(native.runner);
 const { t: createOpenClawTools } = await hostModule(native.tools);
 const { [native.mint]: mint, [native.revoke]: revoke } = await hostModule(native.turn);
 const { a: buildThreadingToolContext } = await hostModule(native.route);
+const { a: resolveOutboundSessionRoute } = await hostModule(native.outboundSession);
+const { t: resolveAgentDeliveryPlanWithSessionRoute } = await hostModule(native.deliveryPlan);
 const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await sdk("channel-inbound");
 const { resolveStableChannelMessageIngress } = await sdk("channel-ingress-runtime");
 const { resolveAgentRoute } = await sdk("routing");
@@ -45,7 +49,8 @@ const { plugin } = await import(pathToFileURL(join(staged, "dist/index.js")));
 
 const channel = plugin.id;
 const origin = "https://dm.fluxer.invalid";
-const gateway = "wss://dm.fluxer.invalid/ws";
+const nextOrigin = "https://next.fluxer.invalid";
+const gatewayFor = origin => origin.replace(/^https:/, "wss:") + "/ws";
 const alpha = { enabled: true, origin, token: "fixture-alpha", dmPolicy: "allowlist", allowFrom: ["40"],
   // Deliberately excludes all DM targets.
   channels: { "20": {} }, replyToMode: "off",
@@ -54,7 +59,9 @@ const beta = { enabled: true, origin, token: "fixture-beta", dmPolicy: "allowlis
 const cfg = {
   channels: { [channel]: { accounts: { alpha, beta } } },
   agents: { list: [{ id: "fixture", default: true, workspace: stateDir }] },
-  bindings: ["alpha", "beta"].map(accountId => ({ agentId: "fixture", match: { channel, accountId } })),
+  bindings: ["alpha", "beta"].map(accountId => ({
+    agentId: "fixture", match: { channel, accountId }, session: { dmScope: "per-channel-peer" },
+  })),
   session: { dmScope: "main" },
   logging: { file: join(stateDir, "fixture.log") },
 };
@@ -70,7 +77,7 @@ globalThis.WebSocket = class extends EventEmitter {
   readyState = 1;
   constructor(url) {
     super();
-    assert.equal(url, gateway + "?v=1&encoding=json");
+    assert.ok([origin, nextOrigin].some(origin => url === gatewayFor(origin) + "?v=1&encoding=json"));
     queueMicrotask(() => this.frame({ op: 10, d: { heartbeat_interval: 60_000 } }));
   }
   frame(frame) { this.emit("message", JSON.stringify(frame)); }
@@ -97,15 +104,16 @@ globalThis.WebSocket = class extends EventEmitter {
 
 globalThis.fetch = async (url, init) => {
   const { pathname, origin: destination } = new URL(url);
-  if (destination !== origin) {
+  if (![origin, nextOrigin].includes(destination)) {
     unexpected.push("Unexpected fixture origin");
     assert.fail("Unexpected network destination");
   }
   assert.equal(init.redirect, "error");
   const authorization = new Headers(init.headers).get("Authorization");
+  const gateway = gatewayFor(destination);
   if (pathname === "/.well-known/fluxer") {
     assert.equal(authorization, null);
-    return Response.json({ endpoints: { api_public: origin + "/api", gateway } });
+    return Response.json({ endpoints: { api_public: destination + "/api", gateway } });
   }
   assert.ok(["Bot " + alpha.token, "Bot " + beta.token].includes(authorization));
   const accountId = authorization === "Bot " + alpha.token ? "alpha" : "beta";
@@ -163,12 +171,12 @@ registry.channels.push({ pluginId: channel, plugin: nativePlugin, source: join(s
 setActivePluginRegistry(registry, "fluxer-dm-fixture");
 setRuntimeConfigSnapshot(cfg);
 const controllers = [];
-function start(accountId) {
+function start(accountId, accountConfig = cfg) {
   const abort = new AbortController();
   controllers.push(abort);
   let status = { accountId };
   const task = plugin.gateway.startAccount({
-    cfg, accountId, account: plugin.config.resolveAccount(cfg, accountId), abortSignal: abort.signal,
+    cfg: accountConfig, accountId, account: plugin.config.resolveAccount(accountConfig, accountId), abortSignal: abort.signal,
     getStatus: () => status, setStatus: value => { status = value; },
     channelRuntime: {
       routing: { resolveAgentRoute }, text: { chunkText },
@@ -241,13 +249,38 @@ async function checkDm(input) {
     assert.ok(!JSON.stringify(nativeText).includes("fluxerCurrentDmReply"), "never expose the capability key to the model");
     assert.ok(!JSON.stringify(nativeText).includes(replay.payload.channelData.fluxerCurrentDmReply),
       "never expose the capability value to the model");
-    const dmRoute = await plugin.messaging.resolveOutboundSessionRoute({
-      cfg, accountId: "alpha", agentId: "fixture", target: send.target,
-    });
+    const routeInput = {
+      cfg, channel, plugin: nativePlugin, accountId: "alpha", agentId: "fixture",
+      target: send.target, currentSessionKey: p.SessionKey,
+    };
+    const binding = resolveAgentRoute({ ...routeInput, peer: { kind: "direct", id: "40" } });
+    assert.equal(binding.dmScope, "per-channel-peer");
+    assert.notEqual(binding.sessionKey, p.SessionKey, "fixture binding differs from the admitted account-scoped route");
+    const dmRoute = await resolveOutboundSessionRoute(routeInput);
     assert.equal(dmRoute.chatType, "direct");
     assert.equal(dmRoute.sessionKey, p.SessionKey);
+    assert.equal(dmRoute.baseSessionKey, p.SessionKey);
+    for (const sessionRouteMode of ["plugin-only", "allow-fallback"]) {
+      const plan = await resolveAgentDeliveryPlanWithSessionRoute({
+        cfg, agentId: "fixture", requestedChannel: channel, explicitTo: send.target, accountId: "alpha",
+        currentSessionKey: p.SessionKey, preparedPlugin: nativePlugin, wantsDelivery: true, sessionRouteMode,
+      });
+      assert.equal(plan.targetResolutionError, undefined);
+      assert.equal(plan.resolvedSessionKey, p.SessionKey);
+      assert.equal(plan.resolvedAccountId, "alpha");
+    }
     assert.equal(observed[0].requesterAccountId, "alpha");
     assert.equal(observed[0].requesterSenderId, "40");
+    assert.equal(observed[0].agentId, "fixture");
+    assert.equal(observed[0].sessionKey, p.SessionKey);
+    for (const contextChange of [
+      { agentId: "another-fixture" }, { agentId: undefined },
+      { sessionKey: "agent:fixture:main" }, { sessionKey: undefined },
+    ]) {
+      assert.equal(await plugin.actions.prepareSendPayload({
+        ctx: { ...observed[0], ...contextChange }, to: send.target, payload: { text: "Fixture" },
+      }), undefined, "DM proof minting requires the admitted agent and session");
+    }
 
     count = posts.length;
     await message.execute("fixture-message-dm-implicit-target", { action: "send", message: "Implicit current DM" });
@@ -342,11 +375,32 @@ try {
   for (const target of ["22", "23"]) await assert.rejects(plugin.outbound.sendText({
     cfg, accountId: "beta", to: channel + ":" + target, text: "Unsolicited",
   }));
+  // The reserved DM marker is never a community-send fallback. Exercise
+  // malformed / unknown markers without allowing a transport lookup or write.
+  const allowedCommunity = { cfg, accountId: "alpha", to: channel + ":20" };
+  const lookupCount = lookups.length;
+  for (const marker of [undefined, null, 0, "unknown"]) {
+    await assert.rejects(plugin.outbound.sendPayload({
+      ...allowedCommunity, payload: { text: "Fixture", channelData: { fluxerCurrentDmReply: marker } },
+    }), /requires an authorized reply/);
+  }
+  assert.equal(lookups.length, lookupCount);
   assert.deepEqual(postsSince(count), []);
   const queued = { ...replay, payload: JSON.parse(JSON.stringify(replay.payload)) };
   alphaRun.abort.abort();
   await alphaRun.task;
-  await assert.rejects(plugin.outbound.sendPayload(queued));
+  await assert.rejects(plugin.outbound.sendPayload(queued), /requires an authorized reply/);
+
+  // The queued marker remains DM-only after the same account reconnects to
+  // a different origin, even when that config permits the numeric target.
+  const nextCfg = structuredClone(cfg);
+  nextCfg.channels[channel].accounts.alpha.origin = nextOrigin;
+  nextCfg.channels[channel].accounts.alpha.channels["22"] = {};
+  setRuntimeConfigSnapshot(nextCfg);
+  const nextRun = start("alpha", nextCfg);
+  await waitFor(() => nextRun.connected());
+  await assert.rejects(plugin.outbound.sendPayload({ ...queued, cfg: nextCfg }), /requires an authorized reply/);
+  assert.equal(lookups.length, lookupCount);
   assert.deepEqual(postsSince(count), []);
   assert.ok(lookups.some(p => p.accountId === "alpha" && p.target === "22"));
   assert.deepEqual(unexpected, []);
@@ -356,4 +410,4 @@ try {
   clearRuntimeConfigSnapshot();
   setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-dm-reset");
 }
-console.log("OpenClaw " + version + " native DM message tool, queue/adapter authorization and denial smoke passed (mock Fluxer)");
+console.log("OpenClaw " + version + " native DM tool, scoped transcript routing, and queue/adapter authorization smoke passed (mock Fluxer)");

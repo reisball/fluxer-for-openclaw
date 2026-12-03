@@ -24,6 +24,11 @@ const proofLifetimeMs = 15 * 60_000;
 const maxProofs = 256;
 const denied = () => new Error("Fluxer DM send requires an authorized reply to the current direct conversation");
 
+// A reserved marker is a DM intent, even if its value is unusable.
+export function assertNoDmReplyMarker(payload?: ReplyPayload) {
+  if (payload?.channelData && Object.hasOwn(payload.channelData, proofKey)) throw denied();
+}
+
 // Account-run-local authority. The opaque capability survives host payload clones
 // and local outbound queue serialization, but has no authority after a restart.
 export function createDmReplyAuthority(account: Account, signal: AbortSignal, resolveIngress?: ResolveIngress) {
@@ -47,6 +52,7 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
         source.currentChatType !== "direct" || !isId(anchor)) return;
     const turn = active.get(anchor);
     if (!turn || !resolveIngress || ctx.requesterSenderId !== turn.requesterId ||
+        ctx.agentId !== turn.agentId || ctx.sessionKey !== turn.sessionKey ||
         normalizeTarget(to) !== turn.target || normalizeTarget(source.currentChannelId) !== turn.target ||
         (source.currentMessagingTarget != null && normalizeTarget(source.currentMessagingTarget) !== turn.target) ||
         (replyToId != null && replyToId !== turn.anchor) || threadId != null) return;
