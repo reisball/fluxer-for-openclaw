@@ -1402,12 +1402,17 @@ for (const scenario of ["default", "same-origin", "bare", "other-account", "scop
     channelAllowFrom: { "20": ["40", "41"] } };
   const named = accountId !== "default";
   const sessionKey = named ? `agent:fixture:${channel}:channel:${accountId}-20` : route.sessionKey;
+  const independentOrigin = "https://independent-fluxer.invalid";
   const commandCfg = {
     ...cfg, commands: { allowFrom },
     channels: { [channel]: named
-      ? { ...options, enabled: scenario !== "other-account",
-        origin: multiOrigin ? "https://independent-fluxer.invalid" : options.origin + "/",
-        accounts: { [accountId]: { ...options, token: process.env.FLUXER_BOT_TOKEN } } } : options },
+      ? { ...options,
+        origin: multiOrigin && scenario !== "other-account" ? independentOrigin : options.origin + "/",
+        accounts: {
+          [accountId]: { ...options, token: process.env.FLUXER_BOT_TOKEN },
+          // A configured but disabled origin must not re-enable bare grants.
+          ...(scenario === "other-account" ? { "other-bot": { enabled: false, origin: independentOrigin } } : {}),
+        } } : options },
     bindings: [{ agentId: "fixture", match: { channel, accountId, guildId: "30" } }],
   };
   const { upsertSessionEntry, resolveStorePath } = await import(
@@ -1472,6 +1477,7 @@ for (const scenario of ["default", "same-origin", "bare", "other-account", "scop
     assert.equal(commandTurns.at(-1).CommandAuthorized, authorized);
     assert.equal(commandTurns.at(-1).nativeAuthorized, authorized);
     assert.equal(commandTurns.at(-1).CommandBody, "/status");
+    assert.equal(commandTurns.at(-1).SenderId, multiOrigin ? accountId + ":40" : "40");
     assert.equal(commandTurns.at(-1).AccountId, accountId);
     assert.equal(commandTurns.at(-1).SessionKey, sessionKey);
     for (const [id, content] of [["404", "/new"], ["405", "ordinary chat"]]) {
