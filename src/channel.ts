@@ -15,6 +15,7 @@ export const textChunkLimit = 1900;
 const levels = ["debug", "info", "warn", "error"] as const;
 const maxPending = 32;
 const recentLimit = 2048;
+const dmPolicies = ["disabled", "pairing", "allowlist", "open"] as const;
 
 export const isId = (value: unknown): value is string =>
   typeof value === "string" && /^[1-9][0-9]{0,19}$/.test(value);
@@ -26,6 +27,8 @@ export function resolveAccount(cfg: any, env = process.env) {
     enabled: raw?.enabled === true,
     origin: raw?.origin,
     guildId: raw?.guildId,
+    dmPolicy: raw?.dmPolicy === undefined ? "disabled" : raw.dmPolicy,
+    allowFrom: raw?.allowFrom === undefined ? [] : raw.allowFrom,
     channelId: raw?.channelId,
     channels: raw?.channels as Record<string, { requireMention?: boolean }> | undefined,
     requireMention: raw?.requireMention ?? (raw?.channelId !== undefined),
@@ -66,6 +69,12 @@ export function configurationError(account: Account) {
     return "origin must be an HTTPS origin without credentials or path";
   }
   if (!isId(account.guildId)) return "guildId is required";
+  if (!dmPolicies.includes(account.dmPolicy) || !Array.isArray(account.allowFrom) ||
+      !account.allowFrom.every((entry: unknown) => isId(entry) || entry === "*")) {
+    return "invalid dmPolicy or allowFrom";
+  }
+  if (account.dmPolicy === "open" && !account.allowFrom.includes("*")) return "open dmPolicy requires allowFrom to include '*'";
+  if (account.dmPolicy === "allowlist" && !account.allowFrom.length) return "allowlist dmPolicy requires allowFrom";
   if (account.channelId !== undefined && !isId(account.channelId)) return "channelId is invalid";
   if (account.channels !== undefined && (account.channelId !== undefined || !account.channels ||
       Array.isArray(account.channels) || typeof account.channels !== "object" ||
@@ -118,14 +127,17 @@ export function acceptsChannel(account: Account, id: string) {
 }
 
 export function inboundTrigger(message: FluxerMessage, account: Account, botId: string) {
+  const direct = message.scope === "direct";
   if (!isId(botId) || !isId(message.id) || !isId(message.senderId) ||
-      typeof message.senderIsBot !== "boolean" || message.senderId === botId ||
-      (message.senderIsBot && !account.botAllowFrom.includes(message.senderId)) ||
+      !isId(message.channelId) || typeof message.senderIsBot !== "boolean" || message.senderId === botId) return;
+  if (direct) {
+    if (message.guildId !== undefined || message.senderIsBot || account.dmPolicy === "disabled") return;
+  } else if ((message.senderIsBot && !account.botAllowFrom.includes(message.senderId)) ||
       message.guildId !== account.guildId || !acceptsChannel(account, message.channelId)) return;
   const mention = message.mentionedIds.includes(botId);
   const reply = isId(message.referenceId) && message.referencedAuthorId === botId;
-  const requireMention = message.senderIsBot ? account.botRequireMention :
-    account.channels?.[message.channelId]?.requireMention ?? account.requireMention;
+  const requireMention = !direct && (message.senderIsBot ? account.botRequireMention :
+    account.channels?.[message.channelId]?.requireMention ?? account.requireMention);
   if (requireMention && !mention && !reply) return;
   const body = message.text.replaceAll(`<@${botId}>`, "").replaceAll(`<@!${botId}>`, "").trim();
   const inbound = message.inboundAttachments;
@@ -191,14 +203,14 @@ export function startTyping(transport: Transport, target: string, log: ReturnTyp
 type ReplyModeConfig = Parameters<ReturnType<typeof import("openclaw/plugin-sdk/conversation-runtime")
   .createTopLevelChannelReplyToModeResolver>>[0]["cfg"];
 
-async function resolveAutomaticReplyPlan(account: Account, cfg: ReplyModeConfig, startId: string) {
+async function resolveAutomaticReplyPlan(account: Account, cfg: ReplyModeConfig, startId: string, chatType: "channel" | "direct") {
   // Unset is not "all": legacy media continuations are ordinary posts.
   if (account.replyToMode === undefined) return;
   const [{ createTopLevelChannelReplyToModeResolver }, { createReplyReferencePlanner }] = await Promise.all([
     import("openclaw/plugin-sdk/conversation-runtime"), import("openclaw/plugin-sdk/reply-runtime"),
   ]);
   const resolveMode = createTopLevelChannelReplyToModeResolver(channel);
-  return createReplyReferencePlanner({ replyToMode: resolveMode({ cfg, accountId, chatType: "channel" }), startId });
+  return createReplyReferencePlanner({ replyToMode: resolveMode({ cfg, accountId, chatType }), startId });
 }
 
 async function resolveReferencedText(message: FluxerMessage, account: Account, botId: string) {
@@ -221,13 +233,43 @@ export async function dispatchInbound(
   const abortSignal = transport.signal;
   const trigger = inboundTrigger(message, account, transport.botId);
   if (!trigger || abortSignal.aborted) return;
-  const peer = { kind: "channel", id: message.channelId };
+  const direct = message.scope === "direct";
+  const peer = direct ? { kind: "direct", id: message.senderId } as const : { kind: "channel", id: message.channelId } as const;
   const address = `${targetPrefix}${message.channelId}`;
   const route = runtime.routing.resolveAgentRoute({
-    cfg, channel, accountId, peer, guildId: message.guildId,
+    cfg, channel, accountId, peer, ...(direct ? {} : { guildId: message.guildId }),
   });
   if (route.agentId !== account.agentId || !route.matchedBy?.startsWith("binding.")) {
     log("warn", "agent_binding_missing_or_mismatched");
+    return;
+  }
+  // Resolve before any contact, media processing, or agent dispatch.
+  const channelIngress = direct ? await runtime.inbound.ingress.resolveStable({
+    cfg, channelId: channel, accountId, dmPolicy: account.dmPolicy, allowFrom: account.allowFrom,
+    useDefaultPairingStore: true,
+    subject: { stableId: message.senderId },
+    conversation: { kind: "direct", id: message.channelId },
+    contextBinding: {
+      agentId: route.agentId, sessionKey: route.sessionKey, messageId: message.id,
+      nativeChannelId: message.channelId, inboundEventKind: "user_request",
+    },
+  }) : undefined;
+  if (abortSignal.aborted) return;
+  if (direct && channelIngress?.ingress.admission !== "dispatch") {
+    if (channelIngress?.ingress.admission === "pairing-required") {
+      const { createChannelPairingChallengeIssuer } = await import("openclaw/plugin-sdk/channel-pairing");
+      abortSignal.throwIfAborted();
+      const issue = createChannelPairingChallengeIssuer({
+        channel, accountId,
+        upsertPairingRequest: input => runtime.pairing.upsertPairingRequest({ ...input, channel, accountId }),
+      });
+      await issue({
+        senderId: message.senderId,
+        senderIdLine: `Your Fluxer user ID: ${message.senderId}`,
+        sendPairingReply: async text => { await transport.send(message.channelId, text, undefined, { signal: abortSignal }); },
+        onReplyError: () => { if (!abortSignal.aborted) log("warn", "dm_pairing_reply_failed"); },
+      });
+    }
     return;
   }
   if (message.senderIsBot && !allowBot?.(message.channelId, message.senderId)) {
@@ -311,7 +353,8 @@ export async function dispatchInbound(
     const ctxPayload = await runtime.inbound.buildContext({
       channel, accountId, messageId: message.id, from: address,
       sender: { id: message.senderId, name: message.senderName, isBot: message.senderIsBot, isSelf: false },
-      conversation: { ...peer, nativeChannelId: message.channelId, spaceId: message.guildId, routePeer: peer },
+      conversation: { ...peer, id: message.channelId, nativeChannelId: message.channelId, spaceId: message.guildId, routePeer: peer },
+      ...(channelIngress ? { channelIngress } : {}),
       route: { agentId: route.agentId, accountId, routeSessionKey: route.sessionKey },
       reply: { to: address, originatingTo: address, nativeChannelId: message.channelId, replyToId: message.referenceId },
       message: { body, bodyForAgent: body, rawBody: trigger.body },
@@ -327,7 +370,7 @@ export async function dispatchInbound(
       },
     });
     if (abortSignal.aborted) return;
-    const replyPlan = await resolveAutomaticReplyPlan(account, cfg, message.id);
+    const replyPlan = await resolveAutomaticReplyPlan(account, cfg, message.id, peer.kind);
     if (abortSignal.aborted) return;
     // The card measures from here, after inbound preparation and just before SDK dispatch.
     const cardMode = account.statusCard;

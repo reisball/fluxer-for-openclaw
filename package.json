@@ -37,7 +37,7 @@
       "label": "Fluxer for OpenClaw",
       "selectionLabel": "Fluxer for OpenClaw",
       "docsPath": "/channels/fluxer-for-openclaw",
-      "blurb": "Fluxer community text messages."
+      "blurb": "Fluxer community messages and opt-in direct messages."
     },
     "compat": {
       "pluginApi": ">=2026.11.12"

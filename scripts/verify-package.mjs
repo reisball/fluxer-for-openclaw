@@ -35,6 +35,15 @@ try {
   assert.equal(cfg.schema.additionalProperties, false);
   assert.deepEqual(cfg.schema.allOf[0].then.required, ["origin", "guildId", "agentId"]);
   assert.ok(Object.hasOwn(cfg.uiHints, "botAllowFrom"));
+  assert.deepEqual(cfg.schema.properties.dmPolicy, {
+    type: "string", enum: ["disabled", "pairing", "allowlist", "open"], default: "disabled",
+  });
+  const allowFrom = cfg.schema.properties.allowFrom;
+  assert.equal(allowFrom.type, "array");
+  assert.equal(allowFrom.items.type, "string");
+  const allowEntry = new RegExp(allowFrom.items.pattern);
+  assert.ok(allowEntry.test("*") && allowEntry.test("12345") && !allowEntry.test("someone"));
+  assert.ok(cfg.uiHints.dmPolicy.help && cfg.uiHints.allowFrom.help);
   assert.ok(Object.hasOwn(cfg.schema.properties, "requireMention"));
   assert.ok(!Object.hasOwn(cfg.schema.properties, "token"));
   assert.deepEqual(cfg.schema.properties.replyToMode, {

@@ -21,6 +21,8 @@ const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "ut
 assert.ok(["2026.11.12", "2026.12.1-beta.3"].includes(version), "Use a pinned SDK fixture");
 const { getMediaDir, encodePngRgba, saveMediaBuffer } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/media-runtime.js")));
 const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-inbound.js")));
+const { resolveStableChannelMessageIngress } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-ingress-runtime.js")));
+const { upsertChannelPairingRequest } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/conversation-runtime.js")));
 const { resolveAgentRoute } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/routing.js")));
 const { chunkText } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/reply-runtime.js")));
 const mediaDir = getMediaDir();
@@ -65,6 +67,8 @@ let remoteStallStarted = Promise.withResolvers();
 let remoteStallAborted = Promise.withResolvers();
 const origin = "https://fluxer.invalid";
 const gateway = "wss://fluxer.invalid/ws";
+const dmChannelId = "120";
+const dmRequests = [];
 const posts = [];
 const confirmedPosts = new Map();
 const deletes = [];
@@ -165,6 +169,12 @@ globalThis.WebSocket = class extends EventEmitter {
       type: 0, content: "Hello <@99>", mentions: [{ id: "99" }], ...fields,
     } }));
   }
+  dm(id, authorId) {
+    this.message(id, {
+      guild_id: undefined, channel_id: dmChannelId, channel_type: 1,
+      author: { id: authorId }, content: "Unmentioned DM " + id, mentions: [],
+    });
+  }
   close() { this.readyState = 3; }
 };
 let cancellationBodyStarted = false;
@@ -235,6 +245,18 @@ globalThis.fetch = async (url, init) => {
       return Response.json({ id: "20", guild_id: "30" });
     case origin + "/api/v1/channels/20/typing":
       return new Response(null, { status: 204 });
+    case origin + "/api/v1/channels/" + dmChannelId:
+      assert.equal(init.method, "GET");
+      dmRequests.push({ kind: "lookup" });
+      return Response.json({ id: dmChannelId, type: 1 });
+    case origin + "/api/v1/channels/" + dmChannelId + "/typing":
+      assert.equal(init.method, "POST");
+      dmRequests.push({ kind: "typing" });
+      return new Response(null, { status: 204 });
+    case origin + "/api/v1/channels/" + dmChannelId + "/messages":
+      assert.equal(init.method, "POST");
+      dmRequests.push({ kind: "message", body: JSON.parse(init.body) });
+      return Response.json({ id: String(9000 + dmRequests.length), channel_id: dmChannelId });
     case origin + "/api/v1/channels/20/messages": {
       const n = posts.length;
       const multipart = init.body instanceof FormData || init.body instanceof ReadableStream;
@@ -1331,4 +1353,128 @@ for (const mode of [undefined, "off", "first", "all"]) {
     replyTestCardId = undefined;
   }
 }
-console.log("OpenClaw " + version + " packaged identity, routing, reply modes and context, status-card, voice (including opt-in inbound transcript display), image (including fifty in one message) and generic attachment (including streamed 29 MB round-trip, outbound limits/deadlines, failure notices, and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");
+// Keep the policy, routing, inbound context and pairing storage in the pinned
+// SDK. Only the Fluxer wire and the agent's deterministic reply are fixtures.
+for (const dmPolicy of [undefined, "allowlist", "pairing"]) {
+  const dmConfig = {
+    ...cfg,
+    session: { dmScope: "per-channel-peer" },
+    channels: { [channel]: { ...cfg.channels[channel], dmPolicy, allowFrom: ["40"], replyToMode: "all" } },
+    // The guild binding stays in place. The account fallback also routes the
+    // unlisted sender, so a denied DM cannot be mistaken for missing routing.
+    bindings: [...cfg.bindings, { agentId: "fixture", match: { channel, accountId: "default" } }],
+  };
+  const cancel = new AbortController();
+  const dispatched = [];
+  const upserts = [];
+  const barrier = Promise.withResolvers();
+  status = {};
+  socket = undefined;
+  dmRequests.length = 0;
+  const beforeUnexpected = unexpectedRequests.length;
+  const beforeCommunityPosts = posts.length;
+  const account = plugin.config.resolveAccount(dmConfig);
+  assert.equal(account.dmPolicy, dmPolicy ?? "disabled");
+  const running = plugin.gateway.startAccount({
+    cfg: dmConfig, account, abortSignal: cancel.signal,
+    getStatus: () => status, setStatus: s => { status = s; },
+    channelRuntime: {
+      routing: { resolveAgentRoute },
+      text: { chunkText },
+      pairing: {
+        async upsertPairingRequest(input) {
+          const result = await upsertChannelPairingRequest(input);
+          upserts.push({ input, result });
+          return result;
+        },
+      },
+      inbound: {
+        ingress: { resolveStable: resolveStableChannelMessageIngress },
+        buildContext: buildChannelInboundEventContext,
+        async dispatch(params) {
+          const id = params.ctxPayload.MessageSid;
+          dispatched.push(params.ctxPayload);
+          // The community event is a barrier for all preceding DM events in
+          // the account queue; no sleeps are needed to infer negative results.
+          if (id === "409") {
+            barrier.resolve();
+            return { queuedFinal: false, counts: {} };
+          }
+          return dispatchChannelInboundTurn({
+            ...params,
+            dispatchReplyFromConfig: async ({ dispatcher }) => {
+              const queuedFinal = dispatcher.sendFinalReply({ text: "Automatic DM reply " + id });
+              return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+            },
+          });
+        },
+      },
+    },
+  });
+  try {
+    await waitFor(() => socket);
+    socket.ready();
+    await waitFor(() => status.connected);
+    socket.dm("401", "41"); // Unlisted, but has the same account binding.
+    if (dmPolicy === "pairing") socket.dm("402", "41"); // Only the first gets a challenge.
+    socket.dm("403", "40"); // Allowlisted, with no bot mention and a different channel ID.
+    socket.message("409");
+    await Promise.race([barrier.promise, sleep(2500, undefined, { ref: false })
+      .then(() => assert.fail(`No packaged DM queue barrier for ${dmPolicy ?? "disabled"}`))]);
+
+    assert.deepEqual(dispatched.map(ctx => ctx.MessageSid), dmPolicy ? ["403", "409"] : ["409"]);
+    assert.equal(dispatched.at(-1).SessionKey, route.sessionKey, "The community binding still routes normally");
+    const dmAddress = channel + ":" + dmChannelId;
+    if (dmPolicy) {
+      const [dm] = dispatched;
+      assert.equal(dm.Provider, channel);
+      assert.equal(dm.ChatType, "direct");
+      assert.equal(dm.From, dmAddress);
+      assert.equal(dm.To, dmAddress);
+      assert.equal(dm.OriginatingTo, dmAddress);
+      assert.equal(dm.NativeChannelId, dmChannelId);
+      assert.equal(dm.ChatId, dmChannelId);
+      assert.equal(dm.SenderId, "40");
+      assert.equal(dm.ConversationRoutePeerId, "40");
+      assert.equal(dm.SessionKey, "agent:fixture:fluxer-for-openclaw:direct:40");
+      assert.equal(dm.BodyForAgent, "Unmentioned DM 403");
+    }
+    const trafficKinds = dmPolicy === "pairing" ? ["message", "typing", "message"] :
+      dmPolicy === "allowlist" ? ["typing", "message"] : [];
+    assert.deepEqual(dmRequests.map(request => request.kind), trafficKinds);
+    if (dmPolicy) {
+      const reply = dmRequests.at(-1).body;
+      assert.equal(reply.content, "Automatic DM reply 403");
+      assert.deepEqual(reply.message_reference, { channel_id: dmChannelId, message_id: "403" });
+    }
+    if (dmPolicy === "pairing") {
+      assert.deepEqual(upserts.map(({ input, result }) => [input.channel, input.accountId, input.id, result.created]),
+        [[channel, "default", "41", true], [channel, "default", "41", false]]);
+      const code = upserts[0].result.code;
+      assert.ok(code);
+      assert.equal(upserts[1].result.code, code);
+      assert.ok(dmRequests[0].body.content.includes(code), "The SDK-issued code must reach the same Fluxer DM");
+      assert.equal(dmRequests[0].body.message_reference, undefined);
+    } else {
+      assert.deepEqual(upserts, []);
+    }
+
+    if (dmPolicy === "allowlist") {
+      // Allow the target past the local channel filter, then prove that
+      // explicit outbound still rejects a DM after the community lookup.
+      const explicitConfig = { ...dmConfig, channels: {
+        [channel]: { ...dmConfig.channels[channel], channelId: undefined },
+      } };
+      await assert.rejects(plugin.outbound.sendText({
+        cfg: explicitConfig, to: dmAddress, text: "Not an explicit DM",
+      }), /outside configured community/);
+      assert.deepEqual(dmRequests.map(request => request.kind), [...trafficKinds, "lookup"]);
+    }
+    assert.equal(posts.length, beforeCommunityPosts, "DM replies must not use the configured community channel");
+    assert.equal(unexpectedRequests.length, beforeUnexpected, "DM processing must not address an unexpected endpoint");
+  } finally {
+    cancel.abort();
+    await running;
+  }
+}
+console.log("OpenClaw " + version + " packaged identity, routing, DM policy/replies/pairing, reply modes and context, status-card, voice (including opt-in inbound transcript display), image (including fifty in one message) and generic attachment (including streamed 29 MB round-trip, outbound limits/deadlines, failure notices, and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");

@@ -27,13 +27,14 @@ export const plugin = {
   id: channel,
   meta: {
     id: channel, label: displayName, selectionLabel: displayName, docsPath: channelDocsPath,
-    blurb: "Fluxer community text messages.",
+    blurb: "Fluxer community messages and opt-in direct messages.",
   },
   capabilities: {
-    chatTypes: ["channel"], media: true, blockStreaming: false,
+    chatTypes: ["channel", "direct"], media: true, blockStreaming: false,
     // The released host's audio-file target flags only the formats listed here.
     tts: { voice: { synthesisTarget: "audio-file", audioFileFormats: ["wav"], captionedFinalText: false } },
   } as const,
+  pairing: { idLabel: "Fluxer user ID" },
   config: {
     listAccountIds: () => [accountId],
     defaultAccountId: () => accountId,
@@ -62,7 +63,9 @@ export const plugin = {
       if (starting || liveAccounts.has(accountId)) throw new Error("Fluxer account already running");
       const sdk = ctx.channelRuntime;
       if (!sdk?.inbound?.buildContext || !sdk.inbound.dispatch || !sdk?.routing?.resolveAgentRoute ||
-          !sdk?.text?.chunkText) {
+          !sdk?.text?.chunkText ||
+          (ctx.account.dmPolicy !== "disabled" && !sdk.inbound.ingress?.resolveStable) ||
+          (ctx.account.dmPolicy === "pairing" && !sdk.pairing?.upsertPairingRequest)) {
         throw new Error("Fluxer: incompatible OpenClaw channel runtime");
       }
       const log = createLogger(ctx);
