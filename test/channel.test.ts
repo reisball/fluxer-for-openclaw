@@ -90,6 +90,27 @@ test("optional community, channel and sender filters are independent and combine
   assert.equal(allows({ channels: {} }), false);
 });
 
+test("per-channel sender lists are exact and compose with an explicit channel allowlist", () => {
+  const parentChannelId = "22";
+  const separateChannelId = "23"; // A thread's own ID is separate from the parent's.
+  const scope = {
+    ...account,
+    channelId: undefined,
+    requireMention: false,
+    channelAllowFrom: { [parentChannelId]: ["33"] },
+  };
+  const allowed = { ...message, text: "Hello", mentionedIds: [] };
+  const excluded = { ...allowed, senderId: "34" };
+  assert.ok(inboundTrigger(allowed, scope, "44"));
+  assert.equal(inboundTrigger(excluded, scope, "44"), undefined);
+  assert.ok(inboundTrigger({ ...allowed, channelId: separateChannelId }, scope, "44"));
+  assert.equal(inboundTrigger({ ...allowed, channelId: separateChannelId },
+    { ...scope, channels: { [parentChannelId]: {} } }, "44"), undefined);
+  assert.equal(inboundTrigger({ ...excluded, channelId: separateChannelId },
+    { ...scope, channels: { [parentChannelId]: {}, [separateChannelId]: {} },
+      channelAllowFrom: { ...scope.channelAllowFrom, [separateChannelId]: ["33"] } }, "44"), undefined);
+});
+
 test("routing filter config validates exact ID strings and keeps legacy mention defaults", () => {
   const resolved = (filters: object) => resolveAccount({ channels: {
     "fluxer-for-openclaw": { origin: account.origin, agentId: account.agentId, ...filters },
