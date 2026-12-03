@@ -33,7 +33,16 @@ try {
   assert.deepEqual(pkg.openclaw.extensions, ["./dist/index.js"]);
   const cfg = manifest.channelConfigs[channelId];
   assert.equal(cfg.schema.additionalProperties, false);
-  assert.deepEqual(cfg.schema.allOf[0].then.required, ["origin", "guildId", "agentId"]);
+  assert.deepEqual(cfg.schema.allOf[0].then.required, ["origin", "agentId"]);
+  const exactId = { type: "string", pattern: "^[1-9][0-9]{0,19}$" };
+  const idList = { type: "array", items: exactId };
+  assert.deepEqual(cfg.schema.properties.guildId, exactId);
+  assert.deepEqual(cfg.schema.properties.guildIds, idList);
+  assert.deepEqual(cfg.schema.properties.channelAllowFrom, {
+    type: "object", propertyNames: { pattern: exactId.pattern }, additionalProperties: idList,
+  });
+  assert.deepEqual(cfg.schema.allOf[1], { not: { required: ["channelId", "channels"] } });
+  assert.ok(cfg.uiHints.guildIds.help && cfg.uiHints.channelAllowFrom.help);
   assert.ok(Object.hasOwn(cfg.uiHints, "botAllowFrom"));
   assert.deepEqual(cfg.schema.properties.dmPolicy, {
     type: "string", enum: ["disabled", "pairing", "allowlist", "open"], default: "disabled",

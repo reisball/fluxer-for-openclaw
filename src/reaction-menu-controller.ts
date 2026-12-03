@@ -53,7 +53,10 @@ export function createReactionMenuController<Opening>(deps: {
       if (!claimed?.context) return;
       const { selection, owner, context: page } = claimed;
       const { source, stage } = page;
-      const menu = await deps.resolve(source, stage, { reaction, expected: owner });
+      // The claimed menu records the originating community, including when
+      // Fluxer omits it from a reaction event.
+      const scopedReaction = { ...reaction, guildId: source.guildId };
+      const menu = await deps.resolve(source, stage, { reaction: scopedReaction, expected: owner });
       if (!menu || deps.signal.aborted || !sameMenuSession(owner, menu.owner)) return;
       if (selection.kind === "page") {
         await show({ ...page, index: selection.index }, menu);
@@ -66,11 +69,11 @@ export function createReactionMenuController<Opening>(deps: {
       }
       if (stage.command === "model" && !stage.provider) {
         const next = { command: "model", provider: value } as const;
-        const models = await deps.resolve(source, next, { reaction, expected: owner });
+        const models = await deps.resolve(source, next, { reaction: scopedReaction, expected: owner });
         if (models && sameMenuSession(owner, models.owner)) await show({ source, stage: next, index: 0 }, models);
         return;
       }
-      await deps.apply(reaction, stage, value, owner);
+      await deps.apply(scopedReaction, stage, value, owner);
     },
   };
 }

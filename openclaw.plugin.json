@@ -27,6 +27,13 @@
             "type": "string",
             "pattern": "^[1-9][0-9]{0,19}$"
           },
+          "guildIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,19}$"
+            }
+          },
           "dmPolicy": {
             "type": "string",
             "enum": ["disabled", "pairing", "allowlist", "open"],
@@ -89,6 +96,19 @@
                 "requireMention": {
                   "type": "boolean"
                 }
+              }
+            }
+          },
+          "channelAllowFrom": {
+            "type": "object",
+            "propertyNames": {
+              "pattern": "^[1-9][0-9]{0,19}$"
+            },
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,19}$"
               }
             }
           },
@@ -186,7 +206,6 @@
             "then": {
               "required": [
                 "origin",
-                "guildId",
                 "agentId"
               ]
             }
@@ -207,10 +226,14 @@
           "placeholder": "https://fluxer.example"
         },
         "guildId": {
-          "label": "Community ID"
+          "label": "Optional community ID"
+        },
+        "guildIds": {
+          "label": "Optional community allowlist",
+          "help": "Exact community IDs for inbound and outbound routing. Omit for no list restriction."
         },
         "channelId": {
-          "label": "Channel ID"
+          "label": "Optional channel ID"
         },
         "dmPolicy": {
           "label": "Direct message policy",
@@ -228,6 +251,10 @@
         },
         "channels": {
           "label": "Optional channel allowlist"
+        },
+        "channelAllowFrom": {
+          "label": "Optional sender allowlists by channel",
+          "help": "Map community channel IDs to exact Fluxer sender IDs. Applies only to incoming messages in mapped channels."
         },
         "requireMention": {
           "label": "Require human mentions"

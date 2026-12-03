@@ -55,7 +55,7 @@ export interface SendOptions { signal?: AbortSignal; silent?: boolean }
 export interface Transport {
   readonly signal: AbortSignal;
   botId: string;
-  inGuild(channelId: string, guildId: string): Promise<boolean>;
+  resolveCommunityId(channelId: string): Promise<string | undefined>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
   editText(channelId: string, messageId: string, text: string): Promise<void>;
   deleteMessage(channelId: string, messageId: string): Promise<void>;
@@ -463,13 +463,15 @@ export async function createTransport({
     return {
       botId: id,
       signal: lifetime.signal,
-      async inGuild(channelId, guildId) {
+      async resolveCommunityId(channelId) {
         requireActive();
-        if (!snowflake(channelId) || !snowflake(guildId)) return false;
-        const result = await request(api + "/channels/" + channelId,
+        if (!snowflake(channelId)) return;
+        const result = await request(api + Routes.channel(channelId),
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]), token);
         const channel = record(result.data);
-        return result.status === 200 && channel?.id === channelId && channel.guild_id === guildId;
+        if (result.status === 200 && channel?.id === channelId && snowflake(channel.guild_id)) {
+          return channel.guild_id;
+        }
       },
       async send(channelId, text, replyToId, options) {
         const envelope = messageEnvelope(channelId, replyToId);

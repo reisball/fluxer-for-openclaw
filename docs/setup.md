@@ -1,9 +1,10 @@
 # Set up Fluxer for OpenClaw
 
 1. Install the plugin following the [README](../README.md#getting-started).
-2. Create a Fluxer bot and add it to your community. Allow it to view the channels it should use and send messages. To send attachments or voice messages, also grant **Attach Files**.
-3. Set `FLUXER_BOT_TOKEN` in the OpenClaw Gateway's protected environment.
-4. Merge this example into your OpenClaw configuration. Replace the origin with your Fluxer HTTPS URL (no path), the guild ID with your community ID, and `example-agent` with an existing agent ID.
+2. **Bot installation in Fluxer:** Create a Fluxer bot and add it separately to each community you want it to serve.
+3. **Channel permissions in Fluxer:** Let the bot view the channels it should use and send messages there. To send attachments or voice messages, also grant **Attach Files**.
+4. Set `FLUXER_BOT_TOKEN` in the OpenClaw Gateway's protected environment.
+5. Merge this example into your OpenClaw configuration. Replace the origin with your Fluxer HTTPS URL (no path) and `example-agent` with an existing agent ID. The OpenClaw binding selects the agent for the channel account; it is not a Fluxer permission or a plugin allowlist.
 
 ```json
 {
@@ -12,7 +13,6 @@
     "fluxer-for-openclaw": {
       "enabled": true,
       "origin": "https://fluxer.example",
-      "guildId": "123456789012345678",
       "agentId": "example-agent"
     }
   },
@@ -21,8 +21,7 @@
       "agentId": "example-agent",
       "match": {
         "channel": "fluxer-for-openclaw",
-        "accountId": "default",
-        "guildId": "123456789012345678"
+        "accountId": "default"
       }
     }
   ]
@@ -30,6 +29,33 @@
 ```
 
 Apply the config and send a text message in Fluxer. The bot should answer with a linked reply. If it does not, check `openclaw channels status` and the Gateway logs. Set `logLevel` to `"debug"` in the channel config for more detail.
+
+## Optional plugin routing filters
+
+By default, the plugin does not filter community messages by community, channel, or sender. These settings go under `channels.fluxer-for-openclaw`. They narrow plugin routing; they do not install the bot, grant permissions, or change who can post in Fluxer.
+
+```json
+{
+  "guildIds": ["123456789012345678", "123456789012345679"],
+  "channels": {
+    "234567890123456781": { "requireMention": true },
+    "234567890123456782": {}
+  },
+  "channelAllowFrom": {
+    "234567890123456781": ["345678901234567891", "345678901234567892"]
+  }
+}
+```
+
+- **Communities:** `guildIds` matches any listed community ID. `guildId` still limits routing to one community. If both are set, the community must match both.
+- **Channels:** `channels` matches any listed channel ID (the object keys). `channelId` still limits routing to one channel and cannot be used with `channels`.
+- **Senders (incoming only):** `channelAllowFrom` matches any sender ID listed for that community channel. Omit a channel from this map to leave its senders unrestricted by this setting. Setting this map does not add a channel filter and does not limit where the bot can send.
+
+IDs are exact strings, not names or wildcards. Every applicable filter must match. An empty `guildIds` list or `channels` map matches nothing; an empty sender list blocks all inbound messages in that channel. For an explicit outbound send, the plugin verifies the destination is an accessible community channel in Fluxer, even without configured allowlists.
+
+## When the bot responds
+
+With the example setup above, the bot can respond to human messages without a mention. Existing mention rules still apply: `channelId` makes human mentions required by default; set `requireMention` explicitly to override that default. A `channels` entry can override the account-wide rule for its channel. When mentions are required, a mention or a reply to the bot counts. Other bots still need `botAllowFrom` and, by default, must mention or reply to the bot. OpenClaw command authorization is unchanged.
 
 ## Optional configuration for 0.2.0
 
@@ -58,7 +84,7 @@ See [reply references](#reply-references-and-context), [attachment limits](#atta
 
 Settings below go under `channels.fluxer-for-openclaw`.
 
-- **Text:** The bot responds in accessible community channels without a mention by default. Use `channels` to allow specific channel IDs, `requireMention: true` to require a mention or reply to the bot, and `botAllowFrom` to accept specific other bots. To send text with OpenClaw's `message` tool, use `channel: "fluxer-for-openclaw"` and `target: "fluxer-for-openclaw:<channel-id>"`.
+- **Text:** To send text with OpenClaw's `message` tool, use `channel: "fluxer-for-openclaw"` and `target: "fluxer-for-openclaw:<channel-id>"`.
 - **Receiving attachments:** Images and other files share the [inbound attachment limits](#attachment-limits). Downloads use original attachment links on the configured Fluxer origin, or the pinned media host for official Fluxer Cloud. If an attachment can’t be read, the bot posts one short explanation in Fluxer and still processes any caption and usable attachments. If there is nothing usable, only the notice is sent. Standard channel and mention rules still apply. The adapter streams each accepted file directly into OpenClaw’s media store; format recognition, extraction, and model limits are separate from transport.
 - **Sending attachments:** Use automatic replies or the `message` tool with `media`. Optional text is a caption. The `message` tool can also send files in separate posts. Generic files use the safe filename supplied by OpenClaw's media loader (automatically staged filenames may be sanitized). OpenClaw's media access policy and the Fluxer instance's upload rules still apply.
 - **Voice:** Incoming native Fluxer recordings (WAV or M4A) use OpenClaw's configured audio transcription. To send a native voice note, use `message` with `media` and `asVoice: true` and provide a 16-bit PCM WAV file. Automatic spoken replies require an OpenClaw TTS provider that outputs PCM WAV.

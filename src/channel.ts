@@ -50,7 +50,7 @@ function parseMenuCommand(text: string): (CommandCandidate & { name: FluxerMenuC
 
 function resolveFluxerRoute(ctx: any, channelId: string, guildId?: string): CommandRoute | undefined {
   const { account, channelRuntime: runtime, cfg } = ctx;
-  if (guildId !== account.guildId || !acceptsChannel(account, channelId)) return;
+  if (!acceptsCommunity(account, guildId) || !acceptsChannel(account, channelId)) return;
   const route = runtime.routing.resolveAgentRoute({
     cfg, channel, accountId, peer: { kind: "channel", id: channelId }, guildId,
   });
@@ -100,9 +100,9 @@ async function prepareMenuSelection(
 ) {
   if (transport.signal.aborted || reaction.userId !== expected.userId || reaction.userId === transport.botId ||
       reaction.channelId !== expected.channelId || !isId(reaction.userId) || !isId(reaction.messageId) ||
-      !expected.sessionId || (reaction.guildId !== undefined && reaction.guildId !== ctx.account.guildId)) return;
+       !expected.sessionId || !acceptsCommunitySender(ctx.account, reaction.channelId, reaction.userId)) return;
   const message: FluxerMessage = {
-    id: reaction.messageId, guildId: ctx.account.guildId, channelId: reaction.channelId,
+    id: reaction.messageId, guildId: reaction.guildId, channelId: reaction.channelId,
     senderId: reaction.userId, senderIsBot: false, text: candidate.body, mentionedIds: [],
   };
   const route = resolveFluxerRoute(ctx, message.channelId, message.guildId);
@@ -158,10 +158,12 @@ export function resolveAccount(cfg: any, env = process.env) {
     enabled: raw?.enabled === true,
     origin: raw?.origin,
     guildId: raw?.guildId,
+    guildIds: raw?.guildIds as string[] | undefined,
     dmPolicy: raw?.dmPolicy === undefined ? "disabled" : raw.dmPolicy,
     allowFrom: raw?.allowFrom === undefined ? [] : raw.allowFrom,
     channelId: raw?.channelId,
     channels: raw?.channels as Record<string, { requireMention?: boolean }> | undefined,
+    channelAllowFrom: raw?.channelAllowFrom as Record<string, string[]> | undefined,
     requireMention: raw?.requireMention ?? (raw?.channelId !== undefined),
     botAllowFrom: (raw?.botAllowFrom ?? []) as string[],
     botRequireMention: raw?.botRequireMention ?? true,
@@ -191,6 +193,8 @@ export function resolveChannelAccount(cfg: unknown, _accountId?: string) {
 
 export type Account = ReturnType<typeof resolveAccount>;
 
+const isIdList = (value: unknown): value is string[] => Array.isArray(value) && value.every(isId);
+
 export function configurationError(account: Account) {
   try {
     const parsed = new URL(account.origin);
@@ -200,7 +204,8 @@ export function configurationError(account: Account) {
   } catch {
     return "origin must be an HTTPS origin without credentials or path";
   }
-  if (!isId(account.guildId)) return "guildId is required";
+  if (account.guildId !== undefined && !isId(account.guildId)) return "guildId is invalid";
+  if (account.guildIds !== undefined && !isIdList(account.guildIds)) return "guildIds must be an array of community IDs";
   if (!dmPolicies.includes(account.dmPolicy) || !Array.isArray(account.allowFrom) ||
       !account.allowFrom.every((entry: unknown) => isId(entry) || entry === "*")) {
     return "invalid dmPolicy or allowFrom";
@@ -213,6 +218,11 @@ export function configurationError(account: Account) {
       !Object.entries(account.channels).every(([id, value]) => isId(id) && value &&
         typeof value === "object" && (value.requireMention === undefined || typeof value.requireMention === "boolean")))) {
     return "channels must be a channel map and cannot be combined with channelId";
+  }
+  if (account.channelAllowFrom !== undefined && (!account.channelAllowFrom ||
+      Array.isArray(account.channelAllowFrom) || typeof account.channelAllowFrom !== "object" ||
+      !Object.entries(account.channelAllowFrom).every(([id, senders]) => isId(id) && isIdList(senders)))) {
+    return "channelAllowFrom must map channel IDs to arrays of sender IDs";
   }
   if (!Array.isArray(account.botAllowFrom) || !account.botAllowFrom.every(isId) ||
       typeof account.botRequireMention !== "boolean" || typeof account.requireMention !== "boolean") {
@@ -258,6 +268,16 @@ export function acceptsChannel(account: Account, id: string) {
     (account.channels === undefined || Object.hasOwn(account.channels, id));
 }
 
+export function acceptsCommunity(account: Account, id: unknown) {
+  return isId(id) && (account.guildId === undefined || id === account.guildId) &&
+    (account.guildIds === undefined || account.guildIds.includes(id));
+}
+
+function acceptsCommunitySender(account: Account, channelId: string, senderId: string) {
+  const allowedSenders = account.channelAllowFrom?.[channelId];
+  return allowedSenders === undefined || allowedSenders.includes(senderId);
+}
+
 export function inboundTrigger(message: FluxerMessage, account: Account, botId: string) {
   const direct = message.scope === "direct";
   if (!isId(botId) || !isId(message.id) || !isId(message.senderId) ||
@@ -265,7 +285,8 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
   if (direct) {
     if (message.guildId !== undefined || message.senderIsBot || account.dmPolicy === "disabled") return;
   } else if ((message.senderIsBot && !account.botAllowFrom.includes(message.senderId)) ||
-      message.guildId !== account.guildId || !acceptsChannel(account, message.channelId)) return;
+      !acceptsCommunity(account, message.guildId) || !acceptsChannel(account, message.channelId)) return;
+  if (!direct && !acceptsCommunitySender(account, message.channelId, message.senderId)) return;
   const mention = message.mentionedIds.includes(botId);
   const reply = isId(message.referenceId) && message.referencedAuthorId === botId;
   const requireMention = !direct && (message.senderIsBot ? account.botRequireMention :

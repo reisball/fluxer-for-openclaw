@@ -44,6 +44,71 @@ test("configuration rejects unsafe origins, missing tokens and nonnumeric target
   assert.equal(normalizeTarget("matrix:22"), undefined);
 });
 
+test("optional community, channel and sender filters are independent and combine by intersection", () => {
+  const plain = { ...message, text: "Hello", mentionedIds: [] };
+  const withoutFilters = { ...account, guildId: undefined, channelId: undefined, requireMention: false };
+  const allows = (filters: Partial<typeof account>, fields: Partial<FluxerMessage> = {}) =>
+    !!inboundTrigger({ ...plain, ...fields }, { ...withoutFilters, ...filters }, "44");
+
+  assert.equal(configurationError(withoutFilters), undefined);
+  assert.ok(allows({}));
+  assert.ok(allows({}, { guildId: "12", channelId: "23", senderId: "34" }));
+  for (const guildId of [undefined, "", "0", "011", "not-a-community"]) {
+    assert.equal(allows({}, { guildId }), false, String(guildId));
+  }
+  assert.ok(allows({ guildId: "11" }, { channelId: "23" }));
+  assert.equal(allows({ guildId: "12" }), false);
+  assert.ok(allows({ channelId: "22" }, { guildId: "12" }));
+  assert.equal(allows({ channelId: "2" }), false);
+
+  const guildIds = ["11", "12"], channels = { "22": {}, "23": { requireMention: true } };
+  const channelAllowFrom = { "22": ["33", "34"], "23": [] };
+  assert.ok(allows({ guildIds }, { guildId: "12" }));
+  assert.equal(allows({ guildIds }, { guildId: "1" }), false);
+  assert.equal(allows({ guildId: "12", guildIds }), false);
+  assert.equal(allows({ guildId: "11", guildIds: ["12"] }), false);
+  assert.ok(allows({ guildId: "11", guildIds }));
+  assert.ok(allows({ channels }));
+  assert.equal(allows({ channels }, { channelId: "23" }), false); // Legacy map mention override.
+  assert.ok(allows({ channels }, { channelId: "23", mentionedIds: ["44"] }));
+  assert.equal(allows({ channels }, { channelId: "24" }), false);
+  assert.ok(allows({ channelAllowFrom }));
+  assert.ok(allows({ channelAllowFrom }, { senderId: "34" }));
+  assert.equal(allows({ channelAllowFrom }, { senderId: "3" }), false);
+  assert.ok(allows({ channelAllowFrom }, { channelId: "24", senderId: "3" }));
+  assert.equal(allows({ channelAllowFrom }, { channelId: "23" }), false);
+  assert.equal(allows({ channelAllowFrom }, { senderIsBot: true }), false);
+  assert.ok(allows({ channelAllowFrom, botAllowFrom: ["33"] }, { senderIsBot: true, mentionedIds: ["44"] }));
+  assert.equal(allows({ channelAllowFrom, botAllowFrom: ["35"] }, { senderId: "35", senderIsBot: true, mentionedIds: ["44"] }), false);
+
+  const all = { guildIds, channels, channelAllowFrom };
+  assert.ok(allows(all, { guildId: "12", senderId: "34" }));
+  assert.equal(allows(all, { guildId: "13" }), false);
+  assert.equal(allows(all, { channelId: "24" }), false);
+  assert.equal(allows(all, { senderId: "35" }), false);
+  assert.equal(allows({ guildIds: [] }), false);
+  assert.equal(allows({ channels: {} }), false);
+});
+
+test("routing filter config validates exact ID strings and keeps legacy mention defaults", () => {
+  const resolved = (filters: object) => resolveAccount({ channels: {
+    "fluxer-for-openclaw": { origin: account.origin, agentId: account.agentId, ...filters },
+  } }, { FLUXER_BOT_TOKEN: account.token });
+  assert.equal(resolved({}).requireMention, false);
+  assert.equal(resolved({ channelId: "22" }).requireMention, true);
+  assert.equal(resolved({ channels: { "22": {} } }).requireMention, false);
+  assert.equal(resolved({ guildIds: ["11", "12"], channelAllowFrom: { "22": ["33", "34"] } }).requireMention, false);
+  for (const testCase of [
+    { guildId: null }, { guildId: 11 }, { guildIds: null }, { guildIds: "11" },
+    { guildIds: ["*"] }, { guildIds: ["011"] }, { guildIds: [11] },
+    { channelId: "22", channels: { "22": {} } }, { channels: { "*": {} } },
+    { channelAllowFrom: null }, { channelAllowFrom: [] }, { channelAllowFrom: { "*": ["33"] } },
+    { channelAllowFrom: { "22": "33" } }, { channelAllowFrom: { "22": [33] } },
+  ]) assert.ok(configurationError(resolved(testCase)), JSON.stringify(testCase));
+  const ids = Array.from({ length: 300 }, (_, i) => String(i + 100));
+  assert.equal(configurationError(resolved({ guildId: "100", guildIds: ids, channelAllowFrom: { "22": ids } })), undefined);
+});
+
 test("reply options default to legacy outgoing references and no incoming quote text", () => {
   assert.equal(account.replyToMode, undefined);
   assert.equal(account.includeReplyContext, false);
@@ -71,7 +136,7 @@ test("two near-simultaneous authors keep native identities and reply targets in 
   let typingCount = 0;
   const controller = new AbortController();
   const transport = { botId: "44", signal: controller.signal, downloadVoice: async () => undefined, typing: async () => { typingCount++; }, stop: async () => {},
-    inGuild: async () => true, storeAttachments: async () => ({ stored: [], failures: new Set() }),
+    resolveCommunityId: async () => "11", storeAttachments: async () => ({ stored: [], failures: new Set() }),
     send: async (...args: unknown[]) => { sent.push(args); return "999"; } };
   const ctx = {
     account, cfg: config,
