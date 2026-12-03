@@ -646,8 +646,17 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
       });
       transport.send = async (...args) => { ack.resolve(args.slice(0, 3)); return "9345"; };
       let liveConfig = ctx.cfg;
+      let rotateDuringAuthorization = false;
+      const rotated = Promise.withResolvers<void>();
       const enqueue = createInboundQueue(ctx, transport, log, isStop, undefined, undefined, {
-        authorize: resolveCommandAuthorizationAsync,
+        async authorize(input) {
+          const result = await resolveCommandAuthorizationAsync(input);
+          if (rotateDuringAuthorization) {
+            process.env.FLUXER_BOT_TOKEN = "synthetic-rotated-token";
+            rotated.resolve();
+          }
+          return result;
+        },
         readConfig: () => liveConfig,
         onAdmittedDmDispatch(turn) { proofKey = turn.sessionKey; },
       });
@@ -664,6 +673,12 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
         enqueue({ ...direct, id: id!, text: "/stop" });
         await new Promise<void>(resolve => setImmediate(resolve));
       }
+      process.env.FLUXER_BOT_TOKEN = launchToken!;
+      rotateDuringAuthorization = true;
+      enqueue({ ...direct, id: "105", text: "/stop" });
+      await rotated.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      rotateDuringAuthorization = false;
       process.env.FLUXER_BOT_TOKEN = launchToken!;
       enqueue({ ...direct, id: "102", text: "/stop" });
       assert.deepEqual(await ack.promise, ["22", "Stop requested.", "102"]);

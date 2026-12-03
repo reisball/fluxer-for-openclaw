@@ -667,6 +667,8 @@ export function createInboundQueue(
     if (!admission || transport.signal.aborted) return;
     if (!matches() || target.route.sessionKey !== route.sessionKey || target.route.agentId !== route.agentId) return;
     admission.assertAuthorizedCurrent();
+    // DM admission and command authorization can yield after the first token check.
+    if (message.scope === "direct" && !directIngressContext(ctx, sender.cfg, true)) return;
     if (!target.stop()) return;
     try {
       await transport.send(message.channelId, "Stop requested.", message.id, { signal: transport.signal });
