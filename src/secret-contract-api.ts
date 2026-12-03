@@ -14,15 +14,14 @@ export const channelSecrets = createChannelSecretContract({
       if (!isNamedAccountId(accountId) ||
           !isRecord(account) || !Object.hasOwn(account, "token")) continue;
       // The SDK's shared account surface treats root enabled as a master switch.
-      // Fluxer named accounts are independent of the legacy root.
       collectSecretInputAssignment({
         value: account.token,
         path: `channels.${channelKey}.accounts.${accountId}.token`,
         expected: "string",
         defaults,
         context,
-        active: account.enabled === true,
-        inactiveReason: "Fluxer named account is not enabled.",
+        active: channel.enabled !== false && account.enabled === true,
+        inactiveReason: "Fluxer channel or named account is not enabled.",
         owner: {
           ownerKind: "account",
           ownerId: `${channelKey}:${accountId}`,

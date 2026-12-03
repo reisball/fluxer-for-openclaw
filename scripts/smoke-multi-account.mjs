@@ -15,6 +15,19 @@ process.env.FLUXER_BOT_TOKEN = "fixture-flat-token";
 const sdkPath = join(staged, "node_modules/openclaw");
 const sdk = name => import(pathToFileURL(join(sdkPath, "dist/plugin-sdk", name + ".js")));
 const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8"));
+// Test-only private host chunks from the exact npm releases in the CI matrix.
+// Update these with the fixture versions; plugin code uses only public SDK imports.
+const nativeModules = {
+  "2026.11.12": {
+    registry: "runtime-Bt3Mq61b.mjs", empty: "registry-empty-DczuQDzf.mjs",
+    cron: "delivery-target-COgjGuhy.mjs", agent: "agent-delivery-CV_67IZL.mjs",
+  },
+  "2026.12.1": {
+    registry: "runtime-Bp-aPyRe.mjs", empty: "registry-empty-BemZ6KCg.mjs",
+    cron: "delivery-target-Cam1y4tG.mjs", agent: "agent-delivery-C2K1ajT3.mjs",
+    tools: "openclaw-tools-D9no2XGP.mjs", snapshot: "runtime-snapshot-lCQhBNp0.mjs",
+  },
+}[version];
 const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await sdk("channel-inbound");
 const { resolveAgentRoute } = await sdk("routing");
 const { chunkText } = await sdk("reply-runtime");
@@ -49,6 +62,11 @@ const cfg = {
     { agentId: "override", match: { channel, accountId: "beta", peer: { kind: "channel", id: "21" } } },
   ],
   logging: { file: join(stateDir, "fixture.log") },
+};
+const legacyCfg = {
+  ...cfg,
+  channels: { [channel]: { enabled: true, origin, guildId, agentId: "fixture" } },
+  bindings: [{ agentId: "fixture", match: { channel, accountId: "default" } }],
 };
 await writeFile(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify(cfg));
 
@@ -213,11 +231,11 @@ const channelRuntime = {
     },
   },
 };
-function start(accountId) {
+function start(accountId, config = cfg) {
   const abort = new AbortController();
   const run = { abort, status: { accountId } };
   run.task = plugin.gateway.startAccount({
-    cfg, accountId, account: resolve(accountId), abortSignal: abort.signal, channelRuntime,
+    cfg: config, accountId, account: resolve(accountId, config), abortSignal: abort.signal, channelRuntime,
     getStatus: () => run.status, setStatus: status => { run.status = status; },
   });
   run.task.catch(error => failures.push(error));
@@ -231,6 +249,63 @@ async function waitFor(predicate, message) {
   if (failures.length) throw failures[0];
   assert.ok(predicate(), message + "; dispatched message IDs: " + [...dispatched.keys()].join(", "));
 }
+
+async function checkNativeDelivery(hostModule) {
+  const { i: resolveDeliveryTarget } = await hostModule(nativeModules.cron);
+  const { t: resolveAgentDeliveryPlanWithSessionRoute } = await hostModule(nativeModules.agent);
+  const legacyToken = process.env.FLUXER_BOT_TOKEN;
+  bots.set(legacyToken, { accountId: "default", botId: "92" });
+  const runningLegacy = start("default", legacyCfg);
+  try {
+    await waitFor(() => sockets.has("default"), "Legacy account must identify before READY");
+    sockets.get("default").ready();
+    await waitFor(() => runningLegacy.status.connected, "Legacy account must be connected");
+    const sessionContext = { usedSharedMainFallback: false };
+    for (const [config, accountId] of [[cfg, "alpha"], [cfg, "beta"], [legacyCfg, undefined]]) {
+      const bot = accountId ?? "default";
+      // Legacy delivery must not override the host's session choice.
+      const sessionKey = accountId ? "agent:fixture:" + channel + ":channel:" + accountId + "-20" : undefined;
+      for (const to of ["20", channel + ":20"]) {
+        const label = bot + " " + to;
+        const cron = await resolveDeliveryTarget(config, "fixture", {
+          channel, to, accountId,
+        }, { sessionContext });
+        assert.ok(cron.ok, "Native cron must resolve " + label + ": " + cron.error?.message);
+        assert.equal(cron.sessionRoute?.sessionKey, sessionKey, "Native cron route for " + label);
+
+        const agent = await resolveAgentDeliveryPlanWithSessionRoute({
+          cfg: config, agentId: "fixture", requestedChannel: channel,
+          explicitTo: to, accountId, wantsDelivery: true,
+        });
+        assert.equal(agent.targetResolutionError, undefined, "Native agent plan must resolve " + label);
+        assert.equal(agent.resolvedSessionKey, sessionKey, "Native agent route for " + label);
+
+        // Pass the native planner's target unchanged: rewriting it here would mask
+        // a mismatch between the planner's session-route target and the adapter.
+        for (const [path, destination, selectedAccount] of [
+          ["cron", cron.to, cron.accountId],
+          ["agent --deliver", agent.resolvedTo, agent.resolvedAccountId],
+        ]) {
+          const text = "Native " + path + " " + label;
+          const before = posts.length;
+          await assert.doesNotReject(
+            plugin.outbound.sendText({ cfg: config, to: destination, accountId: selectedAccount, text }),
+            text + " must accept planner target " + JSON.stringify(destination),
+          );
+          assert.equal(posts.length, before + 1, text + " must post exactly once");
+          const { accountId: postedAccount, target, fields } = posts.at(-1);
+          assert.deepEqual([postedAccount, target, fields.content], [bot, "20", text]);
+        }
+      }
+    }
+    console.log("OpenClaw " + version + " native cron and agent --deliver planners preserved legacy/named session routing and delivered through the expected bot");
+  } finally {
+    runningLegacy.abort.abort();
+    await runningLegacy.task;
+    bots.delete(legacyToken);
+  }
+}
+
 const runningAlpha = start("alpha");
 const runningBeta = start("beta");
 try {
@@ -275,41 +350,46 @@ try {
   assert.deepEqual([voice.accountId, voice.target, voice.fields.flags], ["beta", "20", 8192]);
   assert.deepEqual(voice.bytes, audio);
 
-  if (version === "2026.12.1") {
-    // Exercise the real `message` tool in process, without a model turn or Gateway.
-    // These private paths are for the exact stable fixture, not plugin dependencies.
+  if (nativeModules) {
+    // Exercise native OpenClaw paths in process, without a model turn or Gateway.
     const hostModule = name => import(pathToFileURL(join(sdkPath, "dist", name)));
-    const { C: setActivePluginRegistry } = await hostModule("runtime-Bp-aPyRe.mjs");
-    const { t: createEmptyPluginRegistry } = await hostModule("registry-empty-BemZ6KCg.mjs");
+    const { C: setActivePluginRegistry } = await hostModule(nativeModules.registry);
+    const { t: createEmptyPluginRegistry } = await hostModule(nativeModules.empty);
     const registry = createEmptyPluginRegistry();
     registry.channels.push({ pluginId: channel, plugin, source: join(staged, "dist/index.js") });
     setActivePluginRegistry(registry, "fluxer-fixture");
-    const { t: createOpenClawTools } = await hostModule("openclaw-tools-D9no2XGP.mjs");
-    const { O: setRuntimeConfigSnapshot, t: clearRuntimeConfigSnapshot } =
-      await hostModule("runtime-snapshot-lCQhBNp0.mjs");
-    setRuntimeConfigSnapshot(cfg);
     try {
-      const message = createOpenClawTools({
-        config: cfg, disablePluginTools: true, workspaceDir: stateDir,
-        agentChannel: channel, agentAccountId: "beta", currentChannelId: "20",
-      }).find(tool => tool.name === "message");
-      assert.ok(message, "Native message tool should be available");
-      const params = { action: "send", channel, target: channel + ":20" };
-      for (const [label, selected] of [["explicit", { accountId: "beta" }], ["current", {}]]) {
-        const content = "Native " + label + " account send";
-        await message.execute("fixture-message-" + label, { ...params, ...selected, message: content });
-        assert.deepEqual([posts.at(-1).accountId, posts.at(-1).target, posts.at(-1).fields.content],
-          ["beta", "20", content]);
+      await checkNativeDelivery(hostModule);
+      if (nativeModules.tools) {
+        const { t: createOpenClawTools } = await hostModule(nativeModules.tools);
+        const { O: setRuntimeConfigSnapshot, t: clearRuntimeConfigSnapshot } =
+          await hostModule(nativeModules.snapshot);
+        setRuntimeConfigSnapshot(cfg);
+        try {
+          const message = createOpenClawTools({
+            config: cfg, disablePluginTools: true, workspaceDir: stateDir,
+            agentChannel: channel, agentAccountId: "beta", currentChannelId: "20",
+          }).find(tool => tool.name === "message");
+          assert.ok(message, "Native message tool should be available");
+          const params = { action: "send", channel, target: channel + ":20" };
+          for (const [label, selected] of [["explicit", { accountId: "beta" }], ["current", {}]]) {
+            const content = "Native " + label + " account send";
+            await message.execute("fixture-message-" + label, { ...params, ...selected, message: content });
+            assert.deepEqual([posts.at(-1).accountId, posts.at(-1).target, posts.at(-1).fields.content],
+              ["beta", "20", content]);
+          }
+          const beforeUnknown = posts.length;
+          await assert.rejects(message.execute("fixture-message-unknown", {
+            ...params, accountId: "unknown", message: "Must not send",
+          }));
+          assert.equal(posts.length, beforeUnknown);
+          console.log("OpenClaw " + version + " native message tool selected explicit/current named account and rejected an unknown account");
+        } finally {
+          clearRuntimeConfigSnapshot();
+        }
       }
-      const beforeUnknown = posts.length;
-      await assert.rejects(message.execute("fixture-message-unknown", {
-        ...params, accountId: "unknown", message: "Must not send",
-      }));
-      assert.equal(posts.length, beforeUnknown);
-      console.log("OpenClaw " + version + " native message tool selected explicit/current named account and rejected an unknown account");
     } finally {
       setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-fixture-reset");
-      clearRuntimeConfigSnapshot();
     }
   }
 

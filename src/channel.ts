@@ -214,7 +214,7 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
   return {
     accountId: id,
     named,
-    enabled: raw?.enabled === true,
+    enabled: root?.enabled !== false && raw?.enabled === true,
     origin: raw?.origin,
     guildId: raw?.guildId,
     guildIds: raw?.guildIds as string[] | undefined,
