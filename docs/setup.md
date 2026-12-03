@@ -116,7 +116,11 @@ Preparation has one deadline for the entire batch, not one per file. The adapter
 
 Fluxer still enforces its own upload rules and can reject a batch that fits the local limits. If an automatic attachment reply fails while the channel is active, the adapter attempts to post a short notice rather than sending the original caption by itself. It does not send a notice on shutdown. The explicit `message` tool returns an error instead. If Fluxer does not confirm delivery, including when a send is cancelled after upload has started, check the destination before trying again; the adapter does not retry the attachment POST. These settings do not affect inbound attachments, text-only messages, or native voice messages.
 
-### Session settings menus
+### Session status and settings
+
+Authorized users can type `/status` to show the current session status without opening a menu.
+
+#### Reaction menus
 
 Enable OpenClaw text commands and grant command access to the intended Fluxer
 users by ID. Access to chat alone does not grant command access. This is a

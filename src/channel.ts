@@ -22,7 +22,7 @@ export type FluxerCommandSession = {
   lifecycleRevision?: string;
 };
 type CommandRoute = { agentId: string; sessionKey: string; matchedBy?: string };
-type CommandCandidate = { name: FluxerMenuCommand; body: string; hasArgs: boolean };
+type CommandCandidate = { name: FluxerMenuCommand | "status"; body: string; hasArgs: boolean };
 type CommandMessage = Pick<FluxerMessage, "channelId" | "guildId" | "senderId" | "id" | "senderIsBot">;
 type CommandDeps = {
   authorize?: CommandAuth;
@@ -38,7 +38,7 @@ export type FluxerCommandIngress = CommandDeps & {
   onMenu?: (request: FluxerMenuRequest) => Promise<boolean>;
 };
 
-function parseMenuCommand(text: string): CommandCandidate | undefined {
+function parseMenuCommand(text: string): (CommandCandidate & { name: FluxerMenuCommand }) | undefined {
   // One bounded command, never concatenated native directives.
   const match = /^\/(model|think|reasoning|verbose)(?:[ \t]+([^\s/][^\s]*))?$/i.exec(text);
   if (!match) return;
@@ -363,14 +363,14 @@ export async function dispatchInbound(
   }
   let admitted: { candidate: CommandCandidate; assertAuthorizedCurrent: () => void } | undefined;
   const candidate = route.sessionKey && !message.senderIsBot && !message.voiceMessage && !message.inboundAttachments
-    ? parseMenuCommand(trigger.body) : undefined;
+    ? (/^\/status$/i.test(trigger.body) ? {name: "status" as const, body: "/status", hasArgs: false} : parseMenuCommand(trigger.body)) : undefined;
   if (candidate) {
     const assertAuthorizedCurrent = await authorizeMenuCommand(ctx, message, candidate, commands?.authorize);
     if (abortSignal.aborted) return;
     if (assertAuthorizedCurrent) {
       assertAuthorizedCurrent();
       admitted = { candidate, assertAuthorizedCurrent };
-      if (!candidate.hasArgs && await commands?.onMenu?.({
+      if (candidate.name !== "status" && !candidate.hasArgs && await commands?.onMenu?.({
         name: candidate.name, message, route, assertAuthorizedCurrent,
       })) return;
     }
