@@ -96,6 +96,10 @@
             "enum": ["off", "plain", "icons", "detailed"],
             "default": "off"
           },
+          "statusCardReply": {
+            "type": "boolean",
+            "default": false
+          },
           "statusCardSummary": {
             "type": "boolean",
             "default": true
@@ -236,6 +240,10 @@
         "statusCard": {
           "label": "Live status card",
           "help": "Show a temporary tool list for an inbound turn: off, plain text, compact icons, or icons with channel-public SDK tool updates."
+        },
+        "statusCardReply": {
+          "label": "Post live status cards as replies",
+          "help": "When live cards are enabled, link the temporary card to the original message without notifying its author (off by default). Does not affect the final reply or summary."
         },
         "statusCardSummary": {
           "label": "Elapsed time and observed tool count",

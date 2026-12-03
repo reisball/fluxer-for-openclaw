@@ -524,7 +524,7 @@ try {
   await waitFor(() => posts.length === 10 && deletes.length === 1);
   assert.deepEqual(traffic.slice(6), ["POST 106", "POST 107", "POST 108", "DELETE 106", "POST 109"]);
   const card = JSON.parse(posts[6]);
-  assert.equal(card.message_reference.message_id, "11");
+  assert.equal(card.message_reference, undefined);
   assert.equal(card.content.split("\n").slice(2).length, 8);
   assert.match(card.content, /^⏳ Working · 00:00\n\n/);
   assert.match(card.content, /🔎 ⏳ Web Search/);
@@ -539,12 +539,14 @@ try {
   assert.deepEqual(summary.allowed_mentions, { parse: [], replied_user: false });
 
   resolved.statusCard = "detailed";
+  resolved.statusCardReply = true;
   resolved.statusCardSummaryPlacement = "append";
   socket.message("12");
   await waitFor(() => posts.length === 14 && deletes.length === 2 && edits.length === 1);
   assert.deepEqual(traffic.slice(11), ["POST 110", "POST 111", "POST 112", "DELETE 110", "PATCH 112", "POST 113"]);
   const detailed = JSON.parse(posts[10]);
   assert.equal(detailed.message_reference.message_id, "12");
+  assert.deepEqual(detailed.allowed_mentions, { parse: [], replied_user: false });
   assert.match(detailed.content, /🔎 ⏳ Web Search · Checking sources/);
   assert.doesNotMatch(detailed.content, /private search arguments/);
   assert.equal(JSON.parse(posts[11]).content, "Normal final");
@@ -1270,7 +1272,7 @@ for (const mode of [undefined, "off", "first", "all"]) {
     ]) {
       const expected = mode === undefined ? legacy : legacy.map((_, i) => mode === "all" ||
         (mode === "first" && i === 0) ? id : undefined);
-      assert.deepEqual(actual, withCard && id === "301" ? [id, ...expected] : expected, mode + " " + id);
+      assert.deepEqual(actual, withCard && id === "301" ? [undefined, ...expected] : expected, mode + " " + id);
     }
     assertReceiptRefs(attachmentReply.receipts[0], attachmentReply.ids.slice(0, 2), `${mode} file and caption`);
     assertReceiptRefs(voice.receipts[0], voice.ids.slice(0, 3), `${mode} voice and captions`);
