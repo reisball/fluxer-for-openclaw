@@ -56,6 +56,7 @@ export interface Transport {
   readonly signal: AbortSignal;
   botId: string;
   resolveCommunityId(channelId: string): Promise<string | undefined>;
+  isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
   editText(channelId: string, messageId: string, text: string): Promise<void>;
   deleteMessage(channelId: string, messageId: string): Promise<void>;
@@ -469,9 +470,21 @@ export async function createTransport({
         const result = await request(api + Routes.channel(channelId),
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]), token);
         const channel = record(result.data);
-        if (result.status === 200 && channel?.id === channelId && snowflake(channel.guild_id)) {
+        if (result.status === 200 && channel?.id === channelId && channel.type !== ChannelType.DM &&
+            channel.type !== ChannelType.GroupDM && snowflake(channel.guild_id)) {
           return channel.guild_id;
         }
+      },
+      async isDirectConversation(channelId, senderId, signal) {
+        requireActive();
+        if (!snowflake(channelId) || !snowflake(senderId) || senderId === id) return false;
+        const result = await request(api + Routes.channel(channelId),
+          AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000), ...(signal ? [signal] : [])]), token);
+        const channel = record(result.data);
+        return result.status === 200 && channel?.id === channelId &&
+          channel.type === ChannelType.DM && channel.guild_id == null &&
+          Array.isArray(channel.recipients) && channel.recipients.length === 1 &&
+          record(channel.recipients[0])?.id === senderId;
       },
       async send(channelId, text, replyToId, options) {
         const envelope = messageEnvelope(channelId, replyToId);

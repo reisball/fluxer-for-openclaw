@@ -40,6 +40,10 @@ export type FluxerMenuRequest = {
 };
 export type FluxerCommandIngress = CommandDeps & {
   onMenu?: (request: FluxerMenuRequest) => Promise<boolean>;
+  onAdmittedDmDispatch?: (turn: {
+    target: string; anchor: string; senderId: string; requesterId: string;
+    agentId: string; sessionKey: string;
+  }) => (() => void) | undefined;
 };
 
 function parseMenuCommand(text: string): (CommandCandidate & { name: FluxerMenuCommand }) | undefined {
@@ -664,7 +668,16 @@ async function dispatchPreparedInbound(
   }
   await dispatchInboundTurn(ctx, transport, message, log, route, trigger, transcriber, toolPresentation, {
     sender, command, suppress: !mayInterpretCommand,
-  }, undefined, undefined, direct?.channelIngress, { onDispatch });
+  }, undefined, undefined, direct?.channelIngress, {
+    onDispatch(activeRoute) {
+      const endDm = direct && commands?.onAdmittedDmDispatch?.({
+        target: message.channelId, anchor: message.id, senderId: message.senderId,
+        requesterId: sender.id, agentId: activeRoute.agentId, sessionKey: activeRoute.sessionKey,
+      });
+      const endActive = onDispatch?.(activeRoute);
+      return () => { endDm?.(); endActive?.(); };
+    },
+  });
 }
 
 async function dispatchInboundTurn(

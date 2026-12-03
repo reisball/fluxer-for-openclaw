@@ -1,8 +1,10 @@
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
-import { buildChannelProgressDraftLine } from "openclaw/plugin-sdk/channel-outbound";
+import { buildChannelProgressDraftLine, createChannelDeliveryAccumulator, createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
+import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.ts";
 import { createBotLoopGuard } from "./bot-loop.ts";
+import { createDmReplyAuthority, type PrepareSend } from "./dm-reply-authority.ts";
 import { createTransport } from "./transport.ts";
 import type { Transport } from "./transport.ts";
 import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
@@ -25,6 +27,7 @@ type AccountRun = {
   account: Account;
   transport?: Transport;
   ready: boolean;
+  dmReplies?: ReturnType<typeof createDmReplyAuthority>;
 };
 const accountRuns = new Map<string, AccountRun>();
 
@@ -62,7 +65,16 @@ export const plugin = {
     }) {
       const account = resolveChannelAccount(ctx.cfg, ctx.accountId);
       const id = normalizeTarget(ctx.target);
-      if (!id || !account.enabled || !acceptsChannel(account, id)) return null;
+      if (!id || !account.enabled) return null;
+      const direct = accountRuns.get(account.accountId)?.dmReplies?.findActiveConversation(id, ctx.agentId);
+      if (direct) {
+        return {
+          sessionKey: direct.sessionKey, baseSessionKey: direct.sessionKey, recipientSessionExact: true,
+          peer: { kind: "direct" as const, id: direct.senderId }, chatType: "direct" as const,
+          from: `${targetPrefix}${direct.senderId}`, to: `${targetPrefix}${id}`,
+        };
+      }
+      if (!acceptsChannel(account, id)) return null;
       const peer = { kind: "channel" as const, id };
       // The hook replaces Core's fallback even when it returns null. Keep the
       // native legacy session key so confirmed cron/gateway sends are recorded.
@@ -148,7 +160,12 @@ export const plugin = {
         if (ctx.abortSignal.aborted) return;
         const run = transport;
         menus = createFluxerReactionMenus(ctx, run, log);
-        enqueue = createInboundQueue(ctx, run, log, allowBot, statusToolPresentation, menus);
+        const dmReplies = createDmReplyAuthority(ctx.account, run.signal,
+          sdk.inbound.ingress?.resolveStable.bind(sdk.inbound.ingress));
+        state.dmReplies = dmReplies;
+        enqueue = createInboundQueue(ctx, run, log, allowBot, statusToolPresentation, {
+          ...menus, onAdmittedDmDispatch: dmReplies.beginTurn,
+        });
         state.transport = run;
         if (state.ready) setConnected(true);
         if (await finished) throw new Error("Fluxer gateway disconnected permanently");
@@ -172,18 +189,19 @@ export const plugin = {
       }
     },
   },
+  actions: {
+    describeMessageTool: () => ({ actions: ["send"] as const }),
+    async prepareSendPayload(input: Parameters<PrepareSend>[0]) {
+      const prepared = await accountRuns.get(input.ctx.accountId ?? accountId)?.dmReplies?.prepareSendPayload(input);
+      // Preserve Core's unhooked presentation fallback for ordinary sends.
+      return prepared ?? (normalizeMessagePresentation(input.payload.presentation) ? input.payload : undefined);
+    },
+  },
   outbound: {
     deliveryMode: "direct",
     textChunkLimit,
     async sendText(ctx: any) {
-      const { transport, target, assertConnected } = await resolveOutboundTarget(ctx);
-      await ctx.onPlatformSendDispatch?.();
-      ctx.assertDirectAdapterHandoff?.();
-      ctx.signal?.throwIfAborted();
-      assertConnected();
-      const messageId = await transport.send(target, ctx.text, ctx.replyToId ?? undefined,
-        { signal: ctx.signal, silent: ctx.silent });
-      return { channel, messageId, chatId: target };
+      return sendOutboundText(ctx, await resolveOutboundTarget(ctx));
     },
     async sendMedia(ctx: any) {
       return plugin.outbound.sendPayload({
@@ -194,17 +212,18 @@ export const plugin = {
       const payload = ctx.payload;
       const voice = payload.audioAsVoice === true;
       const sources = voice ? [] : attachmentSources(payload);
+      const outbound = await resolveOutboundTarget(ctx);
       if (!voice && !sources.length) {
-        return plugin.outbound.sendText({ ...ctx, text: payload.text ?? "" });
+        return sendOutboundText({ ...ctx, text: payload.text ?? "" }, outbound);
       }
-      const { transport, target, outboundAttachmentSettings, assertConnected } = await resolveOutboundTarget(ctx);
+      const { transport, target, outboundAttachmentSettings, assertConnected, beforeSend } = outbound;
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, transport.signal]) : transport.signal;
       const { chunkText } = await import("openclaw/plugin-sdk/reply-chunking");
       const result = (messageId: string) => ({ channel, messageId, chatId: target });
       const send = {
         transport, target, replyToId: ctx.replyToId ?? undefined, signal, silent: ctx.silent,
         textChunks: (text: string) => chunkText(text, textChunkLimit),
-        beforeSend: ctx.onPlatformSendDispatch,
+        beforeSend,
         assertSendAuthorized: () => { ctx.assertDirectAdapterHandoff?.(); assertConnected(); },
         afterSend: (id: string) => ctx.onDeliveryResult?.(result(id)),
       };
@@ -216,15 +235,54 @@ export const plugin = {
   },
 };
 
+async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof resolveOutboundTarget>>) {
+  const { transport, target, assertConnected, beforeSend, dm } = outbound;
+  const replyToId = ctx.replyToId ?? undefined;
+  const send = async (text: string, replyId?: string) => {
+    await beforeSend?.();
+    ctx.assertDirectAdapterHandoff?.();
+    ctx.signal?.throwIfAborted();
+    assertConnected();
+    const messageId = await transport.send(target, text, replyId, { signal: ctx.signal, silent: ctx.silent });
+    return { channel, messageId, chatId: target };
+  };
+  if (!dm || ctx.text.length <= textChunkLimit) return send(ctx.text, replyToId);
+
+  // The host delegates the whole payload when channelData carries DM authority.
+  // Keep the native text budget and receipt semantics when splitting it here.
+  const { chunkText } = await import("openclaw/plugin-sdk/reply-chunking");
+  const delivery = createChannelDeliveryAccumulator({ kind: "text" });
+  const chunks = chunkText(ctx.text, textChunkLimit);
+  let last: Awaited<ReturnType<typeof send>> | undefined;
+  try {
+    for (const [index, chunk] of chunks.entries()) {
+      const reference = index === 0 ? replyToId : undefined;
+      const result = await send(chunk, reference);
+      last = result;
+      const receipt = createMessageReceiptFromOutboundResults({ results: [result], kind: "text", replyToId: reference });
+      const accepted = { ...result, receipt };
+      delivery.add(accepted, chunk);
+      await ctx.onDeliveryResult?.(accepted);
+    }
+  } catch (error) {
+    throw delivery.partialError(error);
+  }
+  if (!last) return send(ctx.text, replyToId);
+  const accepted = delivery.result();
+  return { ...last, ...("receipt" in accepted ? { receipt: accepted.receipt } : {}) };
+}
+
 async function resolveOutboundTarget(ctx: any) {
   const account = resolveChannelAccount(ctx.cfg, ctx.accountId);
   const target = normalizeTarget(ctx.to);
-  if (!account.enabled || configurationError(account) || !target || !acceptsChannel(account, target)) {
+  if (!account.enabled || configurationError(account) || !target) {
     throw new Error("Fluxer target outside configured channel");
   }
   if (ctx.replyToId != null && !isId(ctx.replyToId)) throw new Error("Invalid Fluxer reply ID");
   const live = accountRuns.get(account.accountId);
   const transport = live?.transport;
+  const dm = live?.dmReplies?.resolveSend(ctx.cfg, target, ctx.replyToId, ctx.payload);
+  if (!dm && !acceptsChannel(account, target)) throw new Error("Fluxer target outside configured channel");
   const assertConnected = () => {
     if (!live || !transport || transport.signal.aborted ||
         live.account.origin !== account.origin || live.account.token !== account.token) {
@@ -233,11 +291,23 @@ async function resolveOutboundTarget(ctx: any) {
   };
   assertConnected();
   ctx.signal?.throwIfAborted();
-  if (!acceptsCommunity(account, await transport!.resolveCommunityId(target))) {
+  if (dm) {
+    await dm.checkPolicy();
+    if (!await transport!.isDirectConversation(target, dm.senderId, ctx.signal)) {
+      throw new Error("Fluxer target is not the admitted one-to-one direct conversation");
+    }
+  } else if (!acceptsCommunity(account, await transport!.resolveCommunityId(target))) {
     throw new Error("Fluxer target is not an accessible allowed community channel");
   }
   assertConnected();
-  return { transport: transport!, target, outboundAttachmentSettings: account.outboundAttachmentSettings, assertConnected };
+  return {
+    transport: transport!, target, dm, outboundAttachmentSettings: account.outboundAttachmentSettings,
+    beforeSend: dm ? async () => {
+      await ctx.onPlatformSendDispatch?.();
+      await dm.checkPolicy();
+    } : ctx.onPlatformSendDispatch,
+    assertConnected: () => { assertConnected(); dm?.assertCurrent(); },
+  };
 }
 
 export default defineChannelPluginEntry({

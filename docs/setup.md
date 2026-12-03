@@ -51,7 +51,7 @@ By default, the plugin does not filter community messages by community, channel,
 - **Channels:** `channels` matches any listed channel ID (the object keys). `channelId` still limits routing to one channel and cannot be used with `channels`.
 - **Senders (incoming only):** `channelAllowFrom` matches any sender ID listed for that community channel. Omit a channel from this map to leave its senders unrestricted by this setting. Setting this map does not add a channel filter and does not limit where the bot can send. It matches the message's exact channel ID, not a parent channel: threads or forum posts with their own ID do not inherit the parent's sender list. If the bot should only respond in explicitly approved channels, pair the sender map with `channels` (or `channelId`) so other IDs are excluded.
 
-IDs are exact strings, not names or wildcards. Every applicable filter must match. An empty `guildIds` list or `channels` map matches nothing; an empty sender list blocks all inbound messages in that channel. Community and channel filters also apply to explicit outbound sends. The plugin verifies that the destination is an accessible community channel in Fluxer even without configured allowlists.
+IDs are exact strings, not names or wildcards. Every applicable filter must match. An empty `guildIds` list or `channels` map matches nothing; an empty sender list blocks all inbound messages in that channel. Community and channel filters also apply to explicit community sends. The plugin verifies that the destination is an accessible community channel in Fluxer even without configured allowlists.
 
 ## When the bot responds
 
@@ -254,9 +254,13 @@ do not grant DM access. Named bots always use per-account, per-peer DM sessions,
 so the same sender talking to two bots does not share conversation history.
 For the default bot, OpenClaw's `session.dmScope` determines session sharing;
 use `"per-channel-peer"` or `"per-account-channel-peer"` to separate senders.
-With `"main"`, default-bot DMs can share the agent's main session. Automatic replies stay in the inbound DM. Explicit sends via the
-`message` tool are still community-only. Group DMs and unsolicited outbound DMs
-are not supported.
+With `"main"`, default-bot DMs can share the agent's main session. Automatic
+replies stay in the inbound DM. The `message` tool can also send text or
+attachments to the current admitted 1:1 DM through the same bot. If supplying
+`replyTo`, use the triggering message ID. Fluxer verifies the conversation and
+recipient; no community allowlist is required. The reply authority is local to
+the running bot account. Sends that require restart-safe queue persistence,
+group DMs, and unsolicited outbound DMs are not supported.
 
 ### Attachment limits
 

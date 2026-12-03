@@ -6,7 +6,7 @@ A plugin that connects OpenClaw to Fluxer.
 
 - Run multiple bots on one Gateway and opt into one-to-one DMs per bot.
 - Choose which communities, channels and senders can reach each bot.
-- Use `/status` and numbered reaction menus for session settings.
+- Use `/status`, `/stop` and numbered reaction menus for session settings.
 - Live status cards are standalone by default; opt into linked cards with `statusCardReply`.
 
 ## Features
