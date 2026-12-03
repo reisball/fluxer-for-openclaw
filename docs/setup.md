@@ -122,10 +122,16 @@ also affect routing for community messages that have no more specific binding.
 - `"pairing"`: A new sender receives an OpenClaw pairing code in the same DM.
   Approve it on the Gateway with
   `openclaw pairing approve fluxer-for-openclaw <code>`. The sender can then
-  send a new DM.
+  send a new DM. If no command owner is configured, the CLI also makes the
+  first approved sender a command owner. Set `commands.ownerAllowFrom` to
+  your intended owner before approving a sender who should get DM access only.
 - `"allowlist"`: Only the configured user IDs may reach the agent.
 - `"open"`: Accept any sender Fluxer permits to DM the bot; set
   `"allowFrom": ["*"]` explicitly.
+
+When switching from `"open"` to `"pairing"`, remove `"*"` from `allowFrom`.
+For a restricted `"allowlist"`, replace it with specific Fluxer user IDs.
+Changing only `dmPolicy` does not restrict DMs while the wildcard remains.
 
 DMs do not require a bot mention. Community membership and command permissions
 do not grant DM access. OpenClaw's `session.dmScope` determines session sharing;

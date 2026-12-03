@@ -1,3 +1,5 @@
+import type { ResolvedAgentRoute, RoutePeer } from "openclaw/plugin-sdk/routing";
+import type { resolveStableChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { messageTextLimit, type FluxerMessage, type Transport } from "./transport.ts";
 import { attachmentFailureNotice, attachmentLimitNotice, discardStoredAttachments, releaseStoredAttachments } from "./inbound-attachments.ts";
 import { resolveAttachmentLimits, resolveOutboundAttachmentSettings } from "./attachment-limits.ts";
@@ -145,12 +147,12 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
     ? { body, mention, reply, requireMention } : undefined;
 }
 
-export function createQueue(
+export function createQueue<T extends { id: string } = FluxerMessage>(
   signal: AbortSignal,
-  consume: (message: FluxerMessage) => Promise<void>,
+  consume: (message: T) => Promise<void>,
   report: (level: "warn" | "error", event: string) => void,
 ) {
-  const waiting: FluxerMessage[] = [];
+  const waiting: T[] = [];
   const seen = new Set<string>();
   let draining = false;
   async function drain() {
@@ -170,7 +172,7 @@ export function createQueue(
       draining = false;
     }
   }
-  return (message: FluxerMessage) => {
+  return (message: T) => {
     if (signal.aborted || seen.has(message.id)) return;
     if (waiting.length >= maxPending) return report("warn", "inbound_queue_full");
     seen.add(message.id);
@@ -224,27 +226,35 @@ async function resolveReferencedText(message: FluxerMessage, account: Account, b
   if (text.trim()) return { id: referenceId, body: text };
 }
 
-export async function dispatchInbound(
-  ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
-  allowBot?: (channelId: string, senderId: string) => boolean, transcriber?: VoiceTranscriber,
-  toolPresentation?: (name: string) => StatusToolPresentation | undefined,
-) {
-  const { account, channelRuntime: runtime, cfg } = ctx;
-  const abortSignal = transport.signal;
-  const trigger = inboundTrigger(message, account, transport.botId);
-  if (!trigger || abortSignal.aborted) return;
-  const direct = message.scope === "direct";
-  const peer = direct ? { kind: "direct", id: message.senderId } as const : { kind: "channel", id: message.channelId } as const;
-  const address = `${targetPrefix}${message.channelId}`;
-  const route = runtime.routing.resolveAgentRoute({
-    cfg, channel, accountId, peer, ...(direct ? {} : { guildId: message.guildId }),
+function resolveInboundPeer(message: FluxerMessage): RoutePeer {
+  return message.scope === "direct"
+    ? { kind: "direct", id: message.senderId }
+    : { kind: "channel", id: message.channelId };
+}
+
+function resolveInboundRoute(
+  ctx: any, peer: RoutePeer, message: FluxerMessage, log: ReturnType<typeof createLogger>,
+): ResolvedAgentRoute | undefined {
+  const { cfg, account, channelRuntime: runtime } = ctx;
+  const route: ResolvedAgentRoute = runtime.routing.resolveAgentRoute({
+    cfg, channel, accountId, peer, ...(peer.kind === "direct" ? {} : { guildId: message.guildId }),
   });
   if (route.agentId !== account.agentId || !route.matchedBy?.startsWith("binding.")) {
     log("warn", "agent_binding_missing_or_mismatched");
     return;
   }
+  return route;
+}
+
+async function prepareDirectIngress(
+  ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
+) {
+  const { account, channelRuntime: runtime, cfg } = ctx;
+  const abortSignal = transport.signal;
+  const route = resolveInboundRoute(ctx, resolveInboundPeer(message), message, log);
+  if (!route || abortSignal.aborted) return;
   // Resolve before any contact, media processing, or agent dispatch.
-  const channelIngress = direct ? await runtime.inbound.ingress.resolveStable({
+  const channelIngress: Awaited<ReturnType<typeof resolveStableChannelMessageIngress>> = await runtime.inbound.ingress.resolveStable({
     cfg, channelId: channel, accountId, dmPolicy: account.dmPolicy, allowFrom: account.allowFrom,
     useDefaultPairingStore: true,
     subject: { stableId: message.senderId },
@@ -253,10 +263,10 @@ export async function dispatchInbound(
       agentId: route.agentId, sessionKey: route.sessionKey, messageId: message.id,
       nativeChannelId: message.channelId, inboundEventKind: "user_request",
     },
-  }) : undefined;
+  });
   if (abortSignal.aborted) return;
-  if (direct && channelIngress?.ingress.admission !== "dispatch") {
-    if (channelIngress?.ingress.admission === "pairing-required") {
+  if (channelIngress.ingress.admission !== "dispatch") {
+    if (channelIngress.ingress.admission === "pairing-required") {
       const { createChannelPairingChallengeIssuer } = await import("openclaw/plugin-sdk/channel-pairing");
       abortSignal.throwIfAborted();
       const issue = createChannelPairingChallengeIssuer({
@@ -272,6 +282,58 @@ export async function dispatchInbound(
     }
     return;
   }
+  return { route, channelIngress };
+}
+
+type PreparedDirectIngress = NonNullable<Awaited<ReturnType<typeof prepareDirectIngress>>>;
+
+export function createInboundQueue(
+  ctx: any, transport: Transport, log: ReturnType<typeof createLogger>,
+  allowBot?: (channelId: string, senderId: string) => boolean,
+  toolPresentation?: (name: string) => StatusToolPresentation | undefined,
+) {
+  const dispatch = createQueue<{ id: string; message: FluxerMessage; direct?: PreparedDirectIngress }>(
+    transport.signal, ({ message, direct }) =>
+      dispatchPreparedInbound(ctx, transport, message, log, allowBot, undefined, toolPresentation, direct), log);
+  // A slow turn must not let unadmitted DMs consume the community's dispatch
+  // capacity. Bound SDK admission/pairing separately from admitted turns.
+  const admitDirect = createQueue(transport.signal, async message => {
+    const direct = await prepareDirectIngress(ctx, transport, message, log);
+    if (direct) dispatch({ id: message.id, message, direct });
+  }, level => log(level, level === "warn" ? "dm_admission_queue_full" : "dm_admission_failed"));
+  return (message: FluxerMessage) => {
+    if (!inboundTrigger(message, ctx.account, transport.botId)) return;
+    if (message.scope === "direct") admitDirect(message);
+    else dispatch({ id: message.id, message });
+  };
+}
+
+export async function dispatchInbound(
+  ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
+  allowBot?: (channelId: string, senderId: string) => boolean, transcriber?: VoiceTranscriber,
+  toolPresentation?: (name: string) => StatusToolPresentation | undefined,
+) {
+  if (transport.signal.aborted || !inboundTrigger(message, ctx.account, transport.botId)) return;
+  const direct = message.scope === "direct" ? await prepareDirectIngress(ctx, transport, message, log) : undefined;
+  return dispatchPreparedInbound(ctx, transport, message, log, allowBot, transcriber, toolPresentation, direct);
+}
+
+async function dispatchPreparedInbound(
+  ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
+  allowBot?: (channelId: string, senderId: string) => boolean, transcriber?: VoiceTranscriber,
+  toolPresentation?: (name: string) => StatusToolPresentation | undefined,
+  direct?: PreparedDirectIngress,
+) {
+  const { account, channelRuntime: runtime, cfg } = ctx;
+  const abortSignal = transport.signal;
+  const trigger = inboundTrigger(message, account, transport.botId);
+  if (!trigger || abortSignal.aborted) return;
+  const peer = resolveInboundPeer(message);
+  if (peer.kind === "direct" && !direct) return;
+  const route = direct?.route ?? resolveInboundRoute(ctx, peer, message, log);
+  if (!route) return;
+  const channelIngress = direct?.channelIngress;
+  const address = `${targetPrefix}${message.channelId}`;
   if (message.senderIsBot && !allowBot?.(message.channelId, message.senderId)) {
     log("debug", "bot_loop_guard_blocked");
     return;

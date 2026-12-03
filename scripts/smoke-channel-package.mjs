@@ -1368,6 +1368,10 @@ for (const dmPolicy of [undefined, "allowlist", "pairing"]) {
   const dispatched = [];
   const upserts = [];
   const barrier = Promise.withResolvers();
+  const directReplied = Promise.withResolvers();
+  const communityStarted = Promise.withResolvers();
+  const releaseCommunity = Promise.withResolvers();
+  const communityFollowup = Promise.withResolvers();
   status = {};
   socket = undefined;
   dmRequests.length = 0;
@@ -1393,20 +1397,26 @@ for (const dmPolicy of [undefined, "allowlist", "pairing"]) {
         buildContext: buildChannelInboundEventContext,
         async dispatch(params) {
           const id = params.ctxPayload.MessageSid;
+          if (id === "410") {
+            communityStarted.resolve();
+            await releaseCommunity.promise;
+            return { queuedFinal: false, counts: {} };
+          }
+          if (id === "411") communityFollowup.resolve();
           dispatched.push(params.ctxPayload);
-          // The community event is a barrier for all preceding DM events in
-          // the account queue; no sleeps are needed to infer negative results.
           if (id === "409") {
             barrier.resolve();
             return { queuedFinal: false, counts: {} };
           }
-          return dispatchChannelInboundTurn({
+          const result = await dispatchChannelInboundTurn({
             ...params,
             dispatchReplyFromConfig: async ({ dispatcher }) => {
               const queuedFinal = dispatcher.sendFinalReply({ text: "Automatic DM reply " + id });
               return { queuedFinal, counts: dispatcher.getQueuedCounts() };
             },
           });
+          if (id === "403") directReplied.resolve();
+          return result;
         },
       },
     },
@@ -1419,14 +1429,17 @@ for (const dmPolicy of [undefined, "allowlist", "pairing"]) {
     if (dmPolicy === "pairing") socket.dm("402", "41"); // Only the first gets a challenge.
     socket.dm("403", "40"); // Allowlisted, with no bot mention and a different channel ID.
     socket.message("409");
-    await Promise.race([barrier.promise, sleep(2500, undefined, { ref: false })
-      .then(() => assert.fail(`No packaged DM queue barrier for ${dmPolicy ?? "disabled"}`))]);
+    await Promise.race([
+      Promise.all([barrier.promise, ...(dmPolicy ? [directReplied.promise] : [])]),
+      sleep(2500).then(() => assert.fail(`Packaged turn did not finish for ${dmPolicy ?? "disabled"}`)),
+    ]);
 
-    assert.deepEqual(dispatched.map(ctx => ctx.MessageSid), dmPolicy ? ["403", "409"] : ["409"]);
-    assert.equal(dispatched.at(-1).SessionKey, route.sessionKey, "The community binding still routes normally");
+    assert.deepEqual(dispatched.map(ctx => ctx.MessageSid).sort(), dmPolicy ? ["403", "409"] : ["409"]);
+    assert.equal(dispatched.find(ctx => ctx.MessageSid === "409").SessionKey, route.sessionKey,
+      "The community binding still routes normally");
     const dmAddress = channel + ":" + dmChannelId;
     if (dmPolicy) {
-      const [dm] = dispatched;
+      const dm = dispatched.find(ctx => ctx.MessageSid === "403");
       assert.equal(dm.Provider, channel);
       assert.equal(dm.ChatType, "direct");
       assert.equal(dm.From, dmAddress);
@@ -1471,8 +1484,20 @@ for (const dmPolicy of [undefined, "allowlist", "pairing"]) {
       assert.deepEqual(dmRequests.map(request => request.kind), [...trafficKinds, "lookup"]);
     }
     assert.equal(posts.length, beforeCommunityPosts, "DM replies must not use the configured community channel");
+    if (dmPolicy === "allowlist") {
+      socket.message("410");
+      await Promise.race([communityStarted.promise, sleep(2500)
+        .then(() => assert.fail("Community dispatch did not start"))]);
+      for (let id = 500; id < 533; id++) socket.dm(String(id), "41");
+      socket.message("411");
+      releaseCommunity.resolve();
+      await Promise.race([communityFollowup.promise, sleep(2500)
+        .then(() => assert.fail("Unlisted DMs displaced a queued community message"))]);
+      assert.equal(dispatched.at(-1).MessageSid, "411");
+    }
     assert.equal(unexpectedRequests.length, beforeUnexpected, "DM processing must not address an unexpected endpoint");
   } finally {
+    releaseCommunity.resolve();
     cancel.abort();
     await running;
   }

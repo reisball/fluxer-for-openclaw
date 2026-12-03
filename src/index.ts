@@ -8,8 +8,8 @@ import type { Transport } from "./transport.ts";
 import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import {
-  acceptsChannel, accountId, configurationError, createLogger, createQueue, dispatchInbound,
-  inboundTrigger, isId, normalizeTarget, resolveAccount, resolveChannelAccount, textChunkLimit,
+  acceptsChannel, accountId, configurationError, createLogger, createInboundQueue,
+  isId, normalizeTarget, resolveAccount, resolveChannelAccount, textChunkLimit,
 } from "./channel.ts";
 
 // The public SDK formatter can include sensitive argument-derived details.
@@ -78,7 +78,7 @@ export const plugin = {
       const onAbort = () => finish(false);
       ctx.abortSignal.addEventListener("abort", onAbort, { once: true });
       const allowBot = createBotLoopGuard(ctx.account.botLoop);
-      let enqueue: ReturnType<typeof createQueue> | undefined;
+      let enqueue: ReturnType<typeof createInboundQueue> | undefined;
       starting = true;
       log("info", "channel_starting");
       try {
@@ -104,14 +104,11 @@ export const plugin = {
             }
             log("warn", "transport_event_failed");
           },
-          onMessage: (msg) => {
-            if (transport && inboundTrigger(msg, ctx.account, transport.botId)) enqueue?.(msg);
-          },
+          onMessage: (msg) => enqueue?.(msg),
         });
         if (ctx.abortSignal.aborted) return;
         const run = transport;
-        enqueue = createQueue(run.signal, (msg) =>
-          dispatchInbound(ctx, run, msg, log, allowBot, undefined, statusToolPresentation), log);
+        enqueue = createInboundQueue(ctx, run, log, allowBot, statusToolPresentation);
         liveAccounts.set(accountId, run);
         if (ready) setConnected(true);
         if (await finished) throw new Error("Fluxer gateway disconnected permanently");
