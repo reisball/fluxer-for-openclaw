@@ -51,10 +51,11 @@ for (const [end, mediaLoadTimeoutSeconds] of [["cancel", 42], ["timeout", undefi
     const media = Promise.withResolvers<Buffer>();
     const posted = t.mock.fn(async () => "101");
     const result = deliverVoicePayload({
-      transport: { voiceLimits: defaults, sendVoice: posted } as unknown as Transport,
-      target: "20", payload: { audioAsVoice: true, mediaUrl: "/tmp/voice.wav" },
+      transport: { voiceLimits: defaults, sendVoice: posted, send: posted } as unknown as Transport,
+      target: "20", payload: { audioAsVoice: true, mediaUrl: "/tmp/voice.wav", text: "Held text" },
+      standaloneFinalText: end === "cancel",
       media: { mediaLocalRoots: ["/tmp"], mediaReadFile: () => { readStarted.resolve(); return media.promise; } },
-      mediaLoadTimeoutSeconds, signal: controller.signal, textChunks: () => [],
+      mediaLoadTimeoutSeconds, signal: controller.signal, textChunks: (text) => [text],
     });
     const completion = assert.rejects(result, end === "cancel"
       ? { name: "AbortError" } : { message: "fluxer_voice_preparation_timeout" });

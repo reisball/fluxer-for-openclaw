@@ -86,6 +86,9 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
   for (const [index, scenario] of [
     { name: "enabled", caption: true, response },
     { name: "omitted", caption: undefined, response },
+    { name: "voice disabled locally sends the held text once", caption: true, response, voiceDisabled: true },
+    { name: "default-off local rejection keeps existing behavior", caption: undefined, response, voiceDisabled: true },
+    { name: "unconfirmed upload does not send fallback text", caption: true, response, uploadUnconfirmed: true },
     { name: "synthesis skipped", caption: true, response: "Too short" },
     { name: "TTS off retains streaming", caption: true, response: text, auto: "off" },
     { name: "inbound audio attachment enables deferral", caption: true, response, auto: "inbound", input: "attachment" },
@@ -113,12 +116,13 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
       setRuntimeConfigSnapshot(cfg);
       const posts: Array<{ kind: "text" | "voice"; target: string; replyTo?: string; text?: string }> = [];
       const hostDeliveries: Array<{ kind: string; text?: string; voice?: boolean; supplement: boolean }> = [];
+      let voiceAttempts = 0;
       const logs: string[] = [];
       const inboundId = String(101 + index);
       const transport = {
         botId: "90",
         signal: new AbortController().signal,
-        voiceLimits: voiceLimitsFromDiscovery(undefined),
+        voiceLimits: { ...voiceLimitsFromDiscovery(undefined), ...(scenario.voiceDisabled ? { maxSeconds: 0 } : {}) },
         async typing() {},
         async storeAttachments() {
           return { stored: [{ kind: "file", path: audioPath, fileName: "tone.wav", contentType: "audio/wav" }], failures: [] };
@@ -129,6 +133,8 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
           return String(200 + posts.length);
         },
         async sendVoice(target: string, bytes: Buffer, metadata: { duration: number }, replyTo?: string) {
+          voiceAttempts++;
+          if (scenario.uploadUnconfirmed) throw new Error("fluxer_message_unconfirmed");
           assert.deepEqual(bytes, audio);
           assert.equal(metadata.duration, 1);
           posts.push({ kind: "voice", target, replyTo });
@@ -177,7 +183,10 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
       assert.deepEqual(hostDeliveries, [{
         kind: "final", text: shouldSpeak ? text : scenario.response, voice: shouldSpeak ? true : undefined, supplement: shouldSpeak,
       }]);
-      assert.deepEqual(posts, shouldSpeak ? [
+      assert.equal(voiceAttempts, shouldSpeak && !scenario.voiceDisabled ? 1 : 0);
+      assert.deepEqual(posts, scenario.uploadUnconfirmed || (scenario.voiceDisabled && !scenario.caption) ? []
+        : scenario.voiceDisabled ? [{ kind: "text", target: "20", replyTo: inboundId, text }]
+        : shouldSpeak ? [
         { kind: "voice", target: "20", replyTo: inboundId },
         { kind: "text", target: "20", replyTo: scenario.caption ? undefined : inboundId, text },
       ] : [

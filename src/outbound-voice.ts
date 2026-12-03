@@ -113,24 +113,12 @@ export async function voiceMediaOptions(cfg: Parameters<typeof import("openclaw/
   return { mediaAccess: { ...mediaAccess, localRoots: [join(getMediaDir(), "tool-speech-synthesis")] } };
 }
 
-export async function deliverVoicePayload({
-  transport, target, payload, replyToId, continuationReplyToId, media,
-  mediaLoadTimeoutSeconds = defaultMediaLoadTimeoutSeconds, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
-}: {
-  transport: Transport;
-  target: string;
-  payload: VoicePayload;
-  replyToId?: string;
-  continuationReplyToId?: () => string | undefined;
-  media: MediaOptions;
-  mediaLoadTimeoutSeconds?: number;
-  signal: AbortSignal;
-  silent?: boolean;
-  textChunks: (text: string) => Iterable<string>;
-  beforeSend?: () => Promise<void>;
-  assertSendAuthorized?: () => void;
-  afterSend?: (messageId: string, replyToId: string | undefined, text?: string) => Promise<void> | void;
-}) {
+type VoiceMedia = MediaOptions | (() => Promise<MediaOptions>);
+
+async function prepareVoice(
+  transport: Transport, payload: VoicePayload, media: VoiceMedia,
+  mediaLoadTimeoutSeconds: number, signal: AbortSignal,
+) {
   signal.throwIfAborted();
   const urls = [...new Set([payload.mediaUrl, ...(payload.mediaUrls ?? [])]
     .map((url) => url?.trim()).filter((url): url is string => !!url))];
@@ -142,10 +130,11 @@ export async function deliverVoicePayload({
   const preparation = AbortSignal.any([signal, deadline]);
   let bytes: Buffer;
   try {
+    const mediaOptions = typeof media === "function" ? await untilAborted(preparation, media) : media;
     const { loadOutboundMediaFromUrl } = await untilAborted(preparation,
       () => import("openclaw/plugin-sdk/outbound-media"));
     const { buffer } = await untilAborted(preparation, () => loadOutboundMediaFromUrl(urls[0], {
-      ...media, maxBytes: transport.voiceLimits.maxBytes, optimizeImages: false, requestInit: { signal: preparation },
+      ...mediaOptions, maxBytes: transport.voiceLimits.maxBytes, optimizeImages: false, requestInit: { signal: preparation },
     }));
     preparation.throwIfAborted();
     bytes = buffer;
@@ -165,24 +154,61 @@ export async function deliverVoicePayload({
     signal.throwIfAborted();
     metadata = inspectVoiceWav(bytes, transport.voiceLimits);
   }
+  return { bytes, metadata };
+}
+
+export async function deliverVoicePayload({
+  transport, target, payload, replyToId, continuationReplyToId, standaloneFinalText, media,
+  mediaLoadTimeoutSeconds = defaultMediaLoadTimeoutSeconds, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
+}: {
+  transport: Transport;
+  target: string;
+  payload: VoicePayload;
+  replyToId?: string;
+  continuationReplyToId?: () => string | undefined;
+  standaloneFinalText?: boolean;
+  media: VoiceMedia;
+  mediaLoadTimeoutSeconds?: number;
+  signal: AbortSignal;
+  silent?: boolean;
+  textChunks: (text: string) => Iterable<string>;
+  beforeSend?: () => Promise<void>;
+  assertSendAuthorized?: () => void;
+  afterSend?: (messageId: string, replyToId: string | undefined, text?: string) => Promise<void> | void;
+}) {
+  let audio: Awaited<ReturnType<typeof prepareVoice>> | undefined;
+  try {
+    audio = await prepareVoice(transport, payload, media, mediaLoadTimeoutSeconds, signal);
+  } catch (error) {
+    signal.throwIfAborted();
+    if (!standaloneFinalText || !payload.text?.trim()) throw error;
+    // Only failures inside voice preparation are safe to fall back from.
+    // Once sendVoice is entered, Fluxer may already have accepted the post.
+  }
   const chunks = payload.text?.trim() ? [...textChunks(payload.text)] : [];
   const prepare = async () => {
     signal.throwIfAborted();
     await beforeSend?.();
     signal.throwIfAborted();
   };
-  await prepare();
-  signal.throwIfAborted();
-  assertSendAuthorized?.();
-  const voiceId = await transport.sendVoice(target, bytes, metadata, replyToId, { signal, silent });
-  await afterSend?.(voiceId, replyToId);
+  let primaryId: string | undefined;
+  if (audio) {
+    await prepare();
+    signal.throwIfAborted();
+    assertSendAuthorized?.();
+    primaryId = await transport.sendVoice(target, audio.bytes, audio.metadata, replyToId, { signal, silent });
+    await afterSend?.(primaryId, replyToId);
+  }
   for (const chunk of chunks) {
     await prepare();
     signal.throwIfAborted();
     assertSendAuthorized?.();
-    const chunkReplyToId = continuationReplyToId?.();
+    const chunkReplyToId = audio && standaloneFinalText ? undefined
+      : primaryId ? continuationReplyToId?.() : replyToId;
     const textId = await transport.send(target, chunk, chunkReplyToId, { signal, silent });
+    primaryId ??= textId;
     await afterSend?.(textId, chunkReplyToId, chunk);
   }
-  return voiceId;
+  if (!primaryId) throw new Error("fluxer_voice_delivery_unconfirmed");
+  return primaryId;
 }
