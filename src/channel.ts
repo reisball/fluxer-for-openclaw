@@ -26,6 +26,8 @@ export type FluxerCommandSession = {
 type CommandRoute = { agentId: string; sessionKey: string; matchedBy?: string };
 type CommandCandidate = { name: FluxerMenuCommand | "status"; body: string; hasArgs: boolean };
 type CommandMessage = Pick<FluxerMessage, "channelId" | "guildId" | "senderId" | "id" | "senderIsBot">;
+type CommandSender = { id: string; cfg: RoutingConfig; assertCurrent: () => void };
+type CommandAdmission = { sender: CommandSender; assertAuthorizedCurrent: () => void };
 type CommandDeps = {
   authorize?: CommandAuth;
   readSession?: (ctx: any, route: CommandRoute) => ReturnType<ReadSessionEntry>;
@@ -48,25 +50,78 @@ function parseMenuCommand(text: string): (CommandCandidate & { name: FluxerMenuC
   return { name, body: match[2] ? `/${name} ${match[2]}` : `/${name}`, hasArgs: !!match[2] };
 }
 
+function normalizedOrigin(origin: unknown) {
+  return typeof origin === "string" ? URL.parse(origin)?.origin : undefined;
+}
+
+function accountCommandScope(cfg: RoutingConfig, account: Account) {
+  type AccountOrigin = { enabled?: boolean; origin?: unknown };
+  const root = cfg.channels?.[channel] as (AccountOrigin & { accounts?: Record<string, AccountOrigin> }) | undefined;
+  const configured = account.named ? root?.accounts?.[account.accountId] : root;
+  const origin = normalizedOrigin(account.origin);
+  // A stale event must not acquire a grant for an account whose origin changed.
+  if (normalizedOrigin(configured?.origin) !== origin || (account.enabled && !configured?.enabled)) return;
+  const accounts = [root, ...Object.entries(root?.accounts ?? {})
+    .filter(([id]) => isNamedAccountId(id)).map(([, config]) => config)];
+  // Disabling a configured bot must not silently restore bare grants on a different origin.
+  const origins = new Set(accounts.map(config => normalizedOrigin(config?.origin)).filter(Boolean));
+  return origins.size > 1 ? "qualified" : "raw";
+}
+
+async function prepareCommandSender(ctx: any, senderId: string, deps?: CommandDeps) {
+  const readConfig = deps?.authorize ? () => ctx.cfg as RoutingConfig :
+    (await import("openclaw/plugin-sdk/runtime-config-snapshot")).createRuntimeConfigReader(ctx.cfg);
+  const cfg = readConfig();
+  const scope = accountCommandScope(cfg, ctx.account);
+  if (!scope) return;
+  const sender: CommandSender = {
+    cfg,
+    id: scope === "qualified" ? `${ctx.account.accountId}:${senderId}` : senderId,
+    assertCurrent() {
+      const current = readConfig();
+      if (accountCommandScope(current, ctx.account) !== scope || (cfg.commands?.text !== false && current.commands?.text === false)) {
+        throw new Error("Fluxer command account scope changed; send a new request.");
+      }
+    },
+  };
+  return sender;
+}
+
 async function authorizeMenuCommand(
-  ctx: any, message: CommandMessage, candidate: CommandCandidate, authorize?: CommandAuth,
-) {
-  const { cfg, account } = ctx;
+  ctx: any, message: CommandMessage, candidate: CommandCandidate, sender: CommandSender, authorize?: CommandAuth,
+): Promise<CommandAdmission | undefined> {
+  const { account } = ctx;
+  const { cfg } = sender;
   if (message.senderIsBot !== false || cfg.commands?.text === false) return;
   const address = `${targetPrefix}${message.channelId}`;
   const resolve = authorize ?? (await import("openclaw/plugin-sdk/command-auth-native")).resolveCommandAuthorizationAsync;
-  // Fluxer chat admission is not command authority. Ask core for an explicit
-  // commands.allowFrom grant (channel-specific, or its native global fallback).
+  // Core owns grant selection (including its intentional wildcard and global fallback).
   const authority = await resolve({
     cfg, commandAuthorized: false,
     ctx: {
       Provider: channel, Surface: channel, OriginatingChannel: channel, AccountId: account.accountId,
-      ChatType: "channel", From: address, To: address, SenderId: message.senderId,
+      ChatType: "channel", From: address, To: address, SenderId: sender.id,
       CommandBody: candidate.body, CommandAuthorized: false,
     },
   });
-  return authority.providerId === channel && authority.isAuthorizedSender === true &&
-    typeof authority.assertAuthorizedCurrent === "function" ? authority.assertAuthorizedCurrent : undefined;
+  const assertAuthorizedCurrent = authority.assertAuthorizedCurrent;
+  if (authority.providerId !== channel || !authority.isAuthorizedSender || typeof assertAuthorizedCurrent !== "function") return;
+  return { sender, assertAuthorizedCurrent() {
+    sender.assertCurrent();
+    assertAuthorizedCurrent();
+  } };
+}
+
+async function couldBeNativeCommand(body: string, cfg: RoutingConfig) {
+  if (body.startsWith("/")) return true;
+  const { shouldComputeCommandAuthorized, normalizeCommandBody } = await import("openclaw/plugin-sdk/command-auth-native");
+  if (shouldComputeCommandAuthorized(body, cfg)) return true;
+  // Configured reset triggers need not start with a slash.
+  const text = normalizeCommandBody(body.replaceAll("\n", " ")).toLowerCase();
+  return cfg.session?.resetTriggers?.some(trigger => {
+    const prefix = normalizeCommandBody(trigger).toLowerCase();
+    return prefix && (text === prefix || (text.startsWith(prefix) && /\s/.test(text.charAt(prefix.length))));
+  }) === true;
 }
 
 export async function readFluxerCommandSession(ctx: any, route: CommandRoute, read?: CommandDeps["readSession"]) {
@@ -98,12 +153,13 @@ async function prepareMenuSelection(
   if (!acceptsCommunity(ctx.account, message.guildId) || !acceptsChannel(ctx.account, message.channelId)) return;
   const route = await resolveInboundRoute(ctx, resolveInboundPeer(message), message, () => {});
   if (!route || route.sessionKey !== expected.sessionKey) return;
-  const assertAuthorizedCurrent = await authorizeMenuCommand(ctx, message, candidate, deps?.authorize);
-  if (!assertAuthorizedCurrent || transport.signal.aborted ||
+  const sender = await prepareCommandSender(ctx, message.senderId, deps);
+  const admission = sender && await authorizeMenuCommand(ctx, message, candidate, sender, deps?.authorize);
+  if (!admission || transport.signal.aborted ||
       !sameCommandSession(await readFluxerCommandSession(ctx, route, deps?.readSession), expected) ||
       transport.signal.aborted) return;
-  assertAuthorizedCurrent();
-  return { route, message, assertAuthorizedCurrent };
+  admission.assertAuthorizedCurrent();
+  return { route, message, ...admission };
 }
 
 /** Authorize a reaction before showing another page or the model list. */
@@ -126,10 +182,10 @@ export async function dispatchFluxerMenuSelection(
   if (!prepared) return false;
   // Core owns the command transaction and reply. The lifecycle read is a
   // preflight, not a lock spanning core's independent session acquisition.
-  const { route, message, assertAuthorizedCurrent } = prepared;
+  const { route, message, sender, assertAuthorizedCurrent } = prepared;
   return await dispatchInboundTurn(ctx, transport, message, log, route,
     { body: candidate.body, mention: false, reply: false, requireMention: false },
-    undefined, undefined, { candidate, assertAuthorizedCurrent }, expected, deps) === true;
+    undefined, undefined, { sender, command: { candidate, assertAuthorizedCurrent } }, expected, deps) === true;
 }
 
 export { accountId };
@@ -522,28 +578,41 @@ async function dispatchPreparedInbound(
     log("debug", "bot_loop_guard_blocked");
     return;
   }
-  let admitted: { candidate: CommandCandidate; assertAuthorizedCurrent: () => void } | undefined;
-  const candidate = peer.kind === "channel" && route.sessionKey && !message.senderIsBot && !message.voiceMessage && !message.inboundAttachments
+  const literal = message.senderIsBot || message.voiceMessage || message.inboundAttachments;
+  const candidate = peer.kind === "channel" && route.sessionKey && !literal
     ? (/^\/status$/i.test(trigger.body) ? {name: "status" as const, body: "/status", hasArgs: false} : parseMenuCommand(trigger.body)) : undefined;
-  if (candidate) {
-    const assertAuthorizedCurrent = await authorizeMenuCommand(ctx, message, candidate, commands?.authorize);
+  const potentialCommand = !literal && (candidate || /[/!]/.test(trigger.body) || cfg.session?.resetTriggers?.length);
+  const sender = potentialCommand ? await prepareCommandSender(ctx, message.senderId, commands) : undefined;
+  // Retain the raw user ID on ordinary chat. In a multi-origin configuration
+  // a raw context cannot also be used as a fallback for command execution.
+  const commandSender = sender && (sender.id === message.senderId || candidate ||
+    await couldBeNativeCommand(trigger.body, sender.cfg)) ? sender : undefined;
+  let command: { candidate: CommandCandidate; assertAuthorizedCurrent: () => void } | undefined;
+  if (candidate && commandSender) {
+    const admission = await authorizeMenuCommand(ctx, message, candidate, commandSender, commands?.authorize);
     if (abortSignal.aborted) return;
-    if (assertAuthorizedCurrent) {
+    if (admission) {
+      const { assertAuthorizedCurrent } = admission;
       assertAuthorizedCurrent();
-      admitted = { candidate, assertAuthorizedCurrent };
+      command = { candidate, assertAuthorizedCurrent };
       if (candidate.name !== "status" && !candidate.hasArgs && await commands?.onMenu?.({
         name: candidate.name, message, route, assertAuthorizedCurrent,
       })) return;
     }
   }
-  await dispatchInboundTurn(ctx, transport, message, log, route, trigger, transcriber, toolPresentation, admitted, undefined, undefined, direct?.channelIngress);
+  await dispatchInboundTurn(ctx, transport, message, log, route, trigger, transcriber, toolPresentation, {
+    sender: commandSender, command,
+    suppress: !!literal || (!commandSender && (!!potentialCommand || accountCommandScope(cfg, account) !== "raw")),
+  }, undefined, undefined, direct?.channelIngress);
 }
 
 async function dispatchInboundTurn(
   ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
   route: CommandRoute, trigger: NonNullable<ReturnType<typeof inboundTrigger>>, transcriber?: VoiceTranscriber,
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
-  command?: { candidate: CommandCandidate; assertAuthorizedCurrent: () => void },
+  commandContext: { sender?: CommandSender; command?: {
+    candidate: CommandCandidate; assertAuthorizedCurrent: () => void;
+  }; suppress?: boolean },
   expected?: FluxerCommandSession, deps?: CommandDeps,
   channelIngress?: Awaited<ReturnType<typeof resolveStableChannelMessageIngress>>,
 ) {
@@ -552,6 +621,8 @@ async function dispatchInboundTurn(
   const peer = resolveInboundPeer(message);
   const accountId = account.accountId;
   const address = `${targetPrefix}${message.channelId}`;
+  const { command, sender, suppress } = commandContext;
+  const assertCommandCurrent = command?.assertAuthorizedCurrent ?? sender?.assertCurrent;
   const limitViolation = message.inboundAttachments?.limitViolation;
   if (limitViolation) {
     try {
@@ -637,10 +708,12 @@ async function dispatchInboundTurn(
         ...(command ? { commandBody: command.candidate.body } : {}) },
       ...(command ? {
         command: { kind: "text-slash", name: command.candidate.name, body: command.candidate.body, authorized: true },
-      } : message.senderIsBot || message.voiceMessage || inbound ? {
-        // Keep bot, attachment and transcript turns literal even with explicit allowFrom.
-        extra: { CommandInterpretationSuppressed: true },
       } : {}),
+      ...(sender && sender.id !== message.senderId ? {
+        // DM admission takes the raw sender; native command checks on the
+        // final payload instead use the account-qualified command identity.
+        extra: { SenderId: sender.id, ...(peer.kind === "direct" ? { NativeDirectUserId: message.senderId } : {}) },
+      } : suppress ? { extra: { CommandInterpretationSuppressed: true } } : {}),
       ...(quote ? { supplemental: { quote } } : {}),
       ...(media.length ? { media } : {}),
       access: {
@@ -658,7 +731,7 @@ async function dispatchInboundTurn(
     if (abortSignal.aborted) return;
     if (expected && !sameCommandSession(await readFluxerCommandSession(ctx, route, deps?.readSession), expected)) return;
     if (abortSignal.aborted) return;
-    command?.assertAuthorizedCurrent();
+    assertCommandCurrent?.();
     // The card measures from here, after inbound preparation and just before SDK dispatch.
     const cardMode = account.statusCard;
     const card = toolPresentation && (cardMode === "plain" || cardMode === "icons" || cardMode === "detailed")
@@ -802,7 +875,7 @@ async function dispatchInboundTurn(
         },
         assertAuthority: () => {
           abortSignal.throwIfAborted();
-          command?.assertAuthorizedCurrent();
+          assertCommandCurrent?.();
         },
         replyPipeline: {},
         replyOptions: { abortSignal, ...card?.options },

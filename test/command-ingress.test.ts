@@ -8,7 +8,6 @@ import type { FluxerMessage, FluxerReaction, Transport } from "../src/transport.
 import { channel } from "../src/identity.ts";
 
 const cfg = { channels: { [channel]: { guildId: "11", channelId: "22", agentId: "example", botAllowFrom: ["55"] } } };
-const account = resolveAccount(cfg);
 const route = { agentId: "example", sessionKey: "agent:example:fluxer-for-openclaw:channel:22", matchedBy: "binding.peer" };
 const message: FluxerMessage = {
   id: "101", guildId: "11", channelId: "22", senderId: "33",
@@ -17,11 +16,11 @@ const message: FluxerMessage = {
 const reaction: FluxerReaction = { messageId: "201", guildId: "11", channelId: "22", userId: "33", emoji: "1️⃣" };
 const expected = { channelId: "22", userId: "33", sessionKey: route.sessionKey, sessionId: "existing", lifecycleRevision: "one" };
 
-function harness() {
+function harness(config: any = cfg) {
   const dispatched: any[] = [];
   const authorization: any[] = [];
   const state = { allowed: true, session: expected.sessionId, revision: expected.lifecycleRevision, route };
-  const ctx = { account, cfg, channelRuntime: {
+  const ctx = { account: resolveAccount(config), cfg: config, channelRuntime: {
     routing: { resolveAgentRoute: () => state.route },
     inbound: { buildContext: (input: unknown) => input, dispatch: async (input: any) => {
       input.assertAuthority();
@@ -173,4 +172,45 @@ test("replacement during context preparation fails the last read before dispatch
   ctx.channelRuntime.inbound.buildContext = input => { state.session = "new"; return input; };
   assert.equal(await dispatchFluxerMenuSelection(ctx, transport, reaction, expected, "/verbose on", log, deps), false);
   assert.equal(dispatched.length, 0);
+});
+
+test("a change from raw to scoped grants invalidates a prepared reaction before dispatch", async () => {
+  const config = structuredClone(cfg) as any;
+  const settings = config.channels[channel];
+  Object.assign(settings, { enabled: true, origin: "https://first.invalid" });
+  const { ctx, transport, deps, dispatched, authorization } = harness(config);
+  ctx.channelRuntime.inbound.buildContext = input => {
+    settings.accounts = { other: { enabled: true, origin: "https://second.invalid" } };
+    return input;
+  };
+  await assert.rejects(dispatchFluxerMenuSelection(ctx, transport, reaction, expected, "/verbose on", log, deps),
+    /command account scope changed/);
+  assert.equal(authorization[0].ctx.SenderId, reaction.userId);
+  assert.equal(dispatched.length, 0);
+});
+
+test("multi-origin DM admission and the SDK context builder receive the raw ID", async () => {
+  const config = structuredClone(cfg) as any;
+  Object.assign(config.channels[channel], {
+    enabled: true, origin: "https://first.invalid", dmPolicy: "allowlist", allowFrom: ["33"],
+    accounts: { other: { enabled: true, origin: "https://second.invalid" } },
+  });
+  const { ctx, transport, deps, dispatched } = harness(config);
+  const input = { ...message, scope: "direct", guildId: undefined, text: "/status" } satisfies FluxerMessage;
+  const ingress = { ingress: { admission: "dispatch" } };
+  let admitted = false;
+  Object.assign(ctx.channelRuntime.inbound, { ingress: { async resolveStable(input: any) {
+    assert.equal(input.subject.stableId, message.senderId);
+    assert.deepEqual(input.allowFrom, [message.senderId]);
+    return admitted ? ingress : { ingress: { admission: "drop" } };
+  } } });
+  await dispatchInbound(ctx, transport, input, log, undefined, undefined, undefined, deps);
+  assert.equal(dispatched.length, 0);
+  admitted = true;
+  await dispatchInbound(ctx, transport, input, log, undefined, undefined, undefined, deps);
+  const [{ ctxPayload }] = dispatched;
+  assert.equal(ctxPayload.channelIngress, ingress);
+  assert.equal(ctxPayload.sender.id, message.senderId);
+  assert.equal(ctxPayload.extra.SenderId, "default:33");
+  assert.equal(ctxPayload.extra.NativeDirectUserId, message.senderId);
 });

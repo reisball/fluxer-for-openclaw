@@ -1386,17 +1386,28 @@ for (const [mode, accountId] of [
   }
 }
 // Use the pinned SDK's real session store, command authorization, menu
-// resolver and inbound context for both account layouts. Only Fluxer I/O and the final dispatch to
-// core's command transaction are mocked here.
-for (const accountId of ["default", "commands-bot"]) {
+// resolver and inbound context. Recheck the exact final dispatch context with
+// native auth as core does; Fluxer I/O and core's command transaction are mocked.
+const { resolveCommandAuthorizationAsync } = await import(
+  pathToFileURL(join(sdkPath, "dist/plugin-sdk/command-auth-native.js"))
+);
+for (const scenario of ["default", "same-origin", "bare", "other-account", "scoped", "wildcard"]) {
+  const accountId = scenario === "default" ? "default" : "commands-bot";
+  const multiOrigin = scenario !== "default" && scenario !== "same-origin";
+  const authorized = scenario !== "bare" && scenario !== "other-account";
+  const grant = scenario === "scoped" ? accountId + ":40" : scenario === "other-account" ? "default:40" : "40";
+  const allowFrom = scenario === "wildcard" ? { "*": ["*"] } :
+    scenario === "bare" ? { "*": [grant] } : { [channel]: [grant] };
   const options = { ...cfg.channels[channel], guildId: undefined, guildIds: ["30", "31"],
     channelAllowFrom: { "20": ["40", "41"] } };
   const named = accountId !== "default";
   const sessionKey = named ? `agent:fixture:${channel}:channel:${accountId}-20` : route.sessionKey;
   const commandCfg = {
-    ...cfg, commands: { allowFrom: { [channel]: ["40"] } },
+    ...cfg, commands: { allowFrom },
     channels: { [channel]: named
-      ? { accounts: { [accountId]: { ...options, token: process.env.FLUXER_BOT_TOKEN } } } : options },
+      ? { ...options, enabled: scenario !== "other-account",
+        origin: multiOrigin ? "https://independent-fluxer.invalid" : options.origin + "/",
+        accounts: { [accountId]: { ...options, token: process.env.FLUXER_BOT_TOKEN } } } : options },
     bindings: [{ agentId: "fixture", match: { channel, accountId, guildId: "30" } }],
   };
   const { upsertSessionEntry, resolveStorePath } = await import(
@@ -1419,8 +1430,12 @@ for (const accountId of ["default", "commands-bot"]) {
       text: { chunkText },
       inbound: {
         buildContext: buildChannelInboundEventContext,
-        async dispatch({ ctxPayload }) {
-          commandTurns.push(ctxPayload);
+        async dispatch({ cfg, ctxPayload, assertAuthority }) {
+          assertAuthority();
+          const authority = await resolveCommandAuthorizationAsync({
+            cfg, ctx: ctxPayload, commandAuthorized: ctxPayload.CommandAuthorized,
+          });
+          commandTurns.push({ ...ctxPayload, nativeAuthorized: authority.isAuthorizedSender });
           return { queuedFinal: false, counts: {} };
         },
       },
@@ -1432,31 +1447,39 @@ for (const accountId of ["default", "commands-bot"]) {
     await waitFor(() => status.connected);
     const offset = posts.length;
     socket.message("401", { content: "/verbose <@99>" });
-    // The following ungranted request is both the auth negative control and
-    // a queue barrier: the authorized menu must be registered before it runs.
-    socket.message("402", { content: "/verbose <@99>", author: { id: "41" } });
-    await waitFor(() => commandTurns.some(turn => turn.MessageSid === "402"), "No ungranted /verbose dispatch");
-    assert.deepEqual(commandTurns.map(turn => turn.MessageSid), ["402"], "Authorized /verbose must open a menu instead");
-    assert.equal(commandTurns[0].CommandAuthorized, false);
-    assert.equal(posts.length, offset + 1, "Only the authorized request may send a menu");
-    const menuId = String(100 + offset);
-    const menuText = JSON.parse(confirmedPosts.get(menuId)).content;
-    assert.match(menuText, /Current verbose level: full\b/);
-    assert.match(menuText, /^1️⃣ on$\n^2️⃣ off$\n^3️⃣ full$/m);
-    socket.react(menuId, "40", "2️⃣");
-    await waitFor(() => commandTurns.length > 1, "No native command dispatch from the /verbose reaction");
-    const [, selection] = commandTurns;
-    assert.equal(selection.CommandAuthorized, true);
-    assert.equal(selection.CommandBody, "/verbose off");
-    assert.equal(selection.SenderId, "40");
-    assert.equal(selection.SessionKey, sessionKey);
-    assert.equal(selection.AccountId, accountId);
+    // Queue barrier: any menu from the preceding turn must be registered.
+    socket.message("402", { content: "/verbose on <@99>", author: { id: "41" } });
+    await waitFor(() => commandTurns.some(turn => turn.MessageSid === "402"), "No command queue barrier");
+    assert.equal(commandTurns.find(turn => turn.MessageSid === "401")?.nativeAuthorized, authorized ? undefined : false);
+    assert.equal(commandTurns.find(turn => turn.MessageSid === "402").nativeAuthorized, scenario === "wildcard");
+    assert.equal(posts.length, offset + (authorized ? 1 : 0), "Only an authorized request may send a menu");
+    if (authorized) {
+      const menuId = String(100 + offset);
+      const menuText = JSON.parse(confirmedPosts.get(menuId)).content;
+      assert.match(menuText, /Current verbose level: full\b/);
+      assert.match(menuText, /^1️⃣ on$\n^2️⃣ off$\n^3️⃣ full$/m);
+      socket.react(menuId, "40", "2️⃣");
+      await waitFor(() => commandTurns.some(turn => turn.CommandBody === "/verbose off"), "No native reaction selection");
+      const selection = commandTurns.find(turn => turn.CommandBody === "/verbose off");
+      assert.equal(selection.CommandAuthorized, true);
+      assert.equal(selection.nativeAuthorized, true);
+      assert.equal(selection.SenderId, multiOrigin ? accountId + ":40" : "40");
+      assert.equal(selection.SessionKey, sessionKey);
+      assert.equal(selection.AccountId, accountId);
+    }
     socket.message("403", { content: "/status <@99>" });
     await waitFor(() => commandTurns.at(-1)?.MessageSid === "403");
-    assert.equal(commandTurns.at(-1).CommandAuthorized, true);
+    assert.equal(commandTurns.at(-1).CommandAuthorized, authorized);
+    assert.equal(commandTurns.at(-1).nativeAuthorized, authorized);
     assert.equal(commandTurns.at(-1).CommandBody, "/status");
     assert.equal(commandTurns.at(-1).AccountId, accountId);
     assert.equal(commandTurns.at(-1).SessionKey, sessionKey);
+    for (const [id, content] of [["404", "/new"], ["405", "ordinary chat"]]) {
+      socket.message(id, { content: content + " <@99>" });
+      await waitFor(() => commandTurns.at(-1)?.MessageSid === id);
+    }
+    assert.equal(commandTurns.find(turn => turn.MessageSid === "404").nativeAuthorized, authorized);
+    assert.equal(commandTurns.at(-1).SenderId, "40");
   } finally {
     cancel.abort();
     await running;

@@ -308,6 +308,18 @@ native command grant, not a menu-only permission.
 }
 ```
 
+Bare user IDs work when all configured Fluxer accounts use the same origin.
+If they span multiple origins, including disabled accounts, use
+`ACCOUNT_ID:USER_ID` in
+`commands.allowFrom["fluxer-for-openclaw"]`, for example
+`["work-bot:234567890123456789", "default:345678901234567890"]`.
+Use `default` for the top-level bot and the account key for a named bot.
+The same rule applies to the global fallback `commands.allowFrom["*"]`:
+a bare Fluxer user ID does not grant command access in a multi-origin setup.
+An explicit `"*"` **entry** still grants commands to any otherwise admitted
+sender in its scope. These settings do not change the raw IDs used by the DM
+`allowFrom` list or by pairing.
+
 In an allowed channel, use `/model` to choose a provider and then a model.
 Pay attention to OpenClaw's route, billing, and sign-in information before
 selecting a model. Use `/think`, `/reasoning`, or `/verbose` to choose a

@@ -9,7 +9,7 @@ const hook = registerHooks({
     if (!specifier.startsWith("openclaw/plugin-sdk/")) return next(specifier, context);
     const name = specifier.split("/").at(-1);
     const exports: Record<string, string[]> = {
-      "runtime-config-snapshot": ["getRuntimeConfigSnapshot"],
+      "runtime-config-snapshot": ["getRuntimeConfigSnapshot", "createRuntimeConfigReader"],
       "command-auth-native": ["resolveCommandAuthorizationAsync", "findCommandByNativeName",
         "resolveCommandArgMenuAsync", "formatCommandArgMenuTitle"],
       "session-store-runtime": ["getSessionEntryAsync", "resolveStorePath"],
@@ -47,6 +47,7 @@ function fixture() {
   let modelRef: { provider: string; model: string } | undefined;
   (globalThis as any).__fluxerMenuSdk = {
     getRuntimeConfigSnapshot: () => undefined,
+    createRuntimeConfigReader: (cfg: unknown) => () => cfg,
     resolveCommandAuthorizationAsync: async () => ({
       providerId: channel, isAuthorizedSender: true, assertAuthorizedCurrent() {},
     }),
