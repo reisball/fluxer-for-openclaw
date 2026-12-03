@@ -1,5 +1,8 @@
 import { join } from "node:path";
 import type { Transport } from "./transport.ts";
+import { convertVoiceToWav } from "./voice-normalization.ts";
+
+class NotNativePcmWav extends Error {}
 
 export type VoiceLimits = { maxBytes: number; maxSeconds: number };
 const defaultLimits: VoiceLimits = { maxBytes: 10 * 1024 * 1024, maxSeconds: 1200 };
@@ -29,7 +32,7 @@ export function voiceLimitsFromDiscovery(discovery: unknown): VoiceLimits {
 
 export function inspectVoiceWav(bytes: Buffer, limits: VoiceLimits) {
   if (bytes.length > limits.maxBytes) throw new Error("fluxer_voice_size_exceeded");
-  const invalid = () => new Error("fluxer_voice_requires_pcm16_wav");
+  const invalid = () => new NotNativePcmWav("fluxer_voice_requires_pcm16_wav");
   if (bytes.length < 44 || bytes.toString("latin1", 0, 4) !== "RIFF" ||
       bytes.readUInt32LE(4) !== bytes.length - 8 || bytes.toString("latin1", 8, 12) !== "WAVE") {
     throw invalid();
@@ -137,7 +140,15 @@ export async function deliverVoicePayload({
     throw new Error("fluxer_voice_media_load_rejected");
   }
   signal.throwIfAborted();
-  const metadata = inspectVoiceWav(bytes, transport.voiceLimits);
+  let metadata: ReturnType<typeof inspectVoiceWav>;
+  try {
+    metadata = inspectVoiceWav(bytes, transport.voiceLimits);
+  } catch (error) {
+    if (!(error instanceof NotNativePcmWav)) throw error;
+    bytes = await convertVoiceToWav(bytes, transport.voiceLimits, signal);
+    signal.throwIfAborted();
+    metadata = inspectVoiceWav(bytes, transport.voiceLimits);
+  }
   const chunks = payload.text?.trim() ? [...textChunks(payload.text)] : [];
   const prepare = async () => {
     signal.throwIfAborted();

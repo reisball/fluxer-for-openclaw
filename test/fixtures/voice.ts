@@ -15,6 +15,12 @@ export function nativeWav() {
   return bytes;
 }
 
+export function nativeToneWav() {
+  const bytes = nativeWav();
+  for (let i = 0; i < 8000; i++) bytes.writeInt16LE(Math.round(10000 * Math.sin(i * Math.PI / 10)), 44 + i * 2);
+  return bytes;
+}
+
 export function mp4SoundContainer(handler = "soun") {
   const box = (type: string, ...parts: Buffer[]) => {
     const header = Buffer.alloc(8);

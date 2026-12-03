@@ -8,11 +8,12 @@ A plugin that connects OpenClaw to Fluxer.
 - Choose which communities, channels and senders can reach each bot.
 - Use `/status`, `/stop` and numbered reaction menus for session settings.
 - Live status cards are standalone by default; opt into linked cards with `statusCardReply`.
+- Send native voice notes and automatic spoken replies from WAV, Ogg/Opus, WebM/Opus, MP3, or M4A/AAC. Formats other than compatible PCM WAV need FFmpeg.
 
 ## Features
 
 - Send and receive text in community channels, with linked replies and typing indicators.
-- Receive and send file attachments. OpenClaw and the selected model determine which files can be read or analyzed. Receive and transcribe native voice messages, or send native voice using PCM WAV.
+- Receive and send file attachments. OpenClaw and the selected model determine which files can be read or analyzed. Receive and transcribe native voice messages, or send native voice from common audio formats.
 - Optionally show live tool activity in a temporary status card and append a short turn summary.
 - Optionally restrict routing by community, channel, or sender, and configure when the bot requires a mention.
 

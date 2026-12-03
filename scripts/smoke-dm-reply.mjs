@@ -1,11 +1,13 @@
 // Exercise the packaged plugin, native host message tool and real ingress,
 // queue and direct adapter. Every Fluxer request is handled by the local fixture.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { nativeToneWav } from "../test/fixtures/voice.ts";
 
 const [staged, stateDir] = process.argv.slice(2);
 process.env.OPENCLAW_STATE_DIR = stateDir;
@@ -151,6 +153,10 @@ globalThis.fetch.mock = {};
 
 const fixtureFile = join(stateDir, "example.txt");
 await writeFile(fixtureFile, "fixture bytes\n");
+const opusFile = join(stateDir, "voice-note.ogg");
+const opus = execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "wav", "-i", "pipe:0",
+  "-c:a", "libopus", "-f", "ogg", "pipe:1"], { input: nativeToneWav(), timeout: 5000 });
+await writeFile(opusFile, opus);
 const failures = [];
 let done = false;
 let replay;
@@ -300,6 +306,24 @@ async function checkDm(input) {
     await message.execute("fixture-message-dm-chunks", { ...send, message: longText, replyTo: "101" });
     assert.deepEqual(postsSince(count).map(p => p[3]), ["101", undefined]);
     assert.deepEqual(postsSince(count).map(p => p[2]), chunkText(longText, 1900));
+
+    count = posts.length;
+    await message.execute("fixture-message-dm-opus", { ...send, media: opusFile, asVoice: true, replyTo: "101" });
+    assert.deepEqual(postsSince(count), [["alpha", "22", undefined, "101"]]);
+    const voice = posts.at(-1);
+    assert.equal(voice.fields.flags, 8192);
+    assert.equal(voice.fields.attachments.length, 1);
+    assert.equal(voice.fields.attachments[0].duration, 1);
+    assert.ok(Buffer.from(voice.fields.attachments[0].waveform, "base64").some(point => point > 0));
+    assert.equal(voice.bytes.toString("ascii", 0, 4), "RIFF");
+    assert.equal(voice.bytes.toString("ascii", 8, 12), "WAVE");
+    assert.equal(voice.bytes.readUInt16LE(34), 16);
+
+    count = posts.length;
+    await message.execute("fixture-message-dm-opus-file", { ...send, message: "Ordinary audio attachment", filePath: opusFile });
+    assert.deepEqual(postsSince(count), [["alpha", "22", "Ordinary audio attachment", undefined]]);
+    assert.equal((posts.at(-1).fields.flags ?? 0) & 8192, 0);
+    assert.deepEqual(posts.at(-1).bytes, opus);
 
     count = posts.length;
     await message.execute("fixture-message-dm-media", { ...send, message: "Tool DM attachment", filePath: fixtureFile });
