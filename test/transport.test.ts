@@ -156,7 +156,7 @@ test("discovers on the configured origin without auth and waits for verified REA
   assert.equal(socket.readyState, 3);
 });
 
-test("normalizes native sender, mention IDs, DMs, and scoped reply metadata", async (t) => {
+test("normalizes native guild sender, mention IDs, and scoped reply metadata", async (t) => {
   const { messages, promise } = setup(t);
   await nextTurn();
   const [socket] = Socket.sockets;
@@ -165,9 +165,6 @@ test("normalizes native sender, mention IDs, DMs, and scoped reply metadata", as
   socket.dispatch("MESSAGE_CREATE", {
     ...message, author: { id: "40", global_name: "Alice\u0007", bot: false },
     mentions: [{ id: "99" }, { id: "99" }, { id: "75" }],
-  });
-  socket.dispatch("MESSAGE_CREATE", {
-    ...message, id: "11", guild_id: null, author: { id: "50", bot: true }, mentions: [],
   });
   const reference = { channel_id: "20", message_id: "18", guild_id: "30" };
   const original = { id: "18", channel_id: "20", guild_id: "30", author: { id: "99", bot: true } };
@@ -183,7 +180,6 @@ test("normalizes native sender, mention IDs, DMs, and scoped reply metadata", as
   };
   assert.deepEqual(messages, [
     guildMessage,
-    { id: "11", channelId: "20", senderId: "50", senderIsBot: true, text: "Hello <@99>", mentionedIds: [] },
     { ...guildMessage, id: "12", senderName: "alice", mentionedIds: ["99"], referenceId: "18", referencedAuthorId: "99" },
     { ...guildMessage, id: "13", senderName: "alice", mentionedIds: ["99"], referenceId: "18" },
   ]);
@@ -199,7 +195,36 @@ test("normalizes native sender, mention IDs, DMs, and scoped reply metadata", as
     { type: 19, message_reference: reference, referenced_message: { ...original, webhook_id: "90" } },
   ]) socket.dispatch("MESSAGE_CREATE", { ...message, ...malformed });
   socket.dispatch("MESSAGE_UPDATE", message);
-  assert.equal(messages.length, 4);
+  assert.equal(messages.length, 3);
+});
+
+test("admits only explicitly typed one-to-one DMs among guild-less gateway messages", async (t) => {
+  const { calls, messages, promise } = setup(t);
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  await promise;
+
+  const dm = {
+    id: "11", channel_id: "21", channel_type: 1, author: { id: "50", username: "alice" },
+    type: 0, content: "Hello", mentions: [],
+  };
+  socket.dispatch("MESSAGE_CREATE", dm);
+  socket.dispatch("MESSAGE_CREATE", { ...dm, id: "12", guild_id: null });
+
+  for (const patch of [
+    { channel_type: 3 }, { channel_type: 3, guild_id: "30" },
+    { channel_type: undefined }, { channel_type: undefined, guild_id: null },
+    { channel_type: 0 }, { channel_type: 999 }, { channel_type: "1" },
+    { guild_id: "30" }, { guild_id: "" }, { guild_id: false },
+  ]) socket.dispatch("MESSAGE_CREATE", { ...dm, id: "13", ...patch });
+
+  const directMessage = {
+    id: "11", scope: "direct", channelId: "21", senderId: "50", senderName: "alice",
+    senderIsBot: false, text: "Hello", mentionedIds: [],
+  };
+  assert.deepEqual(messages, [directMessage, { ...directMessage, id: "12" }]);
+  assert.equal(calls.length, 2, "classification uses the raw dispatch without a channel lookup");
 });
 
 const reaction = {

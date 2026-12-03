@@ -82,6 +82,65 @@ When the agent sends a voice note explicitly through the `message` tool, `replyT
 
 Quoted context never fetches the original or includes its attachments. Text from bots outside `botAllowFrom` is omitted, except for the connected bot itself. Missing or ineligible text does not change the reply ID, mention checks, or bot-reply detection.
 
+### Direct messages
+
+One-to-one DMs are **off by default**. Fluxer still controls whether someone can
+open and send a DM to the bot. To enable them in OpenClaw, set `dmPolicy` under
+`channels.fluxer-for-openclaw` and add a direct binding for the same agent. Keep
+the existing community settings and bindings.
+
+For example, to allow one Fluxer user, add these settings to the existing channel
+configuration:
+
+```json
+{
+  "dmPolicy": "allowlist",
+  "allowFrom": ["234567890123456789"]
+}
+```
+
+Append this entry to the existing top-level `bindings` array, replacing the
+example user ID and agent ID:
+
+```json
+{
+  "agentId": "fluxer-agent",
+  "match": {
+    "channel": "fluxer-for-openclaw",
+    "accountId": "default",
+    "peer": { "kind": "direct", "id": "234567890123456789" }
+  }
+}
+```
+
+Use a direct-peer binding for each known sender, or omit `peer` for an
+account-wide binding when enabling pairing or open access for unknown senders.
+A binding with only a community ID does not match DMs. Account-wide bindings
+also affect routing for community messages that have no more specific binding.
+
+- `"disabled"`: Ignore all DMs.
+- `"pairing"`: A new sender receives an OpenClaw pairing code in the same DM.
+  Approve it on the Gateway with
+  `openclaw pairing approve fluxer-for-openclaw <code>`. The sender can then
+  send a new DM. If no command owner is configured, the CLI also makes the
+  first approved sender a command owner. Set `commands.ownerAllowFrom` to
+  your intended owner before approving a sender who should get DM access only.
+- `"allowlist"`: Only the configured user IDs may reach the agent.
+- `"open"`: Accept any sender Fluxer permits to DM the bot; set
+  `"allowFrom": ["*"]` explicitly.
+
+When switching from `"open"` to `"pairing"`, remove `"*"` from `allowFrom`.
+For a restricted `"allowlist"`, replace it with specific Fluxer user IDs.
+Changing only `dmPolicy` does not restrict DMs while the wildcard remains.
+
+DMs do not require a bot mention. Community membership and command permissions
+do not grant DM access. OpenClaw's `session.dmScope` determines session sharing;
+use `"per-channel-peer"` or `"per-account-channel-peer"` to keep different
+senders' sessions separate. With `"main"`, DMs can share the agent's main
+session. Automatic replies stay in the inbound DM. Explicit sends via the
+`message` tool are still community-only. Group DMs and unsolicited outbound DMs
+are not supported.
+
 ### Attachment limits
 
 Set these optional integers under `channels.fluxer-for-openclaw.inboundAttachments` or `channels.fluxer-for-openclaw.outboundAttachments`. Both directions have the same defaults and can be configured independently.

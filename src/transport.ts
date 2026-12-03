@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+  ChannelType,
   DEFAULT_INSTANCE_ENDPOINTS,
   GatewayOpcodes,
   INSTANCE_DISCOVERY_PATH,
@@ -22,6 +23,7 @@ import type { OutboundAttachment } from "./outbound-attachments.ts";
 
 export interface FluxerMessage {
   id: string;
+  scope?: "direct";
   guildId?: string;
   channelId: string;
   senderId: string;
@@ -158,6 +160,11 @@ function normalizeMessage(
   if (typeof data.content !== "string" || !Array.isArray(data.mentions)) return;
   const guildId = data.guild_id ?? undefined;
   if (guildId !== undefined && !snowflake(guildId)) return;
+  // A missing guild does not distinguish a one-to-one DM from a group DM
+  // or an incomplete event. Use the channel type from the raw dispatch.
+  if (data.channel_type === ChannelType.GroupDM) return;
+  const direct = data.channel_type === ChannelType.DM;
+  if (direct ? guildId !== undefined : guildId === undefined) return;
   const author = wireUser(data.author);
   if (!author) return;
 
@@ -207,7 +214,7 @@ function normalizeMessage(
     data.attachments, voiceEndpoints.mediaOrigins, data.channel_id, inboundAttachmentLimits,
   );
   return {
-    id: data.id, ...(guildId === undefined ? {} : { guildId }), channelId: data.channel_id,
+    id: data.id, ...(direct ? { scope: "direct" } : { guildId }), channelId: data.channel_id,
     senderId: author.id, ...(senderName ? { senderName } : {}), senderIsBot: author.bot,
     text: data.content, mentionedIds: [...mentionedIds],
     ...(referenceId === undefined ? {} : { referenceId }),

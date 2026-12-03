@@ -27,6 +27,15 @@
             "type": "string",
             "pattern": "^[1-9][0-9]{0,19}$"
           },
+          "dmPolicy": {
+            "type": "string",
+            "enum": ["disabled", "pairing", "allowlist", "open"],
+            "default": "disabled"
+          },
+          "allowFrom": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^(?:[1-9][0-9]{0,19}|\\*)$" }
+          },
           "channelId": {
             "type": "string",
             "pattern": "^[1-9][0-9]{0,19}$"
@@ -202,6 +211,14 @@
         },
         "channelId": {
           "label": "Channel ID"
+        },
+        "dmPolicy": {
+          "label": "Direct message policy",
+          "help": "OpenClaw access policy for incoming one-to-one Fluxer messages. Disabled by default."
+        },
+        "allowFrom": {
+          "label": "Direct message sender allowlist",
+          "help": "Fluxer user IDs for incoming DMs. Open requires an explicit '*'. This does not grant command access."
         },
         "agentId": {
           "label": "Expected OpenClaw agent ID"

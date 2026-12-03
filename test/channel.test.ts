@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { storeAttachments } from "../src/inbound-attachments.ts";
 import { registerHooks } from "node:module";
 import { setImmediate } from "node:timers/promises";
-import { acceptsChannel, configurationError, createLogger, createQueue, dispatchInbound, inboundTrigger, normalizeTarget, resolveAccount, resolveChannelAccount } from "../src/channel.ts";
+import { acceptsChannel, configurationError, createInboundQueue, createLogger, createQueue, dispatchInbound, inboundTrigger, normalizeTarget, resolveAccount, resolveChannelAccount } from "../src/channel.ts";
 import type { FluxerMessage } from "../src/transport.ts";
+import { channel } from "../src/identity.ts";
 import { nativeWav } from "./fixtures/voice.ts";
 
 const config = { channels: { "fluxer-for-openclaw": { enabled: true, origin: "https://fluxer.example", guildId: "11", channelId: "22", agentId: "example-agent" } } };
@@ -584,4 +585,184 @@ test("outbound deadline settings accept only integers in the supported ranges", 
     { assumedUploadBitsPerSecond: 1.5 }, { assumedUploadBitsPerSecond: Number.MAX_SAFE_INTEGER + 1 },
     { invalidTimeout: 1 }, { maxFileBytes: 2, maxTotalBytes: 1 },
   ]) assert.match(configurationError(resolve(invalid))!, /^invalid outboundAttachments/);
+});
+
+test("one-to-one DMs use native admission and the sender's direct route before any contact", async () => {
+  const dm = { ...message, scope: "direct" as const, guildId: undefined, channelId: "77", mentionedIds: [] };
+  assert.equal(inboundTrigger(dm, account, "44"), undefined, "existing config stays DM-disabled");
+  const cfg = {
+    ...config,
+    channels: { [channel]: { ...config.channels[channel], dmPolicy: "allowlist", allowFrom: ["33"] } },
+    commands: { allowFrom: { [channel]: ["*"] } },
+  };
+  const dmAccount = resolveAccount(cfg, { FLUXER_BOT_TOKEN: "fixture" });
+  assert.equal(configurationError(dmAccount), undefined);
+  assert.equal(inboundTrigger({ ...dm, senderIsBot: true }, dmAccount, "44"), undefined);
+  assert.equal(inboundTrigger({ ...dm, scope: undefined }, dmAccount, "44"), undefined);
+  assert.equal(inboundTrigger({ ...dm, guildId: "11" }, dmAccount, "44"), undefined);
+  const sent: unknown[][] = [];
+  let contexts = 0;
+  let ingressCalls = 0;
+  const routedSenders: string[] = [];
+  let typing = 0;
+  const sessionKey = "agent:example-agent:fluxer-for-openclaw:direct:33";
+  const transport = {
+    botId: "44", signal: new AbortController().signal,
+    typing: async () => { typing++; },
+    send: async (...args: unknown[]) => { sent.push(args); return "99"; },
+    downloadVoice: async () => { assert.fail("denied DM cannot initiate media processing"); },
+  } as any;
+  const ingress = { ingress: { admission: "drop" } };
+  const ctx = {
+    account: dmAccount, cfg,
+    channelRuntime: {
+      routing: { resolveAgentRoute: (input: any) => {
+        assert.equal(input.peer.kind, "direct");
+        routedSenders.push(input.peer.id);
+        assert.ok(!Object.hasOwn(input, "guildId"));
+        return { agentId: dmAccount.agentId, sessionKey, matchedBy: "binding.peer" };
+      } },
+      inbound: {
+        ingress: { resolveStable: async (input: any) => {
+          ingressCalls++;
+          assert.equal(input.channelId, channel);
+          assert.deepEqual(input.allowFrom, ["33"]);
+          assert.equal(input.dmPolicy, "allowlist");
+          assert.deepEqual(input.conversation, { kind: "direct", id: "77" });
+          assert.deepEqual(input.contextBinding, {
+            agentId: dmAccount.agentId, sessionKey, messageId: dm.id,
+            nativeChannelId: "77", inboundEventKind: "user_request",
+          });
+          return ingress;
+        } },
+        buildContext: (facts: any) => {
+          contexts++;
+          assert.equal(facts.channelIngress, ingress);
+          assert.deepEqual(facts.conversation.routePeer, { kind: "direct", id: "33" });
+          assert.equal(facts.reply.nativeChannelId, "77");
+          assert.equal(facts.reply.to, channel + ":77");
+          assert.equal(facts.access.commands.authorized, false);
+          return facts;
+        },
+        dispatch: async ({ route, delivery }: any) => {
+          assert.equal(route.sessionKey, sessionKey);
+          await delivery.deliver({ text: "Reply in the DM" });
+        },
+      },
+      text: { chunkText: (text: string) => [text] },
+    },
+  };
+  const quiet = () => {};
+  await dispatchInbound(ctx, transport, { ...dm, senderId: "55", voiceMessage: { attachment: {} } } as any, quiet);
+  assert.equal(ingressCalls, 1);
+  assert.equal(contexts, 0);
+  assert.equal(typing, 0);
+  assert.deepEqual(sent, []);
+  ingress.ingress.admission = "dispatch";
+  await dispatchInbound(ctx, transport, dm, quiet);
+  assert.equal(ingressCalls, 2);
+  assert.deepEqual(routedSenders, ["55", "33"]);
+  assert.equal(contexts, 1);
+  assert.deepEqual(sent, [["77", "Reply in the DM", dm.id]]);
+});
+
+function queuedDmFixture() {
+  const controller = new AbortController();
+  const waitingTurn = Promise.withResolvers<void>();
+  const dispatched: string[] = [];
+  const checked: string[] = [];
+  const effects: string[] = [];
+  const events: string[] = [];
+  let approved = true;
+  const dm: FluxerMessage = {
+    ...message, id: "501", scope: "direct", guildId: undefined, channelId: "77", mentionedIds: [],
+  };
+  const ctx = {
+    cfg: config, account: { ...account, dmPolicy: "pairing" },
+    channelRuntime: {
+      routing: { resolveAgentRoute: ({ peer }: any) => ({
+        agentId: account.agentId, sessionKey: "fixture:" + peer.kind + ":" + peer.id, matchedBy: "binding.peer",
+      }) },
+      pairing: { upsertPairingRequest: async () => { effects.push("pairing"); return { created: true, code: "FIXTURE" }; } },
+      inbound: {
+        ingress: { resolveStable: async ({ contextBinding }: any) => {
+          checked.push(contextBinding.messageId);
+          return { ingress: { admission: approved ? "dispatch" : "pairing-required" } };
+        } },
+        buildContext: (facts: any) => facts,
+        dispatch: async ({ ctxPayload }: any) => {
+          dispatched.push(ctxPayload.messageId);
+          if (ctxPayload.messageId === message.id) await waitingTurn.promise;
+        },
+      },
+    },
+  };
+  const transport = {
+    botId: "44", signal: controller.signal,
+    typing: async (target: string) => { if (target === dm.channelId) effects.push("typing"); },
+    storeAttachments: async () => { effects.push("media"); return { stored: [], failures: new Set() }; },
+    send: async () => { effects.push("send"); return "999"; },
+  } as any;
+  const enqueue = createInboundQueue(ctx, transport, (_level, event) => { events.push(event); });
+  return { controller, waitingTurn, dispatched, checked, effects, events, dm, enqueue, revoke: () => { approved = false; } };
+}
+
+test("queued DM rechecks pairing after revocation, before media, without a new challenge", async () => {
+  const f = queuedDmFixture();
+  try {
+    f.enqueue(message);
+    f.enqueue({
+      ...f.dm,
+      inboundAttachments: {
+        attachments: [{
+          id: "701", kind: "image", contentType: "image/png", size: 10,
+          url: "https://fluxer.example/image.png", fileName: "image.png",
+        }],
+        failures: new Set(),
+      },
+    });
+    await setImmediate();
+    assert.deepEqual(f.checked, [f.dm.id]);
+    assert.deepEqual(f.dispatched, [message.id]);
+    f.revoke();
+    f.enqueue({ ...message, id: "502" });
+    f.waitingTurn.resolve();
+    await setImmediate();
+    assert.deepEqual(f.effects, []);
+    assert.deepEqual(f.dispatched, [message.id, "502"]);
+    assert.deepEqual(f.checked, [f.dm.id, f.dm.id]);
+    assert.deepEqual(f.events.filter(event => event !== "inbound_dispatched"), []);
+  } finally {
+    f.controller.abort();
+    f.waitingTurn.resolve();
+  }
+});
+
+test("an admitted DM rejected by a full dispatch queue can replay once capacity returns", async () => {
+  const f = queuedDmFixture();
+  try {
+    f.enqueue(message);
+    const communityIds = Array.from({ length: 32 }, (_, i) => String(200 + i));
+    for (const id of communityIds) f.enqueue({ ...message, id });
+    f.enqueue(f.dm);
+    await setImmediate();
+    assert.deepEqual(f.dispatched, [message.id]);
+    assert.deepEqual(f.checked, [f.dm.id]);
+    assert.equal(f.events.filter(event => event === "inbound_queue_full").length, 1);
+    f.waitingTurn.resolve();
+    await setImmediate();
+    assert.deepEqual(f.dispatched, [message.id, ...communityIds]);
+
+    f.enqueue(f.dm);
+    f.enqueue(f.dm);
+    await setImmediate();
+    f.enqueue(f.dm);
+    await setImmediate();
+    assert.deepEqual(f.dispatched, [message.id, ...communityIds, f.dm.id]);
+    assert.deepEqual(f.checked, [f.dm.id, f.dm.id, f.dm.id]);
+    assert.deepEqual(f.effects, ["typing"]);
+  } finally {
+    f.controller.abort();
+    f.waitingTurn.resolve();
+  }
 });

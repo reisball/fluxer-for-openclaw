@@ -9,8 +9,8 @@ import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
 import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import {
-  acceptsChannel, accountId, configurationError, createLogger, createQueue, dispatchInbound,
-  inboundTrigger, isId, normalizeTarget, resolveAccount, resolveChannelAccount, textChunkLimit,
+  acceptsChannel, accountId, configurationError, createLogger, createInboundQueue,
+  isId, normalizeTarget, resolveAccount, resolveChannelAccount, textChunkLimit,
 } from "./channel.ts";
 
 // The public SDK formatter can include sensitive argument-derived details.
@@ -28,13 +28,14 @@ export const plugin = {
   id: channel,
   meta: {
     id: channel, label: displayName, selectionLabel: displayName, docsPath: channelDocsPath,
-    blurb: "Fluxer community text messages.",
+    blurb: "Fluxer community messages and opt-in direct messages.",
   },
   capabilities: {
-    chatTypes: ["channel"], media: true, blockStreaming: false,
+    chatTypes: ["channel", "direct"], media: true, blockStreaming: false,
     // The released host's audio-file target flags only the formats listed here.
     tts: { voice: { synthesisTarget: "audio-file", audioFileFormats: ["wav"], captionedFinalText: false } },
   } as const,
+  pairing: { idLabel: "Fluxer user ID" },
   config: {
     listAccountIds: () => [accountId],
     defaultAccountId: () => accountId,
@@ -63,7 +64,9 @@ export const plugin = {
       if (starting || liveAccounts.has(accountId)) throw new Error("Fluxer account already running");
       const sdk = ctx.channelRuntime;
       if (!sdk?.inbound?.buildContext || !sdk.inbound.dispatch || !sdk?.routing?.resolveAgentRoute ||
-          !sdk?.text?.chunkText) {
+          !sdk?.text?.chunkText ||
+          (ctx.account.dmPolicy !== "disabled" && !sdk.inbound.ingress?.resolveStable) ||
+          (ctx.account.dmPolicy === "pairing" && !sdk.pairing?.upsertPairingRequest)) {
         throw new Error("Fluxer: incompatible OpenClaw channel runtime");
       }
       const log = createLogger(ctx);
@@ -76,7 +79,7 @@ export const plugin = {
       const onAbort = () => finish(false);
       ctx.abortSignal.addEventListener("abort", onAbort, { once: true });
       const allowBot = createBotLoopGuard(ctx.account.botLoop);
-      let enqueue: ReturnType<typeof createQueue> | undefined;
+      let enqueue: ReturnType<typeof createInboundQueue> | undefined;
       let menus: ReturnType<typeof createFluxerReactionMenus> | undefined;
       starting = true;
       log("info", "channel_starting");
@@ -104,15 +107,12 @@ export const plugin = {
             log("warn", "transport_event_failed");
           },
           onReaction: (reaction) => menus?.react(reaction),
-          onMessage: (msg) => {
-            if (transport && inboundTrigger(msg, ctx.account, transport.botId)) enqueue?.(msg);
-          },
+          onMessage: (msg) => enqueue?.(msg),
         });
         if (ctx.abortSignal.aborted) return;
         const run = transport;
         menus = createFluxerReactionMenus(ctx, run, log);
-        enqueue = createQueue(run.signal, (msg) =>
-          dispatchInbound(ctx, run, msg, log, allowBot, undefined, statusToolPresentation, menus), log);
+        enqueue = createInboundQueue(ctx, run, log, allowBot, statusToolPresentation, menus);
         liveAccounts.set(accountId, run);
         if (ready) setConnected(true);
         if (await finished) throw new Error("Fluxer gateway disconnected permanently");
