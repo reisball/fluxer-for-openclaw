@@ -55,7 +55,7 @@ export interface SendOptions { signal?: AbortSignal; silent?: boolean }
 export interface Transport {
   readonly signal: AbortSignal;
   botId: string;
-  resolveCommunityId(channelId: string): Promise<string | undefined>;
+  resolveOutboundChannel(channelId: string): Promise<{ kind: "direct" } | { kind: "community"; guildId: string } | undefined>;
   isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
   editText(channelId: string, messageId: string, text: string): Promise<void>;
@@ -463,15 +463,16 @@ export async function createTransport({
     return {
       botId: id,
       signal: lifetime.signal,
-      async resolveCommunityId(channelId) {
+      async resolveOutboundChannel(channelId) {
         requireActive();
         if (!snowflake(channelId)) return;
         const result = await request(api + Routes.channel(channelId),
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]), token);
         const channel = record(result.data);
-        if (result.status === 200 && channel?.id === channelId && channel.type !== ChannelType.DM &&
-            channel.type !== ChannelType.GroupDM && snowflake(channel.guild_id)) {
-          return channel.guild_id;
+        if (result.status !== 200 || channel?.id !== channelId) return;
+        if (channel.type === ChannelType.DM && channel.guild_id == null) return { kind: "direct" };
+        if (channel.type !== ChannelType.DM && channel.type !== ChannelType.GroupDM && snowflake(channel.guild_id)) {
+          return { kind: "community", guildId: channel.guild_id };
         }
       },
       async isDirectConversation(channelId, senderId, signal) {

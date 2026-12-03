@@ -482,13 +482,14 @@ test("explicit outbound community lookup requires a matching accessible Fluxer c
   await nextTurn();
   Socket.sockets[0].ready();
   const transport = await promise;
-  assert.equal(await transport.resolveCommunityId("20"), "30");
-  for (const target of ["21", "22", "23", "24", "20?bad"]) {
-    assert.equal(await transport.resolveCommunityId(target), undefined, target);
+  assert.deepEqual(await transport.resolveOutboundChannel("20"), { kind: "community", guildId: "30" });
+  assert.deepEqual(await transport.resolveOutboundChannel("22"), { kind: "direct" });
+  for (const target of ["21", "23", "24", "20?bad"]) {
+    assert.equal(await transport.resolveOutboundChannel(target), undefined, target);
   }
   assert.deepEqual(calls.slice(2).map(({ url, init }) => [
     url, init.method, new Headers(init.headers).get("Authorization"), init.redirect,
-  ]), ["20", "21", "22", "23", "24"].map(id =>
+  ]), ["20", "22", "21", "23", "24"].map(id =>
     [origin + "/api/v1/channels/" + id, "GET", "Bot " + token, "error"]));
 });
 

@@ -22,7 +22,8 @@ type Proof = { turn: Turn; replyToId?: string; expiresAt: number };
 const proofKey = "fluxerCurrentDmReply";
 const proofLifetimeMs = 15 * 60_000;
 const maxProofs = 256;
-const denied = () => new Error("Fluxer DM send requires an authorized reply to the current direct conversation");
+export const dmReplyDeniedMessage = "Fluxer DM send requires an authorized reply to the current direct conversation";
+const denied = () => new Error(dmReplyDeniedMessage);
 
 // A reserved marker is a DM intent, even if its value is unusable.
 export function assertNoDmReplyMarker(payload?: ReplyPayload) {

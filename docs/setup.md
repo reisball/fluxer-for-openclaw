@@ -266,7 +266,10 @@ The `message` tool can also send text or attachments to the current admitted
 ID. Fluxer verifies the conversation and recipient; no community allowlist is
 required. The reply authority is local to the running bot account. Sends that
 require restart-safe queue persistence, group DMs, and unsolicited outbound
-DMs are not supported.
+DMs are not supported. A deferred completion after the original inbound turn
+has ended cannot use the original turn’s reply authority. If Fluxer identifies
+the target as a 1:1 DM but the send has no reply authority, the plugin rejects
+it before dispatch rather than retrying it.
 
 ### Attachment limits
 

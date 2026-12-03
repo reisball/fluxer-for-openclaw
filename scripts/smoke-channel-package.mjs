@@ -1639,7 +1639,7 @@ for (const [accountId, dmPolicy] of [
 
     if (dmPolicy === "allowlist") {
       // Allow the target past the local channel filter, then prove that
-      // explicit outbound still rejects a DM after the community lookup.
+      // explicit outbound still rejects a confirmed DM after the channel lookup.
       const explicitConfig = { ...dmConfig, channels: {
         [channel]: named ? { accounts: { [accountId]: {
           ...dmConfig.channels[channel].accounts[accountId], channelId: undefined,
@@ -1647,7 +1647,11 @@ for (const [accountId, dmPolicy] of [
       } };
       await assert.rejects(plugin.outbound.sendText({
         cfg: explicitConfig, accountId, to: dmAddress, text: "Not an explicit DM",
-      }), /not an accessible allowed community channel/);
+      }), {
+        name: "PlatformMessageNotDispatchedError",
+        message: "Fluxer DM send requires an authorized reply to the current direct conversation",
+        retryable: false,
+      });
       assert.deepEqual(dmRequests.map(request => request.kind), [...trafficKinds, "lookup"]);
     }
     assert.equal(posts.length, beforeCommunityPosts, "DM replies must not use the configured community channel");
@@ -1738,7 +1742,9 @@ for (const [filters, accepted, sent, rejected] of [
 
     const before = posts.length;
     for (const to of rejected) {
-      await assert.rejects(plugin.outbound.sendText({ cfg: routingConfig, to, text: "Rejected" }), /Fluxer target/);
+      await assert.rejects(plugin.outbound.sendText({ cfg: routingConfig, to, text: "Rejected" }), to === "805"
+        ? { message: "Fluxer DM send requires an authorized reply to the current direct conversation", retryable: false }
+        : /Fluxer target/);
     }
     assert.equal(posts.length, before, "No POST for rejected destinations");
     for (const to of sent) {

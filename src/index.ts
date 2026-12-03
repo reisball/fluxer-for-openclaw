@@ -1,10 +1,11 @@
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 import { buildChannelProgressDraftLine, createChannelDeliveryAccumulator, createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.ts";
 import { createBotLoopGuard } from "./bot-loop.ts";
-import { assertNoDmReplyMarker, createDmReplyAuthority, type PrepareSend } from "./dm-reply-authority.ts";
+import { assertNoDmReplyMarker, createDmReplyAuthority, dmReplyDeniedMessage, type PrepareSend } from "./dm-reply-authority.ts";
 import { createTransport } from "./transport.ts";
 import type { Transport } from "./transport.ts";
 import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
@@ -313,8 +314,14 @@ async function resolveOutboundTarget(ctx: any) {
     if (!await transport!.isDirectConversation(target, dm.senderId, ctx.signal)) {
       throw new Error("Fluxer target is not the admitted one-to-one direct conversation");
     }
-  } else if (!acceptsCommunity(account, await transport!.resolveCommunityId(target))) {
-    throw new Error("Fluxer target is not an accessible allowed community channel");
+  } else {
+    const destination = await transport!.resolveOutboundChannel(target);
+    if (destination?.kind === "direct") {
+      throw new PlatformMessageNotDispatchedError(dmReplyDeniedMessage, { retryable: false });
+    }
+    if (destination?.kind !== "community" || !acceptsCommunity(account, destination.guildId)) {
+      throw new Error("Fluxer target is not an accessible allowed community channel");
+    }
   }
   assertConnected();
   return {
