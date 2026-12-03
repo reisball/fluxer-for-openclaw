@@ -59,14 +59,20 @@ export const plugin = {
     }) {
       const account = resolveChannelAccount(ctx.cfg, ctx.accountId);
       const id = normalizeTarget(ctx.target);
-      // Only named accounts need a custom session route. Legacy sends keep the
-      // host's existing delivery target and do not re-key agent runs.
-      if (!id || !account.named || !account.enabled || !acceptsChannel(account, id)) return null;
-      const sessionKey = await accountConversationSessionKey(ctx.cfg, account, ctx.agentId, id);
+      if (!id || !account.enabled || !acceptsChannel(account, id)) return null;
+      const peer = { kind: "channel" as const, id };
+      // The hook replaces Core's fallback even when it returns null. Keep the
+      // native legacy session key so confirmed cron/gateway sends are recorded.
+      const sessionKey = account.named
+        ? await accountConversationSessionKey(ctx.cfg, account, ctx.agentId, id)
+        : (await import("openclaw/plugin-sdk/routing")).buildOutboundBaseSessionKey({
+          cfg: ctx.cfg, agentId: ctx.agentId, channel, accountId: account.accountId, peer,
+        });
       return {
         sessionKey, baseSessionKey: sessionKey, recipientSessionExact: false,
-        peer: { kind: "channel" as const, id }, chatType: "channel" as const,
-        from: `${targetPrefix}${id}`, to: `${targetPrefix}${id}`,
+        peer, chatType: "channel" as const,
+        from: account.named ? `${targetPrefix}${id}` : `${targetPrefix}channel:${id}`,
+        to: account.named ? `${targetPrefix}${id}` : id,
       };
     },
   },

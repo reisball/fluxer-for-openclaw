@@ -21,10 +21,12 @@ const nativeModules = {
   "2026.11.12": {
     registry: "runtime-Bt3Mq61b.mjs", empty: "registry-empty-DczuQDzf.mjs",
     cron: "delivery-target-COgjGuhy.mjs", agent: "agent-delivery-CV_67IZL.mjs",
+    recovery: "delivery-queue-recovery-BiLagsU5.mjs",
   },
   "2026.12.1": {
     registry: "runtime-Bp-aPyRe.mjs", empty: "registry-empty-BemZ6KCg.mjs",
     cron: "delivery-target-Cam1y4tG.mjs", agent: "agent-delivery-C2K1ajT3.mjs",
+    recovery: "delivery-queue-recovery-CUrX17FB.mjs",
     tools: "openclaw-tools-D9no2XGP.mjs", snapshot: "runtime-snapshot-lCQhBNp0.mjs",
   },
 }[version];
@@ -253,6 +255,7 @@ async function waitFor(predicate, message) {
 async function checkNativeDelivery(hostModule) {
   const { i: resolveDeliveryTarget } = await hostModule(nativeModules.cron);
   const { t: resolveAgentDeliveryPlanWithSessionRoute } = await hostModule(nativeModules.agent);
+  const { y: commitConfirmedVisibleMessage } = await hostModule(nativeModules.recovery);
   const legacyToken = process.env.FLUXER_BOT_TOKEN;
   bots.set(legacyToken, { accountId: "default", botId: "92" });
   const runningLegacy = start("default", legacyCfg);
@@ -263,8 +266,8 @@ async function checkNativeDelivery(hostModule) {
     const sessionContext = { usedSharedMainFallback: false };
     for (const [config, accountId] of [[cfg, "alpha"], [cfg, "beta"], [legacyCfg, undefined]]) {
       const bot = accountId ?? "default";
-      // Legacy delivery must not override the host's session choice.
-      const sessionKey = accountId ? "agent:fixture:" + channel + ":channel:" + accountId + "-20" : undefined;
+      // Preserve the channel session used by the single-account plugin's native cron.
+      const sessionKey = "agent:fixture:" + channel + ":channel:" + (accountId ? accountId + "-" : "") + "20";
       for (const to of ["20", channel + ":20"]) {
         const label = bot + " " + to;
         const cron = await resolveDeliveryTarget(config, "fixture", {
@@ -295,6 +298,13 @@ async function checkNativeDelivery(hostModule) {
           assert.equal(posts.length, before + 1, text + " must post exactly once");
           const { accountId: postedAccount, target, fields } = posts.at(-1);
           assert.deepEqual([postedAccount, target, fields.content], [bot, "20", text]);
+          if (path === "cron" && bot === "default") {
+            const recorded = await commitConfirmedVisibleMessage({
+              config, channel, to: destination, accountId: selectedAccount, route: cron.sessionRoute,
+              payload: { text }, deliveryId: "legacy-cron-" + to, payloadIndex: 0,
+            });
+            assert.ok(recorded.ok && !recorded.skipped, "Legacy cron delivery must be recorded: " + JSON.stringify(recorded));
+          }
         }
       }
     }
