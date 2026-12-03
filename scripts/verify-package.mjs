@@ -91,6 +91,7 @@ try {
     symlinkSync(resolve(process.env.OPENCLAW_SDK_ROOT), join(deps, "openclaw"), "dir");
     execFileSync(process.execPath, ["scripts/smoke-channel-package.mjs", staged, join(temp, "state")], { stdio: "inherit" });
     execFileSync(process.execPath, ["scripts/smoke-multi-account.mjs", staged, join(temp, "accounts-state")], { stdio: "inherit" });
+    execFileSync(process.execPath, ["scripts/smoke-account-lifecycle.mjs", staged, join(temp, "lifecycle-state")], { stdio: "inherit" });
   }
   console.log(`Package verified: ${result.filename} (${result.integrity})`);
 } finally {
