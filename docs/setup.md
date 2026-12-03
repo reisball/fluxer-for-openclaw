@@ -126,7 +126,9 @@ binding, not an account-prefixed ID. Named accounts keep separate channel
 sessions even if they route to the same agent or the channel IDs match. This
 also means named accounts do not use `session.groupScope: "main"` to share
 community conversation history. The flat legacy account retains its existing
-session keys.
+channel session keys for inbound and scheduled delivery. On the flat account,
+the native delivery planner for `openclaw agent --deliver` now also returns
+the target channel's session route.
 
 Automatic replies use the bot that received the message. For an explicit
 `message` send, specify `channel: "fluxer-for-openclaw"`, the intended

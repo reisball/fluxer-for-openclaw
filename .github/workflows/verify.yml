@@ -37,5 +37,11 @@ jobs:
       - run: npm ci --legacy-peer-deps
       - name: Install pinned SDK fixture outside the checkout
         run: npm install --prefix "$RUNNER_TEMP/fluxer-sdk" --ignore-scripts --no-audit --no-fund --no-package-lock --no-save "openclaw@$OPENCLAW_SDK_VERSION"
+      - name: Run unit tests that require the pinned SDK
+        run: |
+          sdk_root="$RUNNER_TEMP/fluxer-sdk/node_modules/openclaw"
+          ln -s "$sdk_root" node_modules/openclaw
+          node --input-type=module -e 'import.meta.resolve("openclaw/plugin-sdk/channel-secret-basic-runtime")'
+          node --test test/secret-contract.test.ts
       - run: npm run build
       - run: OPENCLAW_SDK_ROOT="$RUNNER_TEMP/fluxer-sdk/node_modules/openclaw" npm run verify:package
