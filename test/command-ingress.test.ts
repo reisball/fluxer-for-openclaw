@@ -427,60 +427,53 @@ test("inbound authority follows the SDK live snapshot before and during turn pre
   });
 });
 
-test("/stop reaches native dispatch before the running turn completes, in the same conversation only", async () => {
+test("/stop cancels only the active conversation dispatch and remembers idle replays", { timeout: 5000 }, async () => {
   const { ctx, transport, deps, state, authorization } = harness({
     channels: { [channel]: { enabled: true, guildId: "11", agentId: "example", requireMention: true } },
   });
   const errors: string[] = [];
-  let release!: () => void;
-  const running = new Promise<void>(resolve => { release = resolve; });
-  let started!: () => void;
-  const ready = new Promise<void>(resolve => { started = resolve; });
-  let acknowledge!: () => void;
-  const stopped = new Promise<void>(resolve => { acknowledge = resolve; });
+  const ready = Promise.withResolvers<AbortSignal>();
+  const running = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>();
   const calls: any[] = [];
+  const replies: unknown[][] = [];
+  transport.send = async (...args) => { replies.push(args); stopped.resolve(); return "9345"; };
   ctx.channelRuntime.inbound.dispatch = async (input: any) => {
     input.assertAuthority();
     calls.push(input);
-    if (input.ctxPayload.message.rawBody === "work") {
-      started();
-      await running;
-      return;
-    }
-    assert.equal(input.ctxPayload.command.name, "stop");
-    assert.equal(input.replyOptions.isCommandTargetCurrent(), true);
-    acknowledge();
+    ready.resolve(input.replyOptions.abortSignal);
+    await running.promise;
   };
   const enqueue = createInboundQueue(ctx, transport, (_level, event) => {
     if (event === "inbound_dispatch_failed") errors.push(event);
   }, undefined, undefined, deps);
+  const stop = { ...message, id: "102", text: "<@44> /stop" };
+  enqueue({ ...stop, id: "106" }); // observed while idle; cannot acquire a later target
   enqueue({ ...message, text: "<@44> work" });
   try {
-    await ready;
-    const stop = { ...message, id: "102", text: "<@44> /stop" };
+    const signal = await ready.promise;
     state.allowed = false;
     enqueue(stop);
     await new Promise(resolve => setImmediate(resolve));
     state.allowed = true;
+    enqueue({ ...stop, id: "106" });
     enqueue({ ...stop, id: "103", channelId: "23" });
     enqueue({ ...stop, id: "104", text: "/stop", mentionedIds: [] });
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(calls.length, 1);
+    assert.equal(signal.aborted, false);
+    assert.deepEqual(replies, []);
     enqueue({ ...stop, id: "105" });
-    await Promise.race([stopped, new Promise((_, reject) => {
-      const timer = setTimeout(() => reject(new Error("stop did not bypass the active turn")), 1500);
-      timer.unref();
-    })]);
-    assert.equal(calls.length, 2);
-    assert.deepEqual(calls.map(call => call.route.sessionKey), [route.sessionKey, route.sessionKey]);
+    await stopped.promise;
+    assert.equal(signal.aborted, true);
+    assert.equal(transport.signal.aborted, false);
+    assert.equal(calls.length, 1, "stop must not dispatch a host-wide stop command");
+    assert.deepEqual(replies.map(args => args.slice(0, 3)), [["22", "Stop requested.", "105"]]);
     assert.equal(authorization.length, 2);
     assert.deepEqual(errors, []);
-  } finally {
-    release();
-  }
+  } finally { running.resolve(); }
 });
 
-test("/stop runs the real SDK fast-abort path without asking the model", {
+test("/stop cancels the real SDK reply resolver without dispatching a session-wide command", {
   skip: !sdkRoot && "Set OPENCLAW_SDK_ROOT to a pinned OpenClaw SDK checkout.",
   timeout: 15_000,
 }, async (t) => {
@@ -508,34 +501,53 @@ test("/stop runs the real SDK fast-abort path without asking the model", {
     return next(specifier, context);
   } });
   t.after(() => hooks.deregister());
-  const { ctx, transport } = harness({
+  const { ctx, transport, state } = harness({
     ...cfg, channels: { [channel]: { ...cfg.channels[channel], enabled: true } }, session: { store: join(dir, "sessions.json") },
     commands: { text: true, allowFrom: { [channel]: [message.senderId] } },
   });
-  const ready = Promise.withResolvers<void>();
-  const running = Promise.withResolvers<void>();
-  const stopped = Promise.withResolvers<void>();
+  state.route = { ...route, sessionKey: "agent:example:main" };
+  const ready = Promise.withResolvers<AbortSignal>();
+  const finished = Promise.withResolvers<void>();
+  const ack = Promise.withResolvers<void>();
+  const foreignWork = new AbortController();
   const replies: string[] = [];
-  transport.send = async (_channel, text) => { replies.push(text); return "9345"; };
+  transport.send = async (_channel, text) => { replies.push(text); ack.resolve(); return "9345"; };
   (ctx.channelRuntime as any).text = { chunkText: (text: string) => [text] };
   ctx.channelRuntime.inbound.buildContext = buildChannelInboundEventContext;
   ctx.channelRuntime.inbound.dispatch = async (input: any) => {
-    if (input.ctxPayload.MessageSid === "101") {
-      ready.resolve();
-      await running.promise;
-      return;
-    }
     try {
-      await dispatchChannelInboundTurn(input);
-      stopped.resolve();
-    } catch (error) { stopped.reject(error); }
+      assert.equal(input.ctxPayload.MessageSid, "101", "only the original message may reach SDK dispatch");
+      await dispatchChannelInboundTurn({
+        ...input,
+        replyResolver: async (_ctx: unknown, options: { abortSignal?: AbortSignal }) => {
+          assert.ok(options.abortSignal);
+          const signal = options.abortSignal;
+          ready.resolve(signal);
+          await Promise.race([
+            new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true })),
+            // Ensure a failed stop never leaves the SDK resolver held open.
+            new Promise<void>(resolve => foreignWork.signal.addEventListener("abort", () => resolve(), { once: true })),
+          ]);
+          return undefined;
+        },
+      });
+      finished.resolve();
+    } catch (error) {
+      ready.reject(error);
+      if (input.replyOptions.abortSignal.aborted && error === input.replyOptions.abortSignal.reason) finished.resolve();
+      else finished.reject(error);
+    }
   };
   const enqueue = createInboundQueue(ctx, transport, log, undefined, undefined, { authorize: resolveCommandAuthorizationAsync });
   enqueue({ ...message, text: "<@44> work" });
   try {
-    await ready.promise;
+    const signal = await ready.promise;
     enqueue({ ...message, id: "106", text: "<@44> /stop" });
-    await stopped.promise;
-    assert.ok(replies.some(text => /agent was aborted/i.test(text)), replies.join("\n"));
-  } finally { running.resolve(); }
+    await ack.promise;
+    await finished.promise;
+    assert.equal(signal.aborted, true);
+    assert.equal(transport.signal.aborted, false);
+    assert.equal(foreignWork.signal.aborted, false);
+    assert.deepEqual(replies, ["Stop requested."]);
+  } finally { foreignWork.abort(); }
 });
