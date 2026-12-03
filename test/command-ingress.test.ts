@@ -553,13 +553,30 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
   const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import(sdkUrl("channel-inbound"));
   const hooks = registerHooks({ resolve(specifier, context, next) {
     const module = specifier.replace(/^openclaw\/plugin-sdk\//, "");
-    if (["reply-chunking", "command-primitives-runtime", "channel-mention-gating", "routing"].includes(module)) {
+    if (["reply-chunking", "command-primitives-runtime", "channel-mention-gating", "routing", "command-auth-native"].includes(module)) {
       return { url: sdkUrl(module), shortCircuit: true };
     }
     return next(specifier, context);
   } });
   t.after(() => hooks.deregister());
   const isStop = await loadFluxerStopDetector();
+  await t.test("ordinary community text survives the final command-only mention pass", async () => {
+    const fixture = harness({
+      ...cfg, messages: { groupChat: { mentionPatterns: [String.raw`^assistant(?=\s+stop$)`] } },
+    });
+    const text = String.raw`assistant\nstop`;
+    const dispatched = Promise.withResolvers<string[]>();
+    const ids: string[] = [];
+    fixture.ctx.channelRuntime.inbound.dispatch = async (input: any) => {
+      input.assertAuthority();
+      ids.push(input.ctxPayload.message.rawBody);
+      if (input.ctxPayload.messageId === "122") dispatched.resolve(ids);
+    };
+    const enqueue = createInboundQueue(fixture.ctx, fixture.transport, log, isStop, undefined, undefined, fixture.deps);
+    enqueue({ ...message, id: "121", text });
+    enqueue({ ...message, id: "122", text: "ordinary follow-up" });
+    assert.deepEqual(await dispatched.promise, [text, "ordinary follow-up"]);
+  });
   const { ctx, transport, state } = harness({
     ...cfg, channels: { [channel]: { ...cfg.channels[channel], enabled: true, dmPolicy: "open", allowFrom: ["*"] } }, session: { store: join(dir, "sessions.json") },
     commands: { text: true, allowFrom: { [channel]: [message.senderId] } },

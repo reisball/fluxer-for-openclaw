@@ -114,21 +114,27 @@ type StopDetector = (
 ) => boolean;
 
 export async function loadFluxerStopDetector(): Promise<StopDetector> {
-  const [{ isAbortRequestText }, { buildMentionRegexes }, { parseAgentSessionKey }] = await Promise.all([
-    import("openclaw/plugin-sdk/command-primitives-runtime"),
-    import("openclaw/plugin-sdk/channel-mention-gating"),
-    import("openclaw/plugin-sdk/routing"),
-  ]);
+  const [{ isAbortRequestText }, { buildMentionRegexes }, { parseAgentSessionKey }, { normalizeCommandBody }] =
+    await Promise.all([
+      import("openclaw/plugin-sdk/command-primitives-runtime"),
+      import("openclaw/plugin-sdk/channel-mention-gating"),
+      import("openclaw/plugin-sdk/routing"),
+      import("openclaw/plugin-sdk/command-auth-native"),
+    ]);
   return (text, cfg, route, community, botUsername) => {
     const isStop = (body: string) => isAbortRequestText(body, { botUsername });
     const input = text.replace(/\r\n?/g, "\n");
-    if (isStop(input)) return true;
     const agentId = (route?.sessionKey && parseAgentSessionKey(route.sessionKey)?.agentId) || route?.agentId;
     // The pinned SDKs expose the validated patterns, not Core's command
     // mention stripper. Command stripping is independent of mention gating.
     const mentions = community ? buildMentionRegexes(cfg, agentId).map(pattern =>
       new RegExp(pattern.source, pattern.flags + "g")) : undefined;
-    return normalizeStopCommandText(input, mentions).some(isStop);
+    const [fastAbortText, rawTriggerText, finalCommandText] = normalizeStopCommandText(input, mentions);
+    if (isStop(fastAbortText)) return true;
+    // Core's raw trigger handles phrases, not slash commands. The SDK's
+    // abort predicate has the same phrase semantics for non-slash text.
+    if (!rawTriggerText.startsWith("/") && isStop(rawTriggerText)) return true;
+    return normalizeCommandBody(finalCommandText ?? rawTriggerText, { botUsername }) === "/stop";
   };
 }
 
@@ -142,7 +148,7 @@ export function normalizeStopCommandText(text: string, mentions?: RegExp[]) {
   const commandText = stripped.replaceAll("\\n", " ").trim();
   // Check Core's fast-abort input, the raw abort trigger and its final slash
   // command separately; mention patterns can remove different text per pass.
-  return mentions ? [stripped, commandText, stripMentions(commandText)] : [stripped, commandText];
+  return mentions ? [stripped, commandText, stripMentions(commandText)] as const : [stripped, commandText] as const;
 }
 
 async function authorizeMenuCommand(
