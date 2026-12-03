@@ -18,7 +18,7 @@ process.env.OPENCLAW_CONFIG_PATH = join(stateDir, "openclaw.json");
 process.env.FLUXER_BOT_TOKEN = "fixture-token-not-a-secret";
 const sdkPath = join(staged, "node_modules/openclaw");
 const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8"));
-assert.ok(["2026.11.12", "2026.12.1-beta.3"].includes(version), "Use a pinned SDK fixture");
+assert.ok(["2026.11.12", "2026.12.1-beta.3", "2026.12.1"].includes(version), "Use a pinned SDK fixture");
 const { getMediaDir, encodePngRgba, saveMediaBuffer } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/media-runtime.js")));
 const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-inbound.js")));
 const { resolveAgentRoute } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/routing.js")));
@@ -321,7 +321,7 @@ resolved.statusCardSummaryPlacement = "reply";
 assert.equal(resolved.statusCardRecap, false);
 assert.equal(resolved.statusCardMaxToolRows, 5);
 const started = plugin.gateway.startAccount({
-  cfg, account: resolved, abortSignal: controller.signal,
+  cfg, accountId: "default", account: resolved, abortSignal: controller.signal,
   getStatus: () => status, setStatus: (s) => { status = s; },
   channelRuntime: {
     routing: { resolveAgentRoute },
@@ -735,7 +735,9 @@ try {
   assert.deepEqual(await readFile(jarFact.path), jarBytes);
   for (const [id, file, bytes, type, suffix] of [
     ["28", inboundDocx, docxBytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", /\.docx$/],
-    ["29", mislabeledZip, zipBytes, "application/zip", /\.zip$/],
+    // The pinned stable SDK classifies this ZIP by its .jar extension.
+    ["29", mislabeledZip, zipBytes, ...(version === "2026.12.1"
+      ? ["application/java-archive", /\.jar$/] : ["application/zip", /\.zip$/])],
   ]) {
     socket.message(id, { content: "", attachments: [file] });
     await waitFor(() => dispatchedMessages.includes(id));
@@ -1176,7 +1178,7 @@ for (const mode of [undefined, "off", "first", "all"]) {
   status = {};
   socket = undefined;
   const running = plugin.gateway.startAccount({
-    cfg: modeConfig, account: plugin.config.resolveAccount(modeConfig), abortSignal: cancel.signal,
+    cfg: modeConfig, accountId: "default", account: plugin.config.resolveAccount(modeConfig), abortSignal: cancel.signal,
     getStatus: () => status, setStatus: s => { status = s; },
     channelRuntime: {
       routing: { resolveAgentRoute },

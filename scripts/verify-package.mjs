@@ -8,7 +8,7 @@ const temp = mkdtempSync(join(tmpdir(), "fluxer-for-openclaw-pack-"));
 try {
   const [result] = JSON.parse(execFileSync("npm", ["pack", "--json", "--pack-destination", temp], { encoding: "utf8" }));
   const members = result.files.map(({ path }) => path).sort();
-  assert.deepEqual(members, ["LICENSE", "README.md", "dist/index.js", "docs/setup.md", "openclaw.plugin.json", "package.json"]);
+  assert.deepEqual(members, ["LICENSE", "README.md", "dist/index.js", "dist/secret-contract-api.js", "docs/setup.md", "openclaw.plugin.json", "package.json"]);
   const archive = join(temp, result.filename);
   const read = (path) => execFileSync("tar", ["-xOf", archive, "package/" + path], { encoding: "utf8" });
   const manifest = JSON.parse(read("openclaw.plugin.json"));
@@ -90,6 +90,7 @@ try {
     }
     symlinkSync(resolve(process.env.OPENCLAW_SDK_ROOT), join(deps, "openclaw"), "dir");
     execFileSync(process.execPath, ["scripts/smoke-channel-package.mjs", staged, join(temp, "state")], { stdio: "inherit" });
+    execFileSync(process.execPath, ["scripts/smoke-multi-account.mjs", staged, join(temp, "accounts-state")], { stdio: "inherit" });
   }
   console.log(`Package verified: ${result.filename} (${result.integrity})`);
 } finally {

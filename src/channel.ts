@@ -8,9 +8,9 @@ import { deliverVoicePayload, voiceMediaOptions, type VoicePayload } from "./out
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import { OutboundAttachmentError } from "./outbound-attachment-error.ts";
 import { createStatusCard, statusCardModes, statusCardSummaryPlacements, statusCardToolRows, type ConfirmedFinalReply, type StatusToolPresentation } from "./status-card.ts";
-import { channel, targetPrefix } from "./identity.ts";
+import { channel, targetPrefix, accountId, isNamedAccountId } from "./identity.ts";
 
-export const accountId = "default";
+export { accountId };
 export const textChunkLimit = 1900;
 const levels = ["debug", "info", "warn", "error"] as const;
 const maxPending = 32;
@@ -19,10 +19,22 @@ const recentLimit = 2048;
 export const isId = (value: unknown): value is string =>
   typeof value === "string" && /^[1-9][0-9]{0,19}$/.test(value);
 
-export function resolveAccount(cfg: any, env = process.env) {
-  const raw = cfg.channels?.[channel];
+export function listAccountIds(cfg: any) {
+  const root = cfg?.channels?.[channel];
+  const named = Object.keys(root?.accounts ?? {}).filter(isNamedAccountId).sort();
+  const hasLegacy = root?.enabled === true || root?.origin !== undefined;
+  return hasLegacy || named.length === 0 ? [accountId, ...named] : named;
+}
+
+export function resolveAccount(cfg: any, env = process.env, id = accountId) {
+  const root = cfg?.channels?.[channel];
+  const named = id !== accountId;
+  const raw = named
+    ? (isNamedAccountId(id) && root?.accounts && Object.hasOwn(root.accounts, id) ? root.accounts[id] : undefined)
+    : root;
   return {
-    accountId,
+    accountId: id,
+    named,
     enabled: raw?.enabled === true,
     origin: raw?.origin,
     guildId: raw?.guildId,
@@ -45,13 +57,13 @@ export function resolveAccount(cfg: any, env = process.env) {
     statusCardMaxToolRows: raw?.statusCardMaxToolRows === undefined ? statusCardToolRows.default : raw.statusCardMaxToolRows,
     agentId: raw?.agentId,
     logLevel: levels.includes(raw?.logLevel) ? raw.logLevel : "info",
-    token: env.FLUXER_BOT_TOKEN?.trim(),
+    token: named ? (typeof raw?.token === "string" ? raw.token.trim() : undefined) : env.FLUXER_BOT_TOKEN?.trim(),
   };
 }
 
 // OpenClaw passes accountId as the second positional argument, never an environment.
-export function resolveChannelAccount(cfg: unknown, _accountId?: string) {
-  return resolveAccount(cfg);
+export function resolveChannelAccount(cfg: unknown, id?: string | null) {
+  return resolveAccount(cfg, process.env, id ?? accountId);
 }
 
 export type Account = ReturnType<typeof resolveAccount>;
@@ -77,7 +89,8 @@ export function configurationError(account: Account) {
       typeof account.botRequireMention !== "boolean" || typeof account.requireMention !== "boolean") {
     return "invalid mention or bot policy";
   }
-  if (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId)) {
+  if ((!account.named || account.agentId !== undefined) &&
+      (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId))) {
     return "agentId must name the intended OpenClaw agent";
   }
   if (!statusCardModes.includes(account.statusCard) || typeof account.statusCardSummary !== "boolean" ||
@@ -101,13 +114,14 @@ export function configurationError(account: Account) {
   if (!account.outboundAttachmentSettings) {
     return "invalid outboundAttachments: expected bounded integers and maxFileBytes at most maxTotalBytes";
   }
-  if (!account.token) return "FLUXER_BOT_TOKEN is required in the Gateway environment";
+  if (!account.token) return account.named ? "a resolved bot token is required for this account" :
+    "FLUXER_BOT_TOKEN is required in the Gateway environment";
 }
 
 export function createLogger(ctx: any) {
   return (level: typeof levels[number], event: string) => {
     if (levels.indexOf(level) < levels.indexOf(ctx.account.logLevel)) return;
-    const line = JSON.stringify({ timestamp: new Date().toISOString(), level, service: channel, accountId, event });
+    const line = JSON.stringify({ timestamp: new Date().toISOString(), level, service: channel, accountId: ctx.account.accountId, event });
     ctx.log?.[level]?.(line);
   };
 }
@@ -188,17 +202,24 @@ export function startTyping(transport: Transport, target: string, log: ReturnTyp
   return () => clearInterval(timer);
 }
 
-type ReplyModeConfig = Parameters<ReturnType<typeof import("openclaw/plugin-sdk/conversation-runtime")
-  .createTopLevelChannelReplyToModeResolver>>[0]["cfg"];
-
-async function resolveAutomaticReplyPlan(account: Account, cfg: ReplyModeConfig, startId: string) {
+async function resolveAutomaticReplyPlan(account: Account, startId: string) {
   // Unset is not "all": legacy media continuations are ordinary posts.
   if (account.replyToMode === undefined) return;
-  const [{ createTopLevelChannelReplyToModeResolver }, { createReplyReferencePlanner }] = await Promise.all([
-    import("openclaw/plugin-sdk/conversation-runtime"), import("openclaw/plugin-sdk/reply-runtime"),
-  ]);
-  const resolveMode = createTopLevelChannelReplyToModeResolver(channel);
-  return createReplyReferencePlanner({ replyToMode: resolveMode({ cfg, accountId, chatType: "channel" }), startId });
+  const { createReplyReferencePlanner } = await import("openclaw/plugin-sdk/reply-runtime");
+  return createReplyReferencePlanner({ replyToMode: account.replyToMode, startId });
+}
+
+type RoutingConfig = Parameters<typeof import("openclaw/plugin-sdk/routing").resolveAgentRoute>[0]["cfg"];
+
+export async function accountConversationSessionKey(cfg: RoutingConfig, account: Account, agentId: string, channelId: string) {
+  const { buildAgentSessionKey } = await import("openclaw/plugin-sdk/routing");
+  // Binding resolution always sees the real platform peer. Only the session
+  // identity is qualified; otherwise Core can share history between two bots.
+  return buildAgentSessionKey({
+    agentId, mainKey: cfg.session?.mainKey, channel, accountId: account.accountId,
+    peer: { kind: "channel", id: account.named ? `${account.accountId}-${channelId}` : channelId },
+    groupScope: account.named ? "per-group" : cfg.session?.groupScope,
+  });
 }
 
 async function resolveReferencedText(message: FluxerMessage, account: Account, botId: string) {
@@ -218,18 +239,23 @@ export async function dispatchInbound(
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
 ) {
   const { account, channelRuntime: runtime, cfg } = ctx;
+  const accountId = account.accountId;
   const abortSignal = transport.signal;
   const trigger = inboundTrigger(message, account, transport.botId);
   if (!trigger || abortSignal.aborted) return;
   const peer = { kind: "channel", id: message.channelId };
   const address = `${targetPrefix}${message.channelId}`;
-  const route = runtime.routing.resolveAgentRoute({
+  const bindingRoute = runtime.routing.resolveAgentRoute({
     cfg, channel, accountId, peer, guildId: message.guildId,
   });
-  if (route.agentId !== account.agentId || !route.matchedBy?.startsWith("binding.")) {
+  if ((account.agentId !== undefined && bindingRoute.agentId !== account.agentId) || !bindingRoute.matchedBy?.startsWith("binding.")) {
     log("warn", "agent_binding_missing_or_mismatched");
     return;
   }
+  const route = account.named ? { ...bindingRoute,
+    sessionKey: await accountConversationSessionKey(cfg, account, bindingRoute.agentId, message.channelId),
+  } : bindingRoute;
+  if (abortSignal.aborted) return;
   if (message.senderIsBot && !allowBot?.(message.channelId, message.senderId)) {
     log("debug", "bot_loop_guard_blocked");
     return;
@@ -327,7 +353,7 @@ export async function dispatchInbound(
       },
     });
     if (abortSignal.aborted) return;
-    const replyPlan = await resolveAutomaticReplyPlan(account, cfg, message.id);
+    const replyPlan = await resolveAutomaticReplyPlan(account, message.id);
     if (abortSignal.aborted) return;
     // The card measures from here, after inbound preparation and just before SDK dispatch.
     const cardMode = account.statusCard;

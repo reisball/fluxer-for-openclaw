@@ -31,6 +31,89 @@
 
 Apply the config and send a text message in Fluxer. The bot should answer with a linked reply. If it does not, check `openclaw channels status` and the Gateway logs. Set `logLevel` to `"debug"` in the channel config for more detail.
 
+## Multiple bots on one Gateway
+
+Use a named account for each bot. Each entry has its own full set of Fluxer
+options, including origin, community and channel settings, reply behavior,
+attachments and logging. Entries do not inherit settings or credentials from the
+flat legacy account or from each other.
+
+In this example, `FLUXER_SUPPORT_TOKEN` and `FLUXER_LAB_TOKEN` are set in the
+Gateway's protected environment and referenced through OpenClaw's native
+SecretRefs. Create and invite both bots in Fluxer first. The accounts can use the
+same instance or different instances.
+
+```json
+{
+  "plugins": { "entries": { "fluxer-for-openclaw": { "enabled": true } } },
+  "channels": {
+    "fluxer-for-openclaw": {
+      "accounts": {
+        "support": {
+          "enabled": true,
+          "origin": "https://fluxer.example",
+          "guildId": "123456789012345678",
+          "requireMention": true,
+          "replyToMode": "first",
+          "token": { "source": "env", "provider": "default", "id": "FLUXER_SUPPORT_TOKEN" }
+        },
+        "lab": {
+          "enabled": true,
+          "origin": "https://fluxer-lab.example",
+          "guildId": "987654321098765432",
+          "requireMention": false,
+          "replyToMode": "off",
+          "token": { "source": "env", "provider": "default", "id": "FLUXER_LAB_TOKEN" }
+        }
+      }
+    }
+  },
+  "bindings": [
+    {
+      "agentId": "support-agent",
+      "match": {
+        "channel": "fluxer-for-openclaw",
+        "accountId": "support",
+        "guildId": "123456789012345678"
+      }
+    },
+    {
+      "agentId": "lab-agent",
+      "match": { "channel": "fluxer-for-openclaw", "accountId": "lab" }
+    },
+    {
+      "agentId": "qa-agent",
+      "match": {
+        "channel": "fluxer-for-openclaw",
+        "accountId": "lab",
+        "peer": { "kind": "channel", "id": "987654321098765433" }
+      }
+    }
+  ]
+}
+```
+
+OpenClaw chooses the agent using its native binding precedence: a matching
+channel binding takes precedence over a community or account binding. Messages
+without a matching binding are ignored. Put the actual Fluxer channel ID in the
+binding, not an account-prefixed ID. Named accounts keep separate channel
+sessions even if they route to the same agent or the channel IDs match. This
+also means named accounts do not use `session.groupScope: "main"` to share
+community conversation history. The flat legacy account retains its existing
+session keys.
+
+Automatic replies use the bot that received the message. For an explicit
+`message` send, specify `channel: "fluxer-for-openclaw"`, the intended
+`accountId` (for example `"lab"`), and the destination Fluxer channel ID.
+An unavailable or disallowed account or destination is rejected; the adapter
+does not try another bot. Each destination is checked using the selected bot's
+credentials and must belong to its configured community.
+
+The name `default` is reserved for the flat single-bot configuration shown
+above. Only that account uses `FLUXER_BOT_TOKEN`. Use `enabled` inside each
+named account to enable or disable that bot. A root-level `enabled` setting
+controls only the flat account; disable the plugin itself to stop all of them.
+
 ## Optional configuration for 0.2.0
 
 The basic setup above does not require these settings. To try the new options, merge the keys you want into your existing `channels.fluxer-for-openclaw` entry; keep your bot, agent, and binding settings.
