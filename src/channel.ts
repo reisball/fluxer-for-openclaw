@@ -300,6 +300,7 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
     inboundAttachmentLimits: resolveAttachmentLimits(raw?.inboundAttachments),
     outboundAttachmentSettings: resolveOutboundAttachmentSettings(raw?.outboundAttachments),
     voiceMediaLoadTimeoutSeconds: resolveVoiceMediaLoadTimeoutSeconds(raw?.voiceMediaLoadTimeoutSeconds),
+    captionedFinalText: raw?.captionedFinalText === undefined ? false : raw.captionedFinalText,
     showVoiceTranscript: raw?.showVoiceTranscript === true,
     voiceTranscriptReply: raw?.voiceTranscriptReply === true,
     statusCard: raw?.statusCard === undefined ? "off" : raw.statusCard,
@@ -384,6 +385,7 @@ export function configurationError(account: Account) {
   if (account.voiceMediaLoadTimeoutSeconds === undefined) {
     return "invalid voiceMediaLoadTimeoutSeconds: expected a bounded positive integer";
   }
+  if (typeof account.captionedFinalText !== "boolean") return "invalid captionedFinalText";
   if (!account.token) return account.named ? "a resolved bot token is required for this account" :
     "FLUXER_BOT_TOKEN is required in the Gateway environment";
 }
@@ -782,6 +784,19 @@ async function dispatchPreparedInbound(
   });
 }
 
+async function shouldHoldFinalVoiceText(ctx: any, route: CommandRoute, inboundAudio: boolean) {
+  const sdk = await import("openclaw/plugin-sdk/tts-runtime");
+  const config = sdk.resolveTtsConfig(ctx.cfg, {
+    agentId: route.agentId, channelId: channel, accountId: ctx.account.accountId,
+  });
+  if (config.mode !== "final") return false;
+  const session = await readFluxerCommandSession(ctx, route);
+  const auto = sdk.resolveTtsAutoMode({
+    config, prefsPath: await sdk.resolveTtsPrefsPathAsync(config), sessionAuto: session?.ttsAuto,
+  });
+  return auto === "always" || (auto === "inbound" && inboundAudio);
+}
+
 async function dispatchInboundTurn(
   ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
   route: CommandRoute, trigger: NonNullable<ReturnType<typeof inboundTrigger>>, transcriber?: VoiceTranscriber,
@@ -937,6 +952,11 @@ async function dispatchInboundTurn(
         onError: event => log("warn", event),
       })
       : undefined;
+    const captionFinal = account.captionedFinalText === true;
+    const holdFinalText = captionFinal && !command &&
+      await shouldHoldFinalVoiceText({ ...ctx, cfg: sender.cfg }, route, !!transcript);
+    if (abortSignal.aborted) return;
+    assertCommandCurrent();
     const stopTyping = startTyping(transport, message.channelId, log);
     const wantsRecap = !!card && (account.statusCardSummary || account.statusCardRecap);
     const appendSummary = !!card && account.statusCardSummary && account.statusCardSummaryPlacement === "append";
@@ -999,8 +1019,14 @@ async function dispatchInboundTurn(
             };
             try {
               if (voice) {
+                const supplement = captionFinal && info?.kind === "final" && payload.text?.trim()
+                  ? (await import("openclaw/plugin-sdk/reply-payload")).getReplyPayloadTtsSupplement(payload)
+                  : undefined;
                 await deliverVoicePayload({
-                  transport, target: message.channelId, payload, replyToId: postReplyToId, continuationReplyToId,
+                  transport, target: message.channelId,
+                  payload: supplement?.visibleTextAlreadyDelivered ? { ...payload, text: undefined } : payload,
+                  replyToId: postReplyToId,
+                  continuationReplyToId: supplement ? undefined : continuationReplyToId,
                   media: await voiceMediaOptions(cfg), mediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds,
                   signal: abortSignal,
                   textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
@@ -1085,6 +1111,7 @@ async function dispatchInboundTurn(
         replyPipeline: {},
         replyOptions: {
           ...card?.options, abortSignal,
+          ...(holdFinalText ? { disableBlockStreaming: true } : {}),
         },
         record: { onRecordError: () => log("warn", "session_record_failed") },
       });

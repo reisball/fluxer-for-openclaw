@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { nativeToneWav } from "./fixtures/voice.ts";
+
+let sdkEntry: string | undefined;
+try {
+  sdkEntry = import.meta.resolve("openclaw/plugin-sdk/channel-inbound");
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND") throw error;
+}
+
+test("native final-mode TTS reaches Fluxer as voice and optional standalone final text", {
+  skip: !sdkEntry && !process.env.OPENCLAW_SDK_ROOT && "Requires an installed OpenClaw peer SDK",
+  timeout: 30_000,
+}, async t => {
+  assert.ok(sdkEntry, "The pinned OpenClaw SDK must be resolvable");
+  const { version } = JSON.parse(await readFile(new URL("../../package.json", sdkEntry), "utf8"));
+  // Only test setup uses private exact-version registry bindings (as in smoke-dm-reply.mjs).
+  const bindings = {
+    "2026.11.12": ["runtime-Bt3Mq61b.mjs", "registry-empty-DczuQDzf.mjs"],
+    "2026.12.1": ["runtime-Bp-aPyRe.mjs", "registry-empty-BemZ6KCg.mjs"],
+  }[version];
+  if (!bindings && !process.env.OPENCLAW_SDK_ROOT) return t.skip("Requires a pinned SDK smoke version");
+  assert.ok(bindings, "Update native TTS fixture bindings for " + version);
+
+  const stateDir = await mkdtemp(join(tmpdir(), "fluxer-final-tts-"));
+  const env = {
+    OPENCLAW_STATE_DIR: stateDir,
+    OPENCLAW_CONFIG_PATH: join(stateDir, "openclaw.json"),
+    OPENCLAW_AGENT_DIR: join(stateDir, "agent"),
+    OPENCLAW_TTS_PREFS: join(stateDir, "tts.json"),
+  };
+  const oldEnv = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  t.after(async () => {
+    for (const [key, value] of Object.entries(oldEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(stateDir, { recursive: true, force: true });
+  });
+  t.mock.method(globalThis, "fetch", async () => assert.fail("This fixture must not call a real provider or Fluxer"));
+
+  const hostModule = (name: string) => import(new URL("../" + name, sdkEntry).href);
+  const { C: setActivePluginRegistry } = await hostModule(bindings[0]);
+  const { t: createEmptyPluginRegistry } = await hostModule(bindings[1]);
+  const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import("openclaw/plugin-sdk/channel-inbound");
+  const { resolveAgentRoute } = await import("openclaw/plugin-sdk/routing");
+  const { isReplyPayloadTtsSupplement } = await import("openclaw/plugin-sdk/reply-payload");
+  const { chunkText } = await import("openclaw/plugin-sdk/reply-runtime");
+  const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
+  const { plugin } = await import("../src/index.ts");
+  const { dispatchInbound, resolveAccount } = await import("../src/channel.ts");
+  const { voiceLimitsFromDiscovery } = await import("../src/outbound-voice.ts");
+
+  const channel = plugin.id;
+  const providerId = "tts-local-cli";
+  const audio = nativeToneWav();
+  const audioPath = join(stateDir, "tone.wav");
+  const speechLog = join(stateDir, "speech.log");
+  // Exercise the real bundled provider with a hermetic test executable: it
+  // records the speech input and emits valid PCM, without invoking a service.
+  const generator = join(stateDir, "speak.cjs");
+  await writeFile(audioPath, audio);
+  await writeFile(speechLog, "");
+  await writeFile(generator, String.raw`
+    const fs = require("node:fs");
+    const [audioPath, speechLog, text] = process.argv.slice(2);
+    fs.appendFileSync(speechLog, JSON.stringify(text) + "\n");
+    process.stdout.write(fs.readFileSync(audioPath));
+  `);
+  const registry = createEmptyPluginRegistry();
+  registry.channels.push({ pluginId: channel, plugin, source: "fluxer-native-final-tts-fixture" });
+  setActivePluginRegistry(registry, "fluxer-native-final-tts-fixture");
+  t.after(() => {
+    clearRuntimeConfigSnapshot();
+    setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-native-final-tts-reset");
+  });
+
+  const text = "This is the final visible reply.";
+  const spoken = "This narration is different from the visible reply.";
+  const response = text + "\n[[tts:text]]" + spoken + "[[/tts:text]]";
+  for (const [index, scenario] of [
+    { name: "enabled", caption: true, response },
+    { name: "omitted", caption: undefined, response },
+    { name: "synthesis skipped", caption: true, response: "Too short" },
+    { name: "TTS off retains streaming", caption: true, response: text },
+  ].entries()) {
+    await t.test(scenario.name, async () => {
+      const cfg = {
+        channels: { [channel]: { accounts: { fixture: {
+          enabled: true, origin: "https://fixture.fluxer.invalid", token: "fixture-token",
+          guildId: "30", replyToMode: "all", requireMention: false,
+          ...(scenario.caption === undefined ? {} : { captionedFinalText: scenario.caption }),
+        } } } },
+        plugins: { allow: [providerId, channel], entries: { [providerId]: { enabled: true } } },
+        agents: { list: [{ id: "fixture", default: true, workspace: stateDir }] },
+        bindings: [{ agentId: "fixture", match: { channel, accountId: "fixture" } }],
+        tts: {
+          auto: scenario.name === "TTS off retains streaming" ? "off" : "always", mode: "final", provider: providerId, prefsPath: env.OPENCLAW_TTS_PREFS,
+          providers: { [providerId]: {
+            command: process.execPath, args: [generator, audioPath, speechLog, "{{Text}}"], outputFormat: "wav",
+          } },
+        },
+        logging: { file: join(stateDir, "fixture.log") },
+      };
+      await writeFile(env.OPENCLAW_CONFIG_PATH, JSON.stringify(cfg));
+      setRuntimeConfigSnapshot(cfg);
+      const posts: Array<{ kind: "text" | "voice"; target: string; replyTo?: string; text?: string }> = [];
+      const hostDeliveries: Array<{ kind: string; text?: string; voice?: boolean; supplement: boolean }> = [];
+      const logs: string[] = [];
+      const inboundId = String(101 + index);
+      const transport = {
+        botId: "90",
+        signal: new AbortController().signal,
+        voiceLimits: voiceLimitsFromDiscovery(undefined),
+        async typing() {},
+        async send(target: string, text: string, replyTo?: string) {
+          posts.push({ kind: "text", target, replyTo, text });
+          return String(200 + posts.length);
+        },
+        async sendVoice(target: string, bytes: Buffer, metadata: { duration: number }, replyTo?: string) {
+          assert.deepEqual(bytes, audio);
+          assert.equal(metadata.duration, 1);
+          posts.push({ kind: "voice", target, replyTo });
+          return String(200 + posts.length);
+        },
+      };
+      await writeFile(speechLog, "");
+      const blockStreamingOverrides: Array<boolean | undefined> = [];
+      await dispatchInbound({
+        cfg,
+        account: resolveAccount(cfg, process.env, "fixture"),
+        channelRuntime: {
+          routing: { resolveAgentRoute },
+          text: { chunkText },
+          inbound: {
+            buildContext: buildChannelInboundEventContext,
+            dispatch: async (input: Parameters<typeof dispatchChannelInboundTurn>[0]) => {
+              return dispatchChannelInboundTurn({
+                ...input,
+                // Replace only model generation, not native dispatch, final-mode
+                // TTS policy/synthesis, payload normalization or the SDK queue.
+                async replyResolver(_ctx, options) {
+                  blockStreamingOverrides.push(options?.disableBlockStreaming);
+                  return { text: scenario.response };
+                },
+                delivery: {
+                  ...input.delivery,
+                  async deliver(payload, info) {
+                    hostDeliveries.push({ kind: info.kind, text: payload.text, voice: payload.audioAsVoice, supplement: isReplyPayloadTtsSupplement(payload) });
+                    return input.delivery.deliver(payload, info);
+                  },
+                },
+              });
+            },
+          },
+        },
+      }, transport as unknown as Parameters<typeof dispatchInbound>[1], {
+        id: inboundId, guildId: "30", channelId: "20", senderId: "40",
+        senderIsBot: false, text: "Please reply to me.", mentionedIds: [],
+      }, (level, event) => logs.push(level + ": " + event));
+      const shouldSpeak = scenario.response === response;
+      assert.equal(await readFile(speechLog, "utf8"), shouldSpeak ? JSON.stringify(spoken) + "\n" : "");
+      assert.deepEqual(hostDeliveries, [{
+        kind: "final", text: shouldSpeak ? text : scenario.response, voice: shouldSpeak ? true : undefined, supplement: shouldSpeak,
+      }]);
+      assert.deepEqual(posts, shouldSpeak ? [
+        { kind: "voice", target: "20", replyTo: inboundId },
+        { kind: "text", target: "20", replyTo: scenario.caption ? undefined : inboundId, text },
+      ] : [
+        { kind: "text", target: "20", replyTo: inboundId, text: scenario.response },
+      ], logs.join(", "));
+      assert.deepEqual(blockStreamingOverrides, [scenario.caption && cfg.tts.auto === "always" ? true : undefined],
+        "disable block streaming only on turns with the option enabled");
+    });
+  }
+});

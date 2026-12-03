@@ -66,6 +66,10 @@
           "botRequireMention": {
             "type": "boolean"
           },
+          "captionedFinalText": {
+            "type": "boolean",
+            "default": false
+          },
           "voiceMediaLoadTimeoutSeconds": {
             "type": "integer",
             "minimum": 1,
@@ -238,6 +242,10 @@
                 },
                 "botRequireMention": {
                   "type": "boolean"
+                },
+                "captionedFinalText": {
+                  "type": "boolean",
+                  "default": false
                 },
                 "voiceMediaLoadTimeoutSeconds": {
                   "type": "integer",
@@ -572,6 +580,10 @@
           "label": "Post live status cards as replies",
           "help": "When live cards are enabled, link the temporary card to the original message without notifying its author (off by default). Does not affect the final reply or summary."
         },
+        "accounts.*.captionedFinalText": {
+          "label": "Post final spoken reply text separately",
+          "help": "After an automatic final voice reply, post the final response text as a standalone message (off by default)."
+        },
         "accounts.*.voiceMediaLoadTimeoutSeconds": {
           "label": "Native voice media load timeout (seconds)",
           "help": "Time allowed to load the source audio for native voice sends (default: 15 seconds). Does not change synthesis, conversion, upload, or ordinary attachment timeouts."
@@ -632,6 +644,10 @@
         "includeReplyContext": {
           "label": "Include referenced message text",
           "help": "Pass eligible text already provided by Fluxer for a same-channel reply to the agent as untrusted context. Off by default; never fetches the referenced message."
+        },
+        "captionedFinalText": {
+          "label": "Post final spoken reply text separately",
+          "help": "After an automatic final voice reply, post the final response text as a standalone message (off by default)."
         },
         "voiceMediaLoadTimeoutSeconds": {
           "label": "Native voice media load timeout (seconds)",
