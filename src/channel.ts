@@ -90,6 +90,11 @@ async function prepareInboundSender(ctx: any, senderId: string, deps?: CommandDe
           (potentialCommand && textCommandsEnabled && current.commands?.text === false)) {
         throw new Error("Fluxer command account scope changed; send a new request.");
       }
+      // Core receives the prepared snapshot, including its command and owner
+      // grants. Don't pass that snapshot through a reload at SDK handoff.
+      if (current !== cfg) {
+        throw new Error("Fluxer command configuration changed; send a new request.");
+      }
     },
   };
   return sender;
@@ -589,11 +594,13 @@ async function dispatchPreparedInbound(
   const literal = message.senderIsBot || message.voiceMessage || message.inboundAttachments;
   const candidate = peer.kind === "channel" && route.sessionKey && !literal
     ? (/^\/status$/i.test(trigger.body) ? {name: "status" as const, body: "/status", hasArgs: false} : parseMenuCommand(trigger.body)) : undefined;
-  const potentialCommand = !literal && !!(candidate || /[/!]/.test(trigger.body) || cfg.session?.resetTriggers?.length);
-  const sender = await prepareInboundSender(ctx, message.senderId, commands, potentialCommand);
+  const commandSyntax = !literal && !!(candidate || /[/!]/.test(trigger.body));
+  const sender = await prepareInboundSender(ctx, message.senderId, commands,
+    !literal && (commandSyntax || !!cfg.session?.resetTriggers?.length));
   if (!sender || abortSignal.aborted) return;
   const mayInterpretCommand = !literal && (sender.id === message.senderId || !!candidate ||
-    (potentialCommand && await couldBeNativeCommand(trigger.body, sender.cfg)));
+    ((commandSyntax || !!sender.cfg.session?.resetTriggers?.length) &&
+      await couldBeNativeCommand(trigger.body, sender.cfg)));
   let command: { candidate: CommandCandidate; assertAuthorizedCurrent: () => void } | undefined;
   if (candidate) {
     const admission = await authorizeMenuCommand(ctx, message, candidate, sender, commands?.authorize);

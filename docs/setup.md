@@ -328,7 +328,9 @@ first prefix as the channel identifier, so do not use an account-only prefix
 there. Owner checks also apply to ordinary messages.
 An explicit `"*"` **entry** still grants commands to any otherwise admitted
 sender in its scope. These settings do not change the raw IDs used by the DM
-`allowFrom` list or by pairing.
+`allowFrom` list or by pairing. If OpenClaw reloads its configuration while
+a request is being prepared, the request may be dropped rather than sent with
+stale permissions. Send the command again or reopen the menu.
 
 In an allowed channel, use `/model` to choose a provider and then a model.
 Pay attention to OpenClaw's route, billing, and sign-in information before

@@ -349,6 +349,53 @@ test("inbound authority follows the SDK live snapshot before and during turn pre
     });
   }
 
+  for (const granted of [true, false]) {
+    await t.test(granted ? "publish grant during delegated reset preparation" :
+      "revoke grant at delegated reset handoff", async () => {
+      const withGrant = structuredClone(config);
+      withGrant.commands = { allowFrom: { [channel]: [message.senderId] } };
+      setRuntimeConfigSnapshot(granted ? config : withGrant);
+      const fixture = harness(getRuntimeConfigSnapshot());
+      const changed = granted ? withGrant : config;
+      fixture.ctx.channelRuntime.inbound.buildContext = input => {
+        if (granted) setRuntimeConfigSnapshot(changed);
+        return buildChannelInboundEventContext(input);
+      };
+      const recordDispatch = fixture.ctx.channelRuntime.inbound.dispatch;
+      fixture.ctx.channelRuntime.inbound.dispatch = async input => {
+        if (!granted) setRuntimeConfigSnapshot(changed);
+        await recordDispatch(input);
+      };
+      await assert.rejects(dispatch(fixture, "/new"), /command configuration changed/);
+      assert.deepEqual(fixture.dispatched, []);
+      await dispatch(fixture, "/new");
+      const [{ cfg: dispatchConfig, ctxPayload }] = fixture.dispatched;
+      const authority = await resolveCommandAuthorizationAsync({
+        cfg: dispatchConfig, ctx: ctxPayload, commandAuthorized: ctxPayload.CommandAuthorized,
+      });
+      assert.equal(authority.isAuthorizedSender, granted);
+    });
+  }
+
+  await t.test("recognize a newly published reset trigger on a multi-origin account", async () => {
+    const initial = structuredClone(config);
+    initial.channels[channel].accounts = { other: { enabled: true, origin: "https://second.invalid" } };
+    initial.commands = { allowFrom: { [channel]: ["default:33"] } };
+    setRuntimeConfigSnapshot(initial);
+    const fixture = harness(getRuntimeConfigSnapshot());
+    fixture.ctx.channelRuntime.inbound.buildContext = buildChannelInboundEventContext;
+    setRuntimeConfigSnapshot({ ...structuredClone(initial), session: { resetTriggers: ["freshstart"] } });
+    await dispatch(fixture, "freshstart");
+    assert.equal(fixture.dispatched.length, 1);
+    const [{ cfg: dispatchConfig, ctxPayload }] = fixture.dispatched;
+    assert.deepEqual(dispatchConfig.session.resetTriggers, ["freshstart"]);
+    assert.notEqual(ctxPayload.CommandInterpretationSuppressed, true);
+    const authority = await resolveCommandAuthorizationAsync({
+      cfg: dispatchConfig, ctx: ctxPayload, commandAuthorized: ctxPayload.CommandAuthorized,
+    });
+    assert.equal(authority.isAuthorizedSender, true);
+  });
+
   await t.test("publish second origin before turn preparation", async () => {
     const fixture = launch();
     addOrigin();
