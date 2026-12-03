@@ -60,7 +60,8 @@ function accountCommandScope(cfg: RoutingConfig, account: Account) {
   const configured = account.named ? root?.accounts?.[account.accountId] : root;
   const origin = normalizedOrigin(account.origin);
   // A stale event must not acquire a grant for an account whose origin changed.
-  if (normalizedOrigin(configured?.origin) !== origin || (account.enabled && !configured?.enabled)) return;
+  if (root?.enabled === false || normalizedOrigin(configured?.origin) !== origin ||
+      (account.enabled && configured?.enabled !== true)) return;
   const accounts = [root, ...Object.entries(root?.accounts ?? {})
     .filter(([id]) => isNamedAccountId(id)).map(([, config]) => config)];
   // Disabling a configured bot must not silently restore bare grants on a different origin.
@@ -68,18 +69,22 @@ function accountCommandScope(cfg: RoutingConfig, account: Account) {
   return origins.size > 1 ? "qualified" : "raw";
 }
 
-async function prepareCommandSender(ctx: any, senderId: string, deps?: CommandDeps) {
-  const readConfig = deps?.authorize ? () => ctx.cfg as RoutingConfig :
+async function prepareInboundSender(ctx: any, senderId: string, deps?: CommandDeps, potentialCommand = true) {
+  // The gateway supplies command ingress for every turn, so ordinary messages
+  // also read and recheck the same live topology as commands.
+  const readConfig = deps?.authorize || (!deps && !potentialCommand) ? () => ctx.cfg as RoutingConfig :
     (await import("openclaw/plugin-sdk/runtime-config-snapshot")).createRuntimeConfigReader(ctx.cfg);
   const cfg = readConfig();
   const scope = accountCommandScope(cfg, ctx.account);
   if (!scope) return;
+  const textCommandsEnabled = cfg.commands?.text !== false;
   const sender: CommandSender = {
     cfg,
     id: scope === "qualified" ? `${ctx.account.accountId}:${senderId}` : senderId,
     assertCurrent() {
       const current = readConfig();
-      if (accountCommandScope(current, ctx.account) !== scope || (cfg.commands?.text !== false && current.commands?.text === false)) {
+      if (accountCommandScope(current, ctx.account) !== scope ||
+          (potentialCommand && textCommandsEnabled && current.commands?.text === false)) {
         throw new Error("Fluxer command account scope changed; send a new request.");
       }
     },
@@ -153,7 +158,7 @@ async function prepareMenuSelection(
   if (!acceptsCommunity(ctx.account, message.guildId) || !acceptsChannel(ctx.account, message.channelId)) return;
   const route = await resolveInboundRoute(ctx, resolveInboundPeer(message), message, () => {});
   if (!route || route.sessionKey !== expected.sessionKey) return;
-  const sender = await prepareCommandSender(ctx, message.senderId, deps);
+  const sender = await prepareInboundSender(ctx, message.senderId, deps);
   const admission = sender && await authorizeMenuCommand(ctx, message, candidate, sender, deps?.authorize);
   if (!admission || transport.signal.aborted ||
       !sameCommandSession(await readFluxerCommandSession(ctx, route, deps?.readSession), expected) ||
@@ -566,7 +571,7 @@ async function dispatchPreparedInbound(
   direct?: Awaited<ReturnType<typeof prepareDirectIngress>>,
   commands?: FluxerCommandIngress,
 ) {
-  const { account, channelRuntime: runtime, cfg } = ctx;
+  const { account, cfg } = ctx;
   const abortSignal = transport.signal;
   const trigger = inboundTrigger(message, account, transport.botId);
   if (!trigger || abortSignal.aborted) return;
@@ -581,15 +586,14 @@ async function dispatchPreparedInbound(
   const literal = message.senderIsBot || message.voiceMessage || message.inboundAttachments;
   const candidate = peer.kind === "channel" && route.sessionKey && !literal
     ? (/^\/status$/i.test(trigger.body) ? {name: "status" as const, body: "/status", hasArgs: false} : parseMenuCommand(trigger.body)) : undefined;
-  const potentialCommand = !literal && (candidate || /[/!]/.test(trigger.body) || cfg.session?.resetTriggers?.length);
-  const sender = potentialCommand ? await prepareCommandSender(ctx, message.senderId, commands) : undefined;
-  // Retain the raw user ID on ordinary chat. In a multi-origin configuration
-  // a raw context cannot also be used as a fallback for command execution.
-  const commandSender = sender && (sender.id === message.senderId || candidate ||
-    await couldBeNativeCommand(trigger.body, sender.cfg)) ? sender : undefined;
+  const potentialCommand = !literal && !!(candidate || /[/!]/.test(trigger.body) || cfg.session?.resetTriggers?.length);
+  const sender = await prepareInboundSender(ctx, message.senderId, commands, potentialCommand);
+  if (!sender || abortSignal.aborted) return;
+  const mayInterpretCommand = !literal && (sender.id === message.senderId || !!candidate ||
+    (potentialCommand && await couldBeNativeCommand(trigger.body, sender.cfg)));
   let command: { candidate: CommandCandidate; assertAuthorizedCurrent: () => void } | undefined;
-  if (candidate && commandSender) {
-    const admission = await authorizeMenuCommand(ctx, message, candidate, commandSender, commands?.authorize);
+  if (candidate) {
+    const admission = await authorizeMenuCommand(ctx, message, candidate, sender, commands?.authorize);
     if (abortSignal.aborted) return;
     if (admission) {
       const { assertAuthorizedCurrent } = admission;
@@ -601,8 +605,7 @@ async function dispatchPreparedInbound(
     }
   }
   await dispatchInboundTurn(ctx, transport, message, log, route, trigger, transcriber, toolPresentation, {
-    sender: commandSender, command,
-    suppress: !!literal || (!commandSender && (!!potentialCommand || accountCommandScope(cfg, account) !== "raw")),
+    sender, command, suppress: !mayInterpretCommand,
   }, undefined, undefined, direct?.channelIngress);
 }
 
@@ -610,7 +613,7 @@ async function dispatchInboundTurn(
   ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
   route: CommandRoute, trigger: NonNullable<ReturnType<typeof inboundTrigger>>, transcriber?: VoiceTranscriber,
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
-  commandContext: { sender?: CommandSender; command?: {
+  commandContext: { sender: CommandSender; command?: {
     candidate: CommandCandidate; assertAuthorizedCurrent: () => void;
   }; suppress?: boolean },
   expected?: FluxerCommandSession, deps?: CommandDeps,
@@ -622,7 +625,7 @@ async function dispatchInboundTurn(
   const accountId = account.accountId;
   const address = `${targetPrefix}${message.channelId}`;
   const { command, sender, suppress } = commandContext;
-  const assertCommandCurrent = command?.assertAuthorizedCurrent ?? sender?.assertCurrent;
+  const assertCommandCurrent = command?.assertAuthorizedCurrent ?? sender.assertCurrent;
   const limitViolation = message.inboundAttachments?.limitViolation;
   if (limitViolation) {
     try {
@@ -637,7 +640,7 @@ async function dispatchInboundTurn(
     try {
       if (cfg.tools?.media?.audio?.enabled !== false && message.voiceMessage.attachment) {
         const audio = await transport.downloadVoice(message);
-        if (audio && !abortSignal.aborted) transcript = await transcribeVoice(audio, cfg, route, abortSignal, transcriber);
+        if (audio && !abortSignal.aborted) transcript = await transcribeVoice(audio, cfg, route, peer.kind, abortSignal, transcriber);
       }
     } catch { /* Provider failures can contain paths or secrets. */ }
     if (abortSignal.aborted) return;
@@ -709,11 +712,15 @@ async function dispatchInboundTurn(
       ...(command ? {
         command: { kind: "text-slash", name: command.candidate.name, body: command.candidate.body, authorized: true },
       } : {}),
-      ...(sender && sender.id !== message.senderId ? {
-        // DM admission takes the raw sender; native command checks on the
-        // final payload instead use the account-qualified command identity.
-        extra: { SenderId: sender.id, ...(peer.kind === "direct" ? { NativeDirectUserId: message.senderId } : {}) },
-      } : suppress ? { extra: { CommandInterpretationSuppressed: true } } : {}),
+      extra: {
+        // Keep the platform ID for DM admission and routing. The SDK also uses
+        // final SenderId for owner checks, independently of command suppression.
+        ...(sender.id !== message.senderId ? {
+          SenderId: sender.id,
+          ...(peer.kind === "direct" ? { NativeDirectUserId: message.senderId } : {}),
+        } : {}),
+        ...(suppress ? { CommandInterpretationSuppressed: true } : {}),
+      },
       ...(quote ? { supplemental: { quote } } : {}),
       ...(media.length ? { media } : {}),
       access: {
@@ -731,7 +738,7 @@ async function dispatchInboundTurn(
     if (abortSignal.aborted) return;
     if (expected && !sameCommandSession(await readFluxerCommandSession(ctx, route, deps?.readSession), expected)) return;
     if (abortSignal.aborted) return;
-    assertCommandCurrent?.();
+    assertCommandCurrent();
     // The card measures from here, after inbound preparation and just before SDK dispatch.
     const cardMode = account.statusCard;
     const card = toolPresentation && (cardMode === "plain" || cardMode === "icons" || cardMode === "detailed")
@@ -875,7 +882,7 @@ async function dispatchInboundTurn(
         },
         assertAuthority: () => {
           abortSignal.throwIfAborted();
-          assertCommandCurrent?.();
+          assertCommandCurrent();
         },
         replyPipeline: {},
         replyOptions: { abortSignal, ...card?.options },

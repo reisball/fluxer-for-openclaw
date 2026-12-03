@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import {
   dispatchFluxerMenuSelection, dispatchInbound, recheckFluxerMenu, resolveAccount,
@@ -213,4 +216,108 @@ test("multi-origin DM admission and the SDK context builder receive the raw ID",
   assert.equal(ctxPayload.sender.id, message.senderId);
   assert.equal(ctxPayload.extra.SenderId, "default:33");
   assert.equal(ctxPayload.extra.NativeDirectUserId, message.senderId);
+});
+
+test("the top-level disable switch invalidates prepared named-account text and reaction commands", async (t) => {
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    if (specifier !== "openclaw/plugin-sdk/routing") return next(specifier, context);
+    return { url: "data:text/javascript,export const buildAgentSessionKey = () => 'fixture:named:22';", shortCircuit: true };
+  } });
+  t.after(() => hooks.deregister());
+  for (const kind of ["text", "reaction"] as const) {
+    await t.test(kind, async () => {
+      const config = structuredClone(cfg) as any;
+      const settings = config.channels[channel];
+      settings.accounts = { "work-bot": { ...settings, enabled: true, origin: "https://work.invalid" } };
+      const { ctx, transport, deps, dispatched, authorization } = harness(config);
+      ctx.account = resolveAccount(config, {}, "work-bot");
+      ctx.channelRuntime.inbound.buildContext = input => {
+        assert.equal((input as any).command.authorized, true);
+        settings.enabled = false;
+        return input;
+      };
+      const pending = kind === "text"
+        ? dispatchInbound(ctx, transport, { ...message, text: "/verbose on" }, log, undefined, undefined, undefined, deps)
+        : dispatchFluxerMenuSelection(ctx, transport, reaction, { ...expected, sessionKey: "fixture:named:22" }, "/verbose on", log, deps);
+      await assert.rejects(pending, /command account scope changed/);
+      assert.equal(authorization.length, 1);
+      assert.equal(dispatched.length, 0);
+    });
+  }
+});
+
+const sdkRoot = process.env.OPENCLAW_SDK_ROOT;
+test("real SDK keeps command and owner authorization scoped on final context", {
+  skip: !sdkRoot && "Set OPENCLAW_SDK_ROOT to a pinned OpenClaw SDK checkout.",
+}, async (t) => {
+  const sdk = (module: string) => import(pathToFileURL(join(sdkRoot!, "dist", "plugin-sdk", module + ".js")).href);
+  const { buildChannelInboundEventContext } = await sdk("channel-inbound");
+  const { resolveCommandAuthorizationAsync } = await sdk("command-auth-native");
+  const { resolveStableChannelMessageIngress } = await sdk("channel-ingress-runtime");
+  const scenarios = [
+    { name: "same-origin bare", origin: "https://first.invalid/", grant: "33", sender: "33", owner: true, command: true },
+    { name: "multi-origin bare", origin: "https://second.invalid", grant: "33", sender: "default:33", owner: false, command: false },
+    { name: "multi-origin other account", origin: "https://second.invalid", grant: "other:33", sender: "default:33", owner: false, command: false },
+    { name: "multi-origin scoped", origin: "https://second.invalid", grant: "default:33", sender: "default:33", owner: true, command: true },
+  ];
+  for (const { name, origin, grant, sender, owner, command } of scenarios) {
+    await t.test(name, async () => {
+      const config = structuredClone(cfg) as any;
+      config.commands = { allowFrom: { [channel]: [grant] }, ownerAllowFrom: [grant] };
+      Object.assign(config.channels[channel], {
+        enabled: true, origin: "https://first.invalid", dmPolicy: "allowlist", allowFrom: ["33"],
+        accounts: { other: { enabled: false, origin } },
+      });
+      const { ctx, transport, deps, dispatched } = harness(config);
+      ctx.channelRuntime.inbound.buildContext = buildChannelInboundEventContext;
+      Object.assign(ctx.channelRuntime.inbound, { ingress: { resolveStable: resolveStableChannelMessageIngress } });
+      deps.authorize = resolveCommandAuthorizationAsync;
+
+      for (const [scope, body] of [
+        ["channel", "ordinary chat"], ["direct", "ordinary chat"], ["channel", "/verbose on"],
+      ] as const) {
+        const inbound = scope === "direct" ? { ...message, scope, guildId: undefined, text: body } : { ...message, text: body };
+        await dispatchInbound(ctx, transport, inbound, log, undefined, undefined, undefined, deps);
+        const turn = dispatched.at(-1);
+        assert.equal(turn?.ctxPayload.BodyForAgent, body);
+        const payload = turn.ctxPayload;
+        const authority = await resolveCommandAuthorizationAsync({
+          cfg: config, ctx: payload, commandAuthorized: payload.CommandAuthorized,
+        });
+        const suppressed = sender !== message.senderId && body === "ordinary chat";
+        assert.equal(authority.senderIsOwner, owner, scope + ": " + body);
+        assert.equal(authority.isAuthorizedSender, command && !suppressed, scope + ": " + body);
+        assert.equal(payload.SenderId, sender);
+        assert.equal(payload.CommandInterpretationSuppressed === true, suppressed);
+        if (scope === "direct") assert.equal(payload.NativeDirectUserId ?? payload.SenderId, message.senderId);
+      }
+      assert.equal(dispatched.length, 3);
+    });
+  }
+});
+
+test("the SDK live snapshot invalidates an ordinary turn prepared with a bare identity", {
+  skip: !sdkRoot && "Set OPENCLAW_SDK_ROOT to a pinned OpenClaw SDK checkout.",
+}, async (t) => {
+  const snapshotUrl = pathToFileURL(join(sdkRoot!, "dist", "plugin-sdk", "runtime-config-snapshot.js")).href;
+  const { setRuntimeConfigSnapshot, getRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } = await import(snapshotUrl);
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    if (specifier !== "openclaw/plugin-sdk/runtime-config-snapshot") return next(specifier, context);
+    return { url: snapshotUrl, shortCircuit: true };
+  } });
+  t.after(() => { hooks.deregister(); clearRuntimeConfigSnapshot(); });
+
+  const config = structuredClone(cfg) as any;
+  Object.assign(config.channels[channel], { enabled: true, origin: "https://first.invalid" });
+  setRuntimeConfigSnapshot(config);
+  const { ctx, transport, dispatched } = harness(getRuntimeConfigSnapshot());
+  ctx.channelRuntime.inbound.buildContext = input => {
+    const changed = structuredClone(config);
+    changed.channels[channel].accounts = { other: { enabled: true, origin: "https://second.invalid" } };
+    setRuntimeConfigSnapshot(changed);
+    return input;
+  };
+  await assert.rejects(dispatchInbound(ctx, transport, { ...message, text: "ordinary chat" },
+    log, undefined, undefined, undefined, {}), /command account scope changed/);
+  assert.deepEqual(dispatched, []);
 });

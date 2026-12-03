@@ -224,6 +224,7 @@ export async function transcribeVoice(
   audio: DownloadedVoice,
   cfg: TranscribeParams["cfg"],
   route: { agentId: string; sessionKey: string },
+  chatType: NonNullable<TranscribeParams["scopeContext"]>["chatType"],
   lifetime: AbortSignal,
   transcribe: VoiceTranscriber = transcribeWithSdk,
 ) {
@@ -237,7 +238,7 @@ export async function transcribeVoice(
     signal.throwIfAborted();
     const result = await runBoundedTranscription({
       capability: "audio", cfg, filePath, mime: FORMATS[audio.format].mime, agentId: route.agentId,
-      scopeContext: { channel, chatType: "channel", sessionKey: route.sessionKey },
+      scopeContext: { channel, chatType, sessionKey: route.sessionKey },
     }, signal, transcribe);
     signal.throwIfAborted();
     const transcript = result?.text?.slice(0, MAX_TRANSCRIPT_CHARS).replace(/[\p{Cc}\p{Cf}]/gu, " ").trim();

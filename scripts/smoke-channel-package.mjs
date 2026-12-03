@@ -1404,7 +1404,7 @@ for (const scenario of ["default", "same-origin", "bare", "other-account", "scop
   const sessionKey = named ? `agent:fixture:${channel}:channel:${accountId}-20` : route.sessionKey;
   const independentOrigin = "https://independent-fluxer.invalid";
   const commandCfg = {
-    ...cfg, commands: { allowFrom },
+    ...cfg, commands: { allowFrom, ownerAllowFrom: [grant] },
     channels: { [channel]: named
       ? { ...options,
         origin: multiOrigin && scenario !== "other-account" ? independentOrigin : options.origin + "/",
@@ -1440,7 +1440,7 @@ for (const scenario of ["default", "same-origin", "bare", "other-account", "scop
           const authority = await resolveCommandAuthorizationAsync({
             cfg, ctx: ctxPayload, commandAuthorized: ctxPayload.CommandAuthorized,
           });
-          commandTurns.push({ ...ctxPayload, nativeAuthorized: authority.isAuthorizedSender });
+          commandTurns.push({ ...ctxPayload, nativeAuthorized: authority.isAuthorizedSender, nativeOwner: authority.senderIsOwner });
           return { queuedFinal: false, counts: {} };
         },
       },
@@ -1485,7 +1485,10 @@ for (const scenario of ["default", "same-origin", "bare", "other-account", "scop
       await waitFor(() => commandTurns.at(-1)?.MessageSid === id);
     }
     assert.equal(commandTurns.find(turn => turn.MessageSid === "404").nativeAuthorized, authorized);
-    assert.equal(commandTurns.at(-1).SenderId, "40");
+    const ordinary = commandTurns.at(-1);
+    assert.equal(ordinary.SenderId, multiOrigin ? accountId + ":40" : "40");
+    assert.equal(ordinary.CommandInterpretationSuppressed === true, multiOrigin);
+    assert.equal(ordinary.nativeOwner, !multiOrigin || scenario === "scoped");
   } finally {
     cancel.abort();
     await running;

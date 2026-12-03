@@ -317,6 +317,8 @@ If they span multiple origins, including disabled accounts, use
 Use `default` for the top-level bot and the account key for a named bot.
 The same rule applies to the global fallback `commands.allowFrom["*"]`:
 a bare Fluxer user ID does not grant command access in a multi-origin setup.
+Use the account-qualified IDs for explicit Fluxer owners in
+`commands.ownerAllowFrom` too; owner checks also apply to ordinary messages.
 An explicit `"*"` **entry** still grants commands to any otherwise admitted
 sender in its scope. These settings do not change the raw IDs used by the DM
 `allowFrom` list or by pairing.

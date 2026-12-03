@@ -413,3 +413,25 @@ test("accepts PCM WAV with padded LIST metadata before audio", async (t) => {
   assert.deepEqual(await downloadVoice({ ...attachment, size: bytes.length }, endpoints, scope,
     "test-hidden", new AbortController().signal), { format: "wav", bytes });
 });
+
+test("admitted DM voice uses direct audio policy scope and keeps the bound session", async () => {
+  const p = pipeline();
+  Object.assign(p.account, { dmPolicy: "allowlist", allowFrom: [voice.senderId] });
+  const direct = { ...voice, scope: "direct" as const, guildId: undefined };
+  p.route.sessionKey = "agent:voice-agent:fluxer-for-openclaw:direct:33";
+  Object.assign(p.ctx.channelRuntime.inbound, { ingress: { resolveStable: async ({ subject }: any) => {
+    assert.equal(subject.stableId, voice.senderId);
+    return { ingress: { admission: "dispatch" } };
+  } } });
+  const scopes: unknown[] = [];
+  await dispatchInbound(p.ctx, p.transport, direct, p.log, undefined, async ({ agentId, scopeContext }) => {
+    assert.equal(agentId, p.route.agentId);
+    scopes.push(scopeContext);
+    return { text: "/reset" };
+  });
+  assert.deepEqual(scopes, [{
+    channel: "fluxer-for-openclaw", chatType: "direct", sessionKey: p.route.sessionKey,
+  }]);
+  assert.equal(p.dispatched.length, 1);
+  assert.equal(p.contexts[0].extra.CommandInterpretationSuppressed, true);
+});
