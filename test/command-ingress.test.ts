@@ -488,7 +488,8 @@ test("/stop cancels the real SDK reply resolver without dispatching a session-wi
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
-    await rm(dir, { recursive: true, force: true });
+    // SDK logging can finish a queued write after dispatch has settled.
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   await writeFile(settings.OPENCLAW_CONFIG_PATH, JSON.stringify({
     plugins: { enabled: false }, logging: { file: join(dir, "fixture.log") },
