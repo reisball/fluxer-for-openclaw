@@ -19,14 +19,14 @@ const native = {
     registry: "runtime-Bt3Mq61b.mjs", empty: "registry-empty-DczuQDzf.mjs",
     runner: "message-action-runner-CvbfJ67B.mjs", tools: "openclaw-tools-CWxeo_zi.mjs",
     turn: "message-action-turn-capability-BVGooYl8.mjs", mint: "r", revoke: "l",
-    route: "agent-runner-utils-BZQEQOYI.mjs",
+    route: "agent-runner-utils-BZQEQOYI.mjs", policy: "runtime-policy-session-key-BvTK5gWQ.mjs",
     outboundSession: "outbound-session-GAjuxExT.mjs", deliveryPlan: "agent-delivery-CV_67IZL.mjs",
   },
   "2026.12.1": {
     registry: "runtime-Bp-aPyRe.mjs", empty: "registry-empty-BemZ6KCg.mjs",
     runner: "message-action-runner-BGitXzOe.mjs", tools: "openclaw-tools-D9no2XGP.mjs",
     turn: "message-action-turn-capability-Dw-84tos.mjs", mint: "i", revoke: "u",
-    route: "agent-runner-utils-Bul36HgK.mjs",
+    route: "agent-runner-utils-Bul36HgK.mjs", policy: "runtime-policy-session-key-DuRtrvh2.mjs",
     outboundSession: "outbound-session-CXmgom1e.mjs", deliveryPlan: "agent-delivery-C2K1ajT3.mjs",
   },
 }[version];
@@ -38,6 +38,7 @@ const { n: runMessageAction } = await hostModule(native.runner);
 const { t: createOpenClawTools } = await hostModule(native.tools);
 const { [native.mint]: mint, [native.revoke]: revoke } = await hostModule(native.turn);
 const { a: buildThreadingToolContext } = await hostModule(native.route);
+const { t: resolveRuntimePolicySessionKey } = await hostModule(native.policy);
 const { a: resolveOutboundSessionRoute } = await hostModule(native.outboundSession);
 const { t: resolveAgentDeliveryPlanWithSessionRoute } = await hostModule(native.deliveryPlan);
 const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await sdk("channel-inbound");
@@ -55,6 +56,7 @@ const alpha = { enabled: true, origin, token: "fixture-alpha", dmPolicy: "allowl
   // Deliberately excludes all DM targets.
   channels: { "20": {} }, replyToMode: "off",
 };
+process.env.FLUXER_BOT_TOKEN = "fixture-flat";
 const beta = { enabled: true, origin, token: "fixture-beta", dmPolicy: "allowlist", allowFrom: ["40"] };
 const cfg = {
   channels: { [channel]: { accounts: { alpha, beta } } },
@@ -73,6 +75,14 @@ const posts = [];
 const lookups = [];
 const unexpected = [];
 let dmChannel = { id: "22", type: 1, recipients: [{ id: "40" }] };
+function fixtureAccount(token) {
+  switch (token) {
+    case alpha.token: return "alpha";
+    case beta.token: return "beta";
+    case "fixture-flat": return "default";
+    default: assert.fail("Unrecognized fixture bot token");
+  }
+}
 globalThis.WebSocket = class extends EventEmitter {
   readyState = 1;
   constructor(url) {
@@ -85,8 +95,7 @@ globalThis.WebSocket = class extends EventEmitter {
     const frame = JSON.parse(data);
     if (frame.op === 1) return this.frame({ op: 11 });
     assert.equal(frame.op, 2);
-    assert.ok([alpha.token, beta.token].includes(frame.d.token));
-    const accountId = frame.d.token === alpha.token ? "alpha" : "beta";
+    const accountId = fixtureAccount(frame.d.token);
     sockets.set(accountId, this);
     queueMicrotask(() => this.frame({ op: 0, t: "READY", d: {
       user: { id: accountId === "alpha" ? "90" : "91", bot: true },
@@ -115,8 +124,8 @@ globalThis.fetch = async (url, init) => {
     assert.equal(authorization, null);
     return Response.json({ endpoints: { api_public: destination + "/api", gateway } });
   }
-  assert.ok(["Bot " + alpha.token, "Bot " + beta.token].includes(authorization));
-  const accountId = authorization === "Bot " + alpha.token ? "alpha" : "beta";
+  assert.ok(authorization?.startsWith("Bot "));
+  const accountId = fixtureAccount(authorization.slice(4));
   if (pathname === "/api/v1/gateway/bot") return Response.json({ url: gateway, shards: 1 });
   const match = /^\/api\/v1\/channels\/(20|22|23)(?:\/(messages|typing))?$/.exec(pathname);
   if (!match) {
@@ -171,7 +180,7 @@ registry.channels.push({ pluginId: channel, plugin: nativePlugin, source: join(s
 setActivePluginRegistry(registry, "fluxer-dm-fixture");
 setRuntimeConfigSnapshot(cfg);
 const controllers = [];
-function start(accountId, accountConfig = cfg) {
+function start(accountId, accountConfig = cfg, check = checkDm) {
   const abort = new AbortController();
   controllers.push(abort);
   let status = { accountId };
@@ -189,7 +198,7 @@ function start(accountId, accountConfig = cfg) {
             return await dispatchChannelInboundTurn({
               ...input,
               dispatchReplyFromConfig: async ({ dispatcher }) => {
-                await checkDm(input);
+                await check(input);
                 const queuedFinal = dispatcher.sendFinalReply({ text: "Automatic DM reply" });
                 return { queuedFinal, counts: dispatcher.getQueuedCounts() };
               },
@@ -409,5 +418,78 @@ try {
   await Promise.allSettled([alphaRun.task, betaRun.task]);
   clearRuntimeConfigSnapshot();
   setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-dm-reset");
+}
+// Build the policy key independently, just as the hosted runner does before
+// minting its native message capability. Never key the fixture from a guessed alias.
+for (const { session, binding, base, expected } of [
+  { session: {}, base: "agent:fixture:main", expected: `agent:fixture:${channel}:default:direct:40` },
+  {
+    session: { mainKey: "personal", dmScope: "per-peer", identityLinks: { linked: [`${channel}:40`] } },
+    binding: { dmScope: "main" }, base: "agent:fixture:personal",
+    expected: `agent:fixture:${channel}:default:direct:linked`,
+  },
+  {
+    session: { dmScope: "main" }, binding: { dmScope: "per-channel-peer" },
+    base: `agent:fixture:${channel}:direct:40`, expected: `agent:fixture:${channel}:direct:40`,
+  },
+  {
+    session: { dmScope: "per-peer" }, base: "agent:fixture:direct:40", expected: "agent:fixture:direct:40",
+  },
+]) {
+  const { token, ...flat } = alpha;
+  const legacyCfg = {
+    ...cfg, channels: { [channel]: { ...flat, agentId: "fixture" } }, session,
+    bindings: [{ agentId: "fixture", match: { channel, accountId: "default" }, ...(binding && { session: binding }) }],
+  };
+  done = false;
+  setActivePluginRegistry(registry, "fluxer-flat-dm-fixture");
+  setRuntimeConfigSnapshot(legacyCfg);
+  const run = start("default", legacyCfg, async ({ ctxPayload: p, route }) => {
+    const nativeRoute = resolveAgentRoute({
+      cfg: legacyCfg, channel, accountId: "default", peer: { kind: "direct", id: "40" },
+    });
+    assert.equal(nativeRoute.sessionKey, base);
+    const policyKey = resolveRuntimePolicySessionKey({ cfg: legacyCfg, ctx: p, sessionKey: base, agentId: "fixture" });
+    assert.equal(policyKey, expected);
+    assert.equal(p.SessionKey, policyKey, "admitted DM context and native capability must share a session");
+    assert.equal(route.sessionKey, policyKey);
+    const runId = "fixture-flat-dm-run", sessionId = "session-fixture-flat-dm";
+    const toolContext = { ...buildThreadingToolContext({ config: legacyCfg, sessionCtx: p }), currentChatType: p.ChatType };
+    const capability = mint({
+      agentId: "fixture", sessionId, sessionKey: policyKey, runId,
+      requesterAccountId: p.AccountId, requesterSenderId: p.SenderId, toolContext,
+    });
+    try {
+      const message = createOpenClawTools({
+        config: legacyCfg, disablePluginTools: true, workspaceDir: stateDir, runId, sessionId,
+        agentSessionKey: policyKey, runSessionKey: p.SessionKey, requesterAgentIdOverride: "fixture",
+        agentChannel: channel, agentAccountId: p.AccountId, agentTo: p.OriginatingTo,
+        currentChannelId: toolContext.currentChannelId, currentMessageId: toolContext.currentMessageId,
+        currentChatType: p.ChatType, requesterSenderId: p.SenderId, messageActionTurnCapability: capability,
+      }).find(tool => tool.name === "message");
+      const count = posts.length;
+      await message.execute("fixture-flat-dm-text", {
+        action: "send", channel, target: channel + ":22", message: "Flat tool DM reply", replyTo: "101",
+      });
+      assert.deepEqual(postsSince(count), [["default", "22", "Flat tool DM reply", "101"]]);
+      const outbound = await resolveOutboundSessionRoute({
+        cfg: legacyCfg, channel, plugin: nativePlugin, accountId: "default", agentId: "fixture",
+        target: channel + ":22", currentSessionKey: p.SessionKey,
+      });
+      assert.equal(outbound.sessionKey, policyKey);
+    } finally { revoke(capability); }
+  });
+  try {
+    await waitFor(run.connected);
+    sockets.get("default").message("101", 1);
+    await waitFor(() => done);
+    assert.equal(posts.at(-1).fields.content, "Automatic DM reply");
+    assert.deepEqual(unexpected, []);
+  } finally {
+    run.abort.abort();
+    await run.task;
+    clearRuntimeConfigSnapshot();
+    setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-dm-reset");
+  }
 }
 console.log("OpenClaw " + version + " native DM tool, scoped transcript routing, and queue/adapter authorization smoke passed (mock Fluxer)");

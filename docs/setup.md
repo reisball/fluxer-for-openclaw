@@ -252,15 +252,19 @@ Changing only `dmPolicy` does not restrict DMs while the wildcard remains.
 DMs do not require a bot mention. Community membership and command permissions
 do not grant DM access. Named bots always use per-account, per-peer DM sessions,
 so the same sender talking to two bots does not share conversation history.
-For the default bot, OpenClaw's `session.dmScope` determines session sharing;
-use `"per-channel-peer"` or `"per-account-channel-peer"` to separate senders.
-With `"main"`, default-bot DMs can share the agent's main session. Automatic
-replies stay in the inbound DM. The `message` tool can also send text or
-attachments to the current admitted 1:1 DM through the same bot. If supplying
-`replyTo`, use the triggering message ID. Fluxer verifies the conversation and
-recipient; no community allowlist is required. The reply authority is local to
-the running bot account. Sends that require restart-safe queue persistence,
-group DMs, and unsolicited outbound DMs are not supported.
+The flat default bot keeps the effective DM scope selected by OpenClaw, except
+for `"main"` (including when the scope is unset or a binding selects `"main"`).
+Those Fluxer DMs use the account-and-peer session that OpenClaw uses for native
+DM tools, honoring configured identity links. They no longer continue the agent's
+shared main transcript. That transcript remains in place; no history is copied.
+This does not change other channels or community sessions. Automatic replies
+stay in the inbound DM.
+The `message` tool can also send text or attachments to the current admitted
+1:1 DM through the same bot. If supplying `replyTo`, use the triggering message
+ID. Fluxer verifies the conversation and recipient; no community allowlist is
+required. The reply authority is local to the running bot account. Sends that
+require restart-safe queue persistence, group DMs, and unsolicited outbound
+DMs are not supported.
 
 ### Attachment limits
 

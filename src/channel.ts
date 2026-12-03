@@ -543,16 +543,20 @@ async function resolveInboundRoute(
     log("warn", "agent_binding_missing_or_mismatched");
     return;
   }
-  if (!account.named) return route;
-  if (peer.kind !== "direct") return { ...route,
+  if (peer.kind !== "direct") return account.named ? { ...route,
     sessionKey: await accountConversationSessionKey(cfg, account, route.agentId, peer.id),
-  };
-  // Named bots must not share DM histories even when the host uses main or per-peer scope.
-  const { buildAgentSessionKey } = await import("openclaw/plugin-sdk/routing");
-  return { ...route, sessionKey: buildAgentSessionKey({
+  } : route;
+  if (!account.named && route.sessionKey !== route.mainSessionKey) return route;
+  // Core scopes a direct main route to the account and peer when minting a
+  // native message capability. Use that same key from admission onward. Named
+  // bots also keep their existing separate sessions under explicit DM scopes.
+  const { buildAgentSessionKey, deriveLastRoutePolicy } = await import("openclaw/plugin-sdk/routing");
+  const dmScope = "per-account-channel-peer";
+  const sessionKey = buildAgentSessionKey({
     agentId: route.agentId, mainKey: cfg.session?.mainKey, channel,
-    accountId: account.accountId, peer, dmScope: "per-account-channel-peer", identityLinks: cfg.session?.identityLinks,
-  }) };
+    accountId: account.accountId, peer, dmScope, identityLinks: cfg.session?.identityLinks,
+  });
+  return { ...route, dmScope, sessionKey, lastRoutePolicy: deriveLastRoutePolicy({ sessionKey, mainSessionKey: route.mainSessionKey }) };
 }
 
 async function prepareDirectIngress(
@@ -604,7 +608,7 @@ export function createInboundQueue(
   commands?: FluxerCommandIngress,
 ) {
   // Only an active turn from this bot and native conversation is a stop target.
-  // A legacy DM can share its OpenClaw session key with a different channel.
+  // Explicit DM scopes or identity links can still share a session key.
   type ActiveTurn = { message: FluxerMessage; route: CommandRoute; stop: () => boolean };
   let active: ActiveTurn | undefined;
   const dispatch = createQueue(transport.signal, async message => {
