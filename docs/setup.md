@@ -142,7 +142,9 @@ The name `default` is reserved for the flat single-bot configuration shown
 above. Only that account uses `FLUXER_BOT_TOKEN`. Use `enabled` inside each
 named account to enable or disable that bot. Leave root-level `enabled` unset
 to run only named bots. Setting it to `false` disables **every** Fluxer bot.
-Each bot on the same Fluxer origin needs a distinct token.
+Each bot on the same Fluxer origin needs a distinct token. If there is only one
+named bot and no flat bot, OpenClaw uses that bot for gateway lifecycle
+operations without an account ID. With several named bots, specify the ID.
 
 ## Optional configuration
 
