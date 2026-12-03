@@ -342,7 +342,7 @@ assert.deepEqual(plugin.capabilities.tts.voice, {
 assert.equal(typeof plugin.outbound.sendMedia, "function");
 const cfg = {
   channels: { [channel]: {
-    enabled: true, origin, guildId: "30", channelId: "20", agentId: "fixture",
+    enabled: true, origin, guildId: "30", channelId: "20", agentId: "fixture", voiceMediaLoadTimeoutSeconds: 37,
   } },
   bindings: [{ agentId: "fixture", match: { channel, accountId: "default", guildId: "30" } }],
 };
@@ -517,8 +517,20 @@ try {
   await waitFor(() => socket);
   socket.ready();
   await waitFor(() => status.connected);
-  socket.message();
-  const receipt = await Promise.race([inbound.promise, sleep(2500).then(() => assert.fail("No inbound result"))]);
+  const automaticVoiceBudgets = [];
+  const voiceTimeout = AbortSignal.timeout;
+  let receipt;
+  try {
+    AbortSignal.timeout = ms => {
+      if (ms === 37_000 || ms === 15_000) automaticVoiceBudgets.push(ms);
+      return voiceTimeout(ms);
+    };
+    socket.message();
+    receipt = await Promise.race([inbound.promise, sleep(2500).then(() => assert.fail("No inbound result"))]);
+  } finally {
+    AbortSignal.timeout = voiceTimeout;
+  }
+  assert.deepEqual(automaticVoiceBudgets, [37_000], "Automatic voice reply uses the active bot's media-loading deadline");
   assert.deepEqual(receipt.messageIds, ["100", "101"]);
   assert.equal(voiceJson(posts[0]).flags, 8192);
   assert.equal(voiceJson(posts[0]).message_reference.message_id, "10");

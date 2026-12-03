@@ -50,7 +50,7 @@ const gateway = "wss://multi.fluxer.invalid/ws";
 const guildId = "30";
 const alpha = { enabled: true, origin, guildIds: [guildId, "31"], token: "fixture-alpha-token" };
 const beta = { enabled: true, origin, guildId, token: "fixture-beta-token", agentId: "fixture", requireMention: true,
-  channelAllowFrom: { "20": ["40"] }, replyToMode: "off",
+  channelAllowFrom: { "20": ["40"] }, replyToMode: "off", voiceMediaLoadTimeoutSeconds: 46,
 };
 const cfg = {
   channels: { [channel]: { accounts: { alpha, beta } } },
@@ -370,9 +370,25 @@ try {
   await plugin.outbound.sendMedia({
     ...send, accountId: "alpha", text: "Explicit alpha file", mediaUrl: doc, mediaAccess: { localRoots: [stateDir] },
   });
-  await plugin.outbound.sendPayload({
+  const explicitVoice = {
     ...send, payload: { audioAsVoice: true, mediaUrl: wav }, mediaAccess: { localRoots: [voiceDir] },
-  });
+  };
+  const originalVoiceTimeout = AbortSignal.timeout;
+  const beforeVoice = posts.length;
+  const voiceBudgets = [];
+  try {
+    AbortSignal.timeout = ms => {
+      if (ms !== 46_000) return originalVoiceTimeout(ms);
+      voiceBudgets.push(ms);
+      return AbortSignal.abort(new DOMException("Fixture deadline", "TimeoutError"));
+    };
+    await assert.rejects(plugin.outbound.sendPayload(explicitVoice), /fluxer_voice_preparation_timeout/);
+    assert.equal(posts.length, beforeVoice, "The named bot does not upload after a source load timeout");
+    assert.deepEqual(voiceBudgets, [46_000], "Explicit voice uses the selected named bot's deadline");
+  } finally {
+    AbortSignal.timeout = originalVoiceTimeout;
+  }
+  await plugin.outbound.sendPayload(explicitVoice);
   const [text, media, voice] = posts.slice(-3);
   assert.deepEqual([text.accountId, text.target, text.fields.content], ["beta", "20", "Explicit beta text"]);
   assert.deepEqual([media.accountId, media.target, media.fields.content], ["alpha", "20", "Explicit alpha file"]);

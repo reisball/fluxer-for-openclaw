@@ -66,6 +66,12 @@
           "botRequireMention": {
             "type": "boolean"
           },
+          "voiceMediaLoadTimeoutSeconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483,
+            "default": 15
+          },
           "showVoiceTranscript": {
             "type": "boolean",
             "default": false
@@ -232,6 +238,12 @@
                 },
                 "botRequireMention": {
                   "type": "boolean"
+                },
+                "voiceMediaLoadTimeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483,
+                  "default": 15
                 },
                 "showVoiceTranscript": {
                   "type": "boolean",
@@ -560,6 +572,10 @@
           "label": "Post live status cards as replies",
           "help": "When live cards are enabled, link the temporary card to the original message without notifying its author (off by default). Does not affect the final reply or summary."
         },
+        "accounts.*.voiceMediaLoadTimeoutSeconds": {
+          "label": "Native voice media load timeout (seconds)",
+          "help": "Time allowed to load the source audio for native voice sends (default: 15 seconds). Does not change synthesis, conversion, upload, or ordinary attachment timeouts."
+        },
         "accounts.*.token": {
           "label": "Fluxer bot token",
           "help": "Use a native SecretRef or a plaintext token for this named account.",
@@ -616,6 +632,10 @@
         "includeReplyContext": {
           "label": "Include referenced message text",
           "help": "Pass eligible text already provided by Fluxer for a same-channel reply to the agent as untrusted context. Off by default; never fetches the referenced message."
+        },
+        "voiceMediaLoadTimeoutSeconds": {
+          "label": "Native voice media load timeout (seconds)",
+          "help": "Time allowed to load the source audio for native voice sends (default: 15 seconds). Does not change synthesis, conversion, upload, or ordinary attachment timeouts."
         },
         "showVoiceTranscript": {
           "label": "Show voice transcripts",

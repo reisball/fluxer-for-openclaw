@@ -2,9 +2,15 @@ import { join } from "node:path";
 import { untilAborted } from "./abortable-wait.ts";
 import type { Transport } from "./transport.ts";
 import { convertVoiceToWav } from "./voice-normalization.ts";
+import { MAX_TIMER_SECONDS } from "./timer-limits.ts";
 
 class NotNativePcmWav extends Error {}
-const mediaLoadTimeoutMs = 15_000;
+const defaultMediaLoadTimeoutSeconds = 15;
+
+export function resolveVoiceMediaLoadTimeoutSeconds(raw: unknown) {
+  if (raw === undefined) return defaultMediaLoadTimeoutSeconds;
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= MAX_TIMER_SECONDS) return raw;
+}
 
 export type VoiceLimits = { maxBytes: number; maxSeconds: number };
 const defaultLimits: VoiceLimits = { maxBytes: 10 * 1024 * 1024, maxSeconds: 1200 };
@@ -108,7 +114,8 @@ export async function voiceMediaOptions(cfg: Parameters<typeof import("openclaw/
 }
 
 export async function deliverVoicePayload({
-  transport, target, payload, replyToId, continuationReplyToId, media, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
+  transport, target, payload, replyToId, continuationReplyToId, media,
+  mediaLoadTimeoutSeconds = defaultMediaLoadTimeoutSeconds, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
 }: {
   transport: Transport;
   target: string;
@@ -116,6 +123,7 @@ export async function deliverVoicePayload({
   replyToId?: string;
   continuationReplyToId?: () => string | undefined;
   media: MediaOptions;
+  mediaLoadTimeoutSeconds?: number;
   signal: AbortSignal;
   silent?: boolean;
   textChunks: (text: string) => Iterable<string>;
@@ -130,7 +138,7 @@ export async function deliverVoicePayload({
     throw new Error("fluxer_voice_requires_exactly_one_audio_source");
   }
   if (!transport.voiceLimits.maxBytes || !transport.voiceLimits.maxSeconds) throw new Error("fluxer_voice_disabled_by_instance");
-  const deadline = AbortSignal.timeout(mediaLoadTimeoutMs);
+  const deadline = AbortSignal.timeout(mediaLoadTimeoutSeconds * 1_000);
   const preparation = AbortSignal.any([signal, deadline]);
   let bytes: Buffer;
   try {

@@ -228,7 +228,7 @@ export const plugin = {
       if (!voice && !sources.length) {
         return sendOutboundText({ ...ctx, text: payload.text ?? "" }, outbound);
       }
-      const { transport, target, outboundAttachmentSettings, assertConnected, beforeSend } = outbound;
+      const { transport, target, outboundAttachmentSettings, voiceMediaLoadTimeoutSeconds, assertConnected, beforeSend } = outbound;
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, transport.signal]) : transport.signal;
       const { chunkText } = await import("openclaw/plugin-sdk/reply-chunking");
       const result = (messageId: string) => ({ channel, messageId, chatId: target });
@@ -240,7 +240,9 @@ export const plugin = {
         afterSend: (id: string) => ctx.onDeliveryResult?.(result(id)),
       };
       const id = voice
-        ? await deliverVoicePayload({ ...send, payload, media: await voiceMediaOptions(ctx.cfg, ctx) })
+        ? await deliverVoicePayload({
+          ...send, payload, media: await voiceMediaOptions(ctx.cfg, ctx), mediaLoadTimeoutSeconds: voiceMediaLoadTimeoutSeconds,
+        })
         : await deliverAttachmentPayload({ ...send, sources, text: payload.text, settings: outboundAttachmentSettings, loadMediaOptions: () => attachmentMediaOptions(ctx.cfg, ctx) });
       return result(id);
     },
@@ -317,6 +319,7 @@ async function resolveOutboundTarget(ctx: any) {
   assertConnected();
   return {
     transport: transport!, target, dm, outboundAttachmentSettings: account.outboundAttachmentSettings,
+    voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds,
     beforeSend: dm ? async () => {
       await ctx.onPlatformSendDispatch?.();
       await dm.checkPolicy();

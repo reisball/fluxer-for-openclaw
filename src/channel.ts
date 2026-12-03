@@ -6,7 +6,7 @@ import { resolveAttachmentLimits, resolveOutboundAttachmentSettings } from "./at
 import type { StoredAttachment } from "./inbound-attachments.ts";
 import { transcribeVoice } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
-import { deliverVoicePayload, voiceMediaOptions, type VoicePayload } from "./outbound-voice.ts";
+import { deliverVoicePayload, resolveVoiceMediaLoadTimeoutSeconds, voiceMediaOptions, type VoicePayload } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import { OutboundAttachmentError } from "./outbound-attachment-error.ts";
 import { createStatusCard, statusCardModes, statusCardSummaryPlacements, statusCardToolRows, type ConfirmedFinalReply, type StatusToolPresentation } from "./status-card.ts";
@@ -299,6 +299,7 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
     includeReplyContext: raw?.includeReplyContext === undefined ? false : raw.includeReplyContext,
     inboundAttachmentLimits: resolveAttachmentLimits(raw?.inboundAttachments),
     outboundAttachmentSettings: resolveOutboundAttachmentSettings(raw?.outboundAttachments),
+    voiceMediaLoadTimeoutSeconds: resolveVoiceMediaLoadTimeoutSeconds(raw?.voiceMediaLoadTimeoutSeconds),
     showVoiceTranscript: raw?.showVoiceTranscript === true,
     voiceTranscriptReply: raw?.voiceTranscriptReply === true,
     statusCard: raw?.statusCard === undefined ? "off" : raw.statusCard,
@@ -379,6 +380,9 @@ export function configurationError(account: Account) {
   }
   if (!account.outboundAttachmentSettings) {
     return "invalid outboundAttachments: expected bounded integers and maxFileBytes at most maxTotalBytes";
+  }
+  if (account.voiceMediaLoadTimeoutSeconds === undefined) {
+    return "invalid voiceMediaLoadTimeoutSeconds: expected a bounded positive integer";
   }
   if (!account.token) return account.named ? "a resolved bot token is required for this account" :
     "FLUXER_BOT_TOKEN is required in the Gateway environment";
@@ -997,7 +1001,8 @@ async function dispatchInboundTurn(
               if (voice) {
                 await deliverVoicePayload({
                   transport, target: message.channelId, payload, replyToId: postReplyToId, continuationReplyToId,
-                  media: await voiceMediaOptions(cfg), signal: abortSignal,
+                  media: await voiceMediaOptions(cfg), mediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds,
+                  signal: abortSignal,
                   textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
                   afterSend,
                 });

@@ -693,6 +693,28 @@ test("inbound attachment overrides preserve defaults and reject invalid settings
   ]) assert.match(configurationError(resolve(invalid))!, /^invalid inboundAttachments/);
 });
 
+test("native voice media load timeout is a bounded integer scoped to the selected account", () => {
+  const root = config.channels[channel];
+  const env = { FLUXER_BOT_TOKEN: "fixture.token" };
+  const makeConfig = (flat: unknown, named: unknown) => ({ channels: { [channel]: {
+    ...root, voiceMediaLoadTimeoutSeconds: flat,
+    accounts: { beta: { enabled: true, origin: root.origin, token: "fixture.beta", voiceMediaLoadTimeoutSeconds: named } },
+  } } });
+  assert.equal(account.voiceMediaLoadTimeoutSeconds, 15);
+  const split = makeConfig(1, 2_147_483);
+  for (const [id, seconds] of [["default", 1], ["beta", 2_147_483]] as const) {
+    const resolved = resolveAccount(split, env, id);
+    assert.equal(resolved.voiceMediaLoadTimeoutSeconds, seconds);
+    assert.equal(configurationError(resolved), undefined);
+  }
+  assert.equal(resolveChannelAccount(makeConfig(31, undefined), "beta").voiceMediaLoadTimeoutSeconds, 15);
+  for (const invalid of [null, 0, -1, 1.5, "15", true, NaN, Infinity, 2_147_484]) {
+    const cfg = makeConfig(invalid, invalid);
+    assert.match(configurationError(resolveAccount(cfg, env))!, /^invalid voiceMediaLoadTimeoutSeconds/);
+    assert.match(configurationError(resolveChannelAccount(cfg, "beta"))!, /^invalid voiceMediaLoadTimeoutSeconds/);
+  }
+});
+
 test("outbound deadline settings accept only integers in the supported ranges", () => {
   const resolve = (outboundAttachments: unknown) => resolveAccount({ channels: {
     "fluxer-for-openclaw": { ...config.channels["fluxer-for-openclaw"], outboundAttachments },

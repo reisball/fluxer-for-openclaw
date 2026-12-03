@@ -37,14 +37,14 @@ test("rejects malformed WAV, unsupported codecs and advertised/protocol limits",
 });
 
 const sdkAvailable = await import("openclaw/plugin-sdk/outbound-media").then(() => true, () => false);
-for (const end of ["cancel", "timeout"] as const) {
-  test(`voice preparation stops waiting for a stalled host reader on ${end}`, {
+for (const [end, mediaLoadTimeoutSeconds] of [["cancel", 42], ["timeout", undefined], ["timeout", 42]] as const) {
+  test(`voice preparation stops waiting for a stalled host reader on ${end} (budget: ${mediaLoadTimeoutSeconds ?? "default"})`, {
     skip: !sdkAvailable, timeout: 2_000,
   }, async (t) => {
     const controller = new AbortController();
     const deadline = new AbortController();
-    if (end === "timeout") t.mock.method(AbortSignal, "timeout", (ms: number) => {
-      assert.equal(ms, 15_000);
+    t.mock.method(AbortSignal, "timeout", (ms: number) => {
+      assert.equal(ms, (mediaLoadTimeoutSeconds ?? 15) * 1_000);
       return deadline.signal;
     });
     const readStarted = Promise.withResolvers<void>();
@@ -54,7 +54,7 @@ for (const end of ["cancel", "timeout"] as const) {
       transport: { voiceLimits: defaults, sendVoice: posted } as unknown as Transport,
       target: "20", payload: { audioAsVoice: true, mediaUrl: "/tmp/voice.wav" },
       media: { mediaLocalRoots: ["/tmp"], mediaReadFile: () => { readStarted.resolve(); return media.promise; } },
-      signal: controller.signal, textChunks: () => [],
+      mediaLoadTimeoutSeconds, signal: controller.signal, textChunks: () => [],
     });
     const completion = assert.rejects(result, end === "cancel"
       ? { name: "AbortError" } : { message: "fluxer_voice_preparation_timeout" });

@@ -66,6 +66,14 @@ try {
   });
   assert.deepEqual(cfg.schema.properties.includeReplyContext, { type: "boolean", default: false });
   assert.ok(cfg.uiHints.replyToMode.help && cfg.uiHints.includeReplyContext.help);
+  assert.deepEqual(legacyFields.voiceMediaLoadTimeoutSeconds, {
+    type: "integer", minimum: 1, maximum: 2147483, default: 15,
+  });
+  assert.deepEqual(namedFields.voiceMediaLoadTimeoutSeconds, legacyFields.voiceMediaLoadTimeoutSeconds);
+  for (const key of ["voiceMediaLoadTimeoutSeconds", "accounts.*.voiceMediaLoadTimeoutSeconds"]) {
+    assert.ok(cfg.uiHints[key].label && cfg.uiHints[key].help);
+  }
+  assert.match(read("docs/setup.md"), /`voiceMediaLoadTimeoutSeconds`/);
   assert.deepEqual(cfg.schema.properties.showVoiceTranscript, { type: "boolean", default: false });
   assert.ok(cfg.uiHints.showVoiceTranscript.label && cfg.uiHints.showVoiceTranscript.help);
   assert.deepEqual(cfg.schema.properties.voiceTranscriptReply, { type: "boolean", default: false });
