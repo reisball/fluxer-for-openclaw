@@ -158,7 +158,7 @@ function pipeline(variant?: { disabled?: boolean; binding?: string; downloadFail
   const calls: string[] = [];
   const transport: Transport = {
     botId: "44", signal: controller.signal, typing: async () => { calls.push("typing"); }, stop: async () => {},
-    inGuild: async () => true, downloadImages: async () => { calls.push("image"); return []; },
+    resolveCommunityId: async () => "11", downloadImages: async () => { calls.push("image"); return []; },
     downloadVoice: async () => {
       calls.push("download");
       return variant?.downloadFails ? undefined : { format: "wav", bytes: wav };

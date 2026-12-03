@@ -5,7 +5,7 @@ A plugin that connects OpenClaw to Fluxer.
 - Send and receive text in community channels, with linked replies and typing indicators.
 - Receive and send file attachments. OpenClaw and the selected model determine which files can be read or analyzed. Receive and transcribe native voice messages, or send native voice using PCM WAV.
 - Optionally show live tool activity in a temporary status card and append a short turn summary.
-- Choose which community channels the bot responds in, whether it requires a mention, and which other bots can address it.
+- Optionally restrict routing by community, channel, or sender, and configure when the bot requires a mention.
 
 ## Getting started
 

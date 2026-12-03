@@ -8,7 +8,7 @@ import type { Transport } from "./transport.ts";
 import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import {
-  acceptsChannel, accountId, configurationError, createLogger, createQueue, dispatchInbound,
+  acceptsChannel, acceptsCommunity, accountId, configurationError, createLogger, createQueue, dispatchInbound,
   inboundTrigger, isId, normalizeTarget, resolveAccount, resolveChannelAccount, textChunkLimit,
 } from "./channel.ts";
 
@@ -186,7 +186,9 @@ async function resolveOutboundTarget(ctx: any) {
   const transport = liveAccounts.get(accountId);
   if (!transport) throw new Error("Fluxer account is not connected");
   ctx.signal?.throwIfAborted();
-  if (!await transport.inGuild(target, account.guildId)) throw new Error("Fluxer target outside configured community or inaccessible");
+  if (!acceptsCommunity(account, await transport.resolveCommunityId(target))) {
+    throw new Error("Fluxer target is not an accessible allowed community channel");
+  }
   return { transport, target, outboundAttachmentSettings: account.outboundAttachmentSettings };
 }
 

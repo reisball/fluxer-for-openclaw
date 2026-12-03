@@ -90,6 +90,15 @@ function setup(t: TestContext, overrides: {
     if (request === api.replace(/\/$/, "") + "/v1/channels/21") {
       return new Response(null, { status: 403 });
     }
+    if (request === api.replace(/\/$/, "") + "/v1/channels/22") {
+      return Response.json({ id: "22", type: 1 });
+    }
+    if (request === api.replace(/\/$/, "") + "/v1/channels/23") {
+      return Response.json({ id: "20", guild_id: "30" });
+    }
+    if (request === api.replace(/\/$/, "") + "/v1/channels/24") {
+      return Response.json({ id: "24", guild_id: 30 });
+    }
     if (request === api.replace(/\/$/, "") + "/v1/channels/20/messages") {
       if (overrides.onSend) return overrides.onSend(request, init);
       if (overrides.hangOnSend) {
@@ -330,17 +339,21 @@ test("reconnect resumes the identified shard and preserves replayed messages", a
 });
 
 
-test("explicit outbound requires the live Fluxer guild and accessible channel", async (t) => {
+test("explicit outbound community lookup requires a matching accessible Fluxer channel with a valid guild", async (t) => {
   const { calls, promise } = setup(t);
   await nextTurn();
   Socket.sockets[0].ready();
   const transport = await promise;
-  assert.equal(await transport.inGuild("20", "30"), true);
-  assert.equal(await transport.inGuild("20", "31"), false);
-  assert.equal(await transport.inGuild("21", "30"), false);
-  assert.equal(await transport.inGuild("20?bad", "30"), false);
-  assert.equal(calls.length, 5);
+  assert.equal(await transport.resolveCommunityId("20"), "30");
+  for (const target of ["21", "22", "23", "24", "20?bad"]) {
+    assert.equal(await transport.resolveCommunityId(target), undefined, target);
+  }
+  assert.deepEqual(calls.slice(2).map(({ url, init }) => [
+    url, init.method, new Headers(init.headers).get("Authorization"), init.redirect,
+  ]), ["20", "21", "22", "23", "24"].map(id =>
+    [origin + "/api/v1/channels/" + id, "GET", "Bot " + token, "error"]));
 });
+
 
 test("verified current images reach stock SDK media facts only after all inbound gates", async (t) => {
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNgYPgPAAEDAQA2dBFAAAAAAElFTkSuQmCC", "base64");

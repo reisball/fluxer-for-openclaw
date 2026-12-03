@@ -233,6 +233,24 @@ globalThis.fetch = async (url, init) => {
       return Response.json({ url: gateway, shards: 1 });
     case origin + "/api/v1/channels/20":
       return Response.json({ id: "20", guild_id: "30" });
+    case origin + "/api/v1/channels/801":
+      return Response.json({ id: "801", guild_id: "901" });
+    case origin + "/api/v1/channels/802":
+      return Response.json({ id: "802", guild_id: "902" });
+    case origin + "/api/v1/channels/803":
+      return Response.json({ id: "803", guild_id: "903" });
+    case origin + "/api/v1/channels/804":
+      return new Response(null, { status: 403 });
+    case origin + "/api/v1/channels/805":
+      return Response.json({ id: "805", type: 1 });
+    case origin + "/api/v1/channels/806":
+      return Response.json({ id: "806", guild_id: "901" });
+    case origin + "/api/v1/channels/801/messages":
+    case origin + "/api/v1/channels/802/messages":
+    case origin + "/api/v1/channels/803/messages":
+    case origin + "/api/v1/channels/806/messages":
+      posts.push(init.body);
+      return Response.json({ id: String(100 + posts.length - 1) });
     case origin + "/api/v1/channels/20/typing":
       return new Response(null, { status: 204 });
     case origin + "/api/v1/channels/20/messages": {
@@ -1331,4 +1349,85 @@ for (const mode of [undefined, "off", "first", "all"]) {
     replyTestCardId = undefined;
   }
 }
-console.log("OpenClaw " + version + " packaged identity, routing, reply modes and context, status-card, voice (including opt-in inbound transcript display), image (including fifty in one message) and generic attachment (including streamed 29 MB round-trip, outbound limits/deadlines, failure notices, and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");
+const { createJsonSchemaValidatorProvider } = await import(
+  pathToFileURL(join(sdkPath, "dist/plugin-sdk/json-schema-validator.js"))
+);
+const manifest = JSON.parse(await readFile(join(staged, "openclaw.plugin.json"), "utf8"));
+const validator = createJsonSchemaValidatorProvider({ dialect: "draft7", formats: new Map() })
+  .getValidator(manifest.channelConfigs[channel].schema);
+const base = { enabled: true, origin, agentId: "fixture" };
+const senderFilter = { channelAllowFrom: { "801": ["40", "41"] } };
+const combinedFilters = {
+  guildIds: ["901", "902"], channels: { "801": {}, "802": {}, "803": {} }, ...senderFilter,
+};
+for (const invalid of [
+  { ...base, guildIds: ["*"] }, { ...base, channelAllowFrom: { "801": [40] } },
+  { ...base, channelAllowFrom: { "*": ["40"] } }, { ...base, channelId: "801", channels: { "801": {} } },
+]) assert.equal(validator.check(invalid), false, JSON.stringify(invalid));
+
+for (const [filters, accepted, sent, rejected] of [
+  [{}, ["801", "802", "803", "806"], ["801", "802", "803", "806"], ["804", "805"]],
+  [{ guildId: "901" }, ["801", "806"], ["801", "806"], ["802"]],
+  [{ channelId: "801", requireMention: false }, ["801"], ["801"], ["802"]],
+  [{ channels: { "801": {}, "802": {} } }, ["801", "802"], ["801", "802"], ["803"]],
+  [senderFilter, ["802", "803", "806"], ["801", "802", "803", "806"], []],
+  [combinedFilters, ["802"], ["801", "802"], ["803", "806"]],
+]) {
+  const options = { ...base, ...filters };
+  assert.ok(validator.check(options), JSON.stringify(validator.errors(options)));
+  const routingConfig = {
+    channels: { [channel]: options },
+    bindings: [{ agentId: "fixture", match: { channel, accountId: "default" } }],
+  };
+  const cancel = new AbortController();
+  const routed = [];
+  let connected = false;
+  socket = undefined;
+  const account = plugin.config.resolveAccount(routingConfig);
+  assert.ok(plugin.config.isConfigured(account));
+  const running = plugin.gateway.startAccount({
+    cfg: routingConfig, account, abortSignal: cancel.signal,
+    getStatus: () => ({ connected }), setStatus: (value) => { connected = value.connected; },
+    channelRuntime: {
+      routing: { resolveAgentRoute },
+      text: { chunkText },
+      inbound: {
+        buildContext: buildChannelInboundEventContext,
+        async dispatch({ ctxPayload }) {
+          routed.push([ctxPayload.MessageSid, ctxPayload.From, ctxPayload.SessionKey]);
+          return { queuedFinal: false, counts: {} };
+        },
+      },
+    },
+  });
+  const expectedRoute = (id, target) => [id, channel + ":" + target, "agent:fixture:" + channel + ":channel:" + target];
+  try {
+    await waitFor(() => socket);
+    socket.ready();
+    await waitFor(() => connected);
+    socket.message("840", { channel_id: "805", guild_id: undefined, content: "Not a community message", mentions: [] });
+    for (const [target, guild] of [["801", "901"], ["802", "902"], ["803", "903"], ["806", "901"]]) {
+      socket.message(target, { channel_id: target, guild_id: guild, author: { id: "42" }, content: "No mention", mentions: [] });
+    }
+    for (const sender of ["40", "41"]) {
+      socket.message(sender, { channel_id: "801", guild_id: "901", author: { id: sender }, content: "No mention", mentions: [] });
+    }
+    // Both sentinels must reach SDK dispatch after all previous messages have drained.
+    await waitFor(() => routed.at(-1)?.[0] === "41");
+    assert.deepEqual(routed, [...accepted.map(id => expectedRoute(id, id)), expectedRoute("40", "801"), expectedRoute("41", "801")]);
+
+    const before = posts.length;
+    for (const to of rejected) {
+      await assert.rejects(plugin.outbound.sendText({ cfg: routingConfig, to, text: "Rejected" }), /Fluxer target/);
+    }
+    assert.equal(posts.length, before, "No POST for rejected destinations");
+    for (const to of sent) {
+      assert.equal((await plugin.outbound.sendText({ cfg: routingConfig, to, text: "Allowed" })).chatId, to);
+    }
+    assert.equal(posts.length, before + sent.length);
+  } finally {
+    cancel.abort();
+    await running;
+  }
+}
+console.log("OpenClaw " + version + " packaged identity, optional routing filters, reply modes and context, status-card, voice (including opt-in inbound transcript display), image (including fifty in one message) and generic attachment (including streamed 29 MB round-trip, outbound limits/deadlines, failure notices, and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");
