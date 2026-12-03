@@ -75,17 +75,17 @@ function accountCommandScope(cfg: RoutingConfig, account: Account) {
 }
 
 async function prepareInboundSender(
-  ctx: any, senderId: string, deps?: CommandDeps, potentialCommand = true, preparedCfg?: RoutingConfig,
+  ctx: any, senderId: string, deps?: CommandDeps, potentialCommand = true, preparedCfg?: RoutingConfig, launchCfg: RoutingConfig = ctx.cfg,
 ) {
   // Gateway account contexts retain their launch config. Read the published
   // snapshot even when it has already changed before this turn starts.
-  let readConfig = () => ctx.cfg as RoutingConfig;
+  let readConfig = () => launchCfg;
   if (deps?.readConfig) {
     const { readConfig: readSnapshot } = deps;
-    readConfig = () => readSnapshot() ?? ctx.cfg;
+    readConfig = () => readSnapshot() ?? launchCfg;
   } else if (!deps?.authorize && (deps || potentialCommand)) {
     const { getRuntimeConfigSnapshot } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
-    readConfig = () => (getRuntimeConfigSnapshot() ?? ctx.cfg) as RoutingConfig;
+    readConfig = () => getRuntimeConfigSnapshot() ?? launchCfg;
   }
   const cfg = preparedCfg ?? readConfig();
   const scope = accountCommandScope(cfg, ctx.account);
@@ -604,11 +604,11 @@ async function prepareDirectIngress(
 
 // Take a fresh snapshot at admission and again at dequeue. A reload must
 // not mix a launch-time DM route or ingress proof with live dispatch config.
-function directIngressContext(ctx: any, commands?: FluxerCommandIngress) {
-  const cfg = commands?.readConfig?.() ?? ctx.cfg;
+function directIngressContext(ctx: any, cfg: RoutingConfig) {
   if (cfg === ctx.cfg) return ctx;
   const account = resolveChannelAccount(cfg, ctx.account.accountId);
-  if (!account.enabled || account.origin !== ctx.account.origin || account.token !== ctx.account.token) return;
+  if (!account.enabled || account.origin !== ctx.account.origin || account.token !== ctx.account.token ||
+      configurationError(account)) return;
   return { ...ctx, cfg, account };
 }
 
@@ -626,7 +626,7 @@ export function createInboundQueue(
   const dispatch = createQueue(transport.signal, async message => {
     // Pairing approval may have been revoked while this DM waited to run.
     // Recheck with the SDK before media or dispatch; only admission can issue a challenge.
-    const current = message.scope === "direct" ? directIngressContext(ctx, commands) : ctx;
+    const current = message.scope === "direct" ? directIngressContext(ctx, commands?.readConfig?.() ?? ctx.cfg) : ctx;
     if (!current) return;
     const direct = message.scope === "direct"
       ? await prepareDirectIngress(current, transport, message, log, { issuePairingChallenge: false })
@@ -636,7 +636,7 @@ export function createInboundQueue(
         const current = { message, route, stop };
         active = current;
         return () => { if (active === current) active = undefined; };
-      }, isStop);
+      }, isStop, ctx.cfg);
   }, log);
   // Cancel this dispatch through its own SDK signal, never through a host-wide session stop.
   const stop = createQueue(transport.signal, async ({ message, target }: {
@@ -648,7 +648,9 @@ export function createInboundQueue(
     if (!matches()) return;
     const sender = await prepareInboundSender(ctx, message.senderId, commands);
     if (!sender || transport.signal.aborted) return;
-    const current = { ...ctx, cfg: sender.cfg, account: resolveChannelAccount(sender.cfg, ctx.account.accountId) };
+    const current = message.scope === "direct" ? directIngressContext(ctx, sender.cfg)
+      : { ...ctx, cfg: sender.cfg, account: resolveChannelAccount(sender.cfg, ctx.account.accountId) };
+    if (!current) return;
     const trigger = inboundTrigger(message, current.account, transport.botId);
     if (!trigger || !current.account.enabled || current.account.token !== ctx.account.token) return;
     const direct = message.scope === "direct"
@@ -674,7 +676,7 @@ export function createInboundQueue(
   // A slow turn must not let unadmitted DMs consume the community's dispatch
   // capacity. Bound SDK admission/pairing separately from admitted turns.
   const admitDirect = createQueue(transport.signal, async message => {
-    const current = directIngressContext(ctx, commands);
+    const current = directIngressContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
     if (!current) return;
     const direct = await prepareDirectIngress(current, transport, message, log);
     // A full dispatch queue never took ownership. Let a replay retry admission.
@@ -683,7 +685,7 @@ export function createInboundQueue(
   return (message: FluxerMessage) => {
     if (transport.signal.aborted) return;
     const community = message.scope !== "direct";
-    const inbound = community ? ctx : directIngressContext(ctx, commands);
+    const inbound = community ? ctx : directIngressContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
     if (!inbound) return;
     const trigger = inboundTrigger(message, inbound.account, transport.botId);
     if (!trigger) return;
@@ -706,10 +708,10 @@ export async function dispatchInbound(
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
   commands?: FluxerCommandIngress,
 ) {
-  const current = message.scope === "direct" ? directIngressContext(ctx, commands) : ctx;
+  const current = message.scope === "direct" ? directIngressContext(ctx, commands?.readConfig?.() ?? ctx.cfg) : ctx;
   if (!current || transport.signal.aborted || !inboundTrigger(message, current.account, transport.botId)) return;
   const direct = message.scope === "direct" ? await prepareDirectIngress(current, transport, message, log) : undefined;
-  return dispatchPreparedInbound(current, transport, message, log, allowBot, transcriber, toolPresentation, direct, commands);
+  return dispatchPreparedInbound(current, transport, message, log, allowBot, transcriber, toolPresentation, direct, commands, undefined, undefined, ctx.cfg);
 }
 
 async function dispatchPreparedInbound(
@@ -719,7 +721,7 @@ async function dispatchPreparedInbound(
   direct?: Awaited<ReturnType<typeof prepareDirectIngress>>,
   commands?: FluxerCommandIngress,
   onDispatch?: (route: CommandRoute, stop: () => boolean) => () => void,
-  isStop?: StopDetector,
+  isStop?: StopDetector, launchCfg: RoutingConfig = ctx.cfg,
 ) {
   const { account, cfg } = ctx;
   const abortSignal = transport.signal;
@@ -740,7 +742,7 @@ async function dispatchPreparedInbound(
   const sender = await prepareInboundSender(ctx, message.senderId, commands,
     !literal && (commandSyntax || !!cfg.session?.resetTriggers?.length),
     // Keep the DM ingress proof, session route, and SDK dispatch on one snapshot.
-    peer.kind === "direct" && commands?.readConfig ? cfg : undefined);
+    peer.kind === "direct" && commands?.readConfig ? cfg : undefined, launchCfg);
   if (!sender || abortSignal.aborted) return;
   const mayInterpretCommand = !literal && (sender.id === message.senderId || !!candidate ||
     ((commandSyntax || !!sender.cfg.session?.resetTriggers?.length) &&

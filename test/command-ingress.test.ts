@@ -47,6 +47,14 @@ function harness(config: any = cfg) {
   return { ctx, transport, deps, state, dispatched, authorization };
 }
 const log = () => {};
+function withFixtureToken(t: { after: (fn: () => void) => void }) {
+  const prior = process.env.FLUXER_BOT_TOKEN;
+  process.env.FLUXER_BOT_TOKEN = "synthetic-fluxer-token";
+  t.after(() => {
+    if (prior === undefined) delete process.env.FLUXER_BOT_TOKEN;
+    else process.env.FLUXER_BOT_TOKEN = prior;
+  });
+}
 
 test("only authorized, scoped, text-only bare commands can open menus", async () => {
   const { ctx, transport, deps, state, dispatched, authorization } = harness();
@@ -438,6 +446,33 @@ test("stop command normalization applies text transformations without changing t
   ]);
 });
 
+test("DM handoff rejects a cleared snapshot and admission rejects invalid refreshed policy", async t => {
+  withFixtureToken(t);
+  const account = { origin: "https://fluxer.example", enabled: true, agentId: "example",
+    dmPolicy: "open", allowFrom: ["*"] };
+  const initial = { channels: { [channel]: account } };
+  const refreshed = structuredClone(initial);
+  const direct = { ...message, scope: "direct" as const, guildId: undefined, text: "hello" };
+  const { ctx, transport, deps, dispatched } = harness(initial);
+  let live: typeof initial | undefined = refreshed;
+  let ingressCalls = 0;
+  Object.assign(ctx.channelRuntime.inbound, { ingress: { resolveStable: async () => {
+    ingressCalls++;
+    live = undefined;
+    return { ingress: { admission: "dispatch" } };
+  } } });
+  const commands = { ...deps, readConfig: () => live };
+  await assert.rejects(dispatchInbound(ctx, transport, direct, log, undefined, undefined, undefined, commands),
+    /configuration changed/);
+  assert.equal(dispatched.length, 0);
+  assert.equal(ingressCalls, 1);
+
+  live = { channels: { [channel]: { ...account, allowFrom: [] } } };
+  await dispatchInbound(ctx, transport, direct, log, undefined, undefined, undefined, commands);
+  assert.equal(ingressCalls, 1);
+  assert.equal(dispatched.length, 0);
+});
+
 test("inbound handoff cannot dispatch a late-classified stop", { timeout: 5000 }, async () => {
   const initial = { channels: { [channel]: { enabled: true, guildId: "11", agentId: "example" } } };
   const { ctx, transport, deps } = harness(initial);
@@ -577,11 +612,12 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
     enqueue({ ...message, id: "122", text: "ordinary follow-up" });
     assert.deepEqual(await dispatched.promise, [text, "ordinary follow-up"]);
   });
-  await t.test("a flat main-scoped DM uses the reloaded identity links and stops its active native route", { timeout: 5000 }, async () => {
+  await t.test("a flat main-scoped DM uses the reloaded identity links and stops its active native route", { timeout: 5000 }, async t => {
+    withFixtureToken(t);
     const { resolveAgentRoute } = await import(sdkUrl("routing"));
     const { resolveStableChannelMessageIngress } = await import(sdkUrl("channel-ingress-runtime"));
     const { ctx, transport } = harness({
-      ...cfg, channels: { [channel]: { ...cfg.channels[channel], enabled: true, dmPolicy: "open", allowFrom: ["*"] } },
+      ...cfg, channels: { [channel]: { ...cfg.channels[channel], origin: "https://fluxer.example", enabled: true, dmPolicy: "open", allowFrom: ["*"] } },
       agents: { list: [{ id: route.agentId, default: true }] },
       bindings: [{ agentId: route.agentId, match: { channel, accountId: "default" } }],
       session: { dmScope: "main", identityLinks: { linked: [`${channel}:${message.senderId}`] } },
