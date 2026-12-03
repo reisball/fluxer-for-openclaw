@@ -18,7 +18,7 @@ A plugin that connects OpenClaw to Fluxer.
 
 ## Getting started
 
-Requires Node.js 22.16+ and OpenClaw 2026.11.12 or newer. The package is `@reisball/fluxer-for-openclaw`; the plugin and channel ID is `fluxer-for-openclaw`.
+Requires Node.js 24.16+ (24.x) or 26.1+ and OpenClaw 2026.11.12 or newer. The package is `@reisball/fluxer-for-openclaw`; the plugin and channel ID is `fluxer-for-openclaw`.
 
 **Tested OpenClaw versions:**
 
