@@ -24,7 +24,7 @@ export type FluxerCommandSession = {
   lifecycleRevision?: string;
 };
 type CommandRoute = { agentId: string; sessionKey: string; matchedBy?: string };
-type CommandCandidate = { name: FluxerMenuCommand | "status"; body: string; hasArgs: boolean };
+type CommandCandidate = { name: FluxerMenuCommand | "status" | "stop"; body: string; hasArgs: boolean };
 type CommandMessage = Pick<FluxerMessage, "channelId" | "guildId" | "senderId" | "id" | "senderIsBot">;
 type CommandSender = { id: string; cfg: RoutingConfig; assertCurrent: () => void };
 type CommandAdmission = { sender: CommandSender; assertAuthorizedCurrent: () => void };
@@ -102,6 +102,7 @@ async function prepareInboundSender(ctx: any, senderId: string, deps?: CommandDe
 
 async function authorizeMenuCommand(
   ctx: any, message: CommandMessage, candidate: CommandCandidate, sender: CommandSender, authorize?: CommandAuth,
+  chatType: "channel" | "direct" = "channel",
 ): Promise<CommandAdmission | undefined> {
   const { account } = ctx;
   const { cfg } = sender;
@@ -113,7 +114,7 @@ async function authorizeMenuCommand(
     cfg, commandAuthorized: false,
     ctx: {
       Provider: channel, Surface: channel, OriginatingChannel: channel, AccountId: account.accountId,
-      ChatType: "channel", From: address, To: address, SenderId: sender.id,
+      ChatType: chatType, From: address, To: address, SenderId: sender.id,
       CommandBody: candidate.body, CommandAuthorized: false,
     },
   });
@@ -539,13 +540,54 @@ export function createInboundQueue(
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
   commands?: FluxerCommandIngress,
 ) {
+  // Only an active turn from this bot and native conversation is a stop target.
+  // A legacy DM can share its OpenClaw session key with a different channel.
+  type ActiveTurn = { message: FluxerMessage; route: CommandRoute };
+  let active: ActiveTurn | undefined;
   const dispatch = createQueue(transport.signal, async message => {
     // Pairing approval may have been revoked while this DM waited to run.
     // Recheck with the SDK before media or dispatch; only admission can issue a challenge.
     const direct = message.scope === "direct"
       ? await prepareDirectIngress(ctx, transport, message, log, { issuePairingChallenge: false })
       : undefined;
-    await dispatchPreparedInbound(ctx, transport, message, log, allowBot, undefined, toolPresentation, direct, commands);
+    await dispatchPreparedInbound(ctx, transport, message, log, allowBot, undefined, toolPresentation, direct, commands,
+      route => {
+        const current = { message, route };
+        active = current;
+        return () => { if (active === current) active = undefined; };
+      });
+  }, log);
+  // The host's native fast abort must run alongside, not behind, the active turn.
+  const stop = createQueue(transport.signal, async ({ message, target }: {
+    id: string; message: FluxerMessage; target: ActiveTurn;
+  }) => {
+    const matches = () => active === target &&
+      target.message.channelId === message.channelId && target.message.scope === message.scope;
+    if (!matches()) return;
+    const sender = await prepareInboundSender(ctx, message.senderId, commands);
+    if (!sender || transport.signal.aborted) return;
+    const current = { ...ctx, cfg: sender.cfg, account: resolveChannelAccount(sender.cfg, ctx.account.accountId) };
+    const trigger = inboundTrigger(message, current.account, transport.botId);
+    if (!trigger || !current.account.enabled || current.account.token !== ctx.account.token) return;
+    const direct = message.scope === "direct"
+      ? await prepareDirectIngress(current, transport, message, log, { issuePairingChallenge: false })
+      : undefined;
+    if (message.scope === "direct" && !direct) return;
+    const route = direct?.route ?? await resolveInboundRoute(current, resolveInboundPeer(message), message, log);
+    if (!route || transport.signal.aborted) return;
+    const candidate = { name: "stop", body: "/stop", hasArgs: false } as const;
+    const admission = await authorizeMenuCommand(current, message, candidate, sender, commands?.authorize,
+      message.scope === "direct" ? "direct" : "channel");
+    if (!admission || transport.signal.aborted) return;
+    const isCurrent = () => {
+      if (!matches() || target.route.sessionKey !== route.sessionKey || target.route.agentId !== route.agentId) return false;
+      admission.assertAuthorizedCurrent();
+      return true;
+    };
+    if (!isCurrent()) return;
+    await dispatchInboundTurn(current, transport, message, log, route, trigger, undefined, undefined, {
+      sender, command: { candidate, assertAuthorizedCurrent: admission.assertAuthorizedCurrent },
+    }, undefined, undefined, direct?.channelIngress, { isCommandTargetCurrent: isCurrent });
   }, log);
   // A slow turn must not let unadmitted DMs consume the community's dispatch
   // capacity. Bound SDK admission/pairing separately from admitted turns.
@@ -555,7 +597,12 @@ export function createInboundQueue(
     if (direct && dispatch(message) === "full") return "retry";
   }, level => log(level, level === "warn" ? "dm_admission_queue_full" : "dm_admission_failed"));
   return (message: FluxerMessage) => {
-    if (!inboundTrigger(message, ctx.account, transport.botId)) return;
+    const trigger = inboundTrigger(message, ctx.account, transport.botId);
+    if (!trigger) return;
+    if (/^\/stop$/i.test(trigger.body) && !message.senderIsBot && !message.voiceMessage && !message.inboundAttachments) {
+      if (active) stop({ id: message.id, message, target: active });
+      return;
+    }
     if (message.scope === "direct") admitDirect(message);
     else dispatch(message);
   };
@@ -578,6 +625,7 @@ async function dispatchPreparedInbound(
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
   direct?: Awaited<ReturnType<typeof prepareDirectIngress>>,
   commands?: FluxerCommandIngress,
+  onDispatch?: (route: CommandRoute) => () => void,
 ) {
   const { account, cfg } = ctx;
   const abortSignal = transport.signal;
@@ -616,7 +664,7 @@ async function dispatchPreparedInbound(
   }
   await dispatchInboundTurn(ctx, transport, message, log, route, trigger, transcriber, toolPresentation, {
     sender, command, suppress: !mayInterpretCommand,
-  }, undefined, undefined, direct?.channelIngress);
+  }, undefined, undefined, direct?.channelIngress, { onDispatch });
 }
 
 async function dispatchInboundTurn(
@@ -628,6 +676,7 @@ async function dispatchInboundTurn(
   }; suppress?: boolean },
   expected?: FluxerCommandSession, deps?: CommandDeps,
   channelIngress?: Awaited<ReturnType<typeof resolveStableChannelMessageIngress>>,
+  lifecycle?: { onDispatch?: (route: CommandRoute) => () => void; isCommandTargetCurrent?: () => boolean },
 ) {
   const { account, channelRuntime: runtime, cfg } = ctx;
   const abortSignal = transport.signal;
@@ -766,11 +815,14 @@ async function dispatchInboundTurn(
     let confirmedFinalReply: ConfirmedFinalReply | undefined;
     let lastAcceptedFinalReply: ConfirmedFinalReply | undefined;
     let lastSentFinalText: { id: string; text: string } | undefined;
+    let endDispatch: (() => void) | undefined;
     try {
       abortSignal.addEventListener("abort", stopTyping, { once: true });
       log("debug", "inbound_dispatched");
       if (abortSignal.aborted) return;
       releaseStoredAttachments(stored);
+      if (lifecycle?.isCommandTargetCurrent?.() === false) return;
+      endDispatch = lifecycle?.onDispatch?.(route);
       const turn = await runtime.inbound.dispatch({
         // Native authorization must see the same snapshot used to prepare the sender.
         cfg: sender.cfg, channel, accountId, route: { agentId: route.agentId, sessionKey: route.sessionKey }, ctxPayload,
@@ -896,7 +948,10 @@ async function dispatchInboundTurn(
           assertCommandCurrent();
         },
         replyPipeline: {},
-        replyOptions: { abortSignal, ...card?.options },
+        replyOptions: {
+          abortSignal, ...card?.options,
+          ...(lifecycle?.isCommandTargetCurrent ? { isCommandTargetCurrent: lifecycle.isCommandTargetCurrent } : {}),
+        },
         record: { onRecordError: () => log("warn", "session_record_failed") },
       });
       // The observer qualifies the content; the SDK's completed dispatch result
@@ -908,6 +963,7 @@ async function dispatchInboundTurn(
         confirmedFinalReply = lastAcceptedFinalReply;
       }
     } finally {
+      endDispatch?.();
       abortSignal.removeEventListener("abort", stopTyping);
       stopTyping();
       await card?.close(confirmedFinalReply);

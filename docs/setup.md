@@ -295,6 +295,10 @@ Fluxer still enforces its own upload rules and can reject a batch that fits the 
 ### Session status and settings
 
 Authorized users can type `/status` to show the current session status without opening a menu.
+Use `/stop` in the same Fluxer conversation to interrupt its currently running
+turn without waiting for it to finish. The same native OpenClaw command grants
+and configured mention rules apply; a DM must also be admitted by its DM policy.
+It does not stop another conversation merely because both share a session key.
 
 #### Reaction menus
 

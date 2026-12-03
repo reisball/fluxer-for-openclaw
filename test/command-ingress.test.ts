@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 import {
-  dispatchFluxerMenuSelection, dispatchInbound, recheckFluxerMenu, resolveAccount,
+  createInboundQueue, dispatchFluxerMenuSelection, dispatchInbound, recheckFluxerMenu, resolveAccount,
 } from "../src/channel.ts";
 import type { FluxerCommandIngress } from "../src/channel.ts";
 import type { FluxerMessage, FluxerReaction, Transport } from "../src/transport.ts";
@@ -425,4 +425,117 @@ test("inbound authority follows the SDK live snapshot before and during turn pre
     await assert.rejects(dispatch(fixture, "ordinary chat"), /command account scope changed/);
     assert.deepEqual(fixture.dispatched, []);
   });
+});
+
+test("/stop reaches native dispatch before the running turn completes, in the same conversation only", async () => {
+  const { ctx, transport, deps, state, authorization } = harness({
+    channels: { [channel]: { enabled: true, guildId: "11", agentId: "example", requireMention: true } },
+  });
+  const errors: string[] = [];
+  let release!: () => void;
+  const running = new Promise<void>(resolve => { release = resolve; });
+  let started!: () => void;
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  let acknowledge!: () => void;
+  const stopped = new Promise<void>(resolve => { acknowledge = resolve; });
+  const calls: any[] = [];
+  ctx.channelRuntime.inbound.dispatch = async (input: any) => {
+    input.assertAuthority();
+    calls.push(input);
+    if (input.ctxPayload.message.rawBody === "work") {
+      started();
+      await running;
+      return;
+    }
+    assert.equal(input.ctxPayload.command.name, "stop");
+    assert.equal(input.replyOptions.isCommandTargetCurrent(), true);
+    acknowledge();
+  };
+  const enqueue = createInboundQueue(ctx, transport, (_level, event) => {
+    if (event === "inbound_dispatch_failed") errors.push(event);
+  }, undefined, undefined, deps);
+  enqueue({ ...message, text: "<@44> work" });
+  try {
+    await ready;
+    const stop = { ...message, id: "102", text: "<@44> /stop" };
+    state.allowed = false;
+    enqueue(stop);
+    await new Promise(resolve => setImmediate(resolve));
+    state.allowed = true;
+    enqueue({ ...stop, id: "103", channelId: "23" });
+    enqueue({ ...stop, id: "104", text: "/stop", mentionedIds: [] });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls.length, 1);
+    enqueue({ ...stop, id: "105" });
+    await Promise.race([stopped, new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(new Error("stop did not bypass the active turn")), 1500);
+      timer.unref();
+    })]);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls.map(call => call.route.sessionKey), [route.sessionKey, route.sessionKey]);
+    assert.equal(authorization.length, 2);
+    assert.deepEqual(errors, []);
+  } finally {
+    release();
+  }
+});
+
+test("/stop runs the real SDK fast-abort path without asking the model", {
+  skip: !sdkRoot && "Set OPENCLAW_SDK_ROOT to a pinned OpenClaw SDK checkout.",
+  timeout: 15_000,
+}, async (t) => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const dir = await mkdtemp(join(tmpdir(), "fluxer-stop-"));
+  const settings = { OPENCLAW_STATE_DIR: dir, OPENCLAW_CONFIG_PATH: join(dir, "openclaw.json") };
+  const old = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
+  Object.assign(process.env, settings);
+  t.after(async () => {
+    for (const [key, value] of Object.entries(old)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(dir, { recursive: true, force: true });
+  });
+  await writeFile(settings.OPENCLAW_CONFIG_PATH, JSON.stringify({
+    plugins: { enabled: false }, logging: { file: join(dir, "fixture.log") },
+  }));
+  const sdkUrl = (module: string) => pathToFileURL(join(sdkRoot!, "dist", "plugin-sdk", module + ".js")).href;
+  const { resolveCommandAuthorizationAsync } = await import(sdkUrl("command-auth-native"));
+  const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import(sdkUrl("channel-inbound"));
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    if (specifier === "openclaw/plugin-sdk/reply-chunking") return { url: sdkUrl("reply-chunking"), shortCircuit: true };
+    return next(specifier, context);
+  } });
+  t.after(() => hooks.deregister());
+  const { ctx, transport } = harness({
+    ...cfg, channels: { [channel]: { ...cfg.channels[channel], enabled: true } }, session: { store: join(dir, "sessions.json") },
+    commands: { text: true, allowFrom: { [channel]: [message.senderId] } },
+  });
+  const ready = Promise.withResolvers<void>();
+  const running = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>();
+  const replies: string[] = [];
+  transport.send = async (_channel, text) => { replies.push(text); return "9345"; };
+  (ctx.channelRuntime as any).text = { chunkText: (text: string) => [text] };
+  ctx.channelRuntime.inbound.buildContext = buildChannelInboundEventContext;
+  ctx.channelRuntime.inbound.dispatch = async (input: any) => {
+    if (input.ctxPayload.MessageSid === "101") {
+      ready.resolve();
+      await running.promise;
+      return;
+    }
+    try {
+      await dispatchChannelInboundTurn(input);
+      stopped.resolve();
+    } catch (error) { stopped.reject(error); }
+  };
+  const enqueue = createInboundQueue(ctx, transport, log, undefined, undefined, { authorize: resolveCommandAuthorizationAsync });
+  enqueue({ ...message, text: "<@44> work" });
+  try {
+    await ready.promise;
+    enqueue({ ...message, id: "106", text: "<@44> /stop" });
+    await stopped.promise;
+    assert.ok(replies.some(text => /agent was aborted/i.test(text)), replies.join("\n"));
+  } finally { running.resolve(); }
 });
