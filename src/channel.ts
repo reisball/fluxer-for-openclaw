@@ -74,7 +74,9 @@ function accountCommandScope(cfg: RoutingConfig, account: Account) {
   return origins.size > 1 ? "qualified" : "raw";
 }
 
-async function prepareInboundSender(ctx: any, senderId: string, deps?: CommandDeps, potentialCommand = true) {
+async function prepareInboundSender(
+  ctx: any, senderId: string, deps?: CommandDeps, potentialCommand = true, preparedCfg?: RoutingConfig,
+) {
   // Gateway account contexts retain their launch config. Read the published
   // snapshot even when it has already changed before this turn starts.
   let readConfig = () => ctx.cfg as RoutingConfig;
@@ -85,7 +87,7 @@ async function prepareInboundSender(ctx: any, senderId: string, deps?: CommandDe
     const { getRuntimeConfigSnapshot } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
     readConfig = () => (getRuntimeConfigSnapshot() ?? ctx.cfg) as RoutingConfig;
   }
-  const cfg = readConfig();
+  const cfg = preparedCfg ?? readConfig();
   const scope = accountCommandScope(cfg, ctx.account);
   if (!scope) return;
   const textCommandsEnabled = cfg.commands?.text !== false;
@@ -600,6 +602,16 @@ async function prepareDirectIngress(
   return { route, channelIngress };
 }
 
+// Take a fresh snapshot at admission and again at dequeue. A reload must
+// not mix a launch-time DM route or ingress proof with live dispatch config.
+function directIngressContext(ctx: any, commands?: FluxerCommandIngress) {
+  const cfg = commands?.readConfig?.() ?? ctx.cfg;
+  if (cfg === ctx.cfg) return ctx;
+  const account = resolveChannelAccount(cfg, ctx.account.accountId);
+  if (!account.enabled || account.origin !== ctx.account.origin || account.token !== ctx.account.token) return;
+  return { ...ctx, cfg, account };
+}
+
 export function createInboundQueue(
   ctx: any, transport: Transport, log: ReturnType<typeof createLogger>,
   isStop: StopDetector,
@@ -614,10 +626,12 @@ export function createInboundQueue(
   const dispatch = createQueue(transport.signal, async message => {
     // Pairing approval may have been revoked while this DM waited to run.
     // Recheck with the SDK before media or dispatch; only admission can issue a challenge.
+    const current = message.scope === "direct" ? directIngressContext(ctx, commands) : ctx;
+    if (!current) return;
     const direct = message.scope === "direct"
-      ? await prepareDirectIngress(ctx, transport, message, log, { issuePairingChallenge: false })
+      ? await prepareDirectIngress(current, transport, message, log, { issuePairingChallenge: false })
       : undefined;
-    await dispatchPreparedInbound(ctx, transport, message, log, allowBot, undefined, toolPresentation, direct, commands,
+    await dispatchPreparedInbound(current, transport, message, log, allowBot, undefined, toolPresentation, direct, commands,
       (route, stop) => {
         const current = { message, route, stop };
         active = current;
@@ -660,17 +674,21 @@ export function createInboundQueue(
   // A slow turn must not let unadmitted DMs consume the community's dispatch
   // capacity. Bound SDK admission/pairing separately from admitted turns.
   const admitDirect = createQueue(transport.signal, async message => {
-    const direct = await prepareDirectIngress(ctx, transport, message, log);
+    const current = directIngressContext(ctx, commands);
+    if (!current) return;
+    const direct = await prepareDirectIngress(current, transport, message, log);
     // A full dispatch queue never took ownership. Let a replay retry admission.
     if (direct && dispatch(message) === "full") return "retry";
   }, level => log(level, level === "warn" ? "dm_admission_queue_full" : "dm_admission_failed"));
   return (message: FluxerMessage) => {
     if (transport.signal.aborted) return;
-    const trigger = inboundTrigger(message, ctx.account, transport.botId);
+    const community = message.scope !== "direct";
+    const inbound = community ? ctx : directIngressContext(ctx, commands);
+    if (!inbound) return;
+    const trigger = inboundTrigger(message, inbound.account, transport.botId);
     if (!trigger) return;
     if (!message.senderIsBot && !message.voiceMessage && !message.inboundAttachments) {
-      const current = commands?.readConfig?.() ?? ctx.cfg;
-      const community = message.scope !== "direct";
+      const current = community ? commands?.readConfig?.() ?? ctx.cfg : inbound.cfg;
       const route = community ? resolveBaseInboundRoute({ ...ctx, cfg: current }, resolveInboundPeer(message), message) : undefined;
       if (isStop(trigger.body, current, route, community)) {
         stop({ id: message.id, message, target: active });
@@ -688,9 +706,10 @@ export async function dispatchInbound(
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
   commands?: FluxerCommandIngress,
 ) {
-  if (transport.signal.aborted || !inboundTrigger(message, ctx.account, transport.botId)) return;
-  const direct = message.scope === "direct" ? await prepareDirectIngress(ctx, transport, message, log) : undefined;
-  return dispatchPreparedInbound(ctx, transport, message, log, allowBot, transcriber, toolPresentation, direct, commands);
+  const current = message.scope === "direct" ? directIngressContext(ctx, commands) : ctx;
+  if (!current || transport.signal.aborted || !inboundTrigger(message, current.account, transport.botId)) return;
+  const direct = message.scope === "direct" ? await prepareDirectIngress(current, transport, message, log) : undefined;
+  return dispatchPreparedInbound(current, transport, message, log, allowBot, transcriber, toolPresentation, direct, commands);
 }
 
 async function dispatchPreparedInbound(
@@ -719,7 +738,9 @@ async function dispatchPreparedInbound(
     ? (/^\/status$/i.test(trigger.body) ? {name: "status" as const, body: "/status", hasArgs: false} : parseMenuCommand(trigger.body)) : undefined;
   const commandSyntax = !literal && !!(candidate || /[/!]/.test(trigger.body));
   const sender = await prepareInboundSender(ctx, message.senderId, commands,
-    !literal && (commandSyntax || !!cfg.session?.resetTriggers?.length));
+    !literal && (commandSyntax || !!cfg.session?.resetTriggers?.length),
+    // Keep the DM ingress proof, session route, and SDK dispatch on one snapshot.
+    peer.kind === "direct" && commands?.readConfig ? cfg : undefined);
   if (!sender || abortSignal.aborted) return;
   const mayInterpretCommand = !literal && (sender.id === message.senderId || !!candidate ||
     ((commandSyntax || !!sender.cfg.session?.resetTriggers?.length) &&

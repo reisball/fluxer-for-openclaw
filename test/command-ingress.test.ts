@@ -577,14 +577,14 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
     enqueue({ ...message, id: "122", text: "ordinary follow-up" });
     assert.deepEqual(await dispatched.promise, [text, "ordinary follow-up"]);
   });
-  await t.test("a flat main-scoped DM stops its active native DM route", async () => {
+  await t.test("a flat main-scoped DM uses the reloaded identity links and stops its active native route", { timeout: 5000 }, async () => {
     const { resolveAgentRoute } = await import(sdkUrl("routing"));
     const { resolveStableChannelMessageIngress } = await import(sdkUrl("channel-ingress-runtime"));
     const { ctx, transport } = harness({
       ...cfg, channels: { [channel]: { ...cfg.channels[channel], enabled: true, dmPolicy: "open", allowFrom: ["*"] } },
       agents: { list: [{ id: route.agentId, default: true }] },
       bindings: [{ agentId: route.agentId, match: { channel, accountId: "default" } }],
-      session: { dmScope: "main" },
+      session: { dmScope: "main", identityLinks: { linked: [`${channel}:${message.senderId}`] } },
       commands: { text: true, allowFrom: { [channel]: [message.senderId] } },
     });
     const direct = { ...message, scope: "direct" as const, guildId: undefined, mentionedIds: [], text: "Working" };
@@ -606,16 +606,19 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
       },
     });
     transport.send = async (...args) => { ack.resolve(args.slice(0, 3)); return "9345"; };
+    let liveConfig = ctx.cfg;
     const enqueue = createInboundQueue(ctx, transport, log, isStop, undefined, undefined, {
       authorize: resolveCommandAuthorizationAsync,
+      readConfig: () => liveConfig,
       onAdmittedDmDispatch(turn) { proofKey = turn.sessionKey; },
     });
+    liveConfig = { ...liveConfig, session: { dmScope: "main" } };
     enqueue(direct);
     const sessionKey = await active.promise;
+    assert.equal(sessionKey, `agent:${route.agentId}:${channel}:default:direct:${message.senderId}`);
     enqueue({ ...direct, id: "102", text: "/stop" });
     assert.deepEqual(await ack.promise, ["22", "Stop requested.", "102"]);
     await stopped.promise;
-    assert.equal(sessionKey, `agent:${route.agentId}:${channel}:default:direct:${message.senderId}`);
     assert.equal(proofKey, sessionKey);
     assert.deepEqual(dispatchIds, ["101"], "stop cancels the existing dispatch, not a second turn");
   });
