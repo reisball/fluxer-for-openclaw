@@ -612,52 +612,66 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
     enqueue({ ...message, id: "122", text: "ordinary follow-up" });
     assert.deepEqual(await dispatched.promise, [text, "ordinary follow-up"]);
   });
-  await t.test("a flat main-scoped DM uses the reloaded identity links and stops its active native route", { timeout: 5000 }, async t => {
-    withFixtureToken(t);
-    const { resolveAgentRoute } = await import(sdkUrl("routing"));
-    const { resolveStableChannelMessageIngress } = await import(sdkUrl("channel-ingress-runtime"));
-    const { ctx, transport } = harness({
-      ...cfg, channels: { [channel]: { ...cfg.channels[channel], origin: "https://fluxer.example", enabled: true, dmPolicy: "open", allowFrom: ["*"] } },
-      agents: { list: [{ id: route.agentId, default: true }] },
-      bindings: [{ agentId: route.agentId, match: { channel, accountId: "default" } }],
-      session: { dmScope: "main", identityLinks: { linked: [`${channel}:${message.senderId}`] } },
-      commands: { text: true, allowFrom: { [channel]: [message.senderId] } },
+  for (const snapshot of ["reloaded", "launch", "cleared"] as const) {
+    await t.test(`a flat main-scoped DM stops its active native route with a ${snapshot} snapshot and current token`, { timeout: 5000 }, async t => {
+      withFixtureToken(t);
+      const { resolveAgentRoute } = await import(sdkUrl("routing"));
+      const { resolveStableChannelMessageIngress } = await import(sdkUrl("channel-ingress-runtime"));
+      const { ctx, transport } = harness({
+        ...cfg, channels: { [channel]: { ...cfg.channels[channel], origin: "https://fluxer.example", enabled: true, dmPolicy: "open", allowFrom: ["*"] } },
+        agents: { list: [{ id: route.agentId, default: true }] },
+        bindings: [{ agentId: route.agentId, match: { channel, accountId: "default" } }],
+        session: snapshot === "reloaded"
+          ? { dmScope: "main", identityLinks: { linked: [`${channel}:${message.senderId}`] } }
+          : { dmScope: "main" },
+        commands: { text: true, allowFrom: { [channel]: [message.senderId] } },
+      });
+      const direct = { ...message, scope: "direct" as const, guildId: undefined, mentionedIds: [], text: "Working" };
+      const active = Promise.withResolvers<string>();
+      const stopped = Promise.withResolvers<void>();
+      const ack = Promise.withResolvers<unknown[]>();
+      const dispatchIds: string[] = [];
+      let proofKey: string | undefined;
+      Object.assign(ctx.channelRuntime.routing, { resolveAgentRoute });
+      Object.assign(ctx.channelRuntime.inbound, {
+        ingress: { resolveStable: resolveStableChannelMessageIngress },
+        buildContext: buildChannelInboundEventContext,
+        async dispatch(input: any) {
+          dispatchIds.push(input.ctxPayload.MessageSid);
+          active.resolve(input.ctxPayload.SessionKey);
+          const signal = input.replyOptions.abortSignal;
+          await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+          stopped.resolve();
+        },
+      });
+      transport.send = async (...args) => { ack.resolve(args.slice(0, 3)); return "9345"; };
+      let liveConfig = ctx.cfg;
+      const enqueue = createInboundQueue(ctx, transport, log, isStop, undefined, undefined, {
+        authorize: resolveCommandAuthorizationAsync,
+        readConfig: () => liveConfig,
+        onAdmittedDmDispatch(turn) { proofKey = turn.sessionKey; },
+      });
+      if (snapshot === "reloaded") liveConfig = { ...liveConfig, session: { dmScope: "main" } };
+      enqueue(direct);
+      const sessionKey = await active.promise;
+      assert.equal(sessionKey, `agent:${route.agentId}:${channel}:default:direct:${message.senderId}`);
+      if (snapshot === "cleared") liveConfig = undefined;
+      const launchToken = process.env.FLUXER_BOT_TOKEN;
+      // Run each stop while the legacy environment differs from the launch account.
+      for (const [id, token] of [["103", "synthetic-rotated-token"], ["104", undefined]]) {
+        if (token === undefined) delete process.env.FLUXER_BOT_TOKEN;
+        else process.env.FLUXER_BOT_TOKEN = token;
+        enqueue({ ...direct, id: id!, text: "/stop" });
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      process.env.FLUXER_BOT_TOKEN = launchToken!;
+      enqueue({ ...direct, id: "102", text: "/stop" });
+      assert.deepEqual(await ack.promise, ["22", "Stop requested.", "102"]);
+      await stopped.promise;
+      assert.equal(proofKey, sessionKey);
+      assert.deepEqual(dispatchIds, ["101"], "stop cancels the existing dispatch, not a second turn");
     });
-    const direct = { ...message, scope: "direct" as const, guildId: undefined, mentionedIds: [], text: "Working" };
-    const active = Promise.withResolvers<string>();
-    const stopped = Promise.withResolvers<void>();
-    const ack = Promise.withResolvers<unknown[]>();
-    const dispatchIds: string[] = [];
-    let proofKey: string | undefined;
-    Object.assign(ctx.channelRuntime.routing, { resolveAgentRoute });
-    Object.assign(ctx.channelRuntime.inbound, {
-      ingress: { resolveStable: resolveStableChannelMessageIngress },
-      buildContext: buildChannelInboundEventContext,
-      async dispatch(input: any) {
-        dispatchIds.push(input.ctxPayload.MessageSid);
-        active.resolve(input.ctxPayload.SessionKey);
-        const signal = input.replyOptions.abortSignal;
-        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
-        stopped.resolve();
-      },
-    });
-    transport.send = async (...args) => { ack.resolve(args.slice(0, 3)); return "9345"; };
-    let liveConfig = ctx.cfg;
-    const enqueue = createInboundQueue(ctx, transport, log, isStop, undefined, undefined, {
-      authorize: resolveCommandAuthorizationAsync,
-      readConfig: () => liveConfig,
-      onAdmittedDmDispatch(turn) { proofKey = turn.sessionKey; },
-    });
-    liveConfig = { ...liveConfig, session: { dmScope: "main" } };
-    enqueue(direct);
-    const sessionKey = await active.promise;
-    assert.equal(sessionKey, `agent:${route.agentId}:${channel}:default:direct:${message.senderId}`);
-    enqueue({ ...direct, id: "102", text: "/stop" });
-    assert.deepEqual(await ack.promise, ["22", "Stop requested.", "102"]);
-    await stopped.promise;
-    assert.equal(proofKey, sessionKey);
-    assert.deepEqual(dispatchIds, ["101"], "stop cancels the existing dispatch, not a second turn");
-  });
+  }
   const { ctx, transport, state } = harness({
     ...cfg, channels: { [channel]: { ...cfg.channels[channel], enabled: true, dmPolicy: "open", allowFrom: ["*"] } }, session: { store: join(dir, "sessions.json") },
     commands: { text: true, allowFrom: { [channel]: [message.senderId] } },

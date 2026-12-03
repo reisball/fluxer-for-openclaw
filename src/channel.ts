@@ -604,8 +604,8 @@ async function prepareDirectIngress(
 
 // Take a fresh snapshot at admission and again at dequeue. A reload must
 // not mix a launch-time DM route or ingress proof with live dispatch config.
-function directIngressContext(ctx: any, cfg: RoutingConfig) {
-  if (cfg === ctx.cfg) return ctx;
+function directIngressContext(ctx: any, cfg: RoutingConfig, recheckAccount = false) {
+  if (!recheckAccount && cfg === ctx.cfg) return ctx;
   const account = resolveChannelAccount(cfg, ctx.account.accountId);
   if (!account.enabled || account.origin !== ctx.account.origin || account.token !== ctx.account.token ||
       configurationError(account)) return;
@@ -648,7 +648,8 @@ export function createInboundQueue(
     if (!matches()) return;
     const sender = await prepareInboundSender(ctx, message.senderId, commands);
     if (!sender || transport.signal.aborted) return;
-    const current = message.scope === "direct" ? directIngressContext(ctx, sender.cfg)
+    // The legacy token can change even when the config object is unchanged.
+    const current = message.scope === "direct" ? directIngressContext(ctx, sender.cfg, true)
       : { ...ctx, cfg: sender.cfg, account: resolveChannelAccount(sender.cfg, ctx.account.accountId) };
     if (!current) return;
     const trigger = inboundTrigger(message, current.account, transport.botId);
