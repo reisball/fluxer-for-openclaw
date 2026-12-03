@@ -828,7 +828,7 @@ function queuedDmFixture() {
     storeAttachments: async () => { effects.push("media"); return { stored: [], failures: new Set() }; },
     send: async () => { effects.push("send"); return "999"; },
   } as any;
-  const enqueue = createInboundQueue(ctx, transport, (_level, event) => { events.push(event); });
+  const enqueue = createInboundQueue(ctx, transport, (_level, event) => { events.push(event); }, () => false);
   return { controller, waitingTurn, dispatched, checked, effects, events, dm, enqueue, revoke: () => { approved = false; } };
 }
 

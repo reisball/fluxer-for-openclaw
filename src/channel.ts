@@ -545,6 +545,7 @@ async function prepareDirectIngress(
 
 export function createInboundQueue(
   ctx: any, transport: Transport, log: ReturnType<typeof createLogger>,
+  isStop: (text: string) => boolean,
   allowBot?: (channelId: string, senderId: string) => boolean,
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
   commands?: FluxerCommandIngress,
@@ -578,7 +579,7 @@ export function createInboundQueue(
     if (!sender || transport.signal.aborted) return;
     const current = { ...ctx, cfg: sender.cfg, account: resolveChannelAccount(sender.cfg, ctx.account.accountId) };
     const trigger = inboundTrigger(message, current.account, transport.botId);
-    if (!trigger || !current.account.enabled || current.account.token !== ctx.account.token) return;
+    if (!trigger || !isStop(trigger.body) || !current.account.enabled || current.account.token !== ctx.account.token) return;
     const direct = message.scope === "direct"
       ? await prepareDirectIngress(current, transport, message, log, { issuePairingChallenge: false })
       : undefined;
@@ -608,7 +609,7 @@ export function createInboundQueue(
   return (message: FluxerMessage) => {
     const trigger = inboundTrigger(message, ctx.account, transport.botId);
     if (!trigger) return;
-    if (/^\/stop$/i.test(trigger.body) && !message.senderIsBot && !message.voiceMessage && !message.inboundAttachments) {
+    if (isStop(trigger.body) && !message.senderIsBot && !message.voiceMessage && !message.inboundAttachments) {
       stop({ id: message.id, message, target: active });
       return;
     }

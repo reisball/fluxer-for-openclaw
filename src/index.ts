@@ -134,6 +134,8 @@ export const plugin = {
       accountRuns.set(accountId, state);
       log("info", "channel_starting");
       try {
+        const { isAbortRequestText } = await import("openclaw/plugin-sdk/command-primitives-runtime");
+        if (ctx.abortSignal.aborted) return;
         transport = await createTransport({
           origin: ctx.account.origin, token: ctx.account.token, signal: ctx.abortSignal,
           inboundAttachmentLimits: ctx.account.inboundAttachmentLimits,
@@ -165,7 +167,7 @@ export const plugin = {
         const dmReplies = createDmReplyAuthority(ctx.account, run.signal,
           sdk.inbound.ingress?.resolveStable.bind(sdk.inbound.ingress));
         state.dmReplies = dmReplies;
-        enqueue = createInboundQueue(ctx, run, log, allowBot, statusToolPresentation, {
+        enqueue = createInboundQueue(ctx, run, log, isAbortRequestText, allowBot, statusToolPresentation, {
           ...menus, onAdmittedDmDispatch: dmReplies.beginTurn,
         });
         state.transport = run;

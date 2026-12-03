@@ -303,7 +303,8 @@ Use `/stop` in the same Fluxer conversation to interrupt its currently running
 turn without waiting for it to finish. The same native OpenClaw command grants
 and configured mention rules apply; a DM must also be admitted by its DM policy.
 Only the current Fluxer dispatch is cancelled, not other work in a shared
-session. A stop sent while that conversation is idle does not affect a later turn.
+session. OpenClaw-recognized stop phrases (such as `stop` or `/stop.`) follow the
+same rules. A stop sent while that conversation is idle does not affect a later turn.
 
 #### Reaction menus
 

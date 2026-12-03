@@ -446,7 +446,7 @@ test("/stop cancels only the active conversation dispatch and remembers idle rep
   };
   const enqueue = createInboundQueue(ctx, transport, (_level, event) => {
     if (event === "inbound_dispatch_failed") errors.push(event);
-  }, undefined, undefined, deps);
+  }, text => text === "/stop", undefined, undefined, deps);
   const stop = { ...message, id: "102", text: "<@44> /stop" };
   enqueue({ ...stop, id: "106" }); // observed while idle; cannot acquire a later target
   enqueue({ ...message, text: "<@44> work" });
@@ -473,7 +473,7 @@ test("/stop cancels only the active conversation dispatch and remembers idle rep
   } finally { running.resolve(); }
 });
 
-test("/stop cancels the real SDK reply resolver without dispatching a session-wide command", {
+test("native stop phrases cancel only the active Fluxer conversation, even with a shared SDK session", {
   skip: !sdkRoot && "Set OPENCLAW_SDK_ROOT to a pinned OpenClaw SDK checkout.",
   timeout: 15_000,
 }, async (t) => {
@@ -495,6 +495,7 @@ test("/stop cancels the real SDK reply resolver without dispatching a session-wi
     plugins: { enabled: false }, logging: { file: join(dir, "fixture.log") },
   }));
   const sdkUrl = (module: string) => pathToFileURL(join(sdkRoot!, "dist", "plugin-sdk", module + ".js")).href;
+  const { isAbortRequestText } = await import(sdkUrl("command-primitives-runtime"));
   const { resolveCommandAuthorizationAsync } = await import(sdkUrl("command-auth-native"));
   const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import(sdkUrl("channel-inbound"));
   const hooks = registerHooks({ resolve(specifier, context, next) {
@@ -503,7 +504,7 @@ test("/stop cancels the real SDK reply resolver without dispatching a session-wi
   } });
   t.after(() => hooks.deregister());
   const { ctx, transport, state } = harness({
-    ...cfg, channels: { [channel]: { ...cfg.channels[channel], enabled: true } }, session: { store: join(dir, "sessions.json") },
+    ...cfg, channels: { [channel]: { ...cfg.channels[channel], enabled: true, dmPolicy: "open", allowFrom: ["*"] } }, session: { store: join(dir, "sessions.json") },
     commands: { text: true, allowFrom: { [channel]: [message.senderId] } },
   });
   state.route = { ...route, sessionKey: "agent:example:main" };
@@ -512,12 +513,21 @@ test("/stop cancels the real SDK reply resolver without dispatching a session-wi
   const ack = Promise.withResolvers<void>();
   const foreignWork = new AbortController();
   const replies: string[] = [];
+  const dispatchIds: string[] = [];
+  const drained = Promise.withResolvers<void>();
+  let dmAdmissionChecks = 0;
+  Object.assign(ctx.channelRuntime.inbound, { ingress: { resolveStable: async () => {
+    dmAdmissionChecks++;
+    return { ingress: { admission: "dispatch" } };
+  } } });
   transport.send = async (_channel, text) => { replies.push(text); ack.resolve(); return "9345"; };
   (ctx.channelRuntime as any).text = { chunkText: (text: string) => [text] };
   ctx.channelRuntime.inbound.buildContext = buildChannelInboundEventContext;
   ctx.channelRuntime.inbound.dispatch = async (input: any) => {
+    dispatchIds.push(input.ctxPayload.MessageSid);
+    if (input.ctxPayload.MessageSid === "109") { drained.resolve(); return; }
+    if (input.ctxPayload.MessageSid !== "101") return;
     try {
-      assert.equal(input.ctxPayload.MessageSid, "101", "only the original message may reach SDK dispatch");
       await dispatchChannelInboundTurn({
         ...input,
         replyResolver: async (_ctx: unknown, options: { abortSignal?: AbortSignal }) => {
@@ -539,16 +549,24 @@ test("/stop cancels the real SDK reply resolver without dispatching a session-wi
       else finished.reject(error);
     }
   };
-  const enqueue = createInboundQueue(ctx, transport, log, undefined, undefined, { authorize: resolveCommandAuthorizationAsync });
+  const enqueue = createInboundQueue(ctx, transport, log, isAbortRequestText, undefined, undefined, { authorize: resolveCommandAuthorizationAsync });
   enqueue({ ...message, text: "<@44> work" });
   try {
     const signal = await ready.promise;
-    enqueue({ ...message, id: "106", text: "<@44> /stop" });
+    for (const [id, text] of [["106", "stop"], ["107", "/stop."], ["108", "please stop!"]]) {
+      assert.ok(isAbortRequestText(text));
+      enqueue({ ...message, id, text, channelId: "77", guildId: undefined, scope: "direct", mentionedIds: [] });
+    }
+    enqueue({ ...message, id: "110", text: "<@44> /stop." });
     await ack.promise;
     await finished.promise;
     assert.equal(signal.aborted, true);
     assert.equal(transport.signal.aborted, false);
     assert.equal(foreignWork.signal.aborted, false);
     assert.deepEqual(replies, ["Stop requested."]);
+    enqueue({ ...message, id: "109", text: "<@44> next" });
+    await drained.promise;
+    assert.deepEqual(dispatchIds, ["101", "109"]);
+    assert.equal(dmAdmissionChecks, 0, "an idle DM stop never enters the ordinary admission queue");
   } finally { foreignWork.abort(); }
 });
