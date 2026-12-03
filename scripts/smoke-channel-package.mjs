@@ -18,7 +18,7 @@ process.env.OPENCLAW_CONFIG_PATH = join(stateDir, "openclaw.json");
 process.env.FLUXER_BOT_TOKEN = "fixture-token-not-a-secret";
 const sdkPath = join(staged, "node_modules/openclaw");
 const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8"));
-assert.ok(["2026.11.12", "2026.12.1-beta.3"].includes(version), "Use a pinned SDK fixture");
+assert.ok(["2026.11.12", "2026.12.1-beta.3", "2026.12.1"].includes(version), "Use a pinned SDK fixture");
 const { getMediaDir, encodePngRgba, saveMediaBuffer } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/media-runtime.js")));
 const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-inbound.js")));
 const { resolveStableChannelMessageIngress } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-ingress-runtime.js")));
@@ -366,7 +366,7 @@ resolved.statusCardSummaryPlacement = "reply";
 assert.equal(resolved.statusCardRecap, false);
 assert.equal(resolved.statusCardMaxToolRows, 5);
 const started = plugin.gateway.startAccount({
-  cfg, account: resolved, abortSignal: controller.signal,
+  cfg, accountId: "default", account: resolved, abortSignal: controller.signal,
   getStatus: () => status, setStatus: (s) => { status = s; },
   channelRuntime: {
     routing: { resolveAgentRoute },
@@ -782,7 +782,9 @@ try {
   assert.deepEqual(await readFile(jarFact.path), jarBytes);
   for (const [id, file, bytes, type, suffix] of [
     ["28", inboundDocx, docxBytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", /\.docx$/],
-    ["29", mislabeledZip, zipBytes, "application/zip", /\.zip$/],
+    // The pinned stable SDK classifies this ZIP by its .jar extension.
+    ["29", mislabeledZip, zipBytes, ...(version === "2026.12.1"
+      ? ["application/java-archive", /\.jar$/] : ["application/zip", /\.zip$/])],
   ]) {
     socket.message(id, { content: "", attachments: [file] });
     await waitFor(() => dispatchedMessages.includes(id));
@@ -1208,22 +1210,27 @@ const quoteExpected = (ctx, enabled) => {
   assert.ok(ctx.ReplyToBody.length <= 2000);
   assert.doesNotMatch(ctx.ReplyToBody, /<\|im_start\|>|<<<END_EXTERNAL_UNTRUSTED_CONTENT/);
 };
-for (const mode of [undefined, "off", "first", "all"]) {
+for (const [mode, accountId] of [
+  [undefined, "default"], ["off", "default"], ["first", "default"], ["all", "default"], ["first", "card-bot"],
+]) {
+  const named = accountId !== "default";
   const withQuote = mode !== undefined;
   const withCard = mode === "first";
+  const settings = { ...cfg.channels[channel], replyToMode: mode,
+    includeReplyContext: withQuote, statusCard: withCard ? "plain" : "off", statusCardSummary: false,
+    statusCardReply: named, statusCardRecap: withCard, botAllowFrom: ["57"],
+  };
   const modeConfig = {
-    ...cfg, channels: { [channel]: { ...cfg.channels[channel], replyToMode: mode,
-      includeReplyContext: withQuote, statusCard: withCard ? "plain" : "off", statusCardSummary: false,
-      statusCardRecap: withCard,
-      botAllowFrom: ["57"],
-    } },
+    ...cfg, channels: { [channel]: named
+      ? { accounts: { [accountId]: { ...settings, token: process.env.FLUXER_BOT_TOKEN } } } : settings },
+    bindings: [{ agentId: "fixture", match: { channel, accountId, guildId: "30" } }],
   };
   const cancel = new AbortController();
   const turns = new Map();
   status = {};
   socket = undefined;
   const running = plugin.gateway.startAccount({
-    cfg: modeConfig, account: plugin.config.resolveAccount(modeConfig), abortSignal: cancel.signal,
+    cfg: modeConfig, accountId, account: plugin.config.resolveAccount(modeConfig, accountId), abortSignal: cancel.signal,
     getStatus: () => status, setStatus: s => { status = s; },
     channelRuntime: {
       routing: { resolveAgentRoute },
@@ -1317,7 +1324,7 @@ for (const mode of [undefined, "off", "first", "all"]) {
     ]) {
       const expected = mode === undefined ? legacy : legacy.map((_, i) => mode === "all" ||
         (mode === "first" && i === 0) ? id : undefined);
-      assert.deepEqual(actual, withCard && id === "301" ? [undefined, ...expected] : expected, mode + " " + id);
+      assert.deepEqual(actual, withCard && id === "301" ? [named ? id : undefined, ...expected] : expected, mode + " " + id);
     }
     assertReceiptRefs(attachmentReply.receipts[0], attachmentReply.ids.slice(0, 2), `${mode} file and caption`);
     assertReceiptRefs(voice.receipts[0], voice.ids.slice(0, 3), `${mode} voice and captions`);
@@ -1368,7 +1375,7 @@ for (const mode of [undefined, "off", "first", "all"]) {
     assert.equal(downloads.length, beforeDownloads, "Quoted attachments must not be downloaded");
     assert.equal(unexpectedRequests.length, beforeUnexpected, "Quote processing must not fetch the original");
     const explicit = await plugin.outbound.sendText({
-      cfg: modeConfig, to: "20", text: "explicit reply", replyToId: "10",
+      cfg: modeConfig, accountId, to: "20", text: "explicit reply", replyToId: "10",
     });
     assert.ok(explicit.messageId);
     assert.equal(replyId(posts.at(-1)), "10");
@@ -1379,19 +1386,24 @@ for (const mode of [undefined, "off", "first", "all"]) {
   }
 }
 // Use the pinned SDK's real session store, command authorization, menu
-// resolver and inbound context. Only Fluxer I/O and the final dispatch to
+// resolver and inbound context for both account layouts. Only Fluxer I/O and the final dispatch to
 // core's command transaction are mocked here.
-{
+for (const accountId of ["default", "commands-bot"]) {
+  const options = { ...cfg.channels[channel], guildId: undefined, guildIds: ["30", "31"],
+    channelAllowFrom: { "20": ["40", "41"] } };
+  const named = accountId !== "default";
+  const sessionKey = named ? `agent:fixture:${channel}:channel:${accountId}-20` : route.sessionKey;
   const commandCfg = {
     ...cfg, commands: { allowFrom: { [channel]: ["40"] } },
-    channels: { [channel]: { ...cfg.channels[channel], guildId: undefined, guildIds: ["30", "31"],
-      channelAllowFrom: { "20": ["40", "41"] } } },
+    channels: { [channel]: named
+      ? { accounts: { [accountId]: { ...options, token: process.env.FLUXER_BOT_TOKEN } } } : options },
+    bindings: [{ agentId: "fixture", match: { channel, accountId, guildId: "30" } }],
   };
   const { upsertSessionEntry, resolveStorePath } = await import(
     pathToFileURL(join(sdkPath, "dist/plugin-sdk/session-store-runtime.js"))
   );
   await upsertSessionEntry({
-    agentId: route.agentId, sessionKey: route.sessionKey,
+    agentId: route.agentId, sessionKey,
     storePath: resolveStorePath(commandCfg.session?.store, { agentId: route.agentId }),
     entry: { sessionId: "verbose-menu-fixture", updatedAt: Date.now(), verboseLevel: "full" },
   });
@@ -1400,7 +1412,7 @@ for (const mode of [undefined, "off", "first", "all"]) {
   status = {};
   socket = undefined;
   const running = plugin.gateway.startAccount({
-    cfg: commandCfg, account: plugin.config.resolveAccount(commandCfg), abortSignal: cancel.signal,
+    cfg: commandCfg, account: plugin.config.resolveAccount(commandCfg, accountId), abortSignal: cancel.signal,
     getStatus: () => status, setStatus: s => { status = s; },
     channelRuntime: {
       routing: { resolveAgentRoute },
@@ -1437,7 +1449,14 @@ for (const mode of [undefined, "off", "first", "all"]) {
     assert.equal(selection.CommandAuthorized, true);
     assert.equal(selection.CommandBody, "/verbose off");
     assert.equal(selection.SenderId, "40");
-    assert.equal(selection.SessionKey, route.sessionKey);
+    assert.equal(selection.SessionKey, sessionKey);
+    assert.equal(selection.AccountId, accountId);
+    socket.message("403", { content: "/status <@99>" });
+    await waitFor(() => commandTurns.at(-1)?.MessageSid === "403");
+    assert.equal(commandTurns.at(-1).CommandAuthorized, true);
+    assert.equal(commandTurns.at(-1).CommandBody, "/status");
+    assert.equal(commandTurns.at(-1).AccountId, accountId);
+    assert.equal(commandTurns.at(-1).SessionKey, sessionKey);
   } finally {
     cancel.abort();
     await running;
@@ -1445,14 +1464,21 @@ for (const mode of [undefined, "off", "first", "all"]) {
 }
 // Keep the policy, routing, inbound context and pairing storage in the pinned
 // SDK. Only the Fluxer wire and the agent's deterministic reply are fixtures.
-for (const dmPolicy of [undefined, "allowlist", "pairing"]) {
+for (const [accountId, dmPolicy] of [
+  ["default", undefined], ["default", "allowlist"], ["default", "pairing"],
+  ["direct-bot", "allowlist"], ["direct-bot", "pairing"],
+]) {
+  const named = accountId !== "default";
+  const settings = { ...cfg.channels[channel], dmPolicy, allowFrom: ["40"], replyToMode: "all" };
   const dmConfig = {
     ...cfg,
-    session: { dmScope: "per-channel-peer" },
-    channels: { [channel]: { ...cfg.channels[channel], dmPolicy, allowFrom: ["40"], replyToMode: "all" } },
+    session: { dmScope: named ? "main" : "per-channel-peer" },
+    channels: { [channel]: named
+      ? { accounts: { [accountId]: { ...settings, token: process.env.FLUXER_BOT_TOKEN } } } : settings },
     // The guild binding stays in place. The account fallback also routes the
     // unlisted sender, so a denied DM cannot be mistaken for missing routing.
-    bindings: [...cfg.bindings, { agentId: "fixture", match: { channel, accountId: "default" } }],
+    bindings: [{ agentId: "fixture", match: { channel, accountId, guildId: "30" } },
+      { agentId: "fixture", match: { channel, accountId } }],
   };
   const cancel = new AbortController();
   const dispatched = [];
@@ -1467,7 +1493,7 @@ for (const dmPolicy of [undefined, "allowlist", "pairing"]) {
   dmRequests.length = 0;
   const beforeUnexpected = unexpectedRequests.length;
   const beforeCommunityPosts = posts.length;
-  const account = plugin.config.resolveAccount(dmConfig);
+  const account = plugin.config.resolveAccount(dmConfig, accountId);
   assert.equal(account.dmPolicy, dmPolicy ?? "disabled");
   const running = plugin.gateway.startAccount({
     cfg: dmConfig, account, abortSignal: cancel.signal,
@@ -1525,7 +1551,8 @@ for (const dmPolicy of [undefined, "allowlist", "pairing"]) {
     ]);
 
     assert.deepEqual(dispatched.map(ctx => ctx.MessageSid).sort(), dmPolicy ? ["403", "409"] : ["409"]);
-    assert.equal(dispatched.find(ctx => ctx.MessageSid === "409").SessionKey, route.sessionKey,
+    assert.equal(dispatched.find(ctx => ctx.MessageSid === "409").SessionKey,
+      named ? `agent:fixture:${channel}:channel:${accountId}-20` : route.sessionKey,
       "The community binding still routes normally");
     const dmAddress = channel + ":" + dmChannelId;
     if (dmPolicy) {
@@ -1539,7 +1566,9 @@ for (const dmPolicy of [undefined, "allowlist", "pairing"]) {
       assert.equal(dm.ChatId, dmChannelId);
       assert.equal(dm.SenderId, "40");
       assert.equal(dm.ConversationRoutePeerId, "40");
-      assert.equal(dm.SessionKey, "agent:fixture:fluxer-for-openclaw:direct:40");
+      assert.equal(dm.AccountId, accountId);
+      assert.equal(dm.SessionKey, named
+        ? `agent:fixture:${channel}:${accountId}:direct:40` : `agent:fixture:${channel}:direct:40`);
       assert.equal(dm.BodyForAgent, "Unmentioned DM 403");
     }
     const trafficKinds = dmPolicy === "pairing" ? ["message", "typing", "message"] :
@@ -1552,7 +1581,7 @@ for (const dmPolicy of [undefined, "allowlist", "pairing"]) {
     }
     if (dmPolicy === "pairing") {
       assert.deepEqual(upserts.map(({ input, result }) => [input.channel, input.accountId, input.id, result.created]),
-        [[channel, "default", "41", true], [channel, "default", "41", false]]);
+        [[channel, accountId, "41", true], [channel, accountId, "41", false]]);
       const code = upserts[0].result.code;
       assert.ok(code);
       assert.equal(upserts[1].result.code, code);
@@ -1566,10 +1595,12 @@ for (const dmPolicy of [undefined, "allowlist", "pairing"]) {
       // Allow the target past the local channel filter, then prove that
       // explicit outbound still rejects a DM after the community lookup.
       const explicitConfig = { ...dmConfig, channels: {
-        [channel]: { ...dmConfig.channels[channel], channelId: undefined },
+        [channel]: named ? { accounts: { [accountId]: {
+          ...dmConfig.channels[channel].accounts[accountId], channelId: undefined,
+        } } } : { ...settings, channelId: undefined },
       } };
       await assert.rejects(plugin.outbound.sendText({
-        cfg: explicitConfig, to: dmAddress, text: "Not an explicit DM",
+        cfg: explicitConfig, accountId, to: dmAddress, text: "Not an explicit DM",
       }), /not an accessible allowed community channel/);
       assert.deepEqual(dmRequests.map(request => request.kind), [...trafficKinds, "lookup"]);
     }
@@ -1673,4 +1704,4 @@ for (const [filters, accepted, sent, rejected] of [
     await running;
   }
 }
-console.log("OpenClaw " + version + " packaged identity, optional routing filters, DM policy/replies/pairing, native /verbose reaction menu, reply modes and context, status-card, voice (including opt-in inbound transcript display), image (including fifty in one message) and generic attachment (including streamed 29 MB round-trip, outbound limits/deadlines, failure notices, and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");
+console.log("OpenClaw " + version + " packaged identity, optional routing filters, DM policy/replies/pairing, native /status and /verbose reaction menu, reply modes and context, status-card, voice (including opt-in inbound transcript display), image (including fifty in one message) and generic attachment (including streamed 29 MB round-trip, outbound limits/deadlines, failure notices, and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");

@@ -2,6 +2,15 @@
 
 A plugin that connects OpenClaw to Fluxer.
 
+## What's new in 0.3.0
+
+- Run multiple bots on one Gateway and opt into one-to-one DMs per bot.
+- Choose which communities, channels and senders can reach each bot.
+- Use `/status` and numbered reaction menus for session settings.
+- Live status cards are standalone by default; opt into linked cards with `statusCardReply`.
+
+## Features
+
 - Send and receive text in community channels, with linked replies and typing indicators.
 - Receive and send file attachments. OpenClaw and the selected model determine which files can be read or analyzed. Receive and transcribe native voice messages, or send native voice using PCM WAV.
 - Optionally show live tool activity in a temporary status card and append a short turn summary.
@@ -14,13 +23,12 @@ Requires Node.js 22.16+ and OpenClaw 2026.11.12 or newer. The package is `@reisb
 **Tested OpenClaw versions:**
 
 - `2026.11.12`
-- `2026.11.13`
-- `2026.12.1-beta.4`
+- `2026.12.1`
 
-Download the plugin archive from [GitHub Releases](https://github.com/reisball/fluxer-for-openclaw/releases), or build it from source below. To install the 0.2.0 archive:
+Download the plugin archive from [GitHub Releases](https://github.com/reisball/fluxer-for-openclaw/releases), or build it from source below. To install the 0.3.0 archive:
 
 ```sh
-openclaw plugins install ./reisball-fluxer-for-openclaw-0.2.0.tgz
+openclaw plugins install ./reisball-fluxer-for-openclaw-0.3.0.tgz
 ```
 
 Follow the [setup guide](docs/setup.md) to create the bot, bind your agent, and test the connection. It also covers reply settings, voice transcripts, attachment limits, and optional status cards.

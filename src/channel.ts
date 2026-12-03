@@ -10,7 +10,7 @@ import { deliverVoicePayload, voiceMediaOptions, type VoicePayload } from "./out
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import { OutboundAttachmentError } from "./outbound-attachment-error.ts";
 import { createStatusCard, statusCardModes, statusCardSummaryPlacements, statusCardToolRows, type ConfirmedFinalReply, type StatusToolPresentation } from "./status-card.ts";
-import { channel, targetPrefix } from "./identity.ts";
+import { channel, targetPrefix, accountId, isNamedAccountId } from "./identity.ts";
 
 type CommandAuth = typeof import("openclaw/plugin-sdk/command-auth-native").resolveCommandAuthorizationAsync;
 type ReadSessionEntry = typeof import("openclaw/plugin-sdk/session-store-runtime").getSessionEntryAsync;
@@ -48,20 +48,10 @@ function parseMenuCommand(text: string): (CommandCandidate & { name: FluxerMenuC
   return { name, body: match[2] ? `/${name} ${match[2]}` : `/${name}`, hasArgs: !!match[2] };
 }
 
-function resolveFluxerRoute(ctx: any, channelId: string, guildId?: string): CommandRoute | undefined {
-  const { account, channelRuntime: runtime, cfg } = ctx;
-  if (!acceptsCommunity(account, guildId) || !acceptsChannel(account, channelId)) return;
-  const route = runtime.routing.resolveAgentRoute({
-    cfg, channel, accountId, peer: { kind: "channel", id: channelId }, guildId,
-  });
-  return route.agentId === account.agentId && route.matchedBy?.startsWith("binding.")
-    ? route : undefined;
-}
-
 async function authorizeMenuCommand(
   ctx: any, message: CommandMessage, candidate: CommandCandidate, authorize?: CommandAuth,
 ) {
-  const { cfg } = ctx;
+  const { cfg, account } = ctx;
   if (message.senderIsBot !== false || cfg.commands?.text === false) return;
   const address = `${targetPrefix}${message.channelId}`;
   const resolve = authorize ?? (await import("openclaw/plugin-sdk/command-auth-native")).resolveCommandAuthorizationAsync;
@@ -70,7 +60,7 @@ async function authorizeMenuCommand(
   const authority = await resolve({
     cfg, commandAuthorized: false,
     ctx: {
-      Provider: channel, Surface: channel, OriginatingChannel: channel, AccountId: accountId,
+      Provider: channel, Surface: channel, OriginatingChannel: channel, AccountId: account.accountId,
       ChatType: "channel", From: address, To: address, SenderId: message.senderId,
       CommandBody: candidate.body, CommandAuthorized: false,
     },
@@ -105,7 +95,8 @@ async function prepareMenuSelection(
     id: reaction.messageId, guildId: reaction.guildId, channelId: reaction.channelId,
     senderId: reaction.userId, senderIsBot: false, text: candidate.body, mentionedIds: [],
   };
-  const route = resolveFluxerRoute(ctx, message.channelId, message.guildId);
+  if (!acceptsCommunity(ctx.account, message.guildId) || !acceptsChannel(ctx.account, message.channelId)) return;
+  const route = await resolveInboundRoute(ctx, resolveInboundPeer(message), message, () => {});
   if (!route || route.sessionKey !== expected.sessionKey) return;
   const assertAuthorizedCurrent = await authorizeMenuCommand(ctx, message, candidate, deps?.authorize);
   if (!assertAuthorizedCurrent || transport.signal.aborted ||
@@ -141,7 +132,7 @@ export async function dispatchFluxerMenuSelection(
     undefined, undefined, { candidate, assertAuthorizedCurrent }, expected, deps) === true;
 }
 
-export const accountId = "default";
+export { accountId };
 export const textChunkLimit = 1900;
 const levels = ["debug", "info", "warn", "error"] as const;
 const maxPending = 32;
@@ -151,10 +142,22 @@ const dmPolicies = ["disabled", "pairing", "allowlist", "open"] as const;
 export const isId = (value: unknown): value is string =>
   typeof value === "string" && /^[1-9][0-9]{0,19}$/.test(value);
 
-export function resolveAccount(cfg: any, env = process.env) {
-  const raw = cfg.channels?.[channel];
+export function listAccountIds(cfg: any) {
+  const root = cfg?.channels?.[channel];
+  const named = Object.keys(root?.accounts ?? {}).filter(isNamedAccountId).sort();
+  const hasLegacy = root?.enabled === true || root?.origin !== undefined;
+  return hasLegacy || named.length === 0 ? [accountId, ...named] : named;
+}
+
+export function resolveAccount(cfg: any, env = process.env, id = accountId) {
+  const root = cfg?.channels?.[channel];
+  const named = id !== accountId;
+  const raw = named
+    ? (isNamedAccountId(id) && root?.accounts && Object.hasOwn(root.accounts, id) ? root.accounts[id] : undefined)
+    : root;
   return {
-    accountId,
+    accountId: id,
+    named,
     enabled: raw?.enabled === true,
     origin: raw?.origin,
     guildId: raw?.guildId,
@@ -182,13 +185,13 @@ export function resolveAccount(cfg: any, env = process.env) {
     statusCardMaxToolRows: raw?.statusCardMaxToolRows === undefined ? statusCardToolRows.default : raw.statusCardMaxToolRows,
     agentId: raw?.agentId,
     logLevel: levels.includes(raw?.logLevel) ? raw.logLevel : "info",
-    token: env.FLUXER_BOT_TOKEN?.trim(),
+    token: named ? (typeof raw?.token === "string" ? raw.token.trim() : undefined) : env.FLUXER_BOT_TOKEN?.trim(),
   };
 }
 
 // OpenClaw passes accountId as the second positional argument, never an environment.
-export function resolveChannelAccount(cfg: unknown, _accountId?: string) {
-  return resolveAccount(cfg);
+export function resolveChannelAccount(cfg: unknown, id?: string | null) {
+  return resolveAccount(cfg, process.env, id ?? accountId);
 }
 
 export type Account = ReturnType<typeof resolveAccount>;
@@ -228,7 +231,8 @@ export function configurationError(account: Account) {
       typeof account.botRequireMention !== "boolean" || typeof account.requireMention !== "boolean") {
     return "invalid mention or bot policy";
   }
-  if (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId)) {
+  if ((!account.named || account.agentId !== undefined) &&
+      (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId))) {
     return "agentId must name the intended OpenClaw agent";
   }
   if (!statusCardModes.includes(account.statusCard) || typeof account.statusCardSummary !== "boolean" ||
@@ -252,13 +256,14 @@ export function configurationError(account: Account) {
   if (!account.outboundAttachmentSettings) {
     return "invalid outboundAttachments: expected bounded integers and maxFileBytes at most maxTotalBytes";
   }
-  if (!account.token) return "FLUXER_BOT_TOKEN is required in the Gateway environment";
+  if (!account.token) return account.named ? "a resolved bot token is required for this account" :
+    "FLUXER_BOT_TOKEN is required in the Gateway environment";
 }
 
 export function createLogger(ctx: any) {
   return (level: typeof levels[number], event: string) => {
     if (levels.indexOf(level) < levels.indexOf(ctx.account.logLevel)) return;
-    const line = JSON.stringify({ timestamp: new Date().toISOString(), level, service: channel, accountId, event });
+    const line = JSON.stringify({ timestamp: new Date().toISOString(), level, service: channel, accountId: ctx.account.accountId, event });
     ctx.log?.[level]?.(line);
   };
 }
@@ -358,17 +363,24 @@ export function startTyping(transport: Transport, target: string, log: ReturnTyp
   return () => clearInterval(timer);
 }
 
-type ReplyModeConfig = Parameters<ReturnType<typeof import("openclaw/plugin-sdk/conversation-runtime")
-  .createTopLevelChannelReplyToModeResolver>>[0]["cfg"];
-
-async function resolveAutomaticReplyPlan(account: Account, cfg: ReplyModeConfig, startId: string, chatType: "channel" | "direct") {
+async function resolveAutomaticReplyPlan(account: Account, startId: string) {
   // Unset is not "all": legacy media continuations are ordinary posts.
   if (account.replyToMode === undefined) return;
-  const [{ createTopLevelChannelReplyToModeResolver }, { createReplyReferencePlanner }] = await Promise.all([
-    import("openclaw/plugin-sdk/conversation-runtime"), import("openclaw/plugin-sdk/reply-runtime"),
-  ]);
-  const resolveMode = createTopLevelChannelReplyToModeResolver(channel);
-  return createReplyReferencePlanner({ replyToMode: resolveMode({ cfg, accountId, chatType }), startId });
+  const { createReplyReferencePlanner } = await import("openclaw/plugin-sdk/reply-runtime");
+  return createReplyReferencePlanner({ replyToMode: account.replyToMode, startId });
+}
+
+type RoutingConfig = Parameters<typeof import("openclaw/plugin-sdk/routing").resolveAgentRoute>[0]["cfg"];
+
+export async function accountConversationSessionKey(cfg: RoutingConfig, account: Account, agentId: string, channelId: string) {
+  const { buildAgentSessionKey } = await import("openclaw/plugin-sdk/routing");
+  // Binding resolution always sees the real platform peer. Only the session
+  // identity is qualified; otherwise Core can share history between two bots.
+  return buildAgentSessionKey({
+    agentId, mainKey: cfg.session?.mainKey, channel, accountId: account.accountId,
+    peer: { kind: "channel", id: account.named ? `${account.accountId}-${channelId}` : channelId },
+    groupScope: account.named ? "per-group" : cfg.session?.groupScope,
+  });
 }
 
 async function resolveReferencedText(message: FluxerMessage, account: Account, botId: string) {
@@ -388,18 +400,27 @@ function resolveInboundPeer(message: FluxerMessage): RoutePeer & { kind: "channe
     : { kind: "channel", id: message.channelId };
 }
 
-function resolveInboundRoute(
+async function resolveInboundRoute(
   ctx: any, peer: RoutePeer, message: FluxerMessage, log: ReturnType<typeof createLogger>,
-): ResolvedAgentRoute | undefined {
+): Promise<ResolvedAgentRoute | undefined> {
   const { cfg, account, channelRuntime: runtime } = ctx;
   const route: ResolvedAgentRoute = runtime.routing.resolveAgentRoute({
-    cfg, channel, accountId, peer, ...(peer.kind === "direct" ? {} : { guildId: message.guildId }),
+    cfg, channel, accountId: account.accountId, peer, ...(peer.kind === "direct" ? {} : { guildId: message.guildId }),
   });
-  if (route.agentId !== account.agentId || !route.matchedBy?.startsWith("binding.")) {
+  if ((account.agentId !== undefined && route.agentId !== account.agentId) || !route.matchedBy?.startsWith("binding.")) {
     log("warn", "agent_binding_missing_or_mismatched");
     return;
   }
-  return route;
+  if (!account.named) return route;
+  if (peer.kind !== "direct") return { ...route,
+    sessionKey: await accountConversationSessionKey(cfg, account, route.agentId, peer.id),
+  };
+  // Named bots must not share DM histories even when the host uses main or per-peer scope.
+  const { buildAgentSessionKey } = await import("openclaw/plugin-sdk/routing");
+  return { ...route, sessionKey: buildAgentSessionKey({
+    agentId: route.agentId, mainKey: cfg.session?.mainKey, channel,
+    accountId: account.accountId, peer, dmScope: "per-account-channel-peer", identityLinks: cfg.session?.identityLinks,
+  }) };
 }
 
 async function prepareDirectIngress(
@@ -408,7 +429,8 @@ async function prepareDirectIngress(
 ) {
   const { account, channelRuntime: runtime, cfg } = ctx;
   const abortSignal = transport.signal;
-  const route = resolveInboundRoute(ctx, resolveInboundPeer(message), message, log);
+  const accountId = account.accountId;
+  const route = await resolveInboundRoute(ctx, resolveInboundPeer(message), message, log);
   if (!route || abortSignal.aborted) return;
   // Resolve before any contact, media processing, or agent dispatch.
   const channelIngress: Awaited<ReturnType<typeof resolveStableChannelMessageIngress>> = await runtime.inbound.ingress.resolveStable({
@@ -494,8 +516,8 @@ async function dispatchPreparedInbound(
   if (!trigger || abortSignal.aborted) return;
   const peer = resolveInboundPeer(message);
   if (peer.kind === "direct" && !direct) return;
-  const route = direct?.route ?? resolveInboundRoute(ctx, peer, message, log);
-  if (!route) return;
+  const route = direct?.route ?? await resolveInboundRoute(ctx, peer, message, log);
+  if (!route || abortSignal.aborted) return;
   if (message.senderIsBot && !allowBot?.(message.channelId, message.senderId)) {
     log("debug", "bot_loop_guard_blocked");
     return;
@@ -528,6 +550,7 @@ async function dispatchInboundTurn(
   const { account, channelRuntime: runtime, cfg } = ctx;
   const abortSignal = transport.signal;
   const peer = resolveInboundPeer(message);
+  const accountId = account.accountId;
   const address = `${targetPrefix}${message.channelId}`;
   const limitViolation = message.inboundAttachments?.limitViolation;
   if (limitViolation) {
@@ -631,7 +654,7 @@ async function dispatchInboundTurn(
       },
     });
     if (abortSignal.aborted) return;
-    const replyPlan = await resolveAutomaticReplyPlan(account, cfg, message.id, peer.kind);
+    const replyPlan = await resolveAutomaticReplyPlan(account, message.id);
     if (abortSignal.aborted) return;
     if (expected && !sameCommandSession(await readFluxerCommandSession(ctx, route, deps?.readSession), expected)) return;
     if (abortSignal.aborted) return;

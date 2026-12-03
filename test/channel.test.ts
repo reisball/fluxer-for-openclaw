@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { storeAttachments } from "../src/inbound-attachments.ts";
 import { registerHooks } from "node:module";
 import { setImmediate } from "node:timers/promises";
-import { acceptsChannel, configurationError, createInboundQueue, createLogger, createQueue, dispatchInbound, inboundTrigger, normalizeTarget, resolveAccount, resolveChannelAccount } from "../src/channel.ts";
+import { acceptsChannel, configurationError, createInboundQueue, createLogger, createQueue, dispatchInbound, inboundTrigger, listAccountIds, normalizeTarget, resolveAccount, resolveChannelAccount } from "../src/channel.ts";
 import type { FluxerMessage } from "../src/transport.ts";
 import { channel } from "../src/identity.ts";
 import { nativeWav } from "./fixtures/voice.ts";
@@ -297,6 +297,41 @@ test("success and failure logs are parseable, gated and omit secrets", () => {
   assert.ok(fields.every(e => Number.isFinite(Date.parse(e.timestamp))));
   assert.ok(fields.every(e => e.service === "fluxer-for-openclaw"));
   assert.ok(!lines.join("").includes("fixture.token"));
+});
+
+test("named accounts resolve their own settings and credentials without legacy fallback", () => {
+  const name = "fluxer-for-openclaw";
+  const env = { FLUXER_BOT_TOKEN: "legacy-token" };
+  const cfg = { channels: { [name]: {
+    enabled: false, origin: "https://legacy.invalid", guildId: "30", agentId: "legacy",
+    replyToMode: "all", channels: { "20": { requireMention: false } },
+    accounts: {
+      beta: { enabled: true, origin: "https://beta.invalid", guildId: "31", token: " beta-token ",
+        replyToMode: "first", showVoiceTranscript: true, inboundAttachments: { maxCount: 2 } },
+      alpha: { enabled: true, origin: "https://alpha.invalid", guildId: "32",
+        token: { source: "env", provider: "default", id: "ALPHA_TOKEN" } },
+    },
+  } } };
+  assert.deepEqual(listAccountIds(cfg), ["default", "alpha", "beta"]);
+  assert.deepEqual(listAccountIds({ channels: { [name]: { accounts: cfg.channels[name].accounts } } }), ["alpha", "beta"]);
+  assert.equal(resolveAccount(cfg, env).token, "legacy-token");
+  const beta = resolveAccount(cfg, env, "beta");
+  assert.equal(configurationError(beta), undefined);
+  assert.equal(beta.token, "beta-token");
+  assert.equal(beta.agentId, undefined);
+  assert.equal(beta.channels, undefined);
+  assert.equal(beta.replyToMode, "first");
+  assert.equal(beta.showVoiceTranscript, true);
+  assert.equal(beta.inboundAttachmentLimits?.maxCount, 2);
+  const alpha = resolveAccount(cfg, env, "alpha");
+  assert.equal(alpha.replyToMode, undefined);
+  assert.equal(alpha.token, undefined);
+  assert.match(configurationError(alpha) ?? "", /resolved bot token/);
+  for (const id of ["unknown", "toString", "constructor", "BETA"]) {
+    const unknown = resolveAccount(cfg, env, id);
+    assert.equal(unknown.enabled, false);
+    assert.equal(unknown.token, undefined);
+  }
 });
 
 test("SDK account resolution uses the environment, not its positional account ID", () => {

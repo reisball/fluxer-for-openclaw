@@ -1,0 +1,339 @@
+// Runs the packed channel against the pinned OpenClaw SDK. No Fluxer/model credentials or network.
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import { nativeWav } from "../test/fixtures/voice.ts";
+
+const [staged, stateDir] = process.argv.slice(2);
+process.env.OPENCLAW_STATE_DIR = stateDir;
+process.env.OPENCLAW_CONFIG_PATH = join(stateDir, "openclaw.json");
+// A flat-mode fallback may be present, but must never authenticate a named account.
+process.env.FLUXER_BOT_TOKEN = "fixture-flat-token";
+const sdkPath = join(staged, "node_modules/openclaw");
+const sdk = name => import(pathToFileURL(join(sdkPath, "dist/plugin-sdk", name + ".js")));
+const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8"));
+const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await sdk("channel-inbound");
+const { resolveAgentRoute } = await sdk("routing");
+const { chunkText } = await sdk("reply-runtime");
+const { getMediaDir } = await sdk("media-runtime");
+const stagingRoot = join(stateDir, "tmp");
+const voiceDir = join(getMediaDir(), "tool-speech-synthesis");
+await mkdir(stagingRoot, { recursive: true, mode: 0o700 });
+await mkdir(voiceDir, { recursive: true });
+process.env.TMPDIR = stagingRoot;
+const wav = join(voiceDir, "reply.wav");
+const doc = join(stateDir, "example.txt");
+const audio = nativeWav();
+await Promise.all([writeFile(wav, audio), writeFile(doc, "Fixture document\n")]);
+
+const channel = "fluxer-for-openclaw";
+const origin = "https://multi.fluxer.invalid";
+const gateway = "wss://multi.fluxer.invalid/ws";
+const guildId = "30";
+const alpha = { enabled: true, origin, guildIds: [guildId, "31"], token: "fixture-alpha-token" };
+const beta = { enabled: true, origin, guildId, token: "fixture-beta-token", agentId: "fixture", requireMention: true,
+  channelAllowFrom: { "20": ["40"] }, replyToMode: "off",
+};
+const cfg = {
+  channels: { [channel]: { accounts: { alpha, beta } } },
+  agents: { list: [{ id: "fixture", default: true }, { id: "override" }] },
+  bindings: [
+    { agentId: "fixture", match: { channel, accountId: "alpha" } },
+    { agentId: "fixture", match: { channel, accountId: "beta", guildId } },
+    // The raw Fluxer peer (not an account-qualified ID) must reach SDK binding resolution.
+    { agentId: "override", match: { channel, accountId: "alpha", peer: { kind: "channel", id: "21" } } },
+    // An exact binding into another agent is denied when the named guard is set.
+    { agentId: "override", match: { channel, accountId: "beta", peer: { kind: "channel", id: "21" } } },
+  ],
+  logging: { file: join(stateDir, "fixture.log") },
+};
+await writeFile(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify(cfg));
+
+const bots = new Map([
+  [alpha.token, { accountId: "alpha", botId: "90" }],
+  [beta.token, { accountId: "beta", botId: "91" }],
+]);
+const sockets = new Map();
+const registryChecks = [];
+const lookups = [];
+const posts = [];
+const unexpected = [];
+function requireBot(token) {
+  const bot = bots.get(token);
+  if (!bot) {
+    unexpected.push("Unexpected fixture credential");
+    assert.fail("Unconfigured account used a transport");
+  }
+  return bot;
+}
+
+globalThis.WebSocket = class extends EventEmitter {
+  readyState = 1;
+  constructor(url) {
+    super();
+    assert.equal(url, gateway + "?v=1&encoding=json");
+    queueMicrotask(() => this.frame({ op: 10, d: { heartbeat_interval: 60_000 } }));
+  }
+  frame(frame) {
+    this.emit("message", JSON.stringify(frame));
+  }
+  send(data) {
+    const frame = JSON.parse(data);
+    if (frame.op === 1) return this.frame({ op: 11 });
+    assert.equal(frame.op, 2, "Fixture expects a fresh Identify");
+    const bot = requireBot(frame.d.token);
+    assert.ok(!sockets.has(bot.accountId), "Bot identified on more than one live socket");
+    this.bot = bot;
+    sockets.set(bot.accountId, this);
+    // Defer READY until both bots have independently identified.
+  }
+  ready() {
+    this.frame({ op: 0, t: "READY", d: {
+      user: { id: this.bot.botId, bot: true }, session_id: "fixture-" + this.bot.accountId, guilds: [],
+    } });
+  }
+  message(id, channelId, fields = {}) {
+    const botId = this.bot.botId;
+    this.frame({ op: 0, t: "MESSAGE_CREATE", s: Number(id), d: {
+      id, guild_id: guildId, channel_id: channelId, author: { id: "40" },
+      type: 0, content: "Hello <@" + botId + ">", mentions: [{ id: botId }], ...fields,
+    } });
+  }
+  close() { this.readyState = 3; }
+};
+
+globalThis.fetch = async (url, init) => {
+  const { pathname, origin: destination } = new URL(url);
+  if (destination !== origin) {
+    unexpected.push("Unexpected fixture origin");
+    assert.fail("Unexpected network destination");
+  }
+  assert.equal(init.redirect, "error");
+  const headers = new Headers(init.headers);
+  const authorization = headers.get("Authorization");
+  if (pathname === "/.well-known/fluxer") {
+    assert.equal(authorization, null);
+    return Response.json({ endpoints: { api_public: origin + "/api", gateway } });
+  }
+  assert.match(authorization, /^Bot /);
+  const { accountId } = requireBot(authorization.slice(4));
+  if (pathname === "/api/v1/gateway/bot") {
+    registryChecks.push(accountId);
+    return Response.json({ url: gateway, shards: 1 });
+  }
+  const route = /^\/api\/v1\/channels\/(20|21|23)(?:\/(messages|typing))?$/.exec(pathname);
+  if (!route) {
+    unexpected.push(pathname);
+    assert.fail("Unexpected fixture API request");
+  }
+  const [, target, operation] = route;
+  if (init.method === "GET" && !operation) {
+    lookups.push({ accountId, target });
+    return Response.json({ id: target, guild_id: target === "23" ? "999" : guildId });
+  }
+  if (init.method === "POST" && operation === "typing") return new Response(null, { status: 204 });
+  assert.equal(init.method, "POST");
+  assert.equal(operation, "messages");
+  const form = init.body instanceof FormData ? init.body : init.body instanceof ReadableStream
+    ? await new Response(init.body, { headers }).formData() : undefined;
+  const fields = JSON.parse(form ? form.get("payload_json") : init.body);
+  const file = form?.get("files[0]");
+  posts.push({ accountId, target, fields, bytes: file ? Buffer.from(await file.arrayBuffer()) : undefined });
+  return Response.json({ id: String(1000 + posts.length), channel_id: target });
+};
+globalThis.fetch.mock = {};
+
+const { plugin } = await import(pathToFileURL(join(staged, "dist/index.js")));
+assert.deepEqual(plugin.config.listAccountIds(cfg).sort(), ["alpha", "beta"]);
+const resolve = (accountId, config = cfg) => plugin.config.resolveAccount(config, accountId);
+const configured = (account) => plugin.config.isConfigured(account, cfg);
+const enabled = (account) => plugin.config.isEnabled(account, cfg);
+for (const [id, raw] of Object.entries({ alpha, beta })) {
+  const account = resolve(id);
+  assert.equal(account.accountId, id);
+  assert.equal(account.token, raw.token);
+  assert.ok(enabled(account) && configured(account));
+}
+for (const field of ["origin", "token", "enabled"]) {
+  const incomplete = { ...beta };
+  delete incomplete[field];
+  const config = { channels: { [channel]: { accounts: { beta: incomplete } } } };
+  const account = resolve("beta", config);
+  assert.ok(!enabled(account) || !configured(account), "Named account inherited a missing " + field);
+}
+
+const expected = new Map([
+  ["101", { accountId: "alpha", agentId: "fixture", target: "20" }],
+  ["102", { accountId: "beta", agentId: "fixture", target: "20" }],
+  ["104", { accountId: "alpha", agentId: "override", target: "21" }],
+  ["110", { accountId: "alpha", agentId: "fixture", target: "20" }],
+  ["111", { accountId: "beta", agentId: "fixture", target: "20" }],
+]);
+const dispatched = new Map();
+const bindingMatches = [];
+const failures = [];
+const channelRuntime = {
+  routing: {
+    resolveAgentRoute(input) {
+      const route = resolveAgentRoute(input);
+      bindingMatches.push({ accountId: input.accountId, peerId: input.peer.id, matchedBy: route.matchedBy });
+      return route;
+    },
+  },
+  text: { chunkText },
+  inbound: {
+    buildContext: buildChannelInboundEventContext,
+    async dispatch(params) {
+      const id = params.ctxPayload.MessageSid;
+      try {
+        assert.ok(expected.has(id), `Unexpected inbound dispatch for message ${id}`);
+        const { accountId, agentId, target } = expected.get(id);
+        const sessionKey = "agent:" + agentId + ":" + channel + ":channel:" + accountId + "-" + target;
+        assert.equal(params.accountId, accountId);
+        assert.equal(params.ctxPayload.AccountId, accountId);
+        assert.deepEqual(params.route, { agentId, sessionKey });
+        assert.equal(params.ctxPayload.SessionKey, sessionKey);
+        assert.equal(params.ctxPayload.OriginatingTo, channel + ":" + target);
+        const turn = await dispatchChannelInboundTurn({
+          ...params,
+          dispatchReplyFromConfig: async ({ dispatcher }) => {
+            const queuedFinal = dispatcher.sendFinalReply({ text: "Automatic " + id });
+            return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+          },
+        });
+        dispatched.set(id, sessionKey);
+        return turn;
+      } catch (error) {
+        failures.push(error);
+        throw error;
+      }
+    },
+  },
+};
+function start(accountId) {
+  const abort = new AbortController();
+  const run = { abort, status: { accountId } };
+  run.task = plugin.gateway.startAccount({
+    cfg, accountId, account: resolve(accountId), abortSignal: abort.signal, channelRuntime,
+    getStatus: () => run.status, setStatus: status => { run.status = status; },
+  });
+  run.task.catch(error => failures.push(error));
+  return run;
+}
+async function waitFor(predicate, message) {
+  // The pinned SDK can initialize its state database on the first dispatched
+  // turn; poll a condition with a bounded deadline rather than a fixed delay.
+  const deadline = performance.now() + 10_000;
+  while (!predicate() && !failures.length && performance.now() < deadline) await sleep(10);
+  if (failures.length) throw failures[0];
+  assert.ok(predicate(), message + "; dispatched message IDs: " + [...dispatched.keys()].join(", "));
+}
+const runningAlpha = start("alpha");
+const runningBeta = start("beta");
+try {
+  await waitFor(() => sockets.size === 2, "Both accounts must independently identify before READY");
+  for (const socket of sockets.values()) socket.ready();
+  await waitFor(() => runningAlpha.status.connected && runningBeta.status.connected, "Both accounts must be connected");
+  assert.deepEqual(registryChecks.sort(), ["alpha", "beta"]);
+  const alphaSocket = sockets.get("alpha");
+  const betaSocket = sockets.get("beta");
+  alphaSocket.message("101", "20");
+  betaSocket.message("102", "20");
+  alphaSocket.message("104", "21");
+  // These must not dispatch: beta guard mismatch, other bot's mention, wrong guild.
+  betaSocket.message("105", "21");
+  betaSocket.message("106", "20", { content: "Hello <@90>", mentions: [{ id: "90" }] });
+  betaSocket.message("107", "20", { guild_id: "999" });
+  betaSocket.message("108", "20", { author: { id: "41" } }); // Beta's sender filter.
+  alphaSocket.message("110", "20", { guild_id: "31", author: { id: "41" } }); // Alpha's second community and no sender filter.
+  betaSocket.message("111", "20");
+  await waitFor(() => dispatched.size === expected.size, "Expected account-specific automatic replies");
+  assert.notEqual(dispatched.get("101"), dispatched.get("102"), "Same agent and raw channel must not share sessions");
+  assert.ok(bindingMatches.some(({ accountId, peerId, matchedBy }) =>
+    accountId === "alpha" && peerId === "21" && matchedBy === "binding.peer"));
+  assert.deepEqual(posts.map(({ accountId, target, fields }) => [accountId, target, fields.content]).sort(),
+    [...expected].map(([id, { accountId, target }]) => [accountId, target, "Automatic " + id]).sort());
+
+  assert.equal(posts.find(post => post.fields.content === "Automatic 111").fields.message_reference, undefined);
+  assert.equal(posts.find(post => post.fields.content === "Automatic 110").fields.message_reference.message_id, "110");
+
+  const send = { cfg, to: channel + ":20", text: "Explicit beta text", accountId: "beta" };
+  await plugin.outbound.sendText(send);
+  await plugin.outbound.sendMedia({
+    ...send, accountId: "alpha", text: "Explicit alpha file", mediaUrl: doc, mediaAccess: { localRoots: [stateDir] },
+  });
+  await plugin.outbound.sendPayload({
+    ...send, payload: { audioAsVoice: true, mediaUrl: wav }, mediaAccess: { localRoots: [voiceDir] },
+  });
+  const [text, media, voice] = posts.slice(-3);
+  assert.deepEqual([text.accountId, text.target, text.fields.content], ["beta", "20", "Explicit beta text"]);
+  assert.deepEqual([media.accountId, media.target, media.fields.content], ["alpha", "20", "Explicit alpha file"]);
+  assert.deepEqual(media.bytes, await readFile(doc));
+  assert.deepEqual([voice.accountId, voice.target, voice.fields.flags], ["beta", "20", 8192]);
+  assert.deepEqual(voice.bytes, audio);
+
+  if (version === "2026.12.1") {
+    // Exercise the real `message` tool in process, without a model turn or Gateway.
+    // These private paths are for the exact stable fixture, not plugin dependencies.
+    const hostModule = name => import(pathToFileURL(join(sdkPath, "dist", name)));
+    const { C: setActivePluginRegistry } = await hostModule("runtime-Bp-aPyRe.mjs");
+    const { t: createEmptyPluginRegistry } = await hostModule("registry-empty-BemZ6KCg.mjs");
+    const registry = createEmptyPluginRegistry();
+    registry.channels.push({ pluginId: channel, plugin, source: join(staged, "dist/index.js") });
+    setActivePluginRegistry(registry, "fluxer-fixture");
+    const { t: createOpenClawTools } = await hostModule("openclaw-tools-D9no2XGP.mjs");
+    const { O: setRuntimeConfigSnapshot, t: clearRuntimeConfigSnapshot } =
+      await hostModule("runtime-snapshot-lCQhBNp0.mjs");
+    setRuntimeConfigSnapshot(cfg);
+    try {
+      const message = createOpenClawTools({
+        config: cfg, disablePluginTools: true, workspaceDir: stateDir,
+        agentChannel: channel, agentAccountId: "beta", currentChannelId: "20",
+      }).find(tool => tool.name === "message");
+      assert.ok(message, "Native message tool should be available");
+      const params = { action: "send", channel, target: channel + ":20" };
+      for (const [label, selected] of [["explicit", { accountId: "beta" }], ["current", {}]]) {
+        const content = "Native " + label + " account send";
+        await message.execute("fixture-message-" + label, { ...params, ...selected, message: content });
+        assert.deepEqual([posts.at(-1).accountId, posts.at(-1).target, posts.at(-1).fields.content],
+          ["beta", "20", content]);
+      }
+      const beforeUnknown = posts.length;
+      await assert.rejects(message.execute("fixture-message-unknown", {
+        ...params, accountId: "unknown", message: "Must not send",
+      }));
+      assert.equal(posts.length, beforeUnknown);
+      console.log("OpenClaw " + version + " native message tool selected explicit/current named account and rejected an unknown account");
+    } finally {
+      setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-fixture-reset");
+      clearRuntimeConfigSnapshot();
+    }
+  }
+
+  const beforeDenials = posts.length;
+  const lookupCount = lookups.length;
+  await assert.rejects(plugin.outbound.sendText({ ...send, accountId: "unknown" }));
+  assert.equal(lookups.length, lookupCount, "Unknown account must not try another bot's transport");
+  await assert.rejects(plugin.outbound.sendText({ ...send, to: channel + ":23" }));
+  assert.deepEqual(lookups.at(-1), { accountId: "beta", target: "23" });
+  runningBeta.abort.abort();
+  await runningBeta.task;
+  const afterStopLookups = lookups.length;
+  await assert.rejects(plugin.outbound.sendText(send));
+  assert.equal(lookups.length, afterStopLookups, "Stopped account must not try another bot's transport");
+  assert.equal(posts.length, beforeDenials);
+  assert.equal(runningBeta.status.connected, false);
+  assert.equal(betaSocket.readyState, 3);
+  assert.equal(runningAlpha.status.connected, true);
+  await plugin.outbound.sendText({ ...send, accountId: "alpha", text: "Alpha survives beta shutdown" });
+  assert.equal(posts.at(-1).accountId, "alpha");
+  assert.deepEqual(unexpected, []);
+} finally {
+  runningAlpha.abort.abort();
+  runningBeta.abort.abort();
+  await Promise.allSettled([runningAlpha.task, runningBeta.task]);
+}
+console.log("OpenClaw " + version + " packaged named-account routing, isolated bot transport and outbound text/media/voice smoke passed (mock Fluxer)");

@@ -1,6 +1,6 @@
 {
   "name": "@reisball/fluxer-for-openclaw",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Native Fluxer messaging channel for OpenClaw",
   "private": true,
   "type": "module",
@@ -13,7 +13,7 @@
     "openclaw.plugin.json"
   ],
   "scripts": {
-    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/index.js",
+    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/index.js && esbuild src/secret-contract-api.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/secret-contract-api.js",
     "test": "node --test test/*.test.ts",
     "verify:package": "node scripts/verify-package.mjs"
   },

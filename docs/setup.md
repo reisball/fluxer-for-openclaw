@@ -32,7 +32,7 @@ Apply the config and send a text message in Fluxer. The bot should answer with a
 
 ## Optional plugin routing filters
 
-By default, the plugin does not filter community messages by community, channel, or sender. These settings go under `channels.fluxer-for-openclaw`. They narrow plugin routing; they do not install the bot, grant permissions, or change who can post in Fluxer.
+By default, the plugin does not filter community messages by community, channel, or sender. Put these settings under `channels.fluxer-for-openclaw` for the default account, or under its `accounts.<id>` entry for a named bot. They narrow plugin routing; they do not install the bot, grant permissions, or change who can post in Fluxer.
 
 ```json
 {
@@ -57,7 +57,91 @@ IDs are exact strings, not names or wildcards. Every applicable filter must matc
 
 With the basic setup (no optional filters or mention settings), the bot can respond to human messages without a mention. Existing mention rules still apply: `channelId` makes human mentions required by default; set `requireMention` explicitly to override that default. A `channels` entry can override the account-wide rule for its channel. When mentions are required, a mention or a reply to the bot counts. Other bots still need `botAllowFrom` and, by default, must mention or reply to the bot. OpenClaw command authorization is unchanged.
 
-## Optional configuration for 0.2.0
+## Multiple bots on one Gateway
+
+Use a named account for each bot. Each entry has its own full set of Fluxer
+options, including origin, community and channel settings, reply behavior,
+attachments and logging. Entries do not inherit settings or credentials from the
+flat legacy account or from each other.
+
+In this example, `FLUXER_SUPPORT_TOKEN` and `FLUXER_LAB_TOKEN` are set in the
+Gateway's protected environment and referenced through OpenClaw's native
+SecretRefs. Create and invite both bots in Fluxer first. The accounts can use the
+same instance or different instances.
+
+```json
+{
+  "plugins": { "entries": { "fluxer-for-openclaw": { "enabled": true } } },
+  "channels": {
+    "fluxer-for-openclaw": {
+      "accounts": {
+        "support": {
+          "enabled": true,
+          "origin": "https://fluxer.example",
+          "guildId": "123456789012345678",
+          "requireMention": true,
+          "replyToMode": "first",
+          "token": { "source": "env", "provider": "default", "id": "FLUXER_SUPPORT_TOKEN" }
+        },
+        "lab": {
+          "enabled": true,
+          "origin": "https://fluxer-lab.example",
+          "guildId": "987654321098765432",
+          "requireMention": false,
+          "replyToMode": "off",
+          "token": { "source": "env", "provider": "default", "id": "FLUXER_LAB_TOKEN" }
+        }
+      }
+    }
+  },
+  "bindings": [
+    {
+      "agentId": "support-agent",
+      "match": {
+        "channel": "fluxer-for-openclaw",
+        "accountId": "support",
+        "guildId": "123456789012345678"
+      }
+    },
+    {
+      "agentId": "lab-agent",
+      "match": { "channel": "fluxer-for-openclaw", "accountId": "lab" }
+    },
+    {
+      "agentId": "qa-agent",
+      "match": {
+        "channel": "fluxer-for-openclaw",
+        "accountId": "lab",
+        "peer": { "kind": "channel", "id": "987654321098765433" }
+      }
+    }
+  ]
+}
+```
+
+OpenClaw chooses the agent using its native binding precedence: a matching
+channel binding takes precedence over a community or account binding. Messages
+without a matching binding are ignored. Put the actual Fluxer channel ID in the
+binding, not an account-prefixed ID. Named accounts keep separate channel
+sessions even if they route to the same agent or the channel IDs match. This
+also means named accounts do not use `session.groupScope: "main"` to share
+community conversation history. The flat legacy account retains its existing
+session keys.
+
+Automatic replies use the bot that received the message. For an explicit
+`message` send, specify `channel: "fluxer-for-openclaw"`, the intended
+`accountId` (for example `"lab"`), and the destination Fluxer channel ID.
+An unavailable or disallowed account or destination is rejected; the adapter
+does not try another bot. The plugin checks that the destination is an
+accessible community channel using the selected bot's credentials, and
+applies that bot's configured community and channel filters.
+
+The name `default` is reserved for the flat single-bot configuration shown
+above. Only that account uses `FLUXER_BOT_TOKEN`. Use `enabled` inside each
+named account to enable or disable that bot. A root-level `enabled` setting
+controls only the flat account; disable the plugin itself to stop all of them.
+
+## Optional configuration
 
 The basic setup above does not require these settings. To try the new options, merge the keys you want into your existing `channels.fluxer-for-openclaw` entry; keep your bot, agent, and binding settings.
 
@@ -82,7 +166,7 @@ See [reply references](#reply-references-and-context), [attachment limits](#atta
 
 ## Features and options
 
-Settings below go under `channels.fluxer-for-openclaw`.
+Settings below go under `channels.fluxer-for-openclaw` for the default bot, or under `channels.fluxer-for-openclaw.accounts.<id>` for a named bot.
 
 - **Text:** To send text with OpenClaw's `message` tool, use `channel: "fluxer-for-openclaw"` and `target: "fluxer-for-openclaw:<channel-id>"`.
 - **Receiving attachments:** Images and other files share the [inbound attachment limits](#attachment-limits). Downloads use original attachment links on the configured Fluxer origin, or the pinned media host for official Fluxer Cloud. If an attachment can’t be read, the bot posts one short explanation in Fluxer and still processes any caption and usable attachments. If there is nothing usable, only the notice is sent. Standard channel and mention rules still apply. The adapter streams each accepted file directly into OpenClaw’s media store; format recognition, extraction, and model limits are separate from transport.
@@ -93,7 +177,7 @@ Settings below go under `channels.fluxer-for-openclaw`.
 
 ### Reply references and context
 
-Set these independent options under `channels.fluxer-for-openclaw`:
+Set these independent options in the chosen account:
 
 | Option | Behavior |
 | --- | --- |
@@ -104,7 +188,7 @@ Set these independent options under `channels.fluxer-for-openclaw`:
 
 Omitting `replyToMode` keeps the previous behavior: text chunks and the initial attachment or voice post link to the triggering message, but media caption continuations are ordinary posts. Status cards, their summaries, adapter-generated error notices, and explicit `message` tool references are unchanged; they do not consume the first automatic reply slot.
 
-When the agent sends a voice note explicitly through the `message` tool, `replyToMode` does not apply; pass the original message ID as `replyTo` to link the note. In normal use, a voice response may be sent without that link even with `replyToMode: "first"`. See [issue #67](https://github.com/reisball/fluxer-for-openclaw/issues/67).
+When the agent sends a voice note explicitly through the `message` tool, `replyToMode` does not apply; pass the original message ID as `replyTo` to link the note. In normal use, a voice response may be sent without that link even with `replyToMode: "first"`. See [issue #67](https://github.com/reisball/fluxer-for-openclaw/issues/67). Separately, Fluxer can show `0:00` on an outbound native voice note until playback starts; the audio still plays ([issue #62](https://github.com/reisball/fluxer-for-openclaw/issues/62)).
 
 Quoted context never fetches the original or includes its attachments. Text from bots outside `botAllowFrom` is omitted, except for the connected bot itself. The sender filter applies to the message that triggers a turn, not to the author of quoted text. Missing or ineligible text does not change the reply ID, mention checks, or bot-reply detection.
 
@@ -112,8 +196,8 @@ Quoted context never fetches the original or includes its attachments. Text from
 
 One-to-one DMs are **off by default**. Fluxer still controls whether someone can
 open and send a DM to the bot. To enable them in OpenClaw, set `dmPolicy` under
-`channels.fluxer-for-openclaw` and add a direct binding for the same agent. Keep
-the existing community settings and bindings.
+the chosen bot's settings and add a direct binding to the intended agent.
+Keep the existing community settings and bindings.
 
 For example, to allow one Fluxer user, add these settings to the existing channel
 configuration:
@@ -126,7 +210,7 @@ configuration:
 ```
 
 Append this entry to the existing top-level `bindings` array, replacing the
-example user ID and agent ID:
+example user ID and agent ID. Replace `"default"` with the account ID for a named bot:
 
 ```json
 {
@@ -147,7 +231,8 @@ also affect routing for community messages that have no more specific binding.
 - `"disabled"`: Ignore all DMs.
 - `"pairing"`: A new sender receives an OpenClaw pairing code in the same DM.
   Approve it on the Gateway with
-  `openclaw pairing approve fluxer-for-openclaw <code>`. The sender can then
+  `openclaw pairing approve fluxer-for-openclaw <code>` (add
+  `--account <id>` for a named bot; approvals are account-specific). The sender can then
   send a new DM. If no command owner is configured, the CLI also makes the
   first approved sender a command owner. Set `commands.ownerAllowFrom` to
   your intended owner before approving a sender who should get DM access only.
@@ -160,10 +245,11 @@ For a restricted `"allowlist"`, replace it with specific Fluxer user IDs.
 Changing only `dmPolicy` does not restrict DMs while the wildcard remains.
 
 DMs do not require a bot mention. Community membership and command permissions
-do not grant DM access. OpenClaw's `session.dmScope` determines session sharing;
-use `"per-channel-peer"` or `"per-account-channel-peer"` to keep different
-senders' sessions separate. With `"main"`, DMs can share the agent's main
-session. Automatic replies stay in the inbound DM. Explicit sends via the
+do not grant DM access. Named bots always use per-account, per-peer DM sessions,
+so the same sender talking to two bots does not share conversation history.
+For the default bot, OpenClaw's `session.dmScope` determines session sharing;
+use `"per-channel-peer"` or `"per-account-channel-peer"` to separate senders.
+With `"main"`, default-bot DMs can share the agent's main session. Automatic replies stay in the inbound DM. Explicit sends via the
 `message` tool are still community-only. Group DMs and unsolicited outbound DMs
 are not supported.
 

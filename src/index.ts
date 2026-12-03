@@ -9,8 +9,8 @@ import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
 import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import {
-  acceptsChannel, acceptsCommunity, accountId, configurationError, createLogger, createInboundQueue,
-  isId, normalizeTarget, resolveAccount, resolveChannelAccount, textChunkLimit,
+  acceptsChannel, acceptsCommunity, accountConversationSessionKey, accountId, configurationError, createLogger,
+  createInboundQueue, isId, listAccountIds, normalizeTarget, resolveChannelAccount, textChunkLimit, type Account,
 } from "./channel.ts";
 
 // The public SDK formatter can include sensitive argument-derived details.
@@ -21,8 +21,12 @@ function statusToolPresentation(name: string) {
   if (line) return { label: line.label, icon: line.icon };
 }
 
-const liveAccounts = new Map<string, Transport>();
-let starting = false;
+type AccountRun = {
+  account: Account;
+  transport?: Transport;
+  ready: boolean;
+};
+const accountRuns = new Map<string, AccountRun>();
 
 export const plugin = {
   id: channel,
@@ -37,23 +41,37 @@ export const plugin = {
   } as const,
   pairing: { idLabel: "Fluxer user ID" },
   config: {
-    listAccountIds: () => [accountId],
+    listAccountIds,
     defaultAccountId: () => accountId,
     resolveAccount: resolveChannelAccount,
-    isEnabled: (account: ReturnType<typeof resolveAccount>) => account.enabled,
-    isConfigured: (account: ReturnType<typeof resolveAccount>) => !configurationError(account),
-    describeAccount: (account: ReturnType<typeof resolveAccount>) => ({
-      accountId, enabled: account.enabled, configured: !configurationError(account),
+    isEnabled: (account: Account) => account.enabled,
+    isConfigured: (account: Account) => !configurationError(account),
+    describeAccount: (account: Account) => ({
+      accountId: account.accountId, enabled: account.enabled, configured: !configurationError(account),
     }),
   },
   messaging: {
     normalizeTarget,
     targetResolver: { looksLikeId: (to: string) => !!normalizeTarget(to), hint: `${targetPrefix}<channel-id>` },
+    async resolveOutboundSessionRoute(ctx: {
+      cfg: Parameters<typeof accountConversationSessionKey>[0]; accountId?: string | null;
+      agentId: string; target: string;
+    }) {
+      const account = resolveChannelAccount(ctx.cfg, ctx.accountId);
+      const id = normalizeTarget(ctx.target);
+      if (!id || !account.enabled || !acceptsChannel(account, id)) return null;
+      const sessionKey = await accountConversationSessionKey(ctx.cfg, account, ctx.agentId, id);
+      return {
+        sessionKey, baseSessionKey: sessionKey, recipientSessionExact: false,
+        peer: { kind: "channel" as const, id }, chatType: "channel" as const,
+        from: `${channel}:channel:${id}`, to: `channel:${id}`,
+      };
+    },
   },
   status: {
     defaultRuntime: { accountId, running: false, connected: false },
     buildAccountSnapshot: ({ account, runtime }: any) => ({
-      ...runtime, accountId, enabled: account.enabled, configured: !configurationError(account),
+      ...runtime, accountId: account.accountId, enabled: account.enabled, configured: !configurationError(account),
     }),
   },
   gateway: {
@@ -61,7 +79,8 @@ export const plugin = {
       const problem = configurationError(ctx.account);
       if (problem || !ctx.account.enabled) throw new Error(`Fluxer: ${problem ?? "disabled"}`);
       if (ctx.abortSignal.aborted) return;
-      if (starting || liveAccounts.has(accountId)) throw new Error("Fluxer account already running");
+      const accountId = ctx.account.accountId;
+      if (accountRuns.has(accountId)) throw new Error("Fluxer account already running");
       const sdk = ctx.channelRuntime;
       if (!sdk?.inbound?.buildContext || !sdk.inbound.dispatch || !sdk?.routing?.resolveAgentRoute ||
           !sdk?.text?.chunkText ||
@@ -73,7 +92,7 @@ export const plugin = {
       const setConnected = (connected: boolean) =>
         ctx.setStatus({ ...ctx.getStatus(), accountId, connected });
       let transport: Transport | undefined;
-      let ready = false;
+      const state: AccountRun = { account: ctx.account, ready: false };
       let finish!: (failure: boolean) => void;
       const finished = new Promise<boolean>((resolve) => { finish = resolve; });
       const onAbort = () => finish(false);
@@ -81,7 +100,7 @@ export const plugin = {
       const allowBot = createBotLoopGuard(ctx.account.botLoop);
       let enqueue: ReturnType<typeof createInboundQueue> | undefined;
       let menus: ReturnType<typeof createFluxerReactionMenus> | undefined;
-      starting = true;
+      accountRuns.set(accountId, state);
       log("info", "channel_starting");
       try {
         transport = await createTransport({
@@ -90,7 +109,7 @@ export const plugin = {
           includeReplyContext: ctx.account.includeReplyContext, saveMediaStream,
           onReady: () => {
             if (ctx.abortSignal.aborted) return;
-            ready = true;
+            state.ready = true;
             if (transport) setConnected(true);
             log("info", "gateway_ready");
           },
@@ -98,7 +117,7 @@ export const plugin = {
             if (ctx.abortSignal.aborted) return;
             if (["fluxer_gateway_disconnected", "fluxer_gateway_closed",
               "fluxer_gateway_auth_failed", "fluxer_gateway_identity_invalid"].includes(event)) {
-              ready = false;
+              state.ready = false;
               setConnected(false);
               log("warn", event);
               if (event !== "fluxer_gateway_disconnected") finish(true);
@@ -113,8 +132,8 @@ export const plugin = {
         const run = transport;
         menus = createFluxerReactionMenus(ctx, run, log);
         enqueue = createInboundQueue(ctx, run, log, allowBot, statusToolPresentation, menus);
-        liveAccounts.set(accountId, run);
-        if (ready) setConnected(true);
+        state.transport = run;
+        if (state.ready) setConnected(true);
         if (await finished) throw new Error("Fluxer gateway disconnected permanently");
       } catch {
         if (!ctx.abortSignal.aborted) {
@@ -123,13 +142,13 @@ export const plugin = {
         }
       } finally {
         ctx.abortSignal.removeEventListener("abort", onAbort);
-        liveAccounts.delete(accountId);
+        state.ready = false;
         try {
           await transport?.stop();
         } catch {
           log("warn", "channel_stop_failed");
         } finally {
-          starting = false;
+          accountRuns.delete(accountId);
           setConnected(false);
           log("info", "channel_stopped");
         }
@@ -140,10 +159,11 @@ export const plugin = {
     deliveryMode: "direct",
     textChunkLimit,
     async sendText(ctx: any) {
-      const { transport, target } = await resolveOutboundTarget(ctx);
+      const { transport, target, assertConnected } = await resolveOutboundTarget(ctx);
       await ctx.onPlatformSendDispatch?.();
       ctx.assertDirectAdapterHandoff?.();
       ctx.signal?.throwIfAborted();
+      assertConnected();
       const messageId = await transport.send(target, ctx.text, ctx.replyToId ?? undefined,
         { signal: ctx.signal, silent: ctx.silent });
       return { channel, messageId, chatId: target };
@@ -160,7 +180,7 @@ export const plugin = {
       if (!voice && !sources.length) {
         return plugin.outbound.sendText({ ...ctx, text: payload.text ?? "" });
       }
-      const { transport, target, outboundAttachmentSettings } = await resolveOutboundTarget(ctx);
+      const { transport, target, outboundAttachmentSettings, assertConnected } = await resolveOutboundTarget(ctx);
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, transport.signal]) : transport.signal;
       const { chunkText } = await import("openclaw/plugin-sdk/reply-chunking");
       const result = (messageId: string) => ({ channel, messageId, chatId: target });
@@ -168,7 +188,7 @@ export const plugin = {
         transport, target, replyToId: ctx.replyToId ?? undefined, signal, silent: ctx.silent,
         textChunks: (text: string) => chunkText(text, textChunkLimit),
         beforeSend: ctx.onPlatformSendDispatch,
-        assertSendAuthorized: ctx.assertDirectAdapterHandoff,
+        assertSendAuthorized: () => { ctx.assertDirectAdapterHandoff?.(); assertConnected(); },
         afterSend: (id: string) => ctx.onDeliveryResult?.(result(id)),
       };
       const id = voice
@@ -180,20 +200,27 @@ export const plugin = {
 };
 
 async function resolveOutboundTarget(ctx: any) {
-  const account = resolveAccount(ctx.cfg);
+  const account = resolveChannelAccount(ctx.cfg, ctx.accountId);
   const target = normalizeTarget(ctx.to);
-  if (!account.enabled || configurationError(account) || !target || !acceptsChannel(account, target) ||
-      (ctx.accountId && ctx.accountId !== accountId)) {
+  if (!account.enabled || configurationError(account) || !target || !acceptsChannel(account, target)) {
     throw new Error("Fluxer target outside configured channel");
   }
   if (ctx.replyToId != null && !isId(ctx.replyToId)) throw new Error("Invalid Fluxer reply ID");
-  const transport = liveAccounts.get(accountId);
-  if (!transport) throw new Error("Fluxer account is not connected");
+  const live = accountRuns.get(account.accountId);
+  const transport = live?.transport;
+  const assertConnected = () => {
+    if (!live?.ready || !transport || transport.signal.aborted ||
+        live.account.origin !== account.origin || live.account.token !== account.token) {
+      throw new Error("Fluxer account is not connected");
+    }
+  };
+  assertConnected();
   ctx.signal?.throwIfAborted();
-  if (!acceptsCommunity(account, await transport.resolveCommunityId(target))) {
+  if (!acceptsCommunity(account, await transport!.resolveCommunityId(target))) {
     throw new Error("Fluxer target is not an accessible allowed community channel");
   }
-  return { transport, target, outboundAttachmentSettings: account.outboundAttachmentSettings };
+  assertConnected();
+  return { transport: transport!, target, outboundAttachmentSettings: account.outboundAttachmentSettings, assertConnected };
 }
 
 export default defineChannelPluginEntry({
