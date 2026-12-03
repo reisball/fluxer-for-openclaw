@@ -19,12 +19,12 @@ const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "ut
 // Update these with the fixture versions; plugin code uses only public SDK imports.
 const nativeModules = {
   "2026.11.12": {
-    registry: "runtime-Bt3Mq61b.mjs", empty: "registry-empty-DczuQDzf.mjs",
+    channels: "channels-DctdWnQ5.mjs", registry: "runtime-Bt3Mq61b.mjs", empty: "registry-empty-DczuQDzf.mjs",
     cron: "delivery-target-COgjGuhy.mjs", agent: "agent-delivery-CV_67IZL.mjs",
     recovery: "delivery-queue-recovery-BiLagsU5.mjs",
   },
   "2026.12.1": {
-    registry: "runtime-Bp-aPyRe.mjs", empty: "registry-empty-BemZ6KCg.mjs",
+    channels: "channels-Cg9xp-Sx.mjs", registry: "runtime-Bp-aPyRe.mjs", empty: "registry-empty-BemZ6KCg.mjs",
     cron: "delivery-target-Cam1y4tG.mjs", agent: "agent-delivery-C2K1ajT3.mjs",
     recovery: "delivery-queue-recovery-CUrX17FB.mjs",
     tools: "openclaw-tools-D9no2XGP.mjs", snapshot: "runtime-snapshot-lCQhBNp0.mjs",
@@ -247,6 +247,26 @@ async function waitFor(predicate, message, timeoutMs = 2500) {
   assert.ok(predicate(), message);
 }
 
+async function checkNativeStop(hostModule) {
+  const { channelsHandlers } = await hostModule(nativeModules.channels);
+  const namedOnly = { ...cfg, channels: { [channel]: { accounts: { beta } } } };
+  for (const [config, expected] of [[namedOnly, "beta"], [legacyCfg, "default"]]) {
+    const stopped = [];
+    const responses = [];
+    await channelsHandlers["channels.stop"]({
+      params: { channel },
+      respond: (...args) => responses.push(args),
+      context: {
+        getRuntimeConfig: () => config,
+        getRuntimeSnapshot: () => ({ channels: {}, channelAccounts: {} }),
+        stopChannel: async (...args) => stopped.push(args),
+      },
+    });
+    assert.deepEqual(stopped, [[channel, expected]], "Native stop must target the only configured account");
+    assert.deepEqual(responses, [[true, { channel, accountId: expected, stopped: true }, undefined]]);
+  }
+}
+
 async function checkNativeDelivery(hostModule) {
   const { i: resolveDeliveryTarget } = await hostModule(nativeModules.cron);
   const { t: resolveAgentDeliveryPlanWithSessionRoute } = await hostModule(nativeModules.agent);
@@ -360,6 +380,7 @@ try {
     registry.channels.push({ pluginId: channel, plugin, source: join(staged, "dist/index.js") });
     setActivePluginRegistry(registry, "fluxer-fixture");
     try {
+      await checkNativeStop(hostModule);
       await checkNativeDelivery(hostModule);
       if (nativeModules.tools) {
         const { t: createOpenClawTools } = await hostModule(nativeModules.tools);

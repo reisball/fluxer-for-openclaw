@@ -40,7 +40,10 @@ export const plugin = {
   } as const,
   config: {
     listAccountIds,
-    defaultAccountId: () => accountId,
+    defaultAccountId: (cfg: unknown) => {
+      const ids = listAccountIds(cfg);
+      return ids.length === 1 ? ids[0] : accountId;
+    },
     resolveAccount: resolveChannelAccount,
     isEnabled: (account: Account) => account.enabled,
     isConfigured: (account: Account) => !configurationError(account),
