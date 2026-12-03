@@ -784,7 +784,9 @@ async function dispatchPreparedInbound(
   });
 }
 
-async function shouldHoldFinalVoiceText(ctx: any, route: CommandRoute, inboundAudio: boolean) {
+async function shouldHoldFinalVoiceText(ctx: any, route: CommandRoute,
+  media?: readonly { kind?: string; contentType?: string }[],
+) {
   const sdk = await import("openclaw/plugin-sdk/tts-runtime");
   const config = sdk.resolveTtsConfig(ctx.cfg, {
     agentId: route.agentId, channelId: channel, accountId: ctx.account.accountId,
@@ -794,7 +796,15 @@ async function shouldHoldFinalVoiceText(ctx: any, route: CommandRoute, inboundAu
   const auto = sdk.resolveTtsAutoMode({
     config, prefsPath: await sdk.resolveTtsPrefsPathAsync(config), sessionAuto: session?.ttsAuto,
   });
-  return auto === "always" || (auto === "inbound" && inboundAudio);
+  if (auto === "always") return true;
+  if (auto !== "inbound" || !media?.length) return false;
+  // Match Core's inbound audio gate on the built media facts. A native
+  // Fluxer recording handed off only as a transcript is not a media fact.
+  const { normalizeMimeType } = await import("openclaw/plugin-sdk/media-mime");
+  return media.some(item => {
+    const mime = normalizeMimeType(item.contentType);
+    return item.kind === "audio" || mime === "audio" || mime?.startsWith("audio/") === true;
+  });
 }
 
 async function dispatchInboundTurn(
@@ -954,7 +964,7 @@ async function dispatchInboundTurn(
       : undefined;
     const captionFinal = account.captionedFinalText === true;
     const holdFinalText = captionFinal && !command &&
-      await shouldHoldFinalVoiceText({ ...ctx, cfg: sender.cfg }, route, !!transcript);
+      await shouldHoldFinalVoiceText({ ...ctx, cfg: sender.cfg }, route, ctxPayload.media);
     if (abortSignal.aborted) return;
     assertCommandCurrent();
     const stopTyping = startTyping(transport, message.channelId, log);

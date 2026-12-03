@@ -87,7 +87,9 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
     { name: "enabled", caption: true, response },
     { name: "omitted", caption: undefined, response },
     { name: "synthesis skipped", caption: true, response: "Too short" },
-    { name: "TTS off retains streaming", caption: true, response: text },
+    { name: "TTS off retains streaming", caption: true, response: text, auto: "off" },
+    { name: "inbound audio attachment enables deferral", caption: true, response, auto: "inbound", input: "attachment" },
+    { name: "inbound transcript alone does not defer", caption: true, response: text, auto: "inbound", input: "recording" },
   ].entries()) {
     await t.test(scenario.name, async () => {
       const cfg = {
@@ -100,7 +102,7 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
         agents: { list: [{ id: "fixture", default: true, workspace: stateDir }] },
         bindings: [{ agentId: "fixture", match: { channel, accountId: "fixture" } }],
         tts: {
-          auto: scenario.name === "TTS off retains streaming" ? "off" : "always", mode: "final", provider: providerId, prefsPath: env.OPENCLAW_TTS_PREFS,
+          auto: scenario.auto ?? "always", mode: "final", provider: providerId, prefsPath: env.OPENCLAW_TTS_PREFS,
           providers: { [providerId]: {
             command: process.execPath, args: [generator, audioPath, speechLog, "{{Text}}"], outputFormat: "wav",
           } },
@@ -118,6 +120,10 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
         signal: new AbortController().signal,
         voiceLimits: voiceLimitsFromDiscovery(undefined),
         async typing() {},
+        async storeAttachments() {
+          return { stored: [{ kind: "file", path: audioPath, fileName: "tone.wav", contentType: "audio/wav" }], failures: [] };
+        },
+        async downloadVoice() { return { bytes: audio, format: "wav" }; },
         async send(target: string, text: string, replyTo?: string) {
           posts.push({ kind: "text", target, replyTo, text });
           return String(200 + posts.length);
@@ -162,7 +168,10 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
       }, transport as unknown as Parameters<typeof dispatchInbound>[1], {
         id: inboundId, guildId: "30", channelId: "20", senderId: "40",
         senderIsBot: false, text: "Please reply to me.", mentionedIds: [],
-      }, (level, event) => logs.push(level + ": " + event));
+        ...(scenario.input === "attachment" ? { inboundAttachments: { attachments: [{}], failures: [] } } : {}),
+        ...(scenario.input === "recording" ? { voiceMessage: { attachment: {} } } : {}),
+      } as Parameters<typeof dispatchInbound>[2], (level, event) => logs.push(level + ": " + event),
+      undefined, async () => ({ text: "Transcribed by Fluxer." }));
       const shouldSpeak = scenario.response === response;
       assert.equal(await readFile(speechLog, "utf8"), shouldSpeak ? JSON.stringify(spoken) + "\n" : "");
       assert.deepEqual(hostDeliveries, [{
@@ -174,7 +183,7 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
       ] : [
         { kind: "text", target: "20", replyTo: inboundId, text: scenario.response },
       ], logs.join(", "));
-      assert.deepEqual(blockStreamingOverrides, [scenario.caption && cfg.tts.auto === "always" ? true : undefined],
+      assert.deepEqual(blockStreamingOverrides, [scenario.caption && (cfg.tts.auto === "always" || scenario.input === "attachment") ? true : undefined],
         "disable block streaming only on turns with the option enabled");
     });
   }
