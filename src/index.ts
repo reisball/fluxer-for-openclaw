@@ -39,8 +39,12 @@ export const plugin = {
   },
   capabilities: {
     chatTypes: ["channel", "direct"], media: true, blockStreaming: false,
-    // The released host's audio-file target flags only the formats listed here.
-    tts: { voice: { synthesisTarget: "audio-file", audioFileFormats: ["wav"], captionedFinalText: false } },
+    // Keep provider audio-file output and let Fluxer validate and normalize it to WAV.
+    tts: { voice: {
+      synthesisTarget: "audio-file",
+      audioFileFormats: ["wav", "mp3", "ogg", "opus", "webm", "m4a", "aac"],
+      captionedFinalText: false,
+    } },
   } as const,
   pairing: { idLabel: "Fluxer user ID" },
   config: {

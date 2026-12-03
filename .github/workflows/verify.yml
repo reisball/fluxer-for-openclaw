@@ -44,6 +44,6 @@ jobs:
           sdk_root="$RUNNER_TEMP/fluxer-sdk/node_modules/openclaw"
           ln -s "$sdk_root" node_modules/openclaw
           node --input-type=module -e 'import.meta.resolve("openclaw/plugin-sdk/channel-secret-basic-runtime")'
-          OPENCLAW_SDK_ROOT="$sdk_root" node --test test/secret-contract.test.ts test/command-ingress.test.ts test/voice-normalization.test.ts
+          OPENCLAW_SDK_ROOT="$sdk_root" node --test test/secret-contract.test.ts test/command-ingress.test.ts test/voice-normalization.test.ts test/automatic-tts.test.ts
       - run: npm run build
       - run: OPENCLAW_SDK_ROOT="$RUNNER_TEMP/fluxer-sdk/node_modules/openclaw" npm run verify:package
