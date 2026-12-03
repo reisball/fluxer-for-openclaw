@@ -765,7 +765,8 @@ async function dispatchInboundTurn(
       if (abortSignal.aborted) return;
       releaseStoredAttachments(stored);
       const turn = await runtime.inbound.dispatch({
-        cfg, channel, accountId, route: { agentId: route.agentId, sessionKey: route.sessionKey }, ctxPayload,
+        // Native authorization must see the same snapshot used to prepare the sender.
+        cfg: sender.cfg, channel, accountId, route: { agentId: route.agentId, sessionKey: route.sessionKey }, ctxPayload,
         delivery: {
           durable: false,
           deliver: async (payload: VoicePayload, info?: { kind: string }) => {

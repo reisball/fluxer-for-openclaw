@@ -301,9 +301,13 @@ test("inbound authority follows the SDK live snapshot before and during turn pre
 }, async (t) => {
   const snapshotUrl = pathToFileURL(join(sdkRoot!, "dist", "plugin-sdk", "runtime-config-snapshot.js")).href;
   const { setRuntimeConfigSnapshot, getRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } = await import(snapshotUrl);
+  const sdkUrl = (module: string) => pathToFileURL(join(sdkRoot!, "dist", "plugin-sdk", module + ".js")).href;
+  const { buildChannelInboundEventContext } = await import(sdkUrl("channel-inbound"));
+  const { resolveCommandAuthorizationAsync } = await import(sdkUrl("command-auth-native"));
   const hooks = registerHooks({ resolve(specifier, context, next) {
-    if (specifier !== "openclaw/plugin-sdk/runtime-config-snapshot") return next(specifier, context);
-    return { url: snapshotUrl, shortCircuit: true };
+    if (specifier === "openclaw/plugin-sdk/runtime-config-snapshot") return { url: snapshotUrl, shortCircuit: true };
+    if (specifier === "openclaw/plugin-sdk/command-auth-native") return { url: sdkUrl("command-auth-native"), shortCircuit: true };
+    return next(specifier, context);
   } });
   t.after(() => { hooks.deregister(); clearRuntimeConfigSnapshot(); });
 
@@ -321,6 +325,29 @@ test("inbound authority follows the SDK live snapshot before and during turn pre
     changed.channels[channel].accounts = { other: { enabled: true, origin: "https://second.invalid" } };
     setRuntimeConfigSnapshot(changed);
   };
+
+  for (const granted of [true, false]) {
+    await t.test(granted ? "publish grant before status" : "revoke grant before status", async () => {
+      const withGrant = structuredClone(config);
+      withGrant.commands = { allowFrom: { [channel]: [message.senderId] } };
+      setRuntimeConfigSnapshot(granted ? config : withGrant);
+      const fixture = harness(getRuntimeConfigSnapshot());
+      setRuntimeConfigSnapshot(granted ? withGrant : config);
+      fixture.ctx.channelRuntime.inbound.buildContext = buildChannelInboundEventContext;
+      const nativeResults: boolean[] = [];
+      const recordDispatch = fixture.ctx.channelRuntime.inbound.dispatch;
+      fixture.ctx.channelRuntime.inbound.dispatch = async input => {
+        await recordDispatch(input);
+        const authority = await resolveCommandAuthorizationAsync({
+          cfg: input.cfg, ctx: input.ctxPayload, commandAuthorized: input.ctxPayload.CommandAuthorized,
+        });
+        nativeResults.push(authority.isAuthorizedSender);
+      };
+      await dispatch(fixture, "/status");
+      assert.deepEqual(nativeResults, [granted]);
+      assert.equal(fixture.dispatched[0].ctxPayload.CommandAuthorized, granted);
+    });
+  }
 
   await t.test("publish second origin before turn preparation", async () => {
     const fixture = launch();
