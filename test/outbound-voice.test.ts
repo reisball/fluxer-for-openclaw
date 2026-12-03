@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { inspectVoiceWav, voiceLimitsFromDiscovery } from "../src/outbound-voice.ts";
+import { deliverVoicePayload, inspectVoiceWav, voiceLimitsFromDiscovery } from "../src/outbound-voice.ts";
+import type { Transport } from "../src/transport.ts";
 import { nativeWav } from "./fixtures/voice.ts";
 
 const defaults = voiceLimitsFromDiscovery(undefined);
@@ -34,3 +35,42 @@ test("rejects malformed WAV, unsupported codecs and advertised/protocol limits",
   assert.throws(() => inspectVoiceWav(valid, limits), /size_exceeded/);
   assert.throws(() => inspectVoiceWav(valid, { ...limits, maxBytes: valid.length }), /duration_exceeded/);
 });
+
+const sdkAvailable = await import("openclaw/plugin-sdk/outbound-media").then(() => true, () => false);
+for (const end of ["cancel", "timeout"] as const) {
+  test(`voice preparation stops waiting for a stalled host reader on ${end}`, {
+    skip: !sdkAvailable, timeout: 2_000,
+  }, async (t) => {
+    const controller = new AbortController();
+    const deadline = new AbortController();
+    if (end === "timeout") t.mock.method(AbortSignal, "timeout", (ms: number) => {
+      assert.equal(ms, 15_000);
+      return deadline.signal;
+    });
+    const readStarted = Promise.withResolvers<void>();
+    const media = Promise.withResolvers<Buffer>();
+    const posted = t.mock.fn(async () => "101");
+    const result = deliverVoicePayload({
+      transport: { voiceLimits: defaults, sendVoice: posted } as unknown as Transport,
+      target: "20", payload: { audioAsVoice: true, mediaUrl: "/tmp/voice.wav" },
+      media: { mediaLocalRoots: ["/tmp"], mediaReadFile: () => { readStarted.resolve(); return media.promise; } },
+      signal: controller.signal, textChunks: () => [],
+    });
+    const completion = assert.rejects(result, end === "cancel"
+      ? { name: "AbortError" } : { message: "fluxer_voice_preparation_timeout" });
+    try {
+      await readStarted.promise;
+      if (end === "cancel") controller.abort();
+      else deadline.abort(new DOMException("Timed out", "TimeoutError"));
+      const settled = await Promise.race([
+        completion.then(() => true),
+        new Promise<false>((resolve) => setImmediate(() => resolve(false))),
+      ]);
+      assert.equal(settled, true, "must settle without waiting for the host reader");
+    } finally {
+      media.resolve(nativeWav());
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(posted.mock.callCount(), 0);
+  });
+}

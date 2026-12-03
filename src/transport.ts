@@ -265,19 +265,18 @@ function validatedDiscovery(value: unknown, origin: string) {
 async function request(url: string, signal: AbortSignal, token?: string, method = "GET", body?: object) {
   try {
     const upload = body instanceof FormDataEncoder ? body : undefined;
-    const multipart = upload || body instanceof FormData;
     const response = await fetch(url, {
       method, signal, redirect: "error",
       headers: {
         Accept: "application/json",
         ...(token ? { Authorization: `Bot ${token}` } : {}),
         ...upload?.headers,
-        ...(body && !multipart ? { "Content-Type": "application/json" } : {}),
+        ...(body && !upload ? { "Content-Type": "application/json" } : {}),
       },
       // Native fetch may replay FormData on 421. A stream has no reusable
       // source, while the encoder still supplies the exact multipart length.
       ...(upload ? { body: ReadableStream.from(upload.encode()), duplex: "half" as const }
-        : body ? { body: body instanceof FormData ? body : JSON.stringify(body) } : {}),
+        : body ? { body: JSON.stringify(body) } : {}),
     });
     if (response.ok) {
       const text = await response.text();
@@ -580,7 +579,8 @@ export async function createTransport({
           attachments: [{ id: 0, filename, ...metadata }],
         }));
         form.set("files[0]", new Blob([bytes], { type: "audio/wav" }), filename);
-        const result = await post(Routes.channelMessages(channelId), 10_000, form, options?.signal);
+        const upload = new FormDataEncoder(form, "fluxer-" + randomBytes(18).toString("hex"));
+        const result = await post(Routes.channelMessages(channelId), 10_000, upload, options?.signal);
         if (result.status === 403) throw new TransportError("fluxer_voice_permission_denied");
         if (result.status === 413) throw new TransportError("fluxer_voice_size_exceeded");
         return confirmedId(result);

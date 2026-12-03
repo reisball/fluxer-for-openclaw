@@ -1,8 +1,10 @@
 import { join } from "node:path";
+import { untilAborted } from "./abortable-wait.ts";
 import type { Transport } from "./transport.ts";
 import { convertVoiceToWav } from "./voice-normalization.ts";
 
 class NotNativePcmWav extends Error {}
+const mediaLoadTimeoutMs = 15_000;
 
 export type VoiceLimits = { maxBytes: number; maxSeconds: number };
 const defaultLimits: VoiceLimits = { maxBytes: 10 * 1024 * 1024, maxSeconds: 1200 };
@@ -128,14 +130,20 @@ export async function deliverVoicePayload({
     throw new Error("fluxer_voice_requires_exactly_one_audio_source");
   }
   if (!transport.voiceLimits.maxBytes || !transport.voiceLimits.maxSeconds) throw new Error("fluxer_voice_disabled_by_instance");
-  const { loadOutboundMediaFromUrl } = await import("openclaw/plugin-sdk/outbound-media");
+  const deadline = AbortSignal.timeout(mediaLoadTimeoutMs);
+  const preparation = AbortSignal.any([signal, deadline]);
   let bytes: Buffer;
   try {
-    const { buffer } = await loadOutboundMediaFromUrl(urls[0], {
-      ...media, maxBytes: transport.voiceLimits.maxBytes, optimizeImages: false, requestInit: { signal },
-    });
+    const { loadOutboundMediaFromUrl } = await untilAborted(preparation,
+      () => import("openclaw/plugin-sdk/outbound-media"));
+    const { buffer } = await untilAborted(preparation, () => loadOutboundMediaFromUrl(urls[0], {
+      ...media, maxBytes: transport.voiceLimits.maxBytes, optimizeImages: false, requestInit: { signal: preparation },
+    }));
+    preparation.throwIfAborted();
     bytes = buffer;
   } catch {
+    signal.throwIfAborted();
+    if (deadline.aborted) throw new Error("fluxer_voice_preparation_timeout");
     // Do not echo a source URL, path, credential, or loader diagnostics.
     throw new Error("fluxer_voice_media_load_rejected");
   }

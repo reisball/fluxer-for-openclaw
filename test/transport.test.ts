@@ -1026,8 +1026,14 @@ test("sends one native multipart voice POST with a scoped, unpinged reply", asyn
   assert.equal(post.init.redirect, "error");
   const headers = new Headers(post.init.headers);
   assert.equal(headers.get("Authorization"), "Bot " + token);
-  assert.equal(headers.get("Content-Type"), null); // fetch owns the multipart boundary
-  const form = post.init.body as FormData;
+  assert.equal(calls.filter(({ init }) => init.method === "POST").length, 1);
+  assert.match(headers.get("Content-Type")!, /^multipart\/form-data; boundary=/);
+  assert.ok(post.init.body instanceof ReadableStream);
+  assert.equal((post.init as RequestInit & { duplex?: string }).duplex, "half");
+  const request = new Request(post.url, post.init);
+  const bytesOnWire = await request.clone().arrayBuffer();
+  assert.equal(Number(headers.get("Content-Length")), bytesOnWire.byteLength);
+  const form = await request.formData();
   assert.deepEqual([...form.keys()], ["payload_json", "files[0]"]);
   assert.deepEqual(JSON.parse(form.get("payload_json") as string), {
     flags: 8192,
