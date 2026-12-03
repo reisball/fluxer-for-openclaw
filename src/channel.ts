@@ -146,9 +146,9 @@ export function normalizeStopCommandText(text: string, mentions?: RegExp[]) {
   };
   const stripped = mentions ? stripMentions(text) : text;
   const commandText = stripped.replaceAll("\\n", " ").trim();
-  // Check Core's fast-abort input, the raw abort trigger and its final slash
-  // command separately; mention patterns can remove different text per pass.
-  return mentions ? [stripped, commandText, stripMentions(commandText)] as const : [stripped, commandText] as const;
+  // Core fast abort keeps the original text for Fluxer's channel and
+  // direct contexts. Only the later command stages strip mentions.
+  return mentions ? [text, commandText, stripMentions(commandText)] as const : [text, commandText] as const;
 }
 
 async function authorizeMenuCommand(

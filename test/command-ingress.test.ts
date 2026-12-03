@@ -431,7 +431,7 @@ test("inbound authority follows the SDK live snapshot before and during turn pre
 test("stop command normalization applies text transformations without changing the user message", () => {
   const text = "Assistant assistant /status\\n";
   assert.deepEqual(normalizeStopCommandText(text, [/\bassistant\b/gi]), [
-    "/status\\n", "/status", "/status",
+    text, "/status", "/status",
   ]);
   assert.deepEqual(normalizeStopCommandText(text), [
     text, "Assistant assistant /status",
