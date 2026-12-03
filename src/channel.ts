@@ -1,4 +1,4 @@
-import { messageTextLimit, type FluxerMessage, type Transport } from "./transport.ts";
+import { messageTextLimit, type FluxerMessage, type FluxerReaction, type Transport } from "./transport.ts";
 import { attachmentFailureNotice, attachmentLimitNotice, discardStoredAttachments, releaseStoredAttachments } from "./inbound-attachments.ts";
 import { resolveAttachmentLimits, resolveOutboundAttachmentSettings } from "./attachment-limits.ts";
 import type { StoredAttachment } from "./inbound-attachments.ts";
@@ -9,6 +9,135 @@ import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } f
 import { OutboundAttachmentError } from "./outbound-attachment-error.ts";
 import { createStatusCard, statusCardModes, statusCardSummaryPlacements, statusCardToolRows, type ConfirmedFinalReply, type StatusToolPresentation } from "./status-card.ts";
 import { channel, targetPrefix } from "./identity.ts";
+
+type CommandAuth = typeof import("openclaw/plugin-sdk/command-auth-native").resolveCommandAuthorizationAsync;
+type ReadSessionEntry = typeof import("openclaw/plugin-sdk/session-store-runtime").getSessionEntryAsync;
+
+export type FluxerMenuCommand = "model" | "think" | "reasoning" | "verbose";
+export type FluxerCommandSession = {
+  channelId: string;
+  userId: string;
+  sessionKey: string;
+  sessionId: string;
+  lifecycleRevision?: string;
+};
+type CommandRoute = { agentId: string; sessionKey: string; matchedBy?: string };
+type CommandCandidate = { name: FluxerMenuCommand; body: string; hasArgs: boolean };
+type CommandMessage = Pick<FluxerMessage, "channelId" | "guildId" | "senderId" | "id" | "senderIsBot">;
+type CommandDeps = {
+  authorize?: CommandAuth;
+  readSession?: (ctx: any, route: CommandRoute) => ReturnType<ReadSessionEntry>;
+};
+export type FluxerMenuRequest = {
+  name: FluxerMenuCommand;
+  message: FluxerMessage;
+  route: CommandRoute;
+  assertAuthorizedCurrent: () => void;
+};
+export type FluxerCommandIngress = CommandDeps & {
+  onMenu?: (request: FluxerMenuRequest) => Promise<boolean>;
+};
+
+function parseMenuCommand(text: string): CommandCandidate | undefined {
+  // One bounded command, never concatenated native directives.
+  const match = /^\/(model|think|reasoning|verbose)(?:[ \t]+([^\s/][^\s]*))?$/i.exec(text);
+  if (!match) return;
+  const name = match[1].toLowerCase() as FluxerMenuCommand;
+  return { name, body: match[2] ? `/${name} ${match[2]}` : `/${name}`, hasArgs: !!match[2] };
+}
+
+function resolveFluxerRoute(ctx: any, channelId: string, guildId?: string): CommandRoute | undefined {
+  const { account, channelRuntime: runtime, cfg } = ctx;
+  if (guildId !== account.guildId || !acceptsChannel(account, channelId)) return;
+  const route = runtime.routing.resolveAgentRoute({
+    cfg, channel, accountId, peer: { kind: "channel", id: channelId }, guildId,
+  });
+  return route.agentId === account.agentId && route.matchedBy?.startsWith("binding.")
+    ? route : undefined;
+}
+
+async function authorizeMenuCommand(
+  ctx: any, message: CommandMessage, candidate: CommandCandidate, authorize?: CommandAuth,
+) {
+  const { cfg } = ctx;
+  if (message.senderIsBot !== false || cfg.commands?.text === false) return;
+  const address = `${targetPrefix}${message.channelId}`;
+  const resolve = authorize ?? (await import("openclaw/plugin-sdk/command-auth-native")).resolveCommandAuthorizationAsync;
+  // Fluxer chat admission is not command authority. Ask core for an explicit
+  // commands.allowFrom grant (channel-specific, or its native global fallback).
+  const authority = await resolve({
+    cfg, commandAuthorized: false,
+    ctx: {
+      Provider: channel, Surface: channel, OriginatingChannel: channel, AccountId: accountId,
+      ChatType: "channel", From: address, To: address, SenderId: message.senderId,
+      CommandBody: candidate.body, CommandAuthorized: false,
+    },
+  });
+  return authority.providerId === channel && authority.isAuthorizedSender === true &&
+    typeof authority.assertAuthorizedCurrent === "function" ? authority.assertAuthorizedCurrent : undefined;
+}
+
+export async function readFluxerCommandSession(ctx: any, route: CommandRoute, read?: CommandDeps["readSession"]) {
+  if (!route.sessionKey) return;
+  if (read) return read(ctx, route);
+  const sdk = await import("openclaw/plugin-sdk/session-store-runtime");
+  return sdk.getSessionEntryAsync({
+    agentId: route.agentId, sessionKey: route.sessionKey,
+    storePath: sdk.resolveStorePath(ctx.cfg.session?.store, { agentId: route.agentId }),
+    readConsistency: "latest",
+  });
+}
+
+function sameCommandSession(found: Awaited<ReturnType<ReadSessionEntry>>, expected: FluxerCommandSession) {
+  return found?.sessionId === expected.sessionId && found?.lifecycleRevision === expected.lifecycleRevision;
+}
+
+async function prepareMenuSelection(
+  ctx: any, transport: Transport, reaction: FluxerReaction, expected: FluxerCommandSession,
+  candidate: CommandCandidate, deps?: CommandDeps,
+) {
+  if (transport.signal.aborted || reaction.userId !== expected.userId || reaction.userId === transport.botId ||
+      reaction.channelId !== expected.channelId || !isId(reaction.userId) || !isId(reaction.messageId) ||
+      !expected.sessionId || (reaction.guildId !== undefined && reaction.guildId !== ctx.account.guildId)) return;
+  const message: FluxerMessage = {
+    id: reaction.messageId, guildId: ctx.account.guildId, channelId: reaction.channelId,
+    senderId: reaction.userId, senderIsBot: false, text: candidate.body, mentionedIds: [],
+  };
+  const route = resolveFluxerRoute(ctx, message.channelId, message.guildId);
+  if (!route || route.sessionKey !== expected.sessionKey) return;
+  const assertAuthorizedCurrent = await authorizeMenuCommand(ctx, message, candidate, deps?.authorize);
+  if (!assertAuthorizedCurrent || transport.signal.aborted ||
+      !sameCommandSession(await readFluxerCommandSession(ctx, route, deps?.readSession), expected) ||
+      transport.signal.aborted) return;
+  assertAuthorizedCurrent();
+  return { route, message, assertAuthorizedCurrent };
+}
+
+/** Authorize a reaction before showing another page or the model list. */
+export async function recheckFluxerMenu(
+  ctx: any, transport: Transport, reaction: FluxerReaction, expected: FluxerCommandSession,
+  name: FluxerMenuCommand, deps?: CommandDeps,
+) {
+  const candidate = parseMenuCommand(`/${name}`);
+  return candidate && prepareMenuSelection(ctx, transport, reaction, expected, candidate, deps);
+}
+
+/** Apply the selected native text command as the verified reactor, in the original conversation. */
+export async function dispatchFluxerMenuSelection(
+  ctx: any, transport: Transport, reaction: FluxerReaction, expected: FluxerCommandSession,
+  body: string, log: ReturnType<typeof createLogger>, deps?: CommandDeps,
+) {
+  const candidate = parseMenuCommand(body);
+  if (!candidate?.hasArgs) return false;
+  const prepared = await prepareMenuSelection(ctx, transport, reaction, expected, candidate, deps);
+  if (!prepared) return false;
+  // Core owns the command transaction and reply. The lifecycle read is a
+  // preflight, not a lock spanning core's independent session acquisition.
+  const { route, message, assertAuthorizedCurrent } = prepared;
+  return await dispatchInboundTurn(ctx, transport, message, log, route,
+    { body: candidate.body, mention: false, reply: false, requireMention: false },
+    undefined, undefined, { candidate, assertAuthorizedCurrent }, expected, deps) === true;
+}
 
 export const accountId = "default";
 export const textChunkLimit = 1900;
@@ -217,17 +346,14 @@ export async function dispatchInbound(
   ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
   allowBot?: (channelId: string, senderId: string) => boolean, transcriber?: VoiceTranscriber,
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
+  commands?: FluxerCommandIngress,
 ) {
-  const { account, channelRuntime: runtime, cfg } = ctx;
+  const { account } = ctx;
   const abortSignal = transport.signal;
   const trigger = inboundTrigger(message, account, transport.botId);
   if (!trigger || abortSignal.aborted) return;
-  const peer = { kind: "channel", id: message.channelId };
-  const address = `${targetPrefix}${message.channelId}`;
-  const route = runtime.routing.resolveAgentRoute({
-    cfg, channel, accountId, peer, guildId: message.guildId,
-  });
-  if (route.agentId !== account.agentId || !route.matchedBy?.startsWith("binding.")) {
+  const route = resolveFluxerRoute(ctx, message.channelId, message.guildId);
+  if (!route) {
     log("warn", "agent_binding_missing_or_mismatched");
     return;
   }
@@ -235,6 +361,34 @@ export async function dispatchInbound(
     log("debug", "bot_loop_guard_blocked");
     return;
   }
+  let admitted: { candidate: CommandCandidate; assertAuthorizedCurrent: () => void } | undefined;
+  const candidate = route.sessionKey && !message.senderIsBot && !message.voiceMessage && !message.inboundAttachments
+    ? parseMenuCommand(trigger.body) : undefined;
+  if (candidate) {
+    const assertAuthorizedCurrent = await authorizeMenuCommand(ctx, message, candidate, commands?.authorize);
+    if (abortSignal.aborted) return;
+    if (assertAuthorizedCurrent) {
+      assertAuthorizedCurrent();
+      admitted = { candidate, assertAuthorizedCurrent };
+      if (!candidate.hasArgs && await commands?.onMenu?.({
+        name: candidate.name, message, route, assertAuthorizedCurrent,
+      })) return;
+    }
+  }
+  await dispatchInboundTurn(ctx, transport, message, log, route, trigger, transcriber, toolPresentation, admitted);
+}
+
+async function dispatchInboundTurn(
+  ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
+  route: CommandRoute, trigger: NonNullable<ReturnType<typeof inboundTrigger>>, transcriber?: VoiceTranscriber,
+  toolPresentation?: (name: string) => StatusToolPresentation | undefined,
+  command?: { candidate: CommandCandidate; assertAuthorizedCurrent: () => void },
+  expected?: FluxerCommandSession, deps?: CommandDeps,
+) {
+  const { account, channelRuntime: runtime, cfg } = ctx;
+  const abortSignal = transport.signal;
+  const peer = { kind: "channel", id: message.channelId };
+  const address = `${targetPrefix}${message.channelId}`;
   const limitViolation = message.inboundAttachments?.limitViolation;
   if (limitViolation) {
     try {
@@ -315,11 +469,19 @@ export async function dispatchInbound(
       conversation: { ...peer, nativeChannelId: message.channelId, spaceId: message.guildId, routePeer: peer },
       route: { agentId: route.agentId, accountId, routeSessionKey: route.sessionKey },
       reply: { to: address, originatingTo: address, nativeChannelId: message.channelId, replyToId: message.referenceId },
-      message: { body, bodyForAgent: body, rawBody: trigger.body },
+      message: { body, bodyForAgent: body, rawBody: trigger.body,
+        ...(command ? { commandBody: command.candidate.body } : {}) },
+      ...(command ? {
+        command: { kind: "text-slash", name: command.candidate.name, body: command.candidate.body, authorized: true },
+      } : message.senderIsBot || message.voiceMessage || inbound ? {
+        // Keep bot, attachment and transcript turns literal even with explicit allowFrom.
+        extra: { CommandInterpretationSuppressed: true },
+      } : {}),
       ...(quote ? { supplemental: { quote } } : {}),
       ...(media.length ? { media } : {}),
       access: {
-        commands: { authorized: false },
+        // Ordinary human text retains native command detection and authorization.
+        commands: { authorized: !!command },
         mentions: {
           canDetectMention: true, wasMentioned: trigger.mention || trigger.reply, requireMention: trigger.requireMention,
           explicitlyMentionedBot: trigger.mention, mentionedUserIds: message.mentionedIds,
@@ -330,6 +492,9 @@ export async function dispatchInbound(
     if (abortSignal.aborted) return;
     const replyPlan = await resolveAutomaticReplyPlan(account, cfg, message.id);
     if (abortSignal.aborted) return;
+    if (expected && !sameCommandSession(await readFluxerCommandSession(ctx, route, deps?.readSession), expected)) return;
+    if (abortSignal.aborted) return;
+    command?.assertAuthorizedCurrent();
     // The card measures from here, after inbound preparation and just before SDK dispatch.
     const cardMode = account.statusCard;
     const card = toolPresentation && (cardMode === "plain" || cardMode === "icons" || cardMode === "detailed")
@@ -471,7 +636,10 @@ export async function dispatchInbound(
           } : {}),
           onError: () => log("error", "reply_delivery_failed"),
         },
-        assertAuthority: () => abortSignal.throwIfAborted(),
+        assertAuthority: () => {
+          abortSignal.throwIfAborted();
+          command?.assertAuthorizedCurrent();
+        },
         replyPipeline: {},
         replyOptions: { abortSignal, ...card?.options },
         record: { onRecordError: () => log("warn", "session_record_failed") },
@@ -489,6 +657,7 @@ export async function dispatchInbound(
       stopTyping();
       await card?.close(confirmedFinalReply);
     }
+    return true;
   } finally {
     discardStoredAttachments(stored);
   }

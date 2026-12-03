@@ -5,6 +5,7 @@ import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.
 import { createBotLoopGuard } from "./bot-loop.ts";
 import { createTransport } from "./transport.ts";
 import type { Transport } from "./transport.ts";
+import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
 import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import {
@@ -76,6 +77,7 @@ export const plugin = {
       ctx.abortSignal.addEventListener("abort", onAbort, { once: true });
       const allowBot = createBotLoopGuard(ctx.account.botLoop);
       let enqueue: ReturnType<typeof createQueue> | undefined;
+      let menus: ReturnType<typeof createFluxerReactionMenus> | undefined;
       starting = true;
       log("info", "channel_starting");
       try {
@@ -101,14 +103,16 @@ export const plugin = {
             }
             log("warn", "transport_event_failed");
           },
+          onReaction: (reaction) => menus?.react(reaction),
           onMessage: (msg) => {
             if (transport && inboundTrigger(msg, ctx.account, transport.botId)) enqueue?.(msg);
           },
         });
         if (ctx.abortSignal.aborted) return;
         const run = transport;
+        menus = createFluxerReactionMenus(ctx, run, log);
         enqueue = createQueue(run.signal, (msg) =>
-          dispatchInbound(ctx, run, msg, log, allowBot, undefined, statusToolPresentation), log);
+          dispatchInbound(ctx, run, msg, log, allowBot, undefined, statusToolPresentation, menus), log);
         liveAccounts.set(accountId, run);
         if (ready) setConnected(true);
         if (await finished) throw new Error("Fluxer gateway disconnected permanently");

@@ -36,6 +36,16 @@ export interface FluxerMessage {
   voiceMessage?: { attachment?: VoiceAttachment };
 }
 
+// This is an addition reported by the wire gateway, not proof of any
+// permission, member role, or OpenClaw session.
+export interface FluxerReaction {
+  messageId: string;
+  guildId?: string;
+  channelId: string;
+  userId: string;
+  emoji: string;
+}
+
 export const messageTextLimit = 2_000;
 
 export interface SendOptions { signal?: AbortSignal; silent?: boolean }
@@ -66,6 +76,7 @@ interface TransportOptions {
   token: string;
   signal: AbortSignal;
   onMessage: (message: FluxerMessage) => void;
+  onReaction?: (reaction: FluxerReaction) => void | Promise<void>;
   onReady: () => void;
   onError: (event: string) => void;
 }
@@ -79,6 +90,53 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+
+// Both batch producers in the gateway cap individual frames at 512 entries.
+const reactionBatchLimit = 512;
+const reactionSnowflake = (value: unknown): value is string =>
+  snowflake(value) && value[0] !== "0" &&
+  (value.length < 20 || value <= "18446744073709551615");
+const unicodeReactionEmoji = /^\p{RGI_Emoji}$/v;
+// Some clients emit the unqualified form of a Unicode keycap. The combining
+// keycap mark is still mandatory; plain digits are not emoji reactions.
+const unqualifiedKeycap = /^[0-9#*]\u20E3$/u;
+
+function* normalizeReactions(type: string, value: unknown): Generator<FluxerReaction> {
+  const data = record(value);
+  if (!data || !reactionSnowflake(data.channel_id) || !reactionSnowflake(data.message_id)) return;
+  const guildId = data.guild_id ?? undefined;
+  if (guildId !== undefined && !reactionSnowflake(guildId)) return;
+  const scope = {
+    channelId: data.channel_id, messageId: data.message_id,
+    ...(guildId === undefined ? {} : { guildId }),
+  };
+
+  let additions: unknown[];
+  if (type === "MESSAGE_REACTION_ADD") {
+    if ("reactions" in data) return;
+    additions = [data];
+  } else {
+    if (!Array.isArray(data.reactions) || data.reactions.length > reactionBatchLimit ||
+        "user_id" in data || "emoji" in data || "member" in data) return;
+    additions = data.reactions;
+  }
+  for (const addition of additions) {
+    const entry = record(addition);
+    if (!entry || !reactionSnowflake(entry.user_id)) continue;
+    // In a batch only the enclosing frame defines target scope. Never merge
+    // entry-level overrides or infer actor identity from member metadata.
+    if (entry !== data && ("channel_id" in entry || "message_id" in entry || "guild_id" in entry)) continue;
+    if (entry.member != null) {
+      const member = record(entry.member);
+      if (!member || (member.user !== undefined && record(member.user)?.id !== entry.user_id)) continue;
+    }
+    const emoji = record(entry.emoji);
+    if (!emoji || emoji.id != null || (emoji.animated !== undefined && emoji.animated !== false) ||
+        typeof emoji.name !== "string" ||
+        (!unicodeReactionEmoji.test(emoji.name) && !unqualifiedKeycap.test(emoji.name))) continue;
+    yield { ...scope, userId: entry.user_id, emoji: emoji.name };
+  }
+}
 
 function wireUser(value: unknown) {
   const user = record(value);
@@ -230,7 +288,7 @@ async function request(url: string, signal: AbortSignal, token?: string, method 
 }
 
 export async function createTransport({
-  origin, token, signal, onMessage, onReady, onError, inboundAttachmentLimits, includeReplyContext, saveMediaStream,
+  origin, token, signal, onMessage, onReaction, onReady, onError, inboundAttachmentLimits, includeReplyContext, saveMediaStream,
 }: TransportOptions): Promise<Transport> {
   const bootstrap = endpoint(origin, "https:");
   if (!bootstrap || !/^https:\/\/[^/]+\/?$/i.test(origin)) {
@@ -343,10 +401,22 @@ export async function createTransport({
     gateway.on("dispatch", ({ shardId, payload }: { shardId: number; payload: unknown }) => {
       if (lifetime.signal.aborted || !identified.has(shardId)) return;
       const frame = record(payload);
-      if (frame?.op !== GatewayOpcodes.Dispatch || frame.t !== "MESSAGE_CREATE") return;
-      const message = normalizeMessage(frame.d, voiceEndpoints, inboundAttachmentLimits, includeReplyContext);
-      if (!message) return;
-      try { onMessage(message); } catch { report("fluxer_message_handler_failed"); }
+      if (frame?.op !== GatewayOpcodes.Dispatch) return;
+      if (frame.t === "MESSAGE_CREATE") {
+        const message = normalizeMessage(frame.d, voiceEndpoints, inboundAttachmentLimits, includeReplyContext);
+        if (!message) return;
+        try { onMessage(message); } catch { report("fluxer_message_handler_failed"); }
+        return;
+      }
+      if (!onReaction || (frame.t !== "MESSAGE_REACTION_ADD" && frame.t !== "MESSAGE_REACTION_ADD_MANY")) return;
+      const reactionFailed = () => report("fluxer_reaction_handler_failed");
+      for (const reaction of normalizeReactions(frame.t, frame.d)) {
+        if (lifetime.signal.aborted) break;
+        try {
+          const result = onReaction(reaction);
+          if (result) void result.catch(reactionFailed);
+        } catch { reactionFailed(); }
+      }
     });
 
     const [, id] = await Promise.all([gateway.connect(), ready]);
