@@ -335,7 +335,9 @@ assert.deepEqual(plugin.meta, JSON.parse(await readFile(join(staged, "package.js
 assert.equal(plugin.messaging.targetResolver.hint, "fluxer-for-openclaw:<channel-id>");
 assert.equal(plugin.capabilities.media, true);
 assert.deepEqual(plugin.capabilities.tts.voice, {
-  synthesisTarget: "audio-file", audioFileFormats: ["wav"], captionedFinalText: false,
+  synthesisTarget: "audio-file",
+  audioFileFormats: ["wav", "mp3", "ogg", "opus", "webm", "m4a", "aac"],
+  captionedFinalText: false,
 });
 assert.equal(typeof plugin.outbound.sendMedia, "function");
 const cfg = {
