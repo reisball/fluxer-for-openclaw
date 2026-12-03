@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 import {
-  createInboundQueue, dispatchFluxerMenuSelection, dispatchInbound, recheckFluxerMenu, resolveAccount,
+  createInboundQueue, dispatchFluxerMenuSelection, dispatchInbound, loadFluxerStopDetector, normalizeStopCommandText,
+  recheckFluxerMenu, resolveAccount,
 } from "../src/channel.ts";
 import type { FluxerCommandIngress } from "../src/channel.ts";
 import type { FluxerMessage, FluxerReaction, Transport } from "../src/transport.ts";
@@ -427,6 +428,58 @@ test("inbound authority follows the SDK live snapshot before and during turn pre
   });
 });
 
+test("stop command normalization applies text transformations without changing the user message", () => {
+  const text = "Assistant assistant /status\\n";
+  assert.deepEqual(normalizeStopCommandText(text, [/\bassistant\b/gi]), [
+    "/status\\n", "/status", "/status",
+  ]);
+  assert.deepEqual(normalizeStopCommandText(text), [
+    text, "Assistant assistant /status",
+  ]);
+});
+
+test("inbound handoff cannot dispatch a late-classified stop", { timeout: 5000 }, async () => {
+  const initial = { channels: { [channel]: { enabled: true, guildId: "11", agentId: "example" } } };
+  const { ctx, transport, deps } = harness(initial);
+  const started = Promise.withResolvers<void>();
+  const settled = Promise.withResolvers<void>();
+  const drained = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  let snapshot = initial;
+  const refreshed = structuredClone(initial);
+  ctx.channelRuntime.inbound.buildContext = (input: any) => ({
+    ...input, commandText: input.messageId === "103" ? "/stop" : input.message.rawBody,
+  });
+  const errors: string[] = [];
+  ctx.channelRuntime.inbound.dispatch = async (input: any) => {
+    if (input.ctxPayload.messageId === "104") input.ctxPayload.commandText = "/stop";
+    input.assertAuthority();
+    calls.push(input.ctxPayload.messageId);
+    if (input.ctxPayload.messageId === "101") {
+      started.resolve();
+      await settled.promise;
+    }
+    if (input.ctxPayload.messageId === "105") drained.resolve();
+  };
+  const enqueue = createInboundQueue(ctx, transport, (level, event) => {
+    if (level === "error") errors.push(event);
+  }, (text, cfg) => text === "/stop" || (text === "pending text" && cfg === refreshed),
+  undefined, undefined, { ...deps, readConfig: () => snapshot });
+  try {
+    enqueue({ ...message, text: "work" });
+    await started.promise;
+    enqueue({ ...message, id: "102", text: "pending text" });
+    snapshot = refreshed;
+    enqueue({ ...message, id: "103", text: "ordinary text" });
+    enqueue({ ...message, id: "104", text: "ordinary text" });
+    enqueue({ ...message, id: "105", text: "/new" });
+    settled.resolve();
+    await drained.promise;
+    assert.deepEqual(calls, ["101", "105"]);
+    assert.deepEqual(errors, ["inbound_dispatch_failed"]);
+  } finally { settled.resolve(); }
+});
+
 test("/stop cancels only the active conversation dispatch and remembers idle replays", { timeout: 5000 }, async () => {
   const { ctx, transport, deps, state, authorization } = harness({
     channels: { [channel]: { enabled: true, guildId: "11", agentId: "example", requireMention: true } },
@@ -499,10 +552,14 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
   const { resolveCommandAuthorizationAsync } = await import(sdkUrl("command-auth-native"));
   const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import(sdkUrl("channel-inbound"));
   const hooks = registerHooks({ resolve(specifier, context, next) {
-    if (specifier === "openclaw/plugin-sdk/reply-chunking") return { url: sdkUrl("reply-chunking"), shortCircuit: true };
+    const module = specifier.replace(/^openclaw\/plugin-sdk\//, "");
+    if (["reply-chunking", "command-primitives-runtime", "channel-mention-gating", "routing"].includes(module)) {
+      return { url: sdkUrl(module), shortCircuit: true };
+    }
     return next(specifier, context);
   } });
   t.after(() => hooks.deregister());
+  const isStop = await loadFluxerStopDetector();
   const { ctx, transport, state } = harness({
     ...cfg, channels: { [channel]: { ...cfg.channels[channel], enabled: true, dmPolicy: "open", allowFrom: ["*"] } }, session: { store: join(dir, "sessions.json") },
     commands: { text: true, allowFrom: { [channel]: [message.senderId] } },
@@ -549,7 +606,7 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
       else finished.reject(error);
     }
   };
-  const enqueue = createInboundQueue(ctx, transport, log, isAbortRequestText, undefined, undefined, { authorize: resolveCommandAuthorizationAsync });
+  const enqueue = createInboundQueue(ctx, transport, log, isStop, undefined, undefined, { authorize: resolveCommandAuthorizationAsync });
   enqueue({ ...message, text: "<@44> work" });
   try {
     const signal = await ready.promise;

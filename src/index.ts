@@ -12,7 +12,7 @@ import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import {
   acceptsChannel, acceptsCommunity, accountConversationSessionKey, accountId, configurationError, createLogger,
-  createInboundQueue, isId, listAccountIds, normalizeTarget, resolveChannelAccount, textChunkLimit, type Account,
+  createInboundQueue, isId, listAccountIds, loadFluxerStopDetector, normalizeTarget, resolveChannelAccount, textChunkLimit, type Account,
 } from "./channel.ts";
 
 // The public SDK formatter can include sensitive argument-derived details.
@@ -134,7 +134,9 @@ export const plugin = {
       accountRuns.set(accountId, state);
       log("info", "channel_starting");
       try {
-        const { isAbortRequestText } = await import("openclaw/plugin-sdk/command-primitives-runtime");
+        const [isStop, { getRuntimeConfigSnapshot }] = await Promise.all([
+          loadFluxerStopDetector(), import("openclaw/plugin-sdk/runtime-config-snapshot"),
+        ]);
         if (ctx.abortSignal.aborted) return;
         transport = await createTransport({
           origin: ctx.account.origin, token: ctx.account.token, signal: ctx.abortSignal,
@@ -167,8 +169,8 @@ export const plugin = {
         const dmReplies = createDmReplyAuthority(ctx.account, run.signal,
           sdk.inbound.ingress?.resolveStable.bind(sdk.inbound.ingress));
         state.dmReplies = dmReplies;
-        enqueue = createInboundQueue(ctx, run, log, isAbortRequestText, allowBot, statusToolPresentation, {
-          ...menus, onAdmittedDmDispatch: dmReplies.beginTurn,
+        enqueue = createInboundQueue(ctx, run, log, isStop, allowBot, statusToolPresentation, {
+          ...menus, onAdmittedDmDispatch: dmReplies.beginTurn, readConfig: getRuntimeConfigSnapshot,
         });
         state.transport = run;
         if (state.ready) setConnected(true);

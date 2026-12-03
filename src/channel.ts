@@ -31,6 +31,7 @@ type CommandAdmission = { sender: CommandSender; assertAuthorizedCurrent: () => 
 type CommandDeps = {
   authorize?: CommandAuth;
   readSession?: (ctx: any, route: CommandRoute) => ReturnType<ReadSessionEntry>;
+  readConfig?: () => RoutingConfig | undefined;
 };
 export type FluxerMenuRequest = {
   name: FluxerMenuCommand;
@@ -77,7 +78,10 @@ async function prepareInboundSender(ctx: any, senderId: string, deps?: CommandDe
   // Gateway account contexts retain their launch config. Read the published
   // snapshot even when it has already changed before this turn starts.
   let readConfig = () => ctx.cfg as RoutingConfig;
-  if (!deps?.authorize && (deps || potentialCommand)) {
+  if (deps?.readConfig) {
+    const { readConfig: readSnapshot } = deps;
+    readConfig = () => readSnapshot() ?? ctx.cfg;
+  } else if (!deps?.authorize && (deps || potentialCommand)) {
     const { getRuntimeConfigSnapshot } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
     readConfig = () => (getRuntimeConfigSnapshot() ?? ctx.cfg) as RoutingConfig;
   }
@@ -102,6 +106,43 @@ async function prepareInboundSender(ctx: any, senderId: string, deps?: CommandDe
     },
   };
   return sender;
+}
+
+type StopDetector = (
+  text: string, cfg: RoutingConfig, route: CommandRoute | undefined, community: boolean,
+  botUsername?: string,
+) => boolean;
+
+export async function loadFluxerStopDetector(): Promise<StopDetector> {
+  const [{ isAbortRequestText }, { buildMentionRegexes }, { parseAgentSessionKey }] = await Promise.all([
+    import("openclaw/plugin-sdk/command-primitives-runtime"),
+    import("openclaw/plugin-sdk/channel-mention-gating"),
+    import("openclaw/plugin-sdk/routing"),
+  ]);
+  return (text, cfg, route, community, botUsername) => {
+    const isStop = (body: string) => isAbortRequestText(body, { botUsername });
+    const input = text.replace(/\r\n?/g, "\n");
+    if (isStop(input)) return true;
+    const agentId = (route?.sessionKey && parseAgentSessionKey(route.sessionKey)?.agentId) || route?.agentId;
+    // The pinned SDKs expose the validated patterns, not Core's command
+    // mention stripper. Command stripping is independent of mention gating.
+    const mentions = community ? buildMentionRegexes(cfg, agentId).map(pattern =>
+      new RegExp(pattern.source, pattern.flags + "g")) : undefined;
+    return normalizeStopCommandText(input, mentions).some(isStop);
+  };
+}
+
+export function normalizeStopCommandText(text: string, mentions?: RegExp[]) {
+  const stripMentions = (body: string) => {
+    for (const mention of mentions ?? []) body = body.replace(mention, " ");
+    const stripped = body.replace(/@[0-9+]{5,}/g, " ").trim();
+    return stripped.startsWith("/") ? stripped : stripped.replace(/\s+/g, " ");
+  };
+  const stripped = mentions ? stripMentions(text) : text;
+  const commandText = stripped.replaceAll("\\n", " ").trim();
+  // Check Core's fast-abort input, the raw abort trigger and its final slash
+  // command separately; mention patterns can remove different text per pass.
+  return mentions ? [stripped, commandText, stripMentions(commandText)] : [stripped, commandText];
 }
 
 async function authorizeMenuCommand(
@@ -201,9 +242,10 @@ export async function dispatchFluxerMenuSelection(
   // Core owns the command transaction and reply. The lifecycle read is a
   // preflight, not a lock spanning core's independent session acquisition.
   const { route, message, sender, assertAuthorizedCurrent } = prepared;
+  const isStop = deps?.authorize ? undefined : await loadFluxerStopDetector();
   return await dispatchInboundTurn(ctx, transport, message, log, route,
     { body: candidate.body, mention: false, reply: false, requireMention: false },
-    undefined, undefined, { sender, command: { candidate, assertAuthorizedCurrent } }, expected, deps) === true;
+    undefined, undefined, { sender, command: { candidate, assertAuthorizedCurrent }, isStop }, expected, deps) === true;
 }
 
 export { accountId };
@@ -479,13 +521,18 @@ function resolveInboundPeer(message: FluxerMessage): RoutePeer & { kind: "channe
     : { kind: "channel", id: message.channelId };
 }
 
+function resolveBaseInboundRoute(ctx: any, peer: RoutePeer, message: FluxerMessage): ResolvedAgentRoute {
+  const { cfg, account, channelRuntime: runtime } = ctx;
+  return runtime.routing.resolveAgentRoute({
+    cfg, channel, accountId: account.accountId, peer, ...(peer.kind === "direct" ? {} : { guildId: message.guildId }),
+  });
+}
+
 async function resolveInboundRoute(
   ctx: any, peer: RoutePeer, message: FluxerMessage, log: ReturnType<typeof createLogger>,
 ): Promise<ResolvedAgentRoute | undefined> {
-  const { cfg, account, channelRuntime: runtime } = ctx;
-  const route: ResolvedAgentRoute = runtime.routing.resolveAgentRoute({
-    cfg, channel, accountId: account.accountId, peer, ...(peer.kind === "direct" ? {} : { guildId: message.guildId }),
-  });
+  const { cfg, account } = ctx;
+  const route = resolveBaseInboundRoute(ctx, peer, message);
   if ((account.agentId !== undefined && route.agentId !== account.agentId) || !route.matchedBy?.startsWith("binding.")) {
     log("warn", "agent_binding_missing_or_mismatched");
     return;
@@ -545,7 +592,7 @@ async function prepareDirectIngress(
 
 export function createInboundQueue(
   ctx: any, transport: Transport, log: ReturnType<typeof createLogger>,
-  isStop: (text: string) => boolean,
+  isStop: StopDetector,
   allowBot?: (channelId: string, senderId: string) => boolean,
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
   commands?: FluxerCommandIngress,
@@ -565,7 +612,7 @@ export function createInboundQueue(
         const current = { message, route, stop };
         active = current;
         return () => { if (active === current) active = undefined; };
-      });
+      }, isStop);
   }, log);
   // Cancel this dispatch through its own SDK signal, never through a host-wide session stop.
   const stop = createQueue(transport.signal, async ({ message, target }: {
@@ -579,13 +626,14 @@ export function createInboundQueue(
     if (!sender || transport.signal.aborted) return;
     const current = { ...ctx, cfg: sender.cfg, account: resolveChannelAccount(sender.cfg, ctx.account.accountId) };
     const trigger = inboundTrigger(message, current.account, transport.botId);
-    if (!trigger || !isStop(trigger.body) || !current.account.enabled || current.account.token !== ctx.account.token) return;
+    if (!trigger || !current.account.enabled || current.account.token !== ctx.account.token) return;
     const direct = message.scope === "direct"
       ? await prepareDirectIngress(current, transport, message, log, { issuePairingChallenge: false })
       : undefined;
     if (message.scope === "direct" && !direct) return;
     const route = direct?.route ?? await resolveInboundRoute(current, resolveInboundPeer(message), message, log);
-    if (!route || transport.signal.aborted) return;
+    if (!route || transport.signal.aborted ||
+        !isStop(trigger.body, sender.cfg, route, message.scope !== "direct")) return;
     const candidate = { name: "stop", body: "/stop", hasArgs: false } as const;
     const admission = await authorizeMenuCommand(current, message, candidate, sender, commands?.authorize,
       message.scope === "direct" ? "direct" : "channel");
@@ -607,11 +655,17 @@ export function createInboundQueue(
     if (direct && dispatch(message) === "full") return "retry";
   }, level => log(level, level === "warn" ? "dm_admission_queue_full" : "dm_admission_failed"));
   return (message: FluxerMessage) => {
+    if (transport.signal.aborted) return;
     const trigger = inboundTrigger(message, ctx.account, transport.botId);
     if (!trigger) return;
-    if (isStop(trigger.body) && !message.senderIsBot && !message.voiceMessage && !message.inboundAttachments) {
-      stop({ id: message.id, message, target: active });
-      return;
+    if (!message.senderIsBot && !message.voiceMessage && !message.inboundAttachments) {
+      const current = commands?.readConfig?.() ?? ctx.cfg;
+      const community = message.scope !== "direct";
+      const route = community ? resolveBaseInboundRoute({ ...ctx, cfg: current }, resolveInboundPeer(message), message) : undefined;
+      if (isStop(trigger.body, current, route, community)) {
+        stop({ id: message.id, message, target: active });
+        return;
+      }
     }
     if (message.scope === "direct") admitDirect(message);
     else dispatch(message);
@@ -636,6 +690,7 @@ async function dispatchPreparedInbound(
   direct?: Awaited<ReturnType<typeof prepareDirectIngress>>,
   commands?: FluxerCommandIngress,
   onDispatch?: (route: CommandRoute, stop: () => boolean) => () => void,
+  isStop?: StopDetector,
 ) {
   const { account, cfg } = ctx;
   const abortSignal = transport.signal;
@@ -673,7 +728,7 @@ async function dispatchPreparedInbound(
     }
   }
   await dispatchInboundTurn(ctx, transport, message, log, route, trigger, transcriber, toolPresentation, {
-    sender, command, suppress: !mayInterpretCommand,
+    sender, command, suppress: !mayInterpretCommand, isStop,
   }, undefined, undefined, direct?.channelIngress, {
     stoppable: !!onDispatch,
     onDispatch(activeRoute, stop) {
@@ -693,7 +748,7 @@ async function dispatchInboundTurn(
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
   commandContext: { sender: CommandSender; command?: {
     candidate: CommandCandidate; assertAuthorizedCurrent: () => void;
-  }; suppress?: boolean },
+  }; suppress?: boolean; isStop?: StopDetector },
   expected?: FluxerCommandSession, deps?: CommandDeps,
   channelIngress?: Awaited<ReturnType<typeof resolveStableChannelMessageIngress>>,
   lifecycle?: { stoppable?: boolean; onDispatch?: (route: CommandRoute, stop: () => boolean) => () => void },
@@ -704,7 +759,7 @@ async function dispatchInboundTurn(
   const peer = resolveInboundPeer(message);
   const accountId = account.accountId;
   const address = `${targetPrefix}${message.channelId}`;
-  const { command, sender, suppress } = commandContext;
+  const { command, sender, suppress, isStop } = commandContext;
   const assertCommandCurrent = command?.assertAuthorizedCurrent ?? sender.assertCurrent;
   const limitViolation = message.inboundAttachments?.limitViolation;
   if (limitViolation) {
@@ -814,6 +869,18 @@ async function dispatchInboundTurn(
       },
     });
     if (abortSignal.aborted) return;
+    // A queued message can change classification after reload or context
+    // preparation. Do not send a stop to Core or give it a newer local target.
+    const nativeStopAtHandoff = () => {
+      if (suppress || !isStop) return false;
+      const source = command?.candidate.body ?? trigger.body;
+      const currentRoute = { agentId: route.agentId, sessionKey: ctxPayload.SessionKey ?? route.sessionKey };
+      const isStopText = (text: string) => isStop(text, sender.cfg, currentRoute,
+        peer.kind === "channel", ctxPayload.BotUsername);
+      return isStopText(source) || (typeof ctxPayload.commandText === "string" &&
+        ctxPayload.commandText !== source && isStopText(ctxPayload.commandText));
+    };
+    if (nativeStopAtHandoff()) return;
     const replyPlan = await resolveAutomaticReplyPlan(account, message.id);
     if (abortSignal.aborted) return;
     if (expected && !sameCommandSession(await readFluxerCommandSession(ctx, route, deps?.readSession), expected)) return;
@@ -972,6 +1039,7 @@ async function dispatchInboundTurn(
         assertAuthority: () => {
           abortSignal.throwIfAborted();
           assertCommandCurrent();
+          if (nativeStopAtHandoff()) throw new Error("Fluxer stop commands must be scoped at ingress.");
         },
         replyPipeline: {},
         replyOptions: {
