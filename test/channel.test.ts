@@ -216,7 +216,7 @@ test("named accounts resolve their own settings and credentials without legacy f
   const name = "fluxer-for-openclaw";
   const env = { FLUXER_BOT_TOKEN: "legacy-token" };
   const cfg = { channels: { [name]: {
-    enabled: false, origin: "https://legacy.invalid", guildId: "30", agentId: "legacy",
+    origin: "https://legacy.invalid", guildId: "30", agentId: "legacy",
     replyToMode: "all", channels: { "20": { requireMention: false } },
     accounts: {
       beta: { enabled: true, origin: "https://beta.invalid", guildId: "31", token: " beta-token ",
@@ -228,6 +228,10 @@ test("named accounts resolve their own settings and credentials without legacy f
   assert.deepEqual(listAccountIds(cfg), ["default", "alpha", "beta"]);
   assert.deepEqual(listAccountIds({ channels: { [name]: { accounts: cfg.channels[name].accounts } } }), ["alpha", "beta"]);
   assert.equal(resolveAccount(cfg, env).token, "legacy-token");
+  assert.equal(resolveAccount(cfg, env).enabled, false);
+  assert.equal(resolveAccount(cfg, env, "beta").enabled, true);
+  const disabled = { channels: { [name]: { ...cfg.channels[name], enabled: false } } };
+  assert.equal(resolveAccount(disabled, env, "beta").enabled, false);
   const beta = resolveAccount(cfg, env, "beta");
   assert.equal(configurationError(beta), undefined);
   assert.equal(beta.token, "beta-token");

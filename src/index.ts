@@ -57,12 +57,14 @@ export const plugin = {
     }) {
       const account = resolveChannelAccount(ctx.cfg, ctx.accountId);
       const id = normalizeTarget(ctx.target);
-      if (!id || !account.enabled || !acceptsChannel(account, id)) return null;
+      // Only named accounts need a custom session route. Legacy sends keep the
+      // host's existing delivery target and do not re-key agent runs.
+      if (!id || !account.named || !account.enabled || !acceptsChannel(account, id)) return null;
       const sessionKey = await accountConversationSessionKey(ctx.cfg, account, ctx.agentId, id);
       return {
         sessionKey, baseSessionKey: sessionKey, recipientSessionExact: false,
         peer: { kind: "channel" as const, id }, chatType: "channel" as const,
-        from: `${channel}:channel:${id}`, to: `channel:${id}`,
+        from: `${targetPrefix}${id}`, to: `${targetPrefix}${id}`,
       };
     },
   },
@@ -79,6 +81,12 @@ export const plugin = {
       if (ctx.abortSignal.aborted) return;
       const accountId = ctx.account.accountId;
       if (accountRuns.has(accountId)) throw new Error("Fluxer account already running");
+      const origin = new URL(ctx.account.origin).origin;
+      for (const run of accountRuns.values()) {
+        if (run.account.token === ctx.account.token && new URL(run.account.origin).origin === origin) {
+          throw new Error("Fluxer bot token already in use for this origin");
+        }
+      }
       const sdk = ctx.channelRuntime;
       if (!sdk?.inbound?.buildContext || !sdk.inbound.dispatch || !sdk?.routing?.resolveAgentRoute ||
           !sdk?.text?.chunkText) {
@@ -205,7 +213,7 @@ async function resolveOutboundTarget(ctx: any) {
   const live = accountRuns.get(account.accountId);
   const transport = live?.transport;
   const assertConnected = () => {
-    if (!live?.ready || !transport || transport.signal.aborted ||
+    if (!live || !transport || transport.signal.aborted ||
         live.account.origin !== account.origin || live.account.token !== account.token) {
       throw new Error("Fluxer account is not connected");
     }

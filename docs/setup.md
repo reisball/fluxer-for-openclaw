@@ -111,8 +111,9 @@ credentials and must belong to its configured community.
 
 The name `default` is reserved for the flat single-bot configuration shown
 above. Only that account uses `FLUXER_BOT_TOKEN`. Use `enabled` inside each
-named account to enable or disable that bot. A root-level `enabled` setting
-controls only the flat account; disable the plugin itself to stop all of them.
+named account to enable or disable that bot. Leave root-level `enabled` unset
+to run only named bots. Setting it to `false` disables **every** Fluxer bot.
+Each bot on the same Fluxer origin needs a distinct token.
 
 ## Optional configuration for 0.2.0
 

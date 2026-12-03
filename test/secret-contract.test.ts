@@ -36,7 +36,7 @@ test("OpenClaw validates standalone enabled named account configs", {
   const named = { enabled: true, origin, guildId, token: "fixture-plaintext" };
   const secretRef = { source: "env", provider: "default", id: "FLUXER_SECONDARY_TOKEN" };
   const accepts = (value: unknown) => validateJsonSchemaValue({ schema, value }).ok;
-  assert.equal(accepts({ enabled: false, accounts: { "alpha-1_a": named, beta: { ...named, token: secretRef } } }), true);
+  assert.equal(accepts({ accounts: { "alpha-1_a": named, beta: { ...named, token: secretRef } } }), true);
   assert.equal(accepts({ enabled: true, origin, guildId, agentId: "main" }), true);
   assert.equal(accepts({ accounts: { alpha: { enabled: false } } }), true);
   assert.equal(accepts({ accounts: { alpha: {} } }), true);
@@ -70,7 +70,7 @@ test("native Fluxer secret contract assigns only enabled named account refs", {
     default: { enabled: true, token: ref("NOT_A_NAMED_ACCOUNT") },
     "not.an.id": { enabled: true, token: ref("NOT_A_VALID_ID") },
   };
-  const config = { channels: { [channelId]: { enabled: false, accounts } } };
+  const config = { channels: { [channelId]: { accounts } } };
   const context = {
     sourceConfig: structuredClone(config),
     env: { FLUXER_BOT_TOKEN: "legacy-fixture" },
@@ -90,6 +90,11 @@ test("native Fluxer secret contract assigns only enabled named account refs", {
     ["SECRETS_REF_IGNORED_INACTIVE_SURFACE", `${namedPath}.disabled.token`],
     ["SECRETS_REF_IGNORED_INACTIVE_SURFACE", `${namedPath}.omitted.token`],
   ]);
+  const disabledConfig = { channels: { [channelId]: { enabled: false, accounts: structuredClone(accounts) } } };
+  const disabledContext = { ...context, sourceConfig: structuredClone(disabledConfig), assignments: [], warnings: [], warningKeys: new Set<string>() };
+  collectRuntimeConfigAssignments({ config: disabledConfig, context: disabledContext });
+  assert.deepEqual(disabledContext.assignments, []);
+
   context.assignments[0].apply("resolved-alpha");
   assert.equal(accounts.alpha.token, "resolved-alpha");
   assert.deepEqual(accounts["beta-2_a"].token, ref("BETA_TOKEN"));
