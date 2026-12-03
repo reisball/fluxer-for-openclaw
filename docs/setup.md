@@ -1,10 +1,10 @@
 # Set up Fluxer for OpenClaw
 
 1. Install the plugin following the [README](../README.md#getting-started).
-2. **Bot installation in Fluxer:** Create a Fluxer bot and add it separately to each community you want it to serve.
+2. **Bot installation in Fluxer:** Create a Fluxer bot and add it separately to each community you want it to serve. Keep the bot private unless you intend to let others add it. Without a community filter, every community where the bot can read messages and has a matching binding can reach the same configured agent and its available tools. If you make the bot public, set `guildIds` to the communities you trust.
 3. **Channel permissions in Fluxer:** Let the bot view the channels it should use and send messages there. To send attachments or voice messages, also grant **Attach Files**.
 4. Set `FLUXER_BOT_TOKEN` in the OpenClaw Gateway's protected environment.
-5. Merge this example into your OpenClaw configuration. Replace the origin with your Fluxer HTTPS URL (no path) and `example-agent` with an existing agent ID. The OpenClaw binding selects the agent for the channel account; it is not a Fluxer permission or a plugin allowlist.
+5. Merge this example into your OpenClaw configuration. Replace the origin with your Fluxer HTTPS URL (no path) and `example-agent` with an existing agent ID. The OpenClaw binding selects the agent for the channel account; it does not grant Fluxer permissions. If an existing binding has `match.guildId`, remove that field to route all communities allowed by the plugin to this agent, or keep one binding per intended community. Adding IDs to `guildIds` does not broaden a guild-scoped binding.
 
 ```json
 {
@@ -49,13 +49,13 @@ By default, the plugin does not filter community messages by community, channel,
 
 - **Communities:** `guildIds` matches any listed community ID. `guildId` still limits routing to one community. If both are set, the community must match both.
 - **Channels:** `channels` matches any listed channel ID (the object keys). `channelId` still limits routing to one channel and cannot be used with `channels`.
-- **Senders (incoming only):** `channelAllowFrom` matches any sender ID listed for that community channel. Omit a channel from this map to leave its senders unrestricted by this setting. Setting this map does not add a channel filter and does not limit where the bot can send.
+- **Senders (incoming only):** `channelAllowFrom` matches any sender ID listed for that community channel. Omit a channel from this map to leave its senders unrestricted by this setting. Setting this map does not add a channel filter and does not limit where the bot can send. It matches the message's exact channel ID, not a parent channel: threads or forum posts with their own ID do not inherit the parent's sender list. If the bot should only respond in explicitly approved channels, pair the sender map with `channels` (or `channelId`) so other IDs are excluded.
 
-IDs are exact strings, not names or wildcards. Every applicable filter must match. An empty `guildIds` list or `channels` map matches nothing; an empty sender list blocks all inbound messages in that channel. For an explicit outbound send, the plugin verifies the destination is an accessible community channel in Fluxer, even without configured allowlists.
+IDs are exact strings, not names or wildcards. Every applicable filter must match. An empty `guildIds` list or `channels` map matches nothing; an empty sender list blocks all inbound messages in that channel. Community and channel filters also apply to explicit outbound sends. The plugin verifies that the destination is an accessible community channel in Fluxer even without configured allowlists.
 
 ## When the bot responds
 
-With the example setup above, the bot can respond to human messages without a mention. Existing mention rules still apply: `channelId` makes human mentions required by default; set `requireMention` explicitly to override that default. A `channels` entry can override the account-wide rule for its channel. When mentions are required, a mention or a reply to the bot counts. Other bots still need `botAllowFrom` and, by default, must mention or reply to the bot. OpenClaw command authorization is unchanged.
+With the basic setup (no optional filters or mention settings), the bot can respond to human messages without a mention. Existing mention rules still apply: `channelId` makes human mentions required by default; set `requireMention` explicitly to override that default. A `channels` entry can override the account-wide rule for its channel. When mentions are required, a mention or a reply to the bot counts. Other bots still need `botAllowFrom` and, by default, must mention or reply to the bot. OpenClaw command authorization is unchanged.
 
 ## Optional configuration for 0.2.0
 
@@ -106,7 +106,7 @@ Omitting `replyToMode` keeps the previous behavior: text chunks and the initial 
 
 When the agent sends a voice note explicitly through the `message` tool, `replyToMode` does not apply; pass the original message ID as `replyTo` to link the note. In normal use, a voice response may be sent without that link even with `replyToMode: "first"`. See [issue #67](https://github.com/reisball/fluxer-for-openclaw/issues/67).
 
-Quoted context never fetches the original or includes its attachments. Text from bots outside `botAllowFrom` is omitted, except for the connected bot itself. Missing or ineligible text does not change the reply ID, mention checks, or bot-reply detection.
+Quoted context never fetches the original or includes its attachments. Text from bots outside `botAllowFrom` is omitted, except for the connected bot itself. The sender filter applies to the message that triggers a turn, not to the author of quoted text. Missing or ineligible text does not change the reply ID, mention checks, or bot-reply detection.
 
 ### Attachment limits
 
