@@ -149,7 +149,7 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
 
 export function createQueue<T extends { id: string } = FluxerMessage>(
   signal: AbortSignal,
-  consume: (message: T) => Promise<void>,
+  consume: (message: T) => Promise<void | "retry">,
   report: (level: "warn" | "error", event: string) => void,
 ) {
   const waiting: T[] = [];
@@ -162,7 +162,7 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
       while (!signal.aborted && waiting.length) {
         const message = waiting.shift()!;
         try {
-          await consume(message);
+          if (await consume(message) === "retry") seen.delete(message.id);
         } catch {
           if (!signal.aborted) report("error", "inbound_dispatch_failed");
         }
@@ -173,12 +173,17 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
     }
   }
   return (message: T) => {
-    if (signal.aborted || seen.has(message.id)) return;
-    if (waiting.length >= maxPending) return report("warn", "inbound_queue_full");
+    if (signal.aborted) return "aborted";
+    if (seen.has(message.id)) return "duplicate";
+    if (waiting.length >= maxPending) {
+      report("warn", "inbound_queue_full");
+      return "full";
+    }
     seen.add(message.id);
     if (seen.size > recentLimit) seen.delete(seen.values().next().value!);
     waiting.push(message);
     void drain();
+    return "queued";
   };
 }
 
@@ -226,7 +231,7 @@ async function resolveReferencedText(message: FluxerMessage, account: Account, b
   if (text.trim()) return { id: referenceId, body: text };
 }
 
-function resolveInboundPeer(message: FluxerMessage): RoutePeer {
+function resolveInboundPeer(message: FluxerMessage): RoutePeer & { kind: "channel" | "direct" } {
   return message.scope === "direct"
     ? { kind: "direct", id: message.senderId }
     : { kind: "channel", id: message.channelId };
@@ -248,6 +253,7 @@ function resolveInboundRoute(
 
 async function prepareDirectIngress(
   ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
+  { issuePairingChallenge = true } = {},
 ) {
   const { account, channelRuntime: runtime, cfg } = ctx;
   const abortSignal = transport.signal;
@@ -266,7 +272,7 @@ async function prepareDirectIngress(
   });
   if (abortSignal.aborted) return;
   if (channelIngress.ingress.admission !== "dispatch") {
-    if (channelIngress.ingress.admission === "pairing-required") {
+    if (issuePairingChallenge && channelIngress.ingress.admission === "pairing-required") {
       const { createChannelPairingChallengeIssuer } = await import("openclaw/plugin-sdk/channel-pairing");
       abortSignal.throwIfAborted();
       const issue = createChannelPairingChallengeIssuer({
@@ -285,26 +291,30 @@ async function prepareDirectIngress(
   return { route, channelIngress };
 }
 
-type PreparedDirectIngress = NonNullable<Awaited<ReturnType<typeof prepareDirectIngress>>>;
-
 export function createInboundQueue(
   ctx: any, transport: Transport, log: ReturnType<typeof createLogger>,
   allowBot?: (channelId: string, senderId: string) => boolean,
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
 ) {
-  const dispatch = createQueue<{ id: string; message: FluxerMessage; direct?: PreparedDirectIngress }>(
-    transport.signal, ({ message, direct }) =>
-      dispatchPreparedInbound(ctx, transport, message, log, allowBot, undefined, toolPresentation, direct), log);
+  const dispatch = createQueue(transport.signal, async message => {
+    // Pairing approval may have been revoked while this DM waited to run.
+    // Recheck with the SDK before media or dispatch; only admission can issue a challenge.
+    const direct = message.scope === "direct"
+      ? await prepareDirectIngress(ctx, transport, message, log, { issuePairingChallenge: false })
+      : undefined;
+    await dispatchPreparedInbound(ctx, transport, message, log, allowBot, undefined, toolPresentation, direct);
+  }, log);
   // A slow turn must not let unadmitted DMs consume the community's dispatch
   // capacity. Bound SDK admission/pairing separately from admitted turns.
   const admitDirect = createQueue(transport.signal, async message => {
     const direct = await prepareDirectIngress(ctx, transport, message, log);
-    if (direct) dispatch({ id: message.id, message, direct });
+    // A full dispatch queue never took ownership. Let a replay retry admission.
+    if (direct && dispatch(message) === "full") return "retry";
   }, level => log(level, level === "warn" ? "dm_admission_queue_full" : "dm_admission_failed"));
   return (message: FluxerMessage) => {
     if (!inboundTrigger(message, ctx.account, transport.botId)) return;
     if (message.scope === "direct") admitDirect(message);
-    else dispatch({ id: message.id, message });
+    else dispatch(message);
   };
 }
 
@@ -322,7 +332,7 @@ async function dispatchPreparedInbound(
   ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
   allowBot?: (channelId: string, senderId: string) => boolean, transcriber?: VoiceTranscriber,
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
-  direct?: PreparedDirectIngress,
+  direct?: Awaited<ReturnType<typeof prepareDirectIngress>>,
 ) {
   const { account, channelRuntime: runtime, cfg } = ctx;
   const abortSignal = transport.signal;
