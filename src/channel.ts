@@ -1027,17 +1027,38 @@ async function dispatchInboundTurn(
               replyPlan?.markSent();
               if (track) recordConfirmed(messageId, replyToId, text);
             };
+            const sendPlainText = async (text: string) => {
+              let firstId: string | undefined;
+              for (const chunk of runtime.text.chunkText(text, textChunkLimit)) {
+                if (abortSignal.aborted && !track) return;
+                abortSignal.throwIfAborted();
+                const replyToId = replyPlan ? replyPlan.peek() : postReplyToId;
+                const id = turnStop
+                  ? await transport.send(message.channelId, chunk, replyToId, { signal: abortSignal })
+                  : await transport.send(message.channelId, chunk, replyToId);
+                firstId ??= id;
+                afterSend(id, replyToId, chunk);
+                if (appendSummary && trackFinal) finalTextChunk = { id, text: chunk };
+              }
+              return firstId;
+            };
             try {
               if (voice) {
                 const supplement = captionFinal && info?.kind === "final" && payload.text?.trim()
                   ? (await import("openclaw/plugin-sdk/reply-payload")).getReplyPayloadTtsSupplement(payload)
                   : undefined;
+                const standaloneFinalText = !!supplement && !supplement.visibleTextAlreadyDelivered;
                 await deliverVoicePayload({
                   transport, target: message.channelId,
                   payload: supplement?.visibleTextAlreadyDelivered ? { ...payload, text: undefined } : payload,
                   replyToId: postReplyToId,
                   continuationReplyToId,
-                  standaloneFinalText: !!supplement && !supplement.visibleTextAlreadyDelivered,
+                  standaloneFinalText,
+                  onVoicePreparationFailure: standaloneFinalText ? async text => {
+                    const id = await sendPlainText(text);
+                    if (!id) throw new Error("fluxer_voice_delivery_unconfirmed");
+                    return id;
+                  } : undefined,
                   media: () => voiceMediaOptions(cfg), mediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds,
                   signal: abortSignal,
                   textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
@@ -1071,16 +1092,7 @@ async function dispatchInboundTurn(
                 }
               } else {
                 if (!payload.text?.trim()) return { visibleReplySent: false };
-                for (const chunk of runtime.text.chunkText(payload.text, textChunkLimit)) {
-                  if (abortSignal.aborted && !track) return;
-                  abortSignal.throwIfAborted();
-                  const replyToId = replyPlan ? replyPlan.peek() : postReplyToId;
-                  const id = turnStop
-                    ? await transport.send(message.channelId, chunk, replyToId, { signal: abortSignal })
-                    : await transport.send(message.channelId, chunk, replyToId);
-                  afterSend(id, replyToId, chunk);
-                  if (appendSummary && trackFinal) finalTextChunk = { id, text: chunk };
-                }
+                await sendPlainText(payload.text);
               }
             } catch (error) {
               throw results.length ? sdk!.createChannelPartialDeliveryError(error, accepted()) : error;

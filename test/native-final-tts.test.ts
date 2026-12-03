@@ -83,10 +83,13 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
   const text = "This is the final visible reply.";
   const spoken = "This narration is different from the visible reply.";
   const response = text + "\n[[tts:text]]" + spoken + "[[/tts:text]]";
+  const longText = "a".repeat(1900) + "b";
+  const longResponse = longText + response.slice(text.length);
   for (const [index, scenario] of [
     { name: "enabled", caption: true, response },
     { name: "omitted", caption: undefined, response },
     { name: "voice disabled locally sends the held text once", caption: true, response, voiceDisabled: true },
+    { name: "multi-chunk fallback uses ordinary text references and summary", caption: true, response: longResponse, voiceDisabled: true, appendSummary: true },
     { name: "default-off local rejection keeps existing behavior", caption: undefined, response, voiceDisabled: true },
     { name: "unconfirmed upload does not send fallback text", caption: true, response, uploadUnconfirmed: true },
     { name: "synthesis skipped", caption: true, response: "Too short" },
@@ -94,11 +97,12 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
     { name: "inbound audio attachment enables deferral", caption: true, response, auto: "inbound", input: "attachment" },
     { name: "inbound transcript alone does not defer", caption: true, response: text, auto: "inbound", input: "recording" },
   ].entries()) {
-    await t.test(scenario.name, async () => {
+    await t.test(scenario.name, async scenarioTest => {
       const cfg = {
         channels: { [channel]: { accounts: { fixture: {
           enabled: true, origin: "https://fixture.fluxer.invalid", token: "fixture-token",
-          guildId: "30", replyToMode: "all", requireMention: false,
+          guildId: "30", requireMention: false,
+          ...(scenario.appendSummary ? { statusCard: "plain" } : { replyToMode: "all" }),
           ...(scenario.caption === undefined ? {} : { captionedFinalText: scenario.caption }),
         } } } },
         plugins: { allow: [providerId, channel], entries: { [providerId]: { enabled: true } } },
@@ -116,6 +120,8 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
       setRuntimeConfigSnapshot(cfg);
       const posts: Array<{ kind: "text" | "voice"; target: string; replyTo?: string; text?: string }> = [];
       const hostDeliveries: Array<{ kind: string; text?: string; voice?: boolean; supplement: boolean }> = [];
+      const edits: Array<{ target: string; id: string; content: string }> = [];
+      const receipts: Array<Array<string | undefined>> = [];
       let voiceAttempts = 0;
       const logs: string[] = [];
       const inboundId = String(101 + index);
@@ -132,6 +138,7 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
           posts.push({ kind: "text", target, replyTo, text });
           return String(200 + posts.length);
         },
+        async editText(target: string, id: string, content: string) { edits.push({ target, id, content }); },
         async sendVoice(target: string, bytes: Buffer, metadata: { duration: number }, replyTo?: string) {
           voiceAttempts++;
           if (scenario.uploadUnconfirmed) throw new Error("fluxer_message_unconfirmed");
@@ -158,13 +165,18 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
                 // TTS policy/synthesis, payload normalization or the SDK queue.
                 async replyResolver(_ctx, options) {
                   blockStreamingOverrides.push(options?.disableBlockStreaming);
+                  if (scenario.appendSummary) await options?.onPreparedAgentRunStart?.({ runId: "fixture" });
                   return { text: scenario.response };
                 },
                 delivery: {
                   ...input.delivery,
                   async deliver(payload, info) {
                     hostDeliveries.push({ kind: info.kind, text: payload.text, voice: payload.audioAsVoice, supplement: isReplyPayloadTtsSupplement(payload) });
-                    return input.delivery.deliver(payload, info);
+                    const result = await input.delivery.deliver(payload, info);
+                    if (result && "receipt" in result && result.receipt) {
+                      receipts.push(result.receipt.parts.map(part => part.replyToId));
+                    }
+                    return result;
                   },
                 },
               });
@@ -177,14 +189,31 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
         ...(scenario.input === "attachment" ? { inboundAttachments: { attachments: [{}], failures: [] } } : {}),
         ...(scenario.input === "recording" ? { voiceMessage: { attachment: {} } } : {}),
       } as Parameters<typeof dispatchInbound>[2], (level, event) => logs.push(level + ": " + event),
-      undefined, async () => ({ text: "Transcribed by Fluxer." }));
-      const shouldSpeak = scenario.response === response;
+      undefined, async () => ({ text: "Transcribed by Fluxer." }), () => undefined);
+      const shouldSpeak = scenario.response === response || scenario.response === longResponse;
+      const visibleText = scenario.appendSummary ? longText : text;
       assert.equal(await readFile(speechLog, "utf8"), shouldSpeak ? JSON.stringify(spoken) + "\n" : "");
       assert.deepEqual(hostDeliveries, [{
-        kind: "final", text: shouldSpeak ? text : scenario.response, voice: shouldSpeak ? true : undefined, supplement: shouldSpeak,
+        kind: "final", text: shouldSpeak ? visibleText : scenario.response, voice: shouldSpeak ? true : undefined, supplement: shouldSpeak,
       }]);
       assert.equal(voiceAttempts, shouldSpeak && !scenario.voiceDisabled ? 1 : 0);
-      assert.deepEqual(posts, scenario.uploadUnconfirmed || (scenario.voiceDisabled && !scenario.caption) ? []
+      if (scenario.appendSummary) {
+        const chunks = chunkText(longText, 1900);
+        assert.equal(chunks.length, 2);
+        // Keep the post, receipt and status-card checks independent for diagnosis.
+        await scenarioTest.test("both post and receipt parts retain the inbound reference", () => {
+          assert.deepEqual(posts.slice(0, 2).map(p => p.replyTo), [inboundId, inboundId]);
+          assert.deepEqual(posts.slice(0, 2).map(p => p.text), chunks);
+          assert.deepEqual(receipts, [[inboundId, inboundId]]);
+        });
+        await scenarioTest.test("append edits the last confirmed plain text post", () => {
+          assert.equal(edits.length, 1);
+          assert.equal(edits[0].target, "20");
+          assert.equal(edits[0].id, "202");
+          assert.match(edits[0].content, /^b\n\nElapsed since dispatch: /);
+          assert.equal(posts.length, 2);
+        });
+      } else assert.deepEqual(posts, scenario.uploadUnconfirmed || (scenario.voiceDisabled && !scenario.caption) ? []
         : scenario.voiceDisabled ? [{ kind: "text", target: "20", replyTo: inboundId, text }]
         : shouldSpeak ? [
         { kind: "voice", target: "20", replyTo: inboundId },

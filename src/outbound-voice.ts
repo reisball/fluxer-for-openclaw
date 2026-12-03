@@ -158,7 +158,7 @@ async function prepareVoice(
 }
 
 export async function deliverVoicePayload({
-  transport, target, payload, replyToId, continuationReplyToId, standaloneFinalText, media,
+  transport, target, payload, replyToId, continuationReplyToId, standaloneFinalText, onVoicePreparationFailure, media,
   mediaLoadTimeoutSeconds = defaultMediaLoadTimeoutSeconds, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
 }: {
   transport: Transport;
@@ -167,6 +167,7 @@ export async function deliverVoicePayload({
   replyToId?: string;
   continuationReplyToId?: () => string | undefined;
   standaloneFinalText?: boolean;
+  onVoicePreparationFailure?: (text: string) => Promise<string>;
   media: VoiceMedia;
   mediaLoadTimeoutSeconds?: number;
   signal: AbortSignal;
@@ -176,14 +177,15 @@ export async function deliverVoicePayload({
   assertSendAuthorized?: () => void;
   afterSend?: (messageId: string, replyToId: string | undefined, text?: string) => Promise<void> | void;
 }) {
-  let audio: Awaited<ReturnType<typeof prepareVoice>> | undefined;
+  let audio: Awaited<ReturnType<typeof prepareVoice>>;
   try {
     audio = await prepareVoice(transport, payload, media, mediaLoadTimeoutSeconds, signal);
   } catch (error) {
     signal.throwIfAborted();
-    if (!standaloneFinalText || !payload.text?.trim()) throw error;
+    if (!onVoicePreparationFailure || !payload.text?.trim()) throw error;
     // Only failures inside voice preparation are safe to fall back from.
     // Once sendVoice is entered, Fluxer may already have accepted the post.
+    return onVoicePreparationFailure(payload.text);
   }
   const chunks = payload.text?.trim() ? [...textChunks(payload.text)] : [];
   const prepare = async () => {
@@ -191,24 +193,19 @@ export async function deliverVoicePayload({
     await beforeSend?.();
     signal.throwIfAborted();
   };
-  let primaryId: string | undefined;
-  if (audio) {
-    await prepare();
-    signal.throwIfAborted();
-    assertSendAuthorized?.();
-    primaryId = await transport.sendVoice(target, audio.bytes, audio.metadata, replyToId, { signal, silent });
-    await afterSend?.(primaryId, replyToId);
-  }
+  await prepare();
+  signal.throwIfAborted();
+  assertSendAuthorized?.();
+  const voiceId = await transport.sendVoice(target, audio.bytes, audio.metadata, replyToId, { signal, silent });
+  await afterSend?.(voiceId, replyToId);
   for (const chunk of chunks) {
     await prepare();
     signal.throwIfAborted();
     assertSendAuthorized?.();
-    const chunkReplyToId = audio && standaloneFinalText ? undefined
-      : primaryId ? continuationReplyToId?.() : replyToId;
+    const chunkReplyToId = standaloneFinalText ? undefined : continuationReplyToId?.();
     const textId = await transport.send(target, chunk, chunkReplyToId, { signal, silent });
-    primaryId ??= textId;
     await afterSend?.(textId, chunkReplyToId, chunk);
   }
-  if (!primaryId) throw new Error("fluxer_voice_delivery_unconfirmed");
-  return primaryId;
+  if (!voiceId) throw new Error("fluxer_voice_delivery_unconfirmed");
+  return voiceId;
 }

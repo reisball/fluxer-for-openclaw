@@ -53,7 +53,7 @@ for (const [end, mediaLoadTimeoutSeconds] of [["cancel", 42], ["timeout", undefi
     const result = deliverVoicePayload({
       transport: { voiceLimits: defaults, sendVoice: posted, send: posted } as unknown as Transport,
       target: "20", payload: { audioAsVoice: true, mediaUrl: "/tmp/voice.wav", text: "Held text" },
-      standaloneFinalText: end === "cancel",
+      onVoicePreparationFailure: end === "cancel" ? posted : undefined,
       media: { mediaLocalRoots: ["/tmp"], mediaReadFile: () => { readStarted.resolve(); return media.promise; } },
       mediaLoadTimeoutSeconds, signal: controller.signal, textChunks: (text) => [text],
     });
