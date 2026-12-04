@@ -200,6 +200,7 @@ const failures = [];
 const channelRuntime = {
   routing: {
     resolveAgentRoute(input) {
+      if (input.peer.id === "29") throw new Error("Fixture route unavailable");
       const route = resolveAgentRoute(input);
       bindingMatches.push({ accountId: input.accountId, peerId: input.peer.id, matchedBy: route.matchedBy });
       return route;
@@ -302,15 +303,15 @@ async function checkNativeDelivery(hostModule) {
         bindings: [{ agentId: "fixture", match: { channel, accountId: "default", ...match },
           session: { groupScope: bound } }],
       };
-      const inbound = resolveAgentRoute({ cfg: scoped, channel, accountId: "default",
+      const knownRoute = resolveAgentRoute({ cfg: scoped, channel, accountId: "default",
         guildId: guildFilter.guildIds?.length > 1 ? undefined : guildId, peer: { kind: "channel", id: "20" } });
-      assert.equal(inbound.sessionKey, "agent:fixture:" + expected);
+      assert.equal(knownRoute.sessionKey, "agent:fixture:" + expected);
       const cron = await resolveDeliveryTarget(scoped, "fixture", { channel, to: "20" }, { sessionContext });
       const agent = await resolveAgentDeliveryPlanWithSessionRoute({
         cfg: scoped, agentId: "fixture", requestedChannel: channel, explicitTo: "20", wantsDelivery: true,
       });
-      assert.equal(cron.sessionRoute?.sessionKey, inbound.sessionKey, "Cron must mirror the inbound binding scope");
-      assert.equal(agent.resolvedSessionKey, inbound.sessionKey, "Agent must use the inbound binding scope");
+      assert.equal(cron.sessionRoute?.sessionKey, knownRoute.sessionKey, "Cron must use the binding scope for known destination facts");
+      assert.equal(agent.resolvedSessionKey, knownRoute.sessionKey, "Agent must use the binding scope for known destination facts");
     }
     for (const [config, accountId] of [[cfg, "alpha"], [cfg, "beta"], [legacyCfg, undefined]]) {
       const bot = accountId ?? "default";
@@ -389,6 +390,7 @@ try {
   await waitFor(() => sockets.has("alpha") && sockets.has("beta"), "Both accounts must independently identify before READY");
   sockets.get("alpha").ready();
   sockets.get("alpha").message("101", "20");
+  sockets.get("alpha").message("109", "29"); // Route lookup fails only for this buffered item.
   sockets.get("alpha").message("103", "20");
   sockets.get("alpha").message("101", "20"); // Replayed dispatch.
   await waitFor(() => sockets.has("alpha:1"), "Second alpha shard must identify");
@@ -396,6 +398,7 @@ try {
   sockets.get("alpha:1").ready();
   sockets.get("beta").ready();
   await waitFor(() => runningAlpha.status.connected && runningBeta.status.connected, "Both accounts must be connected");
+  assert.ok(runningAlpha.warnings.includes("transport_event_failed"));
   assert.deepEqual(registryChecks.sort(), ["alpha", "beta"]);
   const alphaSocket = sockets.get("alpha");
   const betaSocket = sockets.get("beta");

@@ -125,10 +125,11 @@ without a matching binding are ignored. Put the actual Fluxer channel ID in the
 binding, not an account-prefixed ID. Named accounts keep separate channel
 sessions even if they route to the same agent or the channel IDs match. This
 also means named accounts do not use `session.groupScope: "main"` to share
-community conversation history. The flat legacy account retains its existing
-channel session keys for inbound and scheduled delivery. On the flat account,
-the native delivery planner for `openclaw agent --deliver` now also returns
-the target channel's session route.
+community conversation history. For the flat account, scheduled sends and
+`openclaw agent --deliver` use the matching binding's session scope where the
+destination identifies that binding. Without a single known community, the
+planner uses the known account and channel; a community-specific binding may
+therefore select a different history for inbound messages.
 
 Automatic replies use the bot that received the message. For an explicit
 `message` send, specify `channel: "fluxer-for-openclaw"`, the intended

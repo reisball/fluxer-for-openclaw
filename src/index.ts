@@ -197,7 +197,11 @@ export const plugin = {
         });
         state.transport = run;
         if (state.ready) setConnected(true);
-        for (const msg of startupMessages.splice(0)) enqueue(msg);
+        for (const msg of startupMessages.splice(0)) {
+          // The transport isolates live handler errors per message; keep that
+          // boundary when replaying messages received before queue creation.
+          try { enqueue(msg); } catch { log("warn", "transport_event_failed"); }
+        }
         if (await finished) throw new Error("Fluxer gateway disconnected permanently");
       } catch {
         if (!ctx.abortSignal.aborted) {
