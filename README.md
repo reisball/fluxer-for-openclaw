@@ -26,7 +26,7 @@ Requires Node.js 24.16+ (24.x) or 26.1+ and OpenClaw 2026.11.12 or newer. The pa
 
 - **2026.11.12** — minimum supported version; package integration tests.
 - **2026.12.1** — package integration tests.
-- **2026.12.2** — live Fluxer DM check; not part of the CI matrix.
+- **2026.12.2** — package integration tests and a live Fluxer DM check.
 
 ### Install the plugin
 

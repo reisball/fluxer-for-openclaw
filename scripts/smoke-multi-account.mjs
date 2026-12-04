@@ -29,6 +29,12 @@ const nativeModules = {
     recovery: "delivery-queue-recovery-CUrX17FB.mjs",
     tools: "openclaw-tools-D9no2XGP.mjs", snapshot: "runtime-snapshot-lCQhBNp0.mjs",
   },
+  "2026.12.2": {
+    channels: "channels-BSyGTlCN.mjs", registry: "runtime-DLcc1auB.mjs", empty: "registry-empty-BemZ6KCg.mjs",
+    cron: "delivery-target-BjOV2545.mjs", agent: "agent-delivery-CYFA8v08.mjs",
+    recovery: "delivery-queue-recovery-Cw6EXLIG.mjs",
+    tools: "openclaw-tools-DDKT7FNr.mjs", snapshot: "runtime-snapshot-DDWPe61R.mjs",
+  },
 }[version];
 const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await sdk("channel-inbound");
 const { resolveAgentRoute } = await sdk("routing");

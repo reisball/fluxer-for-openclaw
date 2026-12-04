@@ -18,6 +18,7 @@ test("the installed SDK selects native voice for supported automatic TTS audio f
   const bindings = {
     "2026.11.12": ["runtime-Bt3Mq61b.mjs", "registry-empty-DczuQDzf.mjs"],
     "2026.12.1": ["runtime-Bp-aPyRe.mjs", "registry-empty-BemZ6KCg.mjs"],
+    "2026.12.2": ["runtime-DLcc1auB.mjs", "registry-empty-BemZ6KCg.mjs"],
   }[version];
   if (!bindings && !process.env.OPENCLAW_SDK_ROOT) return t.skip("Requires a pinned SDK smoke version");
   assert.ok(bindings, "Update native TTS smoke bindings for " + version);

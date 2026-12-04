@@ -31,6 +31,13 @@ const native = {
     route: "agent-runner-utils-Bul36HgK.mjs", policy: "runtime-policy-session-key-DuRtrvh2.mjs",
     outboundSession: "outbound-session-CXmgom1e.mjs", deliveryPlan: "agent-delivery-C2K1ajT3.mjs",
   },
+  "2026.12.2": {
+    registry: "runtime-DLcc1auB.mjs", empty: "registry-empty-BemZ6KCg.mjs",
+    runner: "message-action-runner-Dkk8tZeZ.mjs", tools: "openclaw-tools-DDKT7FNr.mjs",
+    turn: "message-action-turn-capability-CIh36A2L.mjs", mint: "i", revoke: "u",
+    route: "agent-runner-utils-DgRqLS7i.mjs", policy: "runtime-policy-session-key-DuRtrvh2.mjs",
+    outboundSession: "outbound-session-rvmEpG8K.mjs", deliveryPlan: "agent-delivery-CYFA8v08.mjs",
+  },
 }[version];
 assert.ok(native, "Update native smoke bindings for " + version);
 // Only this test fixture imports private exact-version native host entry points.
