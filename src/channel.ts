@@ -1003,7 +1003,7 @@ async function dispatchInboundTurn(
             const sources = voice ? [] : attachmentSources(payload);
             const trackFinal = wantsRecap && info?.kind === "final";
             if (trackFinal) lastSentFinalText = undefined;
-            const track = voice || sources.length > 0 || trackFinal;
+            const track = peer.kind === "channel" || voice || sources.length > 0 || trackFinal;
             const sdk = track ? await import("openclaw/plugin-sdk/channel-inbound") : undefined;
             let finalTextChunk: typeof lastSentFinalText;
             const results: { messageId: string; replyToId?: string }[] = [];

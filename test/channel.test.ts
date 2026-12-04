@@ -148,7 +148,31 @@ test("the legacy configuration key does not enable the renamed channel", () => {
   assert.equal(legacy.guildId, undefined);
 });
 
-test("two near-simultaneous authors keep native identities and reply targets in order", async () => {
+const deliveryFixture = `
+      export function createAcceptedChannelDeliveryResult({ results, replyToId, content }) {
+        const messageIds = results.map(r => r.messageId);
+        return {
+          visibleReplySent: true, messageIds, content,
+          receipt: {
+            replyToId,
+            parts: messageIds.map((platformMessageId, index) => ({ platformMessageId, index, replyToId })),
+          },
+        };
+      }
+      export function createChannelPartialDeliveryError(error, deliveryResult) {
+        return Object.assign(error, { deliveryResult });
+      }`;
+function mockDeliverySdk(t: { after: (fn: () => void) => void }) {
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    return specifier === "openclaw/plugin-sdk/channel-inbound"
+      ? { url: "data:text/javascript," + encodeURIComponent(deliveryFixture), shortCircuit: true }
+      : next(specifier, context);
+  } });
+  t.after(() => hooks.deregister());
+}
+
+test("two near-simultaneous authors keep native identities and reply targets in order", async t => {
+  mockDeliverySdk(t);
   const sent: unknown[][] = [];
   const contexts: any[] = [];
   const binding = { agentId: account.agentId, sessionKey: "agent:example-agent:fluxer-for-openclaw:channel:22", matchedBy: "binding.peer" };
@@ -405,7 +429,8 @@ test("status options default off and reject invalid account settings", () => {
   assert.match(configurationError({ ...account, statusCardRecap: "true" })!, /status card/);
 });
 
-test("inbound status writes stay bound to their own destination and never block ordinary replies on failure", async () => {
+test("inbound status writes stay bound to their own destination and never block ordinary replies on failure", async t => {
+  mockDeliverySdk(t);
   const sent: string[][] = [];
   const deleted: string[][] = [];
   const reports: string[] = [];
@@ -462,20 +487,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
   // the public adapter result and classification signatures; release package
   // verification uses the actual 2026.11.12 SDK.
   const fixtures: Record<string, string> = {
-    "openclaw/plugin-sdk/channel-inbound": `
-      export function createAcceptedChannelDeliveryResult({ results, replyToId, content }) {
-        const messageIds = results.map(r => r.messageId);
-        return {
-          visibleReplySent: true, messageIds, content,
-          receipt: {
-            replyToId,
-            parts: messageIds.map((platformMessageId, index) => ({ platformMessageId, index, replyToId })),
-          },
-        };
-      }
-      export function createChannelPartialDeliveryError(error, deliveryResult) {
-        return Object.assign(error, { deliveryResult });
-      }`,
+    "openclaw/plugin-sdk/channel-inbound": deliveryFixture,
     "openclaw/plugin-sdk/reply-payload": `
       export function isReplyPayloadTerminalContent(payload) {
         return !payload.isReasoning && !payload.isCommentary && !payload.fixtureNotice;

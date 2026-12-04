@@ -795,3 +795,45 @@ test("queued and fresh community messages follow the current binding without res
     { ...deps, readConfig: () => live });
   assert.deepEqual(dispatched, [["101", "example", "example"], ["102", "second", "second"], ["103", "second", "second"]]);
 });
+
+test("plain community text reports confirmed chunks through native delivery receipts with cards off", {
+  skip: !sdkRoot && "Requires a pinned SDK",
+}, async t => {
+  const url = pathToFileURL(join(sdkRoot!, "dist", "plugin-sdk", "channel-inbound.js")).href;
+  const { isChannelPartialDeliveryError } = await import(url);
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    return specifier === "openclaw/plugin-sdk/channel-inbound" ? { url, shortCircuit: true } : next(specifier, context);
+  } });
+  t.after(() => hooks.deregister());
+  for (const outcome of ["success", "second chunk fails", "cancel after first chunk"]) {
+    await t.test(outcome, async () => {
+      const { ctx, deps, transport } = harness();
+      const controller = new AbortController();
+      const sent: string[] = [];
+      Object.assign(transport, { signal: controller.signal, async send(_channel: string, text: string) {
+        if (outcome === "second chunk fails" && sent.length) throw Error("not sent");
+        sent.push(text);
+        if (outcome === "cancel after first chunk") controller.abort();
+        return String(200 + sent.length);
+      } });
+      Object.assign(ctx.channelRuntime, { text: { chunkText: (s: string) => s.split("|") } });
+      let result: any;
+      ctx.channelRuntime.inbound.dispatch = async ({ delivery }: any) => {
+        try {
+          result = await delivery.deliver({ text: "one|two" }, { kind: "final" });
+          assert.equal(outcome, "success");
+        } catch (error) {
+          assert.notEqual(outcome, "success");
+          assert.ok(isChannelPartialDeliveryError(error));
+          result = (error as any).deliveryResult;
+        }
+      };
+      await dispatchInbound(ctx, transport, { ...message, text: "hello" }, log, undefined, undefined, undefined, deps);
+      const ids = outcome === "success" ? ["201", "202"] : ["201"];
+      assert.deepEqual(sent, outcome === "success" ? ["one", "two"] : ["one"]);
+      assert.equal(result.visibleReplySent, true);
+      assert.deepEqual(result.messageIds, ids);
+      assert.deepEqual(result.receipt.parts.map((p: any) => [p.platformMessageId, p.replyToId]), ids.map(id => [id, message.id]));
+    });
+  }
+});
