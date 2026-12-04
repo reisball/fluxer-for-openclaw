@@ -105,9 +105,10 @@ globalThis.WebSocket = class extends EventEmitter {
     if (frame.op === 1) return this.frame({ op: 11 });
     assert.equal(frame.op, 2, "Fixture expects a fresh Identify");
     const bot = requireBot(frame.d.token);
-    assert.ok(!sockets.has(bot.accountId), "Bot identified on more than one live socket");
+    const key = frame.d.shard?.[0] ? bot.accountId + ":" + frame.d.shard[0] : bot.accountId;
+    assert.ok(!sockets.has(key), "Duplicate Identify for one account/shard");
     this.bot = bot;
-    sockets.set(bot.accountId, this);
+    sockets.set(key, this);
     // Defer READY until both bots have independently identified.
   }
   ready() {
@@ -142,7 +143,7 @@ globalThis.fetch = async (url, init) => {
   const { accountId } = requireBot(authorization.slice(4));
   if (pathname === "/api/v1/gateway/bot") {
     registryChecks.push(accountId);
-    return Response.json({ url: gateway, shards: 1 });
+    return Response.json({ url: gateway, shards: accountId === "alpha" ? 2 : 1 });
   }
   const route = /^\/api\/v1\/channels\/(20|21|23)(?:\/(messages|typing))?$/.exec(pathname);
   if (!route) {
@@ -186,6 +187,7 @@ for (const field of ["origin", "token", "enabled"]) {
 }
 
 const expected = new Map([
+  ["103", { accountId: "alpha", agentId: "fixture", target: "20" }],
   ["101", { accountId: "alpha", agentId: "fixture", target: "20" }],
   ["102", { accountId: "beta", agentId: "fixture", target: "20" }],
   ["104", { accountId: "alpha", agentId: "override", target: "21" }],
@@ -235,9 +237,10 @@ const channelRuntime = {
 };
 function start(accountId, config = cfg) {
   const abort = new AbortController();
-  const run = { abort, status: { accountId } };
+  const run = { abort, status: { accountId }, warnings: [] };
   run.task = plugin.gateway.startAccount({
     cfg: config, accountId, account: resolve(accountId, config), abortSignal: abort.signal, channelRuntime,
+    log: { warn: line => run.warnings.push(JSON.parse(line).event) },
     getStatus: () => run.status, setStatus: status => { run.status = status; },
   });
   run.task.catch(error => failures.push(error));
@@ -361,16 +364,41 @@ async function checkNativeDelivery(hostModule) {
   }
 }
 
+// Abort a partial startup with a full queue. Nothing from this run may
+// dispatch, even if the same account starts successfully immediately after it.
+const partial = start("alpha");
+try {
+  await waitFor(() => sockets.has("alpha:1"), "Both shards must identify");
+  const first = sockets.get("alpha");
+  first.ready();
+  for (let i = 0; i < 33; i++) first.message(String(700 + i), "20");
+  assert.deepEqual(partial.warnings, ["startup_message_queue_full"]);
+} finally {
+  partial.abort.abort();
+  await partial.task;
+}
+assert.ok(!partial.status.connected && !dispatched.size && !posts.length);
+assert.equal(sockets.get("alpha").readyState, 3);
+assert.equal(sockets.get("alpha:1").readyState, 3);
+sockets.clear();
+registryChecks.length = 0;
+
 const runningAlpha = start("alpha");
 const runningBeta = start("beta");
 try {
-  await waitFor(() => sockets.size === 2, "Both accounts must independently identify before READY");
-  for (const socket of sockets.values()) socket.ready();
+  await waitFor(() => sockets.has("alpha") && sockets.has("beta"), "Both accounts must independently identify before READY");
+  sockets.get("alpha").ready();
+  sockets.get("alpha").message("101", "20");
+  sockets.get("alpha").message("103", "20");
+  sockets.get("alpha").message("101", "20"); // Replayed dispatch.
+  await waitFor(() => sockets.has("alpha:1"), "Second alpha shard must identify");
+  assert.ok(!runningAlpha.status.connected);
+  sockets.get("alpha:1").ready();
+  sockets.get("beta").ready();
   await waitFor(() => runningAlpha.status.connected && runningBeta.status.connected, "Both accounts must be connected");
   assert.deepEqual(registryChecks.sort(), ["alpha", "beta"]);
   const alphaSocket = sockets.get("alpha");
   const betaSocket = sockets.get("beta");
-  alphaSocket.message("101", "20");
   betaSocket.message("102", "20");
   alphaSocket.message("104", "21");
   // These must not dispatch: beta guard mismatch, other bot's mention, wrong guild.
@@ -381,6 +409,8 @@ try {
   alphaSocket.message("110", "20", { guild_id: "31", author: { id: "41" } }); // Alpha's second community and no sender filter.
   betaSocket.message("111", "20");
   await waitFor(() => dispatched.size === expected.size, "Expected account-specific automatic replies");
+  assert.deepEqual(posts.filter(p => p.accountId === "alpha").map(p => p.fields.content).slice(0, 2),
+    ["Automatic 101", "Automatic 103"], "Early messages are delivered once, in wire order");
   assert.notEqual(dispatched.get("101"), dispatched.get("102"), "Same agent and raw channel must not share sessions");
   assert.ok(bindingMatches.some(({ accountId, peerId, matchedBy }) =>
     accountId === "alpha" && peerId === "21" && matchedBy === "binding.peer"));

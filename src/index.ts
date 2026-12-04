@@ -7,7 +7,7 @@ import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.
 import { createBotLoopGuard } from "./bot-loop.ts";
 import { assertNoDmReplyMarker, createDmReplyAuthority, dmReplyDeniedMessage, type PrepareSend } from "./dm-reply-authority.ts";
 import { createTransport } from "./transport.ts";
-import type { Transport } from "./transport.ts";
+import type { FluxerMessage, Transport } from "./transport.ts";
 import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
 import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
@@ -145,6 +145,9 @@ export const plugin = {
       const onAbort = () => finish(false);
       ctx.abortSignal.addEventListener("abort", onAbort, { once: true });
       const allowBot = createBotLoopGuard(ctx.account.botLoop);
+      // A verified shard can receive messages while its siblings are still
+      // identifying. Hand them to normal ingress only after startup succeeds.
+      const startupMessages: FluxerMessage[] = [];
       let enqueue: ReturnType<typeof createInboundQueue> | undefined;
       let menus: ReturnType<typeof createFluxerReactionMenus> | undefined;
       accountRuns.set(accountId, state);
@@ -177,7 +180,11 @@ export const plugin = {
             log("warn", "transport_event_failed");
           },
           onReaction: (reaction) => menus?.react(reaction),
-          onMessage: (msg) => enqueue?.(msg),
+          onMessage: (msg) => {
+            if (enqueue) enqueue(msg);
+            else if (startupMessages.length < 32) startupMessages.push(msg);
+            else log("warn", "startup_message_queue_full");
+          },
         });
         if (ctx.abortSignal.aborted) return;
         const run = transport;
@@ -190,6 +197,7 @@ export const plugin = {
         });
         state.transport = run;
         if (state.ready) setConnected(true);
+        for (const msg of startupMessages.splice(0)) enqueue(msg);
         if (await finished) throw new Error("Fluxer gateway disconnected permanently");
       } catch {
         if (!ctx.abortSignal.aborted) {
@@ -197,6 +205,7 @@ export const plugin = {
           throw new Error("Fluxer connection failed");
         }
       } finally {
+        startupMessages.length = 0;
         ctx.abortSignal.removeEventListener("abort", onAbort);
         state.ready = false;
         try {
