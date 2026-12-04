@@ -2,7 +2,7 @@
 
 Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.
 
-[Release notes](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/CHANGELOG.md) · [Setup](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/docs/setup.md) · [Plugin Configuration](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/docs/configuration.md)
+[Release notes](https://github.com/reisball/fluxer-for-openclaw/blob/main/CHANGELOG.md) · [Setup](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/docs/setup.md) · [Plugin Configuration](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/docs/configuration.md)
 
 ## Features
 
