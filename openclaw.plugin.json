@@ -66,6 +66,10 @@
           "botRequireMention": {
             "type": "boolean"
           },
+          "linkPreview": {
+            "type": "boolean",
+            "default": true
+          },
           "captionedFinalText": {
             "type": "boolean",
             "default": false
@@ -242,6 +246,10 @@
                 },
                 "botRequireMention": {
                   "type": "boolean"
+                },
+                "linkPreview": {
+                  "type": "boolean",
+                  "default": true
                 },
                 "captionedFinalText": {
                   "type": "boolean",
@@ -580,6 +588,10 @@
           "label": "Post live status cards as replies",
           "help": "When live cards are enabled, link the temporary card to the original message without notifying its author (off by default). Does not affect the final reply or summary."
         },
+        "accounts.*.linkPreview": {
+          "label": "Allow link previews",
+          "help": "Allow Fluxer to show previews for links in ordinary outgoing text (on by default)."
+        },
         "accounts.*.captionedFinalText": {
           "label": "Post final spoken reply text separately",
           "help": "After an automatic final voice reply, post the final response text as a standalone message (off by default)."
@@ -644,6 +656,10 @@
         "includeReplyContext": {
           "label": "Include referenced message text",
           "help": "Pass eligible text already provided by Fluxer for a same-channel reply to the agent as untrusted context. Off by default; never fetches the referenced message."
+        },
+        "linkPreview": {
+          "label": "Allow link previews",
+          "help": "Allow Fluxer to show previews for links in ordinary outgoing text (on by default)."
         },
         "captionedFinalText": {
           "label": "Post final spoken reply text separately",

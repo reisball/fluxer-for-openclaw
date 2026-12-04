@@ -303,6 +303,7 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
     captionedFinalText: raw?.captionedFinalText === undefined ? false : raw.captionedFinalText,
     showVoiceTranscript: raw?.showVoiceTranscript === true,
     voiceTranscriptReply: raw?.voiceTranscriptReply === true,
+    linkPreview: raw?.linkPreview === undefined ? true : raw.linkPreview,
     statusCard: raw?.statusCard === undefined ? "off" : raw.statusCard,
     statusCardReply: raw?.statusCardReply === undefined ? false : raw.statusCardReply,
     statusCardSummary: raw?.statusCardSummary === undefined ? true : raw.statusCardSummary,
@@ -361,6 +362,7 @@ export function configurationError(account: Account) {
       (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId))) {
     return "agentId must name the intended OpenClaw agent";
   }
+  if (typeof account.linkPreview !== "boolean") return "linkPreview must be a boolean";
   if (!statusCardModes.includes(account.statusCard) || typeof account.statusCardSummary !== "boolean" ||
       typeof account.statusCardRecap !== "boolean" || typeof account.statusCardReply !== "boolean") {
     return "invalid status card mode, reply, summary or recap";
