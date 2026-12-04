@@ -1,7 +1,7 @@
 {
   "id": "fluxer-for-openclaw",
   "name": "Fluxer for OpenClaw",
-  "description": "Native Fluxer messaging channel for OpenClaw",
+  "description": "Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.",
   "channels": [
     "fluxer-for-openclaw"
   ],
@@ -27,6 +27,22 @@
             "type": "string",
             "pattern": "^[1-9][0-9]{0,19}$"
           },
+          "guildIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,19}$"
+            }
+          },
+          "dmPolicy": {
+            "type": "string",
+            "enum": ["disabled", "pairing", "allowlist", "open"],
+            "default": "disabled"
+          },
+          "allowFrom": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^(?:[1-9][0-9]{0,19}|\\*)$" }
+          },
           "channelId": {
             "type": "string",
             "pattern": "^[1-9][0-9]{0,19}$"
@@ -49,6 +65,16 @@
           },
           "botRequireMention": {
             "type": "boolean"
+          },
+          "captionedFinalText": {
+            "type": "boolean",
+            "default": false
+          },
+          "voiceMediaLoadTimeoutSeconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483,
+            "default": 15
           },
           "showVoiceTranscript": {
             "type": "boolean",
@@ -80,6 +106,19 @@
                 "requireMention": {
                   "type": "boolean"
                 }
+              }
+            }
+          },
+          "channelAllowFrom": {
+            "type": "object",
+            "propertyNames": {
+              "pattern": "^[1-9][0-9]{0,19}$"
+            },
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,19}$"
               }
             }
           },
@@ -160,6 +199,331 @@
                 "maximum": 3600
               }
             }
+          },
+          "accounts": {
+            "type": "object",
+            "propertyNames": {
+              "pattern": "^(?!(?:default|constructor|prototype)$)[a-z0-9][a-z0-9_-]{0,63}$"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "origin": {
+                  "type": "string",
+                  "pattern": "^https://[^/?#@]+/?$"
+                },
+                "guildId": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]{0,19}$"
+                },
+                "channelId": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]{0,19}$"
+                },
+                "agentId": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+                },
+                "logLevel": {
+                  "type": "string",
+                  "enum": [
+                    "debug",
+                    "info",
+                    "warn",
+                    "error"
+                  ]
+                },
+                "requireMention": {
+                  "type": "boolean"
+                },
+                "botRequireMention": {
+                  "type": "boolean"
+                },
+                "captionedFinalText": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "voiceMediaLoadTimeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483,
+                  "default": 15
+                },
+                "showVoiceTranscript": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "voiceTranscriptReply": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "botAllowFrom": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "maxItems": 256,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[1-9][0-9]{0,19}$"
+                  }
+                },
+                "channels": {
+                  "type": "object",
+                  "maxProperties": 256,
+                  "propertyNames": {
+                    "pattern": "^[1-9][0-9]{0,19}$"
+                  },
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "requireMention": {
+                        "type": "boolean"
+                      }
+                    }
+                  }
+                },
+                "replyToMode": {
+                  "type": "string",
+                  "enum": [
+                    "off",
+                    "first",
+                    "all"
+                  ]
+                },
+                "includeReplyContext": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "statusCard": {
+                  "type": "string",
+                  "enum": [
+                    "off",
+                    "plain",
+                    "icons",
+                    "detailed"
+                  ],
+                  "default": "off"
+                },
+                "statusCardSummary": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "statusCardSummaryPlacement": {
+                  "type": "string",
+                  "enum": [
+                    "reply",
+                    "append"
+                  ],
+                  "default": "append"
+                },
+                "statusCardRecap": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "statusCardMaxToolRows": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 12,
+                  "default": 5
+                },
+                "inboundAttachments": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "maxCount": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 50,
+                      "default": 50
+                    },
+                    "maxFileBytes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 500000000,
+                      "default": 50000000
+                    },
+                    "maxTotalBytes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 500000000,
+                      "default": 200000000
+                    }
+                  }
+                },
+                "outboundAttachments": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "maxCount": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 50,
+                      "default": 50
+                    },
+                    "maxFileBytes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 500000000,
+                      "default": 50000000
+                    },
+                    "maxTotalBytes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 500000000,
+                      "default": 200000000
+                    },
+                    "preparationTimeoutSeconds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483,
+                      "default": 300
+                    },
+                    "uploadBaseTimeoutSeconds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483,
+                      "default": 30
+                    },
+                    "assumedUploadBitsPerSecond": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991,
+                      "default": 2000000
+                    }
+                  }
+                },
+                "botLoop": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "maxEvents": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 120
+                    },
+                    "windowSeconds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 600
+                    },
+                    "cooldownSeconds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 3600
+                    }
+                  }
+                },
+                "token": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "source",
+                        "provider",
+                        "id"
+                      ],
+                      "properties": {
+                        "source": {
+                          "type": "string",
+                          "enum": [
+                            "env",
+                            "file",
+                            "exec",
+                            "store"
+                          ]
+                        },
+                        "provider": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+                        },
+                        "id": {
+                          "type": "string",
+                          "pattern": "\\S"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "guildIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[1-9][0-9]{0,19}$"
+                  }
+                },
+                "dmPolicy": {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "pairing",
+                    "allowlist",
+                    "open"
+                  ],
+                  "default": "disabled"
+                },
+                "allowFrom": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(?:[1-9][0-9]{0,19}|\\*)$"
+                  }
+                },
+                "channelAllowFrom": {
+                  "type": "object",
+                  "propertyNames": {
+                    "pattern": "^[1-9][0-9]{0,19}$"
+                  },
+                  "additionalProperties": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[1-9][0-9]{0,19}$"
+                    }
+                  }
+                },
+                "statusCardReply": {
+                  "type": "boolean",
+                  "default": false
+                }
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "required": [
+                      "enabled"
+                    ],
+                    "properties": {
+                      "enabled": {
+                        "const": true
+                      }
+                    }
+                  },
+                  "then": {
+                    "required": [
+                      "origin",
+                      "token"
+                    ]
+                  }
+                },
+                {
+                  "not": {
+                    "required": [
+                      "channelId",
+                      "channels"
+                    ]
+                  }
+                }
+              ]
+            }
           }
         },
         "allOf": [
@@ -177,7 +541,6 @@
             "then": {
               "required": [
                 "origin",
-                "guildId",
                 "agentId"
               ]
             }
@@ -193,15 +556,64 @@
         ]
       },
       "uiHints": {
+        "accounts": {
+          "label": "Named Fluxer accounts",
+          "help": "Configure each named account independently. Settings from the legacy default account are not inherited."
+        },
+        "accounts.*.dmPolicy": {
+          "label": "Direct message policy",
+          "help": "OpenClaw access policy for incoming one-to-one Fluxer messages. Disabled by default."
+        },
+        "accounts.*.allowFrom": {
+          "label": "Direct message sender allowlist",
+          "help": "Fluxer user IDs for incoming DMs. Open requires an explicit '*'. This does not grant command access."
+        },
+        "accounts.*.guildIds": {
+          "label": "Optional community allowlist",
+          "help": "Exact community IDs for inbound and outbound routing. Omit for no list restriction."
+        },
+        "accounts.*.channelAllowFrom": {
+          "label": "Optional sender allowlists by channel",
+          "help": "Map community channel IDs to exact Fluxer sender IDs. Applies only to incoming messages in mapped channels."
+        },
+        "accounts.*.statusCardReply": {
+          "label": "Post live status cards as replies",
+          "help": "When live cards are enabled, link the temporary card to the original message without notifying its author (off by default). Does not affect the final reply or summary."
+        },
+        "accounts.*.captionedFinalText": {
+          "label": "Post final spoken reply text separately",
+          "help": "After an automatic final voice reply, post the final response text as a standalone message (off by default)."
+        },
+        "accounts.*.voiceMediaLoadTimeoutSeconds": {
+          "label": "Native voice media load timeout (seconds)",
+          "help": "Time allowed to load the source audio for native voice sends (default: 15 seconds). Does not change synthesis, conversion, upload, or ordinary attachment timeouts."
+        },
+        "accounts.*.token": {
+          "label": "Fluxer bot token",
+          "help": "Use a native SecretRef or a plaintext token for this named account.",
+          "sensitive": true
+        },
         "origin": {
           "label": "Fluxer origin",
           "placeholder": "https://fluxer.example"
         },
         "guildId": {
-          "label": "Community ID"
+          "label": "Optional community ID"
+        },
+        "guildIds": {
+          "label": "Optional community allowlist",
+          "help": "Exact community IDs for inbound and outbound routing. Omit for no list restriction."
         },
         "channelId": {
-          "label": "Channel ID"
+          "label": "Optional channel ID"
+        },
+        "dmPolicy": {
+          "label": "Direct message policy",
+          "help": "OpenClaw access policy for incoming one-to-one Fluxer messages. Disabled by default."
+        },
+        "allowFrom": {
+          "label": "Direct message sender allowlist",
+          "help": "Fluxer user IDs for incoming DMs. Open requires an explicit '*'. This does not grant command access."
         },
         "agentId": {
           "label": "Expected OpenClaw agent ID"
@@ -211,6 +623,10 @@
         },
         "channels": {
           "label": "Optional channel allowlist"
+        },
+        "channelAllowFrom": {
+          "label": "Optional sender allowlists by channel",
+          "help": "Map community channel IDs to exact Fluxer sender IDs. Applies only to incoming messages in mapped channels."
         },
         "requireMention": {
           "label": "Require human mentions"
@@ -228,6 +644,14 @@
         "includeReplyContext": {
           "label": "Include referenced message text",
           "help": "Pass eligible text already provided by Fluxer for a same-channel reply to the agent as untrusted context. Off by default; never fetches the referenced message."
+        },
+        "captionedFinalText": {
+          "label": "Post final spoken reply text separately",
+          "help": "After an automatic final voice reply, post the final response text as a standalone message (off by default)."
+        },
+        "voiceMediaLoadTimeoutSeconds": {
+          "label": "Native voice media load timeout (seconds)",
+          "help": "Time allowed to load the source audio for native voice sends (default: 15 seconds). Does not change synthesis, conversion, upload, or ordinary attachment timeouts."
         },
         "showVoiceTranscript": {
           "label": "Show voice transcripts",
@@ -259,7 +683,7 @@
         },
         "statusCardMaxToolRows": {
           "label": "Maximum status card tool rows",
-          "help": "Show 1–12 tool rows (default 5), running calls first. Does not cap the observed call count."
+          "help": "Show the most recently started tool calls in start order (1–12 rows, default 5). The summary still counts all observed calls."
         },
         "inboundAttachments": {
           "label": "Inbound attachment limits",

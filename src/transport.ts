@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+  ChannelType,
   DEFAULT_INSTANCE_ENDPOINTS,
   GatewayOpcodes,
   INSTANCE_DISCOVERY_PATH,
@@ -22,6 +23,7 @@ import type { OutboundAttachment } from "./outbound-attachments.ts";
 
 export interface FluxerMessage {
   id: string;
+  scope?: "direct";
   guildId?: string;
   channelId: string;
   senderId: string;
@@ -53,7 +55,8 @@ export interface SendOptions { signal?: AbortSignal; silent?: boolean }
 export interface Transport {
   readonly signal: AbortSignal;
   botId: string;
-  inGuild(channelId: string, guildId: string): Promise<boolean>;
+  resolveOutboundChannel(channelId: string): Promise<{ kind: "direct" } | { kind: "community"; guildId: string } | undefined>;
+  isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
   editText(channelId: string, messageId: string, text: string): Promise<void>;
   deleteMessage(channelId: string, messageId: string): Promise<void>;
@@ -158,6 +161,11 @@ function normalizeMessage(
   if (typeof data.content !== "string" || !Array.isArray(data.mentions)) return;
   const guildId = data.guild_id ?? undefined;
   if (guildId !== undefined && !snowflake(guildId)) return;
+  // A missing guild does not distinguish a one-to-one DM from a group DM
+  // or an incomplete event. Use the channel type from the raw dispatch.
+  if (data.channel_type === ChannelType.GroupDM) return;
+  const direct = data.channel_type === ChannelType.DM;
+  if (direct ? guildId !== undefined : guildId === undefined) return;
   const author = wireUser(data.author);
   if (!author) return;
 
@@ -207,7 +215,7 @@ function normalizeMessage(
     data.attachments, voiceEndpoints.mediaOrigins, data.channel_id, inboundAttachmentLimits,
   );
   return {
-    id: data.id, ...(guildId === undefined ? {} : { guildId }), channelId: data.channel_id,
+    id: data.id, ...(direct ? { scope: "direct" } : { guildId }), channelId: data.channel_id,
     senderId: author.id, ...(senderName ? { senderName } : {}), senderIsBot: author.bot,
     text: data.content, mentionedIds: [...mentionedIds],
     ...(referenceId === undefined ? {} : { referenceId }),
@@ -257,19 +265,18 @@ function validatedDiscovery(value: unknown, origin: string) {
 async function request(url: string, signal: AbortSignal, token?: string, method = "GET", body?: object) {
   try {
     const upload = body instanceof FormDataEncoder ? body : undefined;
-    const multipart = upload || body instanceof FormData;
     const response = await fetch(url, {
       method, signal, redirect: "error",
       headers: {
         Accept: "application/json",
         ...(token ? { Authorization: `Bot ${token}` } : {}),
         ...upload?.headers,
-        ...(body && !multipart ? { "Content-Type": "application/json" } : {}),
+        ...(body && !upload ? { "Content-Type": "application/json" } : {}),
       },
       // Native fetch may replay FormData on 421. A stream has no reusable
       // source, while the encoder still supplies the exact multipart length.
       ...(upload ? { body: ReadableStream.from(upload.encode()), duplex: "half" as const }
-        : body ? { body: body instanceof FormData ? body : JSON.stringify(body) } : {}),
+        : body ? { body: JSON.stringify(body) } : {}),
     });
     if (response.ok) {
       const text = await response.text();
@@ -456,13 +463,28 @@ export async function createTransport({
     return {
       botId: id,
       signal: lifetime.signal,
-      async inGuild(channelId, guildId) {
+      async resolveOutboundChannel(channelId) {
         requireActive();
-        if (!snowflake(channelId) || !snowflake(guildId)) return false;
-        const result = await request(api + "/channels/" + channelId,
+        if (!snowflake(channelId)) return;
+        const result = await request(api + Routes.channel(channelId),
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]), token);
         const channel = record(result.data);
-        return result.status === 200 && channel?.id === channelId && channel.guild_id === guildId;
+        if (result.status !== 200 || channel?.id !== channelId) return;
+        if (channel.type === ChannelType.DM && channel.guild_id == null) return { kind: "direct" };
+        if (channel.type !== ChannelType.DM && channel.type !== ChannelType.GroupDM && snowflake(channel.guild_id)) {
+          return { kind: "community", guildId: channel.guild_id };
+        }
+      },
+      async isDirectConversation(channelId, senderId, signal) {
+        requireActive();
+        if (!snowflake(channelId) || !snowflake(senderId) || senderId === id) return false;
+        const result = await request(api + Routes.channel(channelId),
+          AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000), ...(signal ? [signal] : [])]), token);
+        const channel = record(result.data);
+        return result.status === 200 && channel?.id === channelId &&
+          channel.type === ChannelType.DM && channel.guild_id == null &&
+          Array.isArray(channel.recipients) && channel.recipients.length === 1 &&
+          record(channel.recipients[0])?.id === senderId;
       },
       async send(channelId, text, replyToId, options) {
         const envelope = messageEnvelope(channelId, replyToId);
@@ -558,7 +580,8 @@ export async function createTransport({
           attachments: [{ id: 0, filename, ...metadata }],
         }));
         form.set("files[0]", new Blob([bytes], { type: "audio/wav" }), filename);
-        const result = await post(Routes.channelMessages(channelId), 10_000, form, options?.signal);
+        const upload = new FormDataEncoder(form, "fluxer-" + randomBytes(18).toString("hex"));
+        const result = await post(Routes.channelMessages(channelId), 10_000, upload, options?.signal);
         if (result.status === 403) throw new TransportError("fluxer_voice_permission_denied");
         if (result.status === 413) throw new TransportError("fluxer_voice_size_exceeded");
         return confirmedId(result);

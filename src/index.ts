@@ -1,16 +1,19 @@
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
-import { buildChannelProgressDraftLine } from "openclaw/plugin-sdk/channel-outbound";
+import { buildChannelProgressDraftLine, createChannelDeliveryAccumulator, createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
+import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.ts";
 import { createBotLoopGuard } from "./bot-loop.ts";
+import { assertNoDmReplyMarker, createDmReplyAuthority, dmReplyDeniedMessage, type PrepareSend } from "./dm-reply-authority.ts";
 import { createTransport } from "./transport.ts";
-import type { Transport } from "./transport.ts";
+import type { FluxerMessage, Transport } from "./transport.ts";
 import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
 import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import {
-  acceptsChannel, accountId, configurationError, createLogger, createQueue, dispatchInbound,
-  inboundTrigger, isId, normalizeTarget, resolveAccount, resolveChannelAccount, textChunkLimit,
+  acceptsChannel, acceptsCommunity, accountConversationSessionKey, accountId, configurationError, createLogger,
+  createInboundQueue, isId, listAccountIds, loadFluxerStopDetector, normalizeTarget, resolveChannelAccount, textChunkLimit, type Account,
 } from "./channel.ts";
 
 // The public SDK formatter can include sensitive argument-derived details.
@@ -21,38 +24,95 @@ function statusToolPresentation(name: string) {
   if (line) return { label: line.label, icon: line.icon };
 }
 
-const liveAccounts = new Map<string, Transport>();
-let starting = false;
+type AccountRun = {
+  account: Account;
+  transport?: Transport;
+  ready: boolean;
+  dmReplies?: ReturnType<typeof createDmReplyAuthority>;
+};
+const accountRuns = new Map<string, AccountRun>();
+
+async function flatOutboundSessionKey(cfg: Parameters<typeof accountConversationSessionKey>[0],
+  account: Account, agentId: string, peer: { kind: "channel"; id: string }) {
+  const { resolveAgentRoute, buildOutboundBaseSessionKey } = await import("openclaw/plugin-sdk/routing");
+  // Only an exclusive community filter identifies the guild of a successful
+  // send. With several possible guilds resolve only the known account/peer.
+  const guildId = account.guildId ?? (account.guildIds?.length === 1 ? account.guildIds[0] : undefined);
+  const target = { cfg, channel, accountId: account.accountId, peer };
+  const route = resolveAgentRoute({ ...target, defaultAgentId: agentId, guildId });
+  // An explicit outbound agent owns its transcript even if a different
+  // agent would receive messages from this peer.
+  return route.agentId === agentId ? route.sessionKey : buildOutboundBaseSessionKey({ ...target, agentId });
+}
 
 export const plugin = {
   id: channel,
   meta: {
     id: channel, label: displayName, selectionLabel: displayName, docsPath: channelDocsPath,
-    blurb: "Fluxer community text messages.",
+    blurb: "Fluxer community messages and opt-in direct messages.",
   },
   capabilities: {
-    chatTypes: ["channel"], media: true, blockStreaming: false,
-    // The released host's audio-file target flags only the formats listed here.
-    tts: { voice: { synthesisTarget: "audio-file", audioFileFormats: ["wav"], captionedFinalText: false } },
+    chatTypes: ["channel", "direct"], media: true, blockStreaming: false,
+    // Keep provider audio-file output and let Fluxer validate and normalize it to WAV.
+    tts: { voice: {
+      synthesisTarget: "audio-file",
+      audioFileFormats: ["wav", "mp3", "ogg", "opus", "webm", "m4a", "aac"],
+      captionedFinalText: false,
+    } },
   } as const,
+  pairing: { idLabel: "Fluxer user ID" },
   config: {
-    listAccountIds: () => [accountId],
-    defaultAccountId: () => accountId,
+    listAccountIds,
+    defaultAccountId: (cfg: unknown) => {
+      const ids = listAccountIds(cfg);
+      return ids.length === 1 ? ids[0] : accountId;
+    },
     resolveAccount: resolveChannelAccount,
-    isEnabled: (account: ReturnType<typeof resolveAccount>) => account.enabled,
-    isConfigured: (account: ReturnType<typeof resolveAccount>) => !configurationError(account),
-    describeAccount: (account: ReturnType<typeof resolveAccount>) => ({
-      accountId, enabled: account.enabled, configured: !configurationError(account),
+    isEnabled: (account: Account) => account.enabled,
+    isConfigured: (account: Account) => !configurationError(account),
+    describeAccount: (account: Account) => ({
+      accountId: account.accountId, enabled: account.enabled, configured: !configurationError(account),
     }),
   },
   messaging: {
     normalizeTarget,
     targetResolver: { looksLikeId: (to: string) => !!normalizeTarget(to), hint: `${targetPrefix}<channel-id>` },
+    async resolveOutboundSessionRoute(ctx: {
+      cfg: Parameters<typeof accountConversationSessionKey>[0]; accountId?: string | null;
+      agentId: string; target: string;
+    }) {
+      const account = resolveChannelAccount(ctx.cfg, ctx.accountId);
+      const id = normalizeTarget(ctx.target);
+      if (!id || !account.enabled) return null;
+      const direct = accountRuns.get(account.accountId)?.dmReplies?.findActiveConversation(id, ctx.agentId);
+      if (direct) {
+        // Use the admitted turn's scoped key as-is. The exact-recipient flag
+        // lets Core substitute a binding-scoped key that can omit the account.
+        return {
+          sessionKey: direct.sessionKey, baseSessionKey: direct.sessionKey,
+          peer: { kind: "direct" as const, id: direct.senderId }, chatType: "direct" as const,
+          from: `${targetPrefix}${direct.senderId}`, to: `${targetPrefix}${id}`,
+        };
+      }
+      if (!acceptsChannel(account, id)) return null;
+      const peer = { kind: "channel" as const, id };
+      // The hook replaces Core's fallback even when it returns null. Keep the
+      // native legacy session key so confirmed cron/gateway sends are recorded.
+      const sessionKey = account.named
+        ? await accountConversationSessionKey(ctx.cfg, account, ctx.agentId, id)
+        : await flatOutboundSessionKey(ctx.cfg, account, ctx.agentId, peer);
+      return {
+        sessionKey, baseSessionKey: sessionKey, recipientSessionExact: false,
+        peer, chatType: "channel" as const,
+        from: account.named ? `${targetPrefix}${id}` : `${targetPrefix}channel:${id}`,
+        to: account.named ? `${targetPrefix}${id}` : id,
+      };
+    },
   },
   status: {
     defaultRuntime: { accountId, running: false, connected: false },
     buildAccountSnapshot: ({ account, runtime }: any) => ({
-      ...runtime, accountId, enabled: account.enabled, configured: !configurationError(account),
+      ...runtime, accountId: account.accountId, enabled: account.enabled, configured: !configurationError(account),
     }),
   },
   gateway: {
@@ -60,34 +120,50 @@ export const plugin = {
       const problem = configurationError(ctx.account);
       if (problem || !ctx.account.enabled) throw new Error(`Fluxer: ${problem ?? "disabled"}`);
       if (ctx.abortSignal.aborted) return;
-      if (starting || liveAccounts.has(accountId)) throw new Error("Fluxer account already running");
+      const accountId = ctx.account.accountId;
+      if (accountRuns.has(accountId)) throw new Error("Fluxer account already running");
+      const origin = new URL(ctx.account.origin).origin;
+      for (const run of accountRuns.values()) {
+        if (run.account.token === ctx.account.token && new URL(run.account.origin).origin === origin) {
+          throw new Error("Fluxer bot token already in use for this origin");
+        }
+      }
       const sdk = ctx.channelRuntime;
       if (!sdk?.inbound?.buildContext || !sdk.inbound.dispatch || !sdk?.routing?.resolveAgentRoute ||
-          !sdk?.text?.chunkText) {
+          !sdk?.text?.chunkText ||
+          (ctx.account.dmPolicy !== "disabled" && !sdk.inbound.ingress?.resolveStable) ||
+          (ctx.account.dmPolicy === "pairing" && !sdk.pairing?.upsertPairingRequest)) {
         throw new Error("Fluxer: incompatible OpenClaw channel runtime");
       }
       const log = createLogger(ctx);
       const setConnected = (connected: boolean) =>
         ctx.setStatus({ ...ctx.getStatus(), accountId, connected });
       let transport: Transport | undefined;
-      let ready = false;
+      const state: AccountRun = { account: ctx.account, ready: false };
       let finish!: (failure: boolean) => void;
       const finished = new Promise<boolean>((resolve) => { finish = resolve; });
       const onAbort = () => finish(false);
       ctx.abortSignal.addEventListener("abort", onAbort, { once: true });
       const allowBot = createBotLoopGuard(ctx.account.botLoop);
-      let enqueue: ReturnType<typeof createQueue> | undefined;
+      // A verified shard can receive messages while its siblings are still
+      // identifying. Hand them to normal ingress only after startup succeeds.
+      const startupMessages: FluxerMessage[] = [];
+      let enqueue: ReturnType<typeof createInboundQueue> | undefined;
       let menus: ReturnType<typeof createFluxerReactionMenus> | undefined;
-      starting = true;
+      accountRuns.set(accountId, state);
       log("info", "channel_starting");
       try {
+        const [isStop, { getRuntimeConfigSnapshot }] = await Promise.all([
+          loadFluxerStopDetector(), import("openclaw/plugin-sdk/runtime-config-snapshot"),
+        ]);
+        if (ctx.abortSignal.aborted) return;
         transport = await createTransport({
           origin: ctx.account.origin, token: ctx.account.token, signal: ctx.abortSignal,
           inboundAttachmentLimits: ctx.account.inboundAttachmentLimits,
           includeReplyContext: ctx.account.includeReplyContext, saveMediaStream,
           onReady: () => {
             if (ctx.abortSignal.aborted) return;
-            ready = true;
+            state.ready = true;
             if (transport) setConnected(true);
             log("info", "gateway_ready");
           },
@@ -95,7 +171,7 @@ export const plugin = {
             if (ctx.abortSignal.aborted) return;
             if (["fluxer_gateway_disconnected", "fluxer_gateway_closed",
               "fluxer_gateway_auth_failed", "fluxer_gateway_identity_invalid"].includes(event)) {
-              ready = false;
+              state.ready = false;
               setConnected(false);
               log("warn", event);
               if (event !== "fluxer_gateway_disconnected") finish(true);
@@ -105,16 +181,27 @@ export const plugin = {
           },
           onReaction: (reaction) => menus?.react(reaction),
           onMessage: (msg) => {
-            if (transport && inboundTrigger(msg, ctx.account, transport.botId)) enqueue?.(msg);
+            if (enqueue) enqueue(msg);
+            else if (startupMessages.length < 32) startupMessages.push(msg);
+            else log("warn", "startup_message_queue_full");
           },
         });
         if (ctx.abortSignal.aborted) return;
         const run = transport;
         menus = createFluxerReactionMenus(ctx, run, log);
-        enqueue = createQueue(run.signal, (msg) =>
-          dispatchInbound(ctx, run, msg, log, allowBot, undefined, statusToolPresentation, menus), log);
-        liveAccounts.set(accountId, run);
-        if (ready) setConnected(true);
+        const dmReplies = createDmReplyAuthority(ctx.account, run.signal,
+          sdk.inbound.ingress?.resolveStable.bind(sdk.inbound.ingress));
+        state.dmReplies = dmReplies;
+        enqueue = createInboundQueue(ctx, run, log, isStop, allowBot, statusToolPresentation, {
+          ...menus, onAdmittedDmDispatch: dmReplies.beginTurn, readConfig: getRuntimeConfigSnapshot,
+        });
+        state.transport = run;
+        if (state.ready) setConnected(true);
+        for (const msg of startupMessages.splice(0)) {
+          // The transport isolates live handler errors per message; keep that
+          // boundary when replaying messages received before queue creation.
+          try { enqueue(msg); } catch { log("warn", "transport_event_failed"); }
+        }
         if (await finished) throw new Error("Fluxer gateway disconnected permanently");
       } catch {
         if (!ctx.abortSignal.aborted) {
@@ -122,33 +209,38 @@ export const plugin = {
           throw new Error("Fluxer connection failed");
         }
       } finally {
+        startupMessages.length = 0;
         ctx.abortSignal.removeEventListener("abort", onAbort);
-        liveAccounts.delete(accountId);
+        state.ready = false;
         try {
           await transport?.stop();
         } catch {
           log("warn", "channel_stop_failed");
         } finally {
-          starting = false;
+          accountRuns.delete(accountId);
           setConnected(false);
           log("info", "channel_stopped");
         }
       }
     },
   },
+  actions: {
+    describeMessageTool: () => ({ actions: ["send"] as const }),
+    async prepareSendPayload(input: Parameters<PrepareSend>[0]) {
+      assertNoDmReplyMarker(input.payload);
+      const prepared = await accountRuns.get(input.ctx.accountId ?? accountId)?.dmReplies?.prepareSendPayload(input);
+      // Preserve Core's unhooked presentation fallback for ordinary sends.
+      return prepared ?? (normalizeMessagePresentation(input.payload.presentation) ? input.payload : undefined);
+    },
+  },
   outbound: {
     deliveryMode: "direct",
     textChunkLimit,
     async sendText(ctx: any) {
-      const { transport, target } = await resolveOutboundTarget(ctx);
-      await ctx.onPlatformSendDispatch?.();
-      ctx.assertDirectAdapterHandoff?.();
-      ctx.signal?.throwIfAborted();
-      const messageId = await transport.send(target, ctx.text, ctx.replyToId ?? undefined,
-        { signal: ctx.signal, silent: ctx.silent });
-      return { channel, messageId, chatId: target };
+      return sendOutboundText(ctx, await resolveOutboundTarget(ctx));
     },
     async sendMedia(ctx: any) {
+      assertNoDmReplyMarker(ctx.payload);
       return plugin.outbound.sendPayload({
         ...ctx, payload: { text: ctx.text, mediaUrl: ctx.mediaUrl },
       });
@@ -157,43 +249,116 @@ export const plugin = {
       const payload = ctx.payload;
       const voice = payload.audioAsVoice === true;
       const sources = voice ? [] : attachmentSources(payload);
+      const outbound = await resolveOutboundTarget(ctx);
       if (!voice && !sources.length) {
-        return plugin.outbound.sendText({ ...ctx, text: payload.text ?? "" });
+        return sendOutboundText({ ...ctx, text: payload.text ?? "" }, outbound);
       }
-      const { transport, target, outboundAttachmentSettings } = await resolveOutboundTarget(ctx);
+      const { transport, target, outboundAttachmentSettings, voiceMediaLoadTimeoutSeconds, assertConnected, beforeSend } = outbound;
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, transport.signal]) : transport.signal;
       const { chunkText } = await import("openclaw/plugin-sdk/reply-chunking");
       const result = (messageId: string) => ({ channel, messageId, chatId: target });
       const send = {
         transport, target, replyToId: ctx.replyToId ?? undefined, signal, silent: ctx.silent,
         textChunks: (text: string) => chunkText(text, textChunkLimit),
-        beforeSend: ctx.onPlatformSendDispatch,
-        assertSendAuthorized: ctx.assertDirectAdapterHandoff,
+        beforeSend,
+        assertSendAuthorized: () => { ctx.assertDirectAdapterHandoff?.(); assertConnected(); },
         afterSend: (id: string) => ctx.onDeliveryResult?.(result(id)),
       };
       const id = voice
-        ? await deliverVoicePayload({ ...send, payload, media: await voiceMediaOptions(ctx.cfg, ctx) })
+        ? await deliverVoicePayload({
+          ...send, payload, media: await voiceMediaOptions(ctx.cfg, ctx), mediaLoadTimeoutSeconds: voiceMediaLoadTimeoutSeconds,
+        })
         : await deliverAttachmentPayload({ ...send, sources, text: payload.text, settings: outboundAttachmentSettings, loadMediaOptions: () => attachmentMediaOptions(ctx.cfg, ctx) });
       return result(id);
     },
   },
 };
 
+async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof resolveOutboundTarget>>) {
+  const { transport, target, assertConnected, beforeSend, dm } = outbound;
+  const replyToId = ctx.replyToId ?? undefined;
+  const send = async (text: string, replyId?: string) => {
+    await beforeSend?.();
+    ctx.assertDirectAdapterHandoff?.();
+    ctx.signal?.throwIfAborted();
+    assertConnected();
+    const messageId = await transport.send(target, text, replyId, { signal: ctx.signal, silent: ctx.silent });
+    return { channel, messageId, chatId: target };
+  };
+  if (!dm || ctx.text.length <= textChunkLimit) return send(ctx.text, replyToId);
+
+  // The host delegates the whole payload when channelData carries DM authority.
+  // Keep the native text budget and receipt semantics when splitting it here.
+  const { chunkText } = await import("openclaw/plugin-sdk/reply-chunking");
+  const delivery = createChannelDeliveryAccumulator({ kind: "text" });
+  const chunks = chunkText(ctx.text, textChunkLimit);
+  let last: Awaited<ReturnType<typeof send>> | undefined;
+  try {
+    for (const [index, chunk] of chunks.entries()) {
+      const reference = index === 0 ? replyToId : undefined;
+      const result = await send(chunk, reference);
+      last = result;
+      const receipt = createMessageReceiptFromOutboundResults({ results: [result], kind: "text", replyToId: reference });
+      const accepted = { ...result, receipt };
+      delivery.add(accepted, chunk);
+      await ctx.onDeliveryResult?.(accepted);
+    }
+  } catch (error) {
+    throw delivery.partialError(error);
+  }
+  if (!last) return send(ctx.text, replyToId);
+  const accepted = delivery.result();
+  return { ...last, ...("receipt" in accepted ? { receipt: accepted.receipt } : {}) };
+}
+
 async function resolveOutboundTarget(ctx: any) {
-  const account = resolveAccount(ctx.cfg);
+  const account = resolveChannelAccount(ctx.cfg, ctx.accountId);
   const target = normalizeTarget(ctx.to);
-  if (!account.enabled || configurationError(account) || !target || !acceptsChannel(account, target) ||
-      (ctx.accountId && ctx.accountId !== accountId)) {
+  if (!account.enabled || configurationError(account) || !target) {
     throw new Error("Fluxer target outside configured channel");
   }
   if (ctx.replyToId != null && !isId(ctx.replyToId)) throw new Error("Invalid Fluxer reply ID");
-  const transport = liveAccounts.get(accountId);
-  if (!transport) throw new Error("Fluxer account is not connected");
+  const live = accountRuns.get(account.accountId);
+  const transport = live?.transport;
+  const dm = live?.dmReplies?.resolveSend(ctx.cfg, target, ctx.replyToId, ctx.payload);
+  if (!dm) {
+    assertNoDmReplyMarker(ctx.payload);
+    if (!acceptsChannel(account, target)) throw new Error("Fluxer target outside configured channel");
+  }
+  const assertConnected = () => {
+    if (!live || !transport || transport.signal.aborted ||
+        live.account.origin !== account.origin || live.account.token !== account.token) {
+      throw new Error("Fluxer account is not connected");
+    }
+  };
+  assertConnected();
   ctx.signal?.throwIfAborted();
-  if (!await transport.inGuild(target, account.guildId)) throw new Error("Fluxer target outside configured community or inaccessible");
-  return { transport, target, outboundAttachmentSettings: account.outboundAttachmentSettings };
+  if (dm) {
+    await dm.checkPolicy();
+    if (!await transport!.isDirectConversation(target, dm.senderId, ctx.signal)) {
+      throw new Error("Fluxer target is not the admitted one-to-one direct conversation");
+    }
+  } else {
+    const destination = await transport!.resolveOutboundChannel(target);
+    if (destination?.kind === "direct") {
+      throw new PlatformMessageNotDispatchedError(dmReplyDeniedMessage, { retryable: false });
+    }
+    if (destination?.kind !== "community" || !acceptsCommunity(account, destination.guildId)) {
+      throw new Error("Fluxer target is not an accessible allowed community channel");
+    }
+  }
+  assertConnected();
+  return {
+    transport: transport!, target, dm, outboundAttachmentSettings: account.outboundAttachmentSettings,
+    voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds,
+    beforeSend: dm ? async () => {
+      await ctx.onPlatformSendDispatch?.();
+      await dm.checkPolicy();
+    } : ctx.onPlatformSendDispatch,
+    assertConnected: () => { assertConnected(); dm?.assertCurrent(); },
+  };
 }
 
 export default defineChannelPluginEntry({
-  id: channel, name: displayName, description: "Native Fluxer messaging channel for OpenClaw", plugin,
+  id: channel, name: displayName, description: "Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.", plugin,
 });

@@ -1,29 +1,40 @@
 # Fluxer for OpenClaw
 
-A plugin that connects OpenClaw to Fluxer.
+Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.
 
-- Send and receive text in community channels, with linked replies and typing indicators.
-- Receive and send file attachments. OpenClaw and the selected model determine which files can be read or analyzed. Receive and transcribe native voice messages, or send native voice using PCM WAV.
-- Optionally show live tool activity in a temporary status card and append a short turn summary.
-- Choose which community channels the bot responds in, whether it requires a mention, and which other bots can address it.
+[Release notes](https://github.com/reisball/fluxer-for-openclaw/blob/main/CHANGELOG.md) · [Setup](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/docs/setup.md) · [Plugin Configuration](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/docs/configuration.md)
+
+## Features
+
+- **Multiple bots and agents.** Run several Fluxer bots on one OpenClaw Gateway. Assign an agent to a whole community or an individual channel, and enable one-to-one DMs per bot.
+- **Voice messages and attachments.** Transcribe incoming voice notes, send spoken replies, and share images, documents, and other files in either direction.
+- **Per-bot access controls.** Choose which communities, channels, and senders each bot responds to. Require a mention in busy channels, and use pairing or an allowlist for DMs.
+- **Native OpenClaw commands.** Start fresh with `/new`, check the session with `/status`, or interrupt a running turn with `/stop`. In community channels, use numbered reaction menus to choose a model or change session settings.
+- **Linked replies and live status.** Follow conversations with reply links and typing indicators. Optionally show tool activity on a temporary live card and include a short summary with the final reply.
 
 ## Getting started
 
-Requires Node.js 22.16+ and OpenClaw 2026.11.12 or newer. The package is `@reisball/fluxer-for-openclaw`; the plugin and channel ID is `fluxer-for-openclaw`.
-
-**Tested OpenClaw versions:**
-
-- `2026.11.12`
-- `2026.11.13`
-- `2026.12.1-beta.4`
-
-Download the plugin archive from [GitHub Releases](https://github.com/reisball/fluxer-for-openclaw/releases), or build it from source below. To install the 0.2.0 archive:
+Install the plugin from [ClawHub](https://clawhub.ai/reisball/plugins/fluxer-for-openclaw):
 
 ```sh
-openclaw plugins install ./reisball-fluxer-for-openclaw-0.2.0.tgz
+openclaw plugins install clawhub:@reisball/fluxer-for-openclaw
 ```
 
-Follow the [setup guide](docs/setup.md) to create the bot, bind your agent, and test the connection. It also covers reply settings, voice transcripts, attachment limits, and optional status cards.
+Then follow [Setup](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/docs/setup.md) to connect your first Fluxer bot and get a reply. To add more bots or change who they respond to, see [Plugin Configuration](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/docs/configuration.md).
+
+### Compatibility
+
+- **OpenClaw:** `2026.11.12` or later.
+- **Tested OpenClaw versions:** `2026.11.12`, `2026.12.1`, and `2026.12.2` in CI. Direct messages were also tested live on `2026.12.2`.
+- **Node.js:** `24.16.0` or later in the 24.x series, or `26.1.0` and later.
+
+### Install from an archive
+
+Download the `.tgz` file from [GitHub Releases](https://github.com/reisball/fluxer-for-openclaw/releases) and install it by path:
+
+```sh
+openclaw plugins install ./path/to/downloaded-plugin.tgz
+```
 
 ## Build from source
 
@@ -37,8 +48,8 @@ npm pack
 
 ## Contributing
 
-See the [contribution guidelines](CONTRIBUTING.md).
+See the [contribution guidelines](https://github.com/reisball/fluxer-for-openclaw/blob/main/CONTRIBUTING.md).
 
 ## License
 
-[Apache License 2.0](LICENSE).
+[Apache License 2.0](https://github.com/reisball/fluxer-for-openclaw/blob/main/LICENSE).

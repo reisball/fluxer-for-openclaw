@@ -91,6 +91,15 @@ function setup(t: TestContext, overrides: {
     if (request === api.replace(/\/$/, "") + "/v1/channels/21") {
       return new Response(null, { status: 403 });
     }
+    if (request === api.replace(/\/$/, "") + "/v1/channels/22") {
+      return Response.json({ id: "22", type: 1 });
+    }
+    if (request === api.replace(/\/$/, "") + "/v1/channels/23") {
+      return Response.json({ id: "20", guild_id: "30" });
+    }
+    if (request === api.replace(/\/$/, "") + "/v1/channels/24") {
+      return Response.json({ id: "24", guild_id: 30 });
+    }
     if (request === api.replace(/\/$/, "") + "/v1/channels/20/messages") {
       if (overrides.onSend) return overrides.onSend(request, init);
       if (overrides.hangOnSend) {
@@ -156,7 +165,7 @@ test("discovers on the configured origin without auth and waits for verified REA
   assert.equal(socket.readyState, 3);
 });
 
-test("normalizes native sender, mention IDs, DMs, and scoped reply metadata", async (t) => {
+test("normalizes native guild sender, mention IDs, and scoped reply metadata", async (t) => {
   const { messages, promise } = setup(t);
   await nextTurn();
   const [socket] = Socket.sockets;
@@ -165,9 +174,6 @@ test("normalizes native sender, mention IDs, DMs, and scoped reply metadata", as
   socket.dispatch("MESSAGE_CREATE", {
     ...message, author: { id: "40", global_name: "Alice\u0007", bot: false },
     mentions: [{ id: "99" }, { id: "99" }, { id: "75" }],
-  });
-  socket.dispatch("MESSAGE_CREATE", {
-    ...message, id: "11", guild_id: null, author: { id: "50", bot: true }, mentions: [],
   });
   const reference = { channel_id: "20", message_id: "18", guild_id: "30" };
   const original = { id: "18", channel_id: "20", guild_id: "30", author: { id: "99", bot: true } };
@@ -183,7 +189,6 @@ test("normalizes native sender, mention IDs, DMs, and scoped reply metadata", as
   };
   assert.deepEqual(messages, [
     guildMessage,
-    { id: "11", channelId: "20", senderId: "50", senderIsBot: true, text: "Hello <@99>", mentionedIds: [] },
     { ...guildMessage, id: "12", senderName: "alice", mentionedIds: ["99"], referenceId: "18", referencedAuthorId: "99" },
     { ...guildMessage, id: "13", senderName: "alice", mentionedIds: ["99"], referenceId: "18" },
   ]);
@@ -199,7 +204,36 @@ test("normalizes native sender, mention IDs, DMs, and scoped reply metadata", as
     { type: 19, message_reference: reference, referenced_message: { ...original, webhook_id: "90" } },
   ]) socket.dispatch("MESSAGE_CREATE", { ...message, ...malformed });
   socket.dispatch("MESSAGE_UPDATE", message);
-  assert.equal(messages.length, 4);
+  assert.equal(messages.length, 3);
+});
+
+test("admits only explicitly typed one-to-one DMs among guild-less gateway messages", async (t) => {
+  const { calls, messages, promise } = setup(t);
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  await promise;
+
+  const dm = {
+    id: "11", channel_id: "21", channel_type: 1, author: { id: "50", username: "alice" },
+    type: 0, content: "Hello", mentions: [],
+  };
+  socket.dispatch("MESSAGE_CREATE", dm);
+  socket.dispatch("MESSAGE_CREATE", { ...dm, id: "12", guild_id: null });
+
+  for (const patch of [
+    { channel_type: 3 }, { channel_type: 3, guild_id: "30" },
+    { channel_type: undefined }, { channel_type: undefined, guild_id: null },
+    { channel_type: 0 }, { channel_type: 999 }, { channel_type: "1" },
+    { guild_id: "30" }, { guild_id: "" }, { guild_id: false },
+  ]) socket.dispatch("MESSAGE_CREATE", { ...dm, id: "13", ...patch });
+
+  const directMessage = {
+    id: "11", scope: "direct", channelId: "21", senderId: "50", senderName: "alice",
+    senderIsBot: false, text: "Hello", mentionedIds: [],
+  };
+  assert.deepEqual(messages, [directMessage, { ...directMessage, id: "12" }]);
+  assert.equal(calls.length, 2, "classification uses the raw dispatch without a channel lookup");
 });
 
 const reaction = {
@@ -443,17 +477,22 @@ test("reconnect resumes the identified shard and preserves replayed messages", a
 });
 
 
-test("explicit outbound requires the live Fluxer guild and accessible channel", async (t) => {
+test("explicit outbound community lookup requires a matching accessible Fluxer channel with a valid guild", async (t) => {
   const { calls, promise } = setup(t);
   await nextTurn();
   Socket.sockets[0].ready();
   const transport = await promise;
-  assert.equal(await transport.inGuild("20", "30"), true);
-  assert.equal(await transport.inGuild("20", "31"), false);
-  assert.equal(await transport.inGuild("21", "30"), false);
-  assert.equal(await transport.inGuild("20?bad", "30"), false);
-  assert.equal(calls.length, 5);
+  assert.deepEqual(await transport.resolveOutboundChannel("20"), { kind: "community", guildId: "30" });
+  assert.deepEqual(await transport.resolveOutboundChannel("22"), { kind: "direct" });
+  for (const target of ["21", "23", "24", "20?bad"]) {
+    assert.equal(await transport.resolveOutboundChannel(target), undefined, target);
+  }
+  assert.deepEqual(calls.slice(2).map(({ url, init }) => [
+    url, init.method, new Headers(init.headers).get("Authorization"), init.redirect,
+  ]), ["20", "22", "21", "23", "24"].map(id =>
+    [origin + "/api/v1/channels/" + id, "GET", "Bot " + token, "error"]));
 });
+
 
 test("verified current images reach stock SDK media facts only after all inbound gates", async (t) => {
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNgYPgPAAEDAQA2dBFAAAAAAElFTkSuQmCC", "base64");
@@ -988,8 +1027,14 @@ test("sends one native multipart voice POST with a scoped, unpinged reply", asyn
   assert.equal(post.init.redirect, "error");
   const headers = new Headers(post.init.headers);
   assert.equal(headers.get("Authorization"), "Bot " + token);
-  assert.equal(headers.get("Content-Type"), null); // fetch owns the multipart boundary
-  const form = post.init.body as FormData;
+  assert.equal(calls.filter(({ init }) => init.method === "POST").length, 1);
+  assert.match(headers.get("Content-Type")!, /^multipart\/form-data; boundary=/);
+  assert.ok(post.init.body instanceof ReadableStream);
+  assert.equal((post.init as RequestInit & { duplex?: string }).duplex, "half");
+  const request = new Request(post.url, post.init);
+  const bytesOnWire = await request.clone().arrayBuffer();
+  assert.equal(Number(headers.get("Content-Length")), bytesOnWire.byteLength);
+  const form = await request.formData();
   assert.deepEqual([...form.keys()], ["payload_json", "files[0]"]);
   assert.deepEqual(JSON.parse(form.get("payload_json") as string), {
     flags: 8192,

@@ -1,0 +1,542 @@
+// Runs the packed channel against the pinned OpenClaw SDK. No Fluxer/model credentials or network.
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import { nativeWav } from "../test/fixtures/voice.ts";
+
+const [staged, stateDir] = process.argv.slice(2);
+process.env.OPENCLAW_STATE_DIR = stateDir;
+process.env.OPENCLAW_CONFIG_PATH = join(stateDir, "openclaw.json");
+// A flat-mode fallback may be present, but must never authenticate a named account.
+process.env.FLUXER_BOT_TOKEN = "fixture-flat-token";
+const sdkPath = join(staged, "node_modules/openclaw");
+const sdk = name => import(pathToFileURL(join(sdkPath, "dist/plugin-sdk", name + ".js")));
+const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8"));
+// Test-only private host chunks from the exact npm releases in the CI matrix.
+// Update these with the fixture versions; plugin code uses only public SDK imports.
+const nativeModules = {
+  "2026.11.12": {
+    channels: "channels-DctdWnQ5.mjs", registry: "runtime-Bt3Mq61b.mjs", empty: "registry-empty-DczuQDzf.mjs",
+    cron: "delivery-target-COgjGuhy.mjs", agent: "agent-delivery-CV_67IZL.mjs",
+    recovery: "delivery-queue-recovery-BiLagsU5.mjs",
+  },
+  "2026.12.1": {
+    channels: "channels-Cg9xp-Sx.mjs", registry: "runtime-Bp-aPyRe.mjs", empty: "registry-empty-BemZ6KCg.mjs",
+    cron: "delivery-target-Cam1y4tG.mjs", agent: "agent-delivery-C2K1ajT3.mjs",
+    recovery: "delivery-queue-recovery-CUrX17FB.mjs",
+    tools: "openclaw-tools-D9no2XGP.mjs", snapshot: "runtime-snapshot-lCQhBNp0.mjs",
+  },
+  "2026.12.2": {
+    channels: "channels-BSyGTlCN.mjs", registry: "runtime-DLcc1auB.mjs", empty: "registry-empty-BemZ6KCg.mjs",
+    cron: "delivery-target-BjOV2545.mjs", agent: "agent-delivery-CYFA8v08.mjs",
+    recovery: "delivery-queue-recovery-Cw6EXLIG.mjs",
+    tools: "openclaw-tools-DDKT7FNr.mjs", snapshot: "runtime-snapshot-DDWPe61R.mjs",
+  },
+}[version];
+const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await sdk("channel-inbound");
+const { resolveAgentRoute } = await sdk("routing");
+const { chunkText } = await sdk("reply-runtime");
+const { getMediaDir } = await sdk("media-runtime");
+const stagingRoot = join(stateDir, "tmp");
+const voiceDir = join(getMediaDir(), "tool-speech-synthesis");
+await mkdir(stagingRoot, { recursive: true, mode: 0o700 });
+await mkdir(voiceDir, { recursive: true });
+process.env.TMPDIR = stagingRoot;
+const wav = join(voiceDir, "reply.wav");
+const doc = join(stateDir, "example.txt");
+const audio = nativeWav();
+await Promise.all([writeFile(wav, audio), writeFile(doc, "Fixture document\n")]);
+
+const channel = "fluxer-for-openclaw";
+const origin = "https://multi.fluxer.invalid";
+const gateway = "wss://multi.fluxer.invalid/ws";
+const guildId = "30";
+const alpha = { enabled: true, origin, guildIds: [guildId, "31"], token: "fixture-alpha-token" };
+const beta = { enabled: true, origin, guildId, token: "fixture-beta-token", agentId: "fixture", requireMention: true,
+  channelAllowFrom: { "20": ["40"] }, replyToMode: "off", voiceMediaLoadTimeoutSeconds: 46,
+};
+const cfg = {
+  channels: { [channel]: { accounts: { alpha, beta } } },
+  agents: { list: [{ id: "fixture", default: true }, { id: "override" }] },
+  bindings: [
+    { agentId: "fixture", match: { channel, accountId: "alpha" } },
+    { agentId: "fixture", match: { channel, accountId: "beta", guildId } },
+    // The raw Fluxer peer (not an account-qualified ID) must reach SDK binding resolution.
+    { agentId: "override", match: { channel, accountId: "alpha", peer: { kind: "channel", id: "21" } } },
+    // An exact binding into another agent is denied when the named guard is set.
+    { agentId: "override", match: { channel, accountId: "beta", peer: { kind: "channel", id: "21" } } },
+  ],
+  logging: { file: join(stateDir, "fixture.log") },
+};
+const legacyCfg = {
+  ...cfg,
+  channels: { [channel]: { enabled: true, origin, guildId, agentId: "fixture" } },
+  bindings: [{ agentId: "fixture", match: { channel, accountId: "default" } }],
+};
+await writeFile(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify(cfg));
+
+const bots = new Map([
+  [alpha.token, { accountId: "alpha", botId: "90" }],
+  [beta.token, { accountId: "beta", botId: "91" }],
+]);
+const sockets = new Map();
+const registryChecks = [];
+const lookups = [];
+const posts = [];
+const unexpected = [];
+function requireBot(token) {
+  const bot = bots.get(token);
+  if (!bot) {
+    unexpected.push("Unexpected fixture credential");
+    assert.fail("Unconfigured account used a transport");
+  }
+  return bot;
+}
+
+globalThis.WebSocket = class extends EventEmitter {
+  readyState = 1;
+  constructor(url) {
+    super();
+    assert.equal(url, gateway + "?v=1&encoding=json");
+    queueMicrotask(() => this.frame({ op: 10, d: { heartbeat_interval: 60_000 } }));
+  }
+  frame(frame) {
+    this.emit("message", JSON.stringify(frame));
+  }
+  send(data) {
+    const frame = JSON.parse(data);
+    if (frame.op === 1) return this.frame({ op: 11 });
+    assert.equal(frame.op, 2, "Fixture expects a fresh Identify");
+    const bot = requireBot(frame.d.token);
+    const key = frame.d.shard?.[0] ? bot.accountId + ":" + frame.d.shard[0] : bot.accountId;
+    assert.ok(!sockets.has(key), "Duplicate Identify for one account/shard");
+    this.bot = bot;
+    sockets.set(key, this);
+    // Defer READY until both bots have independently identified.
+  }
+  ready() {
+    this.frame({ op: 0, t: "READY", d: {
+      user: { id: this.bot.botId, bot: true }, session_id: "fixture-" + this.bot.accountId, guilds: [],
+    } });
+  }
+  message(id, channelId, fields = {}) {
+    const botId = this.bot.botId;
+    this.frame({ op: 0, t: "MESSAGE_CREATE", s: Number(id), d: {
+      id, guild_id: guildId, channel_id: channelId, author: { id: "40" },
+      type: 0, content: "Hello <@" + botId + ">", mentions: [{ id: botId }], ...fields,
+    } });
+  }
+  close() { this.readyState = 3; }
+};
+
+globalThis.fetch = async (url, init) => {
+  const { pathname, origin: destination } = new URL(url);
+  if (destination !== origin) {
+    unexpected.push("Unexpected fixture origin");
+    assert.fail("Unexpected network destination");
+  }
+  assert.equal(init.redirect, "error");
+  const headers = new Headers(init.headers);
+  const authorization = headers.get("Authorization");
+  if (pathname === "/.well-known/fluxer") {
+    assert.equal(authorization, null);
+    return Response.json({ endpoints: { api_public: origin + "/api", gateway } });
+  }
+  assert.match(authorization, /^Bot /);
+  const { accountId } = requireBot(authorization.slice(4));
+  if (pathname === "/api/v1/gateway/bot") {
+    registryChecks.push(accountId);
+    return Response.json({ url: gateway, shards: accountId === "alpha" ? 2 : 1 });
+  }
+  const route = /^\/api\/v1\/channels\/(20|21|23)(?:\/(messages|typing))?$/.exec(pathname);
+  if (!route) {
+    unexpected.push(pathname);
+    assert.fail("Unexpected fixture API request");
+  }
+  const [, target, operation] = route;
+  if (init.method === "GET" && !operation) {
+    lookups.push({ accountId, target });
+    return Response.json({ id: target, guild_id: target === "23" ? "999" : guildId });
+  }
+  if (init.method === "POST" && operation === "typing") return new Response(null, { status: 204 });
+  assert.equal(init.method, "POST");
+  assert.equal(operation, "messages");
+  const form = init.body instanceof FormData ? init.body : init.body instanceof ReadableStream
+    ? await new Response(init.body, { headers }).formData() : undefined;
+  const fields = JSON.parse(form ? form.get("payload_json") : init.body);
+  const file = form?.get("files[0]");
+  posts.push({ accountId, target, fields, bytes: file ? Buffer.from(await file.arrayBuffer()) : undefined });
+  return Response.json({ id: String(1000 + posts.length), channel_id: target });
+};
+globalThis.fetch.mock = {};
+
+const { plugin } = await import(pathToFileURL(join(staged, "dist/index.js")));
+assert.deepEqual(plugin.config.listAccountIds(cfg).sort(), ["alpha", "beta"]);
+const resolve = (accountId, config = cfg) => plugin.config.resolveAccount(config, accountId);
+const configured = (account) => plugin.config.isConfigured(account, cfg);
+const enabled = (account) => plugin.config.isEnabled(account, cfg);
+for (const [id, raw] of Object.entries({ alpha, beta })) {
+  const account = resolve(id);
+  assert.equal(account.accountId, id);
+  assert.equal(account.token, raw.token);
+  assert.ok(enabled(account) && configured(account));
+}
+for (const field of ["origin", "token", "enabled"]) {
+  const incomplete = { ...beta };
+  delete incomplete[field];
+  const config = { channels: { [channel]: { accounts: { beta: incomplete } } } };
+  const account = resolve("beta", config);
+  assert.ok(!enabled(account) || !configured(account), "Named account inherited a missing " + field);
+}
+
+const expected = new Map([
+  ["103", { accountId: "alpha", agentId: "fixture", target: "20" }],
+  ["101", { accountId: "alpha", agentId: "fixture", target: "20" }],
+  ["102", { accountId: "beta", agentId: "fixture", target: "20" }],
+  ["104", { accountId: "alpha", agentId: "override", target: "21" }],
+  ["110", { accountId: "alpha", agentId: "fixture", target: "20" }],
+  ["111", { accountId: "beta", agentId: "fixture", target: "20" }],
+]);
+const dispatched = new Map();
+const bindingMatches = [];
+const failures = [];
+const channelRuntime = {
+  routing: {
+    resolveAgentRoute(input) {
+      if (input.peer.id === "29") throw new Error("Fixture route unavailable");
+      const route = resolveAgentRoute(input);
+      bindingMatches.push({ accountId: input.accountId, peerId: input.peer.id, matchedBy: route.matchedBy });
+      return route;
+    },
+  },
+  text: { chunkText },
+  inbound: {
+    buildContext: buildChannelInboundEventContext,
+    async dispatch(params) {
+      const id = params.ctxPayload.MessageSid;
+      try {
+        assert.ok(expected.has(id), `Unexpected inbound dispatch for message ${id}`);
+        const { accountId, agentId, target } = expected.get(id);
+        const sessionKey = "agent:" + agentId + ":" + channel + ":channel:" + accountId + "-" + target;
+        assert.equal(params.accountId, accountId);
+        assert.equal(params.ctxPayload.AccountId, accountId);
+        assert.deepEqual(params.route, { agentId, sessionKey });
+        assert.equal(params.ctxPayload.SessionKey, sessionKey);
+        assert.equal(params.ctxPayload.OriginatingTo, channel + ":" + target);
+        const turn = await dispatchChannelInboundTurn({
+          ...params,
+          dispatchReplyFromConfig: async ({ dispatcher }) => {
+            const queuedFinal = dispatcher.sendFinalReply({ text: "Automatic " + id });
+            return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+          },
+        });
+        dispatched.set(id, sessionKey);
+        return turn;
+      } catch (error) {
+        failures.push(error);
+        throw error;
+      }
+    },
+  },
+};
+function start(accountId, config = cfg) {
+  const abort = new AbortController();
+  const run = { abort, status: { accountId }, warnings: [] };
+  run.task = plugin.gateway.startAccount({
+    cfg: config, accountId, account: resolve(accountId, config), abortSignal: abort.signal, channelRuntime,
+    log: { warn: line => run.warnings.push(JSON.parse(line).event) },
+    getStatus: () => run.status, setStatus: status => { run.status = status; },
+  });
+  run.task.catch(error => failures.push(error));
+  return run;
+}
+async function waitFor(predicate, message) {
+  // The pinned SDK can initialize its state database on the first dispatched
+  // turn; poll a condition with a bounded deadline rather than a fixed delay.
+  const deadline = performance.now() + 10_000;
+  while (!predicate() && !failures.length && performance.now() < deadline) await sleep(10);
+  if (failures.length) throw failures[0];
+  assert.ok(predicate(), message + "; dispatched message IDs: " + [...dispatched.keys()].join(", "));
+}
+
+async function checkNativeStop(hostModule) {
+  const { channelsHandlers } = await hostModule(nativeModules.channels);
+  const namedOnly = { ...cfg, channels: { [channel]: { accounts: { beta } } } };
+  for (const [config, expected] of [[namedOnly, "beta"], [legacyCfg, "default"]]) {
+    const stopped = [];
+    const responses = [];
+    await channelsHandlers["channels.stop"]({
+      params: { channel },
+      respond: (...args) => responses.push(args),
+      context: {
+        getRuntimeConfig: () => config,
+        getRuntimeSnapshot: () => ({ channels: {}, channelAccounts: {} }),
+        stopChannel: async (...args) => stopped.push(args),
+      },
+    });
+    assert.deepEqual(stopped, [[channel, expected]], "Native stop must target the only configured account");
+    assert.deepEqual(responses, [[true, { channel, accountId: expected, stopped: true }, undefined]]);
+  }
+}
+
+async function checkNativeDelivery(hostModule) {
+  const { i: resolveDeliveryTarget } = await hostModule(nativeModules.cron);
+  const { t: resolveAgentDeliveryPlanWithSessionRoute } = await hostModule(nativeModules.agent);
+  const { y: commitConfirmedVisibleMessage } = await hostModule(nativeModules.recovery);
+  const legacyToken = process.env.FLUXER_BOT_TOKEN;
+  bots.set(legacyToken, { accountId: "default", botId: "92" });
+  const runningLegacy = start("default", legacyCfg);
+  try {
+    await waitFor(() => sockets.has("default"), "Legacy account must identify before READY");
+    sockets.get("default").ready();
+    await waitFor(() => runningLegacy.status.connected, "Legacy account must be connected");
+    const sessionContext = { usedSharedMainFallback: false };
+    // A flat account uses exactly the group scope of its matching binding,
+    // not necessarily the global groupScope. Exercise both real planners.
+    for (const [match, global, bound, expected, guildFilter = { guildId }] of [
+      [{ peer: { kind: "channel", id: "20" } }, "per-group", "main", "main"],
+      [{}, "main", "per-group", channel + ":channel:20"],
+      [{ guildId }, "per-group", "main", "main"],
+      [{ guildId }, "per-group", "main", "main", { guildIds: [guildId] }],
+      [{ guildId }, "per-group", "main", channel + ":channel:20", { guildIds: [guildId, "31"] }],
+    ]) {
+      const scoped = {
+        ...legacyCfg, channels: { [channel]: { enabled: true, origin, ...guildFilter } },
+        session: { groupScope: global },
+        bindings: [{ agentId: "fixture", match: { channel, accountId: "default", ...match },
+          session: { groupScope: bound } }],
+      };
+      const knownRoute = resolveAgentRoute({ cfg: scoped, channel, accountId: "default",
+        guildId: guildFilter.guildIds?.length > 1 ? undefined : guildId, peer: { kind: "channel", id: "20" } });
+      assert.equal(knownRoute.sessionKey, "agent:fixture:" + expected);
+      const cron = await resolveDeliveryTarget(scoped, "fixture", { channel, to: "20" }, { sessionContext });
+      const agent = await resolveAgentDeliveryPlanWithSessionRoute({
+        cfg: scoped, agentId: "fixture", requestedChannel: channel, explicitTo: "20", wantsDelivery: true,
+      });
+      assert.equal(cron.sessionRoute?.sessionKey, knownRoute.sessionKey, "Cron must use the binding scope for known destination facts");
+      assert.equal(agent.resolvedSessionKey, knownRoute.sessionKey, "Agent must use the binding scope for known destination facts");
+    }
+    for (const [config, accountId] of [[cfg, "alpha"], [cfg, "beta"], [legacyCfg, undefined]]) {
+      const bot = accountId ?? "default";
+      // Preserve the channel session used by the single-account plugin's native cron.
+      const sessionKey = "agent:fixture:" + channel + ":channel:" + (accountId ? accountId + "-" : "") + "20";
+      for (const to of ["20", channel + ":20"]) {
+        const label = bot + " " + to;
+        const cron = await resolveDeliveryTarget(config, "fixture", {
+          channel, to, accountId,
+        }, { sessionContext });
+        assert.ok(cron.ok, "Native cron must resolve " + label + ": " + cron.error?.message);
+        assert.equal(cron.sessionRoute?.sessionKey, sessionKey, "Native cron route for " + label);
+
+        const agent = await resolveAgentDeliveryPlanWithSessionRoute({
+          cfg: config, agentId: "fixture", requestedChannel: channel,
+          explicitTo: to, accountId, wantsDelivery: true,
+        });
+        assert.equal(agent.targetResolutionError, undefined, "Native agent plan must resolve " + label);
+        assert.equal(agent.resolvedSessionKey, sessionKey, "Native agent route for " + label);
+
+        // Pass the native planner's target unchanged: rewriting it here would mask
+        // a mismatch between the planner's session-route target and the adapter.
+        for (const [path, destination, selectedAccount] of [
+          ["cron", cron.to, cron.accountId],
+          ["agent --deliver", agent.resolvedTo, agent.resolvedAccountId],
+        ]) {
+          const text = "Native " + path + " " + label;
+          const before = posts.length;
+          await assert.doesNotReject(
+            plugin.outbound.sendText({ cfg: config, to: destination, accountId: selectedAccount, text }),
+            text + " must accept planner target " + JSON.stringify(destination),
+          );
+          assert.equal(posts.length, before + 1, text + " must post exactly once");
+          const { accountId: postedAccount, target, fields } = posts.at(-1);
+          assert.deepEqual([postedAccount, target, fields.content], [bot, "20", text]);
+          if (path === "cron" && bot === "default") {
+            const recorded = await commitConfirmedVisibleMessage({
+              config, channel, to: destination, accountId: selectedAccount, route: cron.sessionRoute,
+              payload: { text }, deliveryId: "legacy-cron-" + to, payloadIndex: 0,
+            });
+            assert.ok(recorded.ok && !recorded.skipped, "Legacy cron delivery must be recorded: " + JSON.stringify(recorded));
+          }
+        }
+      }
+    }
+    console.log("OpenClaw " + version + " native cron and agent --deliver planners preserved legacy/named session routing and delivered through the expected bot");
+  } finally {
+    runningLegacy.abort.abort();
+    await runningLegacy.task;
+    bots.delete(legacyToken);
+  }
+}
+
+// Abort a partial startup with a full queue. Nothing from this run may
+// dispatch, even if the same account starts successfully immediately after it.
+const partial = start("alpha");
+try {
+  await waitFor(() => sockets.has("alpha:1"), "Both shards must identify");
+  const first = sockets.get("alpha");
+  first.ready();
+  for (let i = 0; i < 33; i++) first.message(String(700 + i), "20");
+  assert.deepEqual(partial.warnings, ["startup_message_queue_full"]);
+} finally {
+  partial.abort.abort();
+  await partial.task;
+}
+assert.ok(!partial.status.connected && !dispatched.size && !posts.length);
+assert.equal(sockets.get("alpha").readyState, 3);
+assert.equal(sockets.get("alpha:1").readyState, 3);
+sockets.clear();
+registryChecks.length = 0;
+
+const runningAlpha = start("alpha");
+const runningBeta = start("beta");
+try {
+  await waitFor(() => sockets.has("alpha") && sockets.has("beta"), "Both accounts must independently identify before READY");
+  sockets.get("alpha").ready();
+  sockets.get("alpha").message("101", "20");
+  sockets.get("alpha").message("109", "29"); // Route lookup fails only for this buffered item.
+  sockets.get("alpha").message("103", "20");
+  sockets.get("alpha").message("101", "20"); // Replayed dispatch.
+  await waitFor(() => sockets.has("alpha:1"), "Second alpha shard must identify");
+  assert.ok(!runningAlpha.status.connected);
+  sockets.get("alpha:1").ready();
+  sockets.get("beta").ready();
+  await waitFor(() => runningAlpha.status.connected && runningBeta.status.connected, "Both accounts must be connected");
+  assert.ok(runningAlpha.warnings.includes("transport_event_failed"));
+  assert.deepEqual(registryChecks.sort(), ["alpha", "beta"]);
+  const alphaSocket = sockets.get("alpha");
+  const betaSocket = sockets.get("beta");
+  betaSocket.message("102", "20");
+  alphaSocket.message("104", "21");
+  // These must not dispatch: beta guard mismatch, other bot's mention, wrong guild.
+  betaSocket.message("105", "21");
+  betaSocket.message("106", "20", { content: "Hello <@90>", mentions: [{ id: "90" }] });
+  betaSocket.message("107", "20", { guild_id: "999" });
+  betaSocket.message("108", "20", { author: { id: "41" } }); // Beta's sender filter.
+  alphaSocket.message("110", "20", { guild_id: "31", author: { id: "41" } }); // Alpha's second community and no sender filter.
+  betaSocket.message("111", "20");
+  await waitFor(() => dispatched.size === expected.size, "Expected account-specific automatic replies");
+  assert.deepEqual(posts.filter(p => p.accountId === "alpha").map(p => p.fields.content).slice(0, 2),
+    ["Automatic 101", "Automatic 103"], "Early messages are delivered once, in wire order");
+  assert.notEqual(dispatched.get("101"), dispatched.get("102"), "Same agent and raw channel must not share sessions");
+  assert.ok(bindingMatches.some(({ accountId, peerId, matchedBy }) =>
+    accountId === "alpha" && peerId === "21" && matchedBy === "binding.peer"));
+  assert.deepEqual(posts.map(({ accountId, target, fields }) => [accountId, target, fields.content]).sort(),
+    [...expected].map(([id, { accountId, target }]) => [accountId, target, "Automatic " + id]).sort());
+
+  assert.equal(posts.find(post => post.fields.content === "Automatic 111").fields.message_reference, undefined);
+  assert.equal(posts.find(post => post.fields.content === "Automatic 110").fields.message_reference.message_id, "110");
+
+  const send = { cfg, to: channel + ":20", text: "Explicit beta text", accountId: "beta" };
+  await plugin.outbound.sendText(send);
+  await plugin.outbound.sendMedia({
+    ...send, accountId: "alpha", text: "Explicit alpha file", mediaUrl: doc, mediaAccess: { localRoots: [stateDir] },
+  });
+  const explicitVoice = {
+    ...send, payload: { audioAsVoice: true, mediaUrl: wav }, mediaAccess: { localRoots: [voiceDir] },
+  };
+  const originalVoiceTimeout = AbortSignal.timeout;
+  const beforeVoice = posts.length;
+  const voiceBudgets = [];
+  try {
+    AbortSignal.timeout = ms => {
+      if (ms !== 46_000) return originalVoiceTimeout(ms);
+      voiceBudgets.push(ms);
+      return AbortSignal.abort(new DOMException("Fixture deadline", "TimeoutError"));
+    };
+    await assert.rejects(plugin.outbound.sendPayload(explicitVoice), /fluxer_voice_preparation_timeout/);
+    assert.equal(posts.length, beforeVoice, "The named bot does not upload after a source load timeout");
+    assert.deepEqual(voiceBudgets, [46_000], "Explicit voice uses the selected named bot's deadline");
+  } finally {
+    AbortSignal.timeout = originalVoiceTimeout;
+  }
+  await plugin.outbound.sendPayload(explicitVoice);
+  const [text, media, voice] = posts.slice(-3);
+  assert.deepEqual([text.accountId, text.target, text.fields.content], ["beta", "20", "Explicit beta text"]);
+  assert.deepEqual([media.accountId, media.target, media.fields.content], ["alpha", "20", "Explicit alpha file"]);
+  assert.deepEqual(media.bytes, await readFile(doc));
+  assert.deepEqual([voice.accountId, voice.target, voice.fields.flags], ["beta", "20", 8192]);
+  assert.deepEqual(voice.bytes, audio);
+
+  if (nativeModules) {
+    // Exercise native OpenClaw paths in process, without a model turn or Gateway.
+    const hostModule = name => import(pathToFileURL(join(sdkPath, "dist", name)));
+    const { C: setActivePluginRegistry } = await hostModule(nativeModules.registry);
+    const { t: createEmptyPluginRegistry } = await hostModule(nativeModules.empty);
+    const registry = createEmptyPluginRegistry();
+    registry.channels.push({ pluginId: channel, plugin, source: join(staged, "dist/index.js") });
+    setActivePluginRegistry(registry, "fluxer-fixture");
+    try {
+      // The global owner list names the provider before the Fluxer account.
+      // An account key can also be the name of another provider.
+      const { resolveCommandAuthorizationAsync } = await sdk("command-auth-native");
+      const ownerCfg = { commands: { ownerAllowFrom: [channel + ":discord:33"] } };
+      for (const [provider, sender, expected] of [[channel, "discord:33", true], ["discord", "33", false]]) {
+        const owner = await resolveCommandAuthorizationAsync({
+          cfg: ownerCfg, commandAuthorized: false,
+          ctx: { Provider: provider, Surface: provider, OriginatingChannel: provider,
+            ChatType: "channel", SenderId: sender, From: provider + ":channel:20", CommandAuthorized: false },
+        });
+        assert.equal(owner.senderIsOwner, expected, provider + " owner scope");
+      }
+      await checkNativeStop(hostModule);
+      await checkNativeDelivery(hostModule);
+      if (nativeModules.tools) {
+        const { t: createOpenClawTools } = await hostModule(nativeModules.tools);
+        const { O: setRuntimeConfigSnapshot, t: clearRuntimeConfigSnapshot } =
+          await hostModule(nativeModules.snapshot);
+        setRuntimeConfigSnapshot(cfg);
+        try {
+          const message = createOpenClawTools({
+            config: cfg, disablePluginTools: true, workspaceDir: stateDir,
+            agentChannel: channel, agentAccountId: "beta", currentChannelId: "20",
+          }).find(tool => tool.name === "message");
+          assert.ok(message, "Native message tool should be available");
+          const params = { action: "send", channel, target: channel + ":20" };
+          for (const [label, selected] of [["explicit", { accountId: "beta" }], ["current", {}]]) {
+            const content = "Native " + label + " account send";
+            await message.execute("fixture-message-" + label, { ...params, ...selected, message: content });
+            assert.deepEqual([posts.at(-1).accountId, posts.at(-1).target, posts.at(-1).fields.content],
+              ["beta", "20", content]);
+          }
+          const beforeUnknown = posts.length;
+          await assert.rejects(message.execute("fixture-message-unknown", {
+            ...params, accountId: "unknown", message: "Must not send",
+          }));
+          assert.equal(posts.length, beforeUnknown);
+          console.log("OpenClaw " + version + " native message tool selected explicit/current named account and rejected an unknown account");
+        } finally {
+          clearRuntimeConfigSnapshot();
+        }
+      }
+    } finally {
+      setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-fixture-reset");
+    }
+  }
+
+  const beforeDenials = posts.length;
+  const lookupCount = lookups.length;
+  await assert.rejects(plugin.outbound.sendText({ ...send, accountId: "unknown" }));
+  assert.equal(lookups.length, lookupCount, "Unknown account must not try another bot's transport");
+  await assert.rejects(plugin.outbound.sendText({ ...send, to: channel + ":23" }));
+  assert.deepEqual(lookups.at(-1), { accountId: "beta", target: "23" });
+  runningBeta.abort.abort();
+  await runningBeta.task;
+  const afterStopLookups = lookups.length;
+  await assert.rejects(plugin.outbound.sendText(send));
+  assert.equal(lookups.length, afterStopLookups, "Stopped account must not try another bot's transport");
+  assert.equal(posts.length, beforeDenials);
+  assert.equal(runningBeta.status.connected, false);
+  assert.equal(betaSocket.readyState, 3);
+  assert.equal(runningAlpha.status.connected, true);
+  await plugin.outbound.sendText({ ...send, accountId: "alpha", text: "Alpha survives beta shutdown" });
+  assert.equal(posts.at(-1).accountId, "alpha");
+  assert.deepEqual(unexpected, []);
+} finally {
+  runningAlpha.abort.abort();
+  runningBeta.abort.abort();
+  await Promise.allSettled([runningAlpha.task, runningBeta.task]);
+}
+console.log("OpenClaw " + version + " packaged named-account routing, isolated bot transport and outbound text/media/voice smoke passed (mock Fluxer)");

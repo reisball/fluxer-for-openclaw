@@ -1,0 +1,526 @@
+// Exercise the packaged plugin, native host message tool and real ingress,
+// queue and direct adapter. Every Fluxer request is handled by the local fixture.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import { nativeToneWav } from "../test/fixtures/voice.ts";
+
+const [staged, stateDir] = process.argv.slice(2);
+process.env.OPENCLAW_STATE_DIR = stateDir;
+process.env.OPENCLAW_CONFIG_PATH = join(stateDir, "openclaw.json");
+const sdkPath = join(staged, "node_modules/openclaw");
+const hostModule = name => import(pathToFileURL(join(sdkPath, "dist", name)));
+const sdk = name => hostModule("plugin-sdk/" + name + ".js");
+const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8"));
+const native = {
+  "2026.11.12": {
+    registry: "runtime-Bt3Mq61b.mjs", empty: "registry-empty-DczuQDzf.mjs",
+    runner: "message-action-runner-CvbfJ67B.mjs", tools: "openclaw-tools-CWxeo_zi.mjs",
+    turn: "message-action-turn-capability-BVGooYl8.mjs", mint: "r", revoke: "l",
+    route: "agent-runner-utils-BZQEQOYI.mjs", policy: "runtime-policy-session-key-BvTK5gWQ.mjs",
+    outboundSession: "outbound-session-GAjuxExT.mjs", deliveryPlan: "agent-delivery-CV_67IZL.mjs",
+  },
+  "2026.12.1": {
+    registry: "runtime-Bp-aPyRe.mjs", empty: "registry-empty-BemZ6KCg.mjs",
+    runner: "message-action-runner-BGitXzOe.mjs", tools: "openclaw-tools-D9no2XGP.mjs",
+    turn: "message-action-turn-capability-Dw-84tos.mjs", mint: "i", revoke: "u",
+    route: "agent-runner-utils-Bul36HgK.mjs", policy: "runtime-policy-session-key-DuRtrvh2.mjs",
+    outboundSession: "outbound-session-CXmgom1e.mjs", deliveryPlan: "agent-delivery-C2K1ajT3.mjs",
+  },
+  "2026.12.2": {
+    registry: "runtime-DLcc1auB.mjs", empty: "registry-empty-BemZ6KCg.mjs",
+    runner: "message-action-runner-Dkk8tZeZ.mjs", tools: "openclaw-tools-DDKT7FNr.mjs",
+    turn: "message-action-turn-capability-CIh36A2L.mjs", mint: "i", revoke: "u",
+    route: "agent-runner-utils-DgRqLS7i.mjs", policy: "runtime-policy-session-key-DuRtrvh2.mjs",
+    outboundSession: "outbound-session-rvmEpG8K.mjs", deliveryPlan: "agent-delivery-CYFA8v08.mjs",
+  },
+}[version];
+assert.ok(native, "Update native smoke bindings for " + version);
+// Only this test fixture imports private exact-version native host entry points.
+const { C: setActivePluginRegistry } = await hostModule(native.registry);
+const { t: createEmptyPluginRegistry } = await hostModule(native.empty);
+const { n: runMessageAction } = await hostModule(native.runner);
+const { t: createOpenClawTools } = await hostModule(native.tools);
+const { [native.mint]: mint, [native.revoke]: revoke } = await hostModule(native.turn);
+const { a: buildThreadingToolContext } = await hostModule(native.route);
+const { t: resolveRuntimePolicySessionKey } = await hostModule(native.policy);
+const { a: resolveOutboundSessionRoute } = await hostModule(native.outboundSession);
+const { t: resolveAgentDeliveryPlanWithSessionRoute } = await hostModule(native.deliveryPlan);
+const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await sdk("channel-inbound");
+const { resolveStableChannelMessageIngress } = await sdk("channel-ingress-runtime");
+const { resolveAgentRoute } = await sdk("routing");
+const { chunkText } = await sdk("reply-runtime");
+const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } = await sdk("runtime-config-snapshot");
+const { plugin } = await import(pathToFileURL(join(staged, "dist/index.js")));
+
+const channel = plugin.id;
+const origin = "https://dm.fluxer.invalid";
+const nextOrigin = "https://next.fluxer.invalid";
+const gatewayFor = origin => origin.replace(/^https:/, "wss:") + "/ws";
+const alpha = { enabled: true, origin, token: "fixture-alpha", dmPolicy: "allowlist", allowFrom: ["40"],
+  // Deliberately excludes all DM targets.
+  channels: { "20": {} }, replyToMode: "off",
+};
+process.env.FLUXER_BOT_TOKEN = "fixture-flat";
+const beta = { enabled: true, origin, token: "fixture-beta", dmPolicy: "allowlist", allowFrom: ["40"] };
+const cfg = {
+  channels: { [channel]: { accounts: { alpha, beta } } },
+  agents: { list: [{ id: "fixture", default: true, workspace: stateDir }] },
+  bindings: ["alpha", "beta"].map(accountId => ({
+    agentId: "fixture", match: { channel, accountId }, session: { dmScope: "per-channel-peer" },
+  })),
+  session: { dmScope: "main" },
+  logging: { file: join(stateDir, "fixture.log") },
+};
+await mkdir(stateDir, { recursive: true, mode: 0o700 });
+await writeFile(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify(cfg));
+
+const sockets = new Map();
+const posts = [];
+const lookups = [];
+const unexpected = [];
+let dmChannel = { id: "22", type: 1, recipients: [{ id: "40" }] };
+function fixtureAccount(token) {
+  switch (token) {
+    case alpha.token: return "alpha";
+    case beta.token: return "beta";
+    case "fixture-flat": return "default";
+    default: assert.fail("Unrecognized fixture bot token");
+  }
+}
+globalThis.WebSocket = class extends EventEmitter {
+  readyState = 1;
+  constructor(url) {
+    super();
+    assert.ok([origin, nextOrigin].some(origin => url === gatewayFor(origin) + "?v=1&encoding=json"));
+    queueMicrotask(() => this.frame({ op: 10, d: { heartbeat_interval: 60_000 } }));
+  }
+  frame(frame) { this.emit("message", JSON.stringify(frame)); }
+  send(data) {
+    const frame = JSON.parse(data);
+    if (frame.op === 1) return this.frame({ op: 11 });
+    assert.equal(frame.op, 2);
+    const accountId = fixtureAccount(frame.d.token);
+    sockets.set(accountId, this);
+    queueMicrotask(() => this.frame({ op: 0, t: "READY", d: {
+      user: { id: accountId === "alpha" ? "90" : "91", bot: true },
+      session_id: "fixture-" + accountId, guilds: [],
+    } }));
+  }
+  message(id, channelType, sender = "40") {
+    this.frame({ op: 0, t: "MESSAGE_CREATE", s: Number(id), d: {
+      id, channel_type: channelType, channel_id: "22", author: { id: sender },
+      type: 0, content: "Hello in DM", mentions: [],
+    } });
+  }
+  close() { this.readyState = 3; }
+};
+
+globalThis.fetch = async (url, init) => {
+  const { pathname, origin: destination } = new URL(url);
+  if (![origin, nextOrigin].includes(destination)) {
+    unexpected.push("Unexpected fixture origin");
+    assert.fail("Unexpected network destination");
+  }
+  assert.equal(init.redirect, "error");
+  const authorization = new Headers(init.headers).get("Authorization");
+  const gateway = gatewayFor(destination);
+  if (pathname === "/.well-known/fluxer") {
+    assert.equal(authorization, null);
+    return Response.json({ endpoints: { api_public: destination + "/api", gateway } });
+  }
+  assert.ok(authorization?.startsWith("Bot "));
+  const accountId = fixtureAccount(authorization.slice(4));
+  if (pathname === "/api/v1/gateway/bot") return Response.json({ url: gateway, shards: 1 });
+  const match = /^\/api\/v1\/channels\/(20|22|23)(?:\/(messages|typing))?$/.exec(pathname);
+  if (!match) {
+    unexpected.push(pathname);
+    assert.fail("Unexpected fixture API request");
+  }
+  const [, target, operation] = match;
+  if (init.method === "GET" && !operation) {
+    lookups.push({ accountId, target });
+    return Response.json(target === "22" ? dmChannel : { id: target, type: target === "23" ? 3 : 0, guild_id: "30" });
+  }
+  assert.equal(init.method, "POST");
+  if (operation === "typing") return new Response(null, { status: 204 });
+  assert.equal(operation, "messages");
+  const form = init.body instanceof FormData ? init.body : init.body instanceof ReadableStream
+    ? await new Response(init.body, { headers: init.headers }).formData() : undefined;
+  const fields = JSON.parse(form ? form.get("payload_json") : init.body);
+  const file = form?.get("files[0]");
+  posts.push({ accountId, target, fields, bytes: file ? Buffer.from(await file.arrayBuffer()) : undefined });
+  return Response.json({ id: String(1000 + posts.length), channel_id: target });
+};
+globalThis.fetch.mock = {};
+
+const fixtureFile = join(stateDir, "example.txt");
+await writeFile(fixtureFile, "fixture bytes\n");
+const opusFile = join(stateDir, "voice-note.ogg");
+const opus = execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "wav", "-i", "pipe:0",
+  "-c:a", "libopus", "-f", "ogg", "pipe:1"], { input: nativeToneWav(), timeout: 5000 });
+await writeFile(opusFile, opus);
+const failures = [];
+let done = false;
+let replay;
+let outsideTurn;
+const observed = [];
+const nativePlugin = {
+  ...plugin,
+  actions: {
+    ...plugin.actions,
+    async prepareSendPayload(input) {
+      const prepared = await plugin.actions.prepareSendPayload(input);
+      if (prepared) observed.push(input.ctx);
+      return prepared;
+    },
+  },
+  outbound: {
+    ...plugin.outbound,
+    sendPayload(ctx) {
+      if (ctx.payload?.channelData?.fluxerCurrentDmReply) replay = ctx;
+      return plugin.outbound.sendPayload(ctx);
+    },
+  },
+};
+
+const registry = createEmptyPluginRegistry();
+registry.channels.push({ pluginId: channel, plugin: nativePlugin, source: join(staged, "dist/index.js") });
+setActivePluginRegistry(registry, "fluxer-dm-fixture");
+setRuntimeConfigSnapshot(cfg);
+const controllers = [];
+function start(accountId, accountConfig = cfg, check = checkDm) {
+  const abort = new AbortController();
+  controllers.push(abort);
+  let status = { accountId };
+  const task = plugin.gateway.startAccount({
+    cfg: accountConfig, accountId, account: plugin.config.resolveAccount(accountConfig, accountId), abortSignal: abort.signal,
+    getStatus: () => status, setStatus: value => { status = value; },
+    channelRuntime: {
+      routing: { resolveAgentRoute }, text: { chunkText },
+      inbound: {
+        ingress: { resolveStable: resolveStableChannelMessageIngress },
+        buildContext: buildChannelInboundEventContext,
+        async dispatch(input) {
+          try {
+            assert.equal(input.ctxPayload.MessageSid, "101", "only the admitted direct event may dispatch");
+            return await dispatchChannelInboundTurn({
+              ...input,
+              dispatchReplyFromConfig: async ({ dispatcher }) => {
+                await check(input);
+                const queuedFinal = dispatcher.sendFinalReply({ text: "Automatic DM reply" });
+                return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+              },
+            });
+          } catch (error) {
+            failures.push(error);
+            throw error;
+          } finally {
+            done = true;
+          }
+        },
+      },
+    },
+  });
+  task.catch(error => failures.push(error));
+  return { task, abort, connected: () => status.connected };
+}
+
+function postsSince(count) {
+  return posts.slice(count).map(p => [p.accountId, p.target, p.fields.content, p.fields.message_reference?.message_id]);
+}
+async function checkDm(input) {
+  const p = input.ctxPayload;
+  assert.equal(p.ChatType, "direct");
+  assert.equal(p.NativeChannelId, "22");
+  assert.equal(p.AccountId, "alpha");
+  assert.equal(p.SenderId, "40");
+  assert.equal(p.SessionKey, "agent:fixture:" + channel + ":alpha:direct:40");
+  const toolContext = { ...buildThreadingToolContext({ config: cfg, sessionCtx: p }), currentChatType: p.ChatType };
+  assert.equal(toolContext.currentMessageId, p.MessageSid);
+  assert.equal(toolContext.currentChannelProvider, channel);
+  const runId = "fixture-dm-run";
+  const sessionId = "session-fixture-dm";
+  const source = { agentId: "fixture", sessionId, sessionKey: p.SessionKey, runId,
+    requesterAccountId: p.AccountId, requesterSenderId: p.SenderId, toolContext };
+  const token = mint(source);
+  const send = { action: "send", channel, target: channel + ":22" };
+  const message = createOpenClawTools({
+    config: cfg, disablePluginTools: true, workspaceDir: stateDir, runId, sessionId,
+    agentSessionKey: p.SessionKey, runSessionKey: p.SessionKey, requesterAgentIdOverride: "fixture",
+    agentChannel: channel, agentAccountId: p.AccountId, agentTo: p.OriginatingTo,
+    currentChannelId: toolContext.currentChannelId, currentMessageId: toolContext.currentMessageId,
+    currentChatType: p.ChatType, requesterSenderId: p.SenderId, messageActionTurnCapability: token,
+  }).find(tool => tool.name === "message");
+  assert.ok(message, "native message tool is available");
+  function nativeSend(params = {}, options = {}) {
+    return runMessageAction({ cfg, ...source, actionOrigin: "message-tool", action: "send",
+      params: { ...send, message: "Must not send", ...params }, defaultAccountId: "alpha", ...options,
+    });
+  }
+  outsideTurn = nativeSend;
+
+  try {
+    let count = posts.length;
+    const nativeText = await message.execute("fixture-message-dm-text", { ...send, message: "Tool DM reply", replyTo: "101" });
+    assert.deepEqual(postsSince(count), [["alpha", "22", "Tool DM reply", "101"]]);
+    assert.ok(!JSON.stringify(nativeText).includes("fluxerCurrentDmReply"), "never expose the capability key to the model");
+    assert.ok(!JSON.stringify(nativeText).includes(replay.payload.channelData.fluxerCurrentDmReply),
+      "never expose the capability value to the model");
+    const routeInput = {
+      cfg, channel, plugin: nativePlugin, accountId: "alpha", agentId: "fixture",
+      target: send.target, currentSessionKey: p.SessionKey,
+    };
+    const binding = resolveAgentRoute({ ...routeInput, peer: { kind: "direct", id: "40" } });
+    assert.equal(binding.dmScope, "per-channel-peer");
+    assert.notEqual(binding.sessionKey, p.SessionKey, "fixture binding differs from the admitted account-scoped route");
+    const dmRoute = await resolveOutboundSessionRoute(routeInput);
+    assert.equal(dmRoute.chatType, "direct");
+    assert.equal(dmRoute.sessionKey, p.SessionKey);
+    assert.equal(dmRoute.baseSessionKey, p.SessionKey);
+    for (const sessionRouteMode of ["plugin-only", "allow-fallback"]) {
+      const plan = await resolveAgentDeliveryPlanWithSessionRoute({
+        cfg, agentId: "fixture", requestedChannel: channel, explicitTo: send.target, accountId: "alpha",
+        currentSessionKey: p.SessionKey, preparedPlugin: nativePlugin, wantsDelivery: true, sessionRouteMode,
+      });
+      assert.equal(plan.targetResolutionError, undefined);
+      assert.equal(plan.resolvedSessionKey, p.SessionKey);
+      assert.equal(plan.resolvedAccountId, "alpha");
+    }
+    assert.equal(observed[0].requesterAccountId, "alpha");
+    assert.equal(observed[0].requesterSenderId, "40");
+    assert.equal(observed[0].agentId, "fixture");
+    assert.equal(observed[0].sessionKey, p.SessionKey);
+    for (const contextChange of [
+      { agentId: "another-fixture" }, { agentId: undefined },
+      { sessionKey: "agent:fixture:main" }, { sessionKey: undefined },
+    ]) {
+      assert.equal(await plugin.actions.prepareSendPayload({
+        ctx: { ...observed[0], ...contextChange }, to: send.target, payload: { text: "Fixture" },
+      }), undefined, "DM proof minting requires the admitted agent and session");
+    }
+
+    count = posts.length;
+    await message.execute("fixture-message-dm-implicit-target", { action: "send", message: "Implicit current DM" });
+    assert.deepEqual(postsSince(count), [["alpha", "22", "Implicit current DM", undefined]]);
+
+    count = posts.length;
+    const longText = "abc ".repeat(600).trimEnd();
+    await message.execute("fixture-message-dm-chunks", { ...send, message: longText, replyTo: "101" });
+    assert.deepEqual(postsSince(count).map(p => p[3]), ["101", undefined]);
+    assert.deepEqual(postsSince(count).map(p => p[2]), chunkText(longText, 1900));
+
+    count = posts.length;
+    await message.execute("fixture-message-dm-opus", { ...send, media: opusFile, asVoice: true, replyTo: "101" });
+    assert.deepEqual(postsSince(count), [["alpha", "22", undefined, "101"]]);
+    const voice = posts.at(-1);
+    assert.equal(voice.fields.flags, 8192);
+    assert.equal(voice.fields.attachments.length, 1);
+    assert.equal(voice.fields.attachments[0].duration, 1);
+    assert.ok(Buffer.from(voice.fields.attachments[0].waveform, "base64").some(point => point > 0));
+    assert.equal(voice.bytes.toString("ascii", 0, 4), "RIFF");
+    assert.equal(voice.bytes.toString("ascii", 8, 12), "WAVE");
+    assert.equal(voice.bytes.readUInt16LE(34), 16);
+
+    count = posts.length;
+    await message.execute("fixture-message-dm-opus-file", { ...send, message: "Ordinary audio attachment", filePath: opusFile });
+    assert.deepEqual(postsSince(count), [["alpha", "22", "Ordinary audio attachment", undefined]]);
+    assert.equal((posts.at(-1).fields.flags ?? 0) & 8192, 0);
+    assert.deepEqual(posts.at(-1).bytes, opus);
+
+    count = posts.length;
+    await message.execute("fixture-message-dm-media", { ...send, message: "Tool DM attachment", filePath: fixtureFile });
+    assert.deepEqual(postsSince(count), [["alpha", "22", "Tool DM attachment", undefined]]);
+    assert.equal(posts.at(-1).bytes.toString(), "fixture bytes\n");
+    assert.ok(replay, "native host used the real queued payload adapter");
+
+    const queued = { ...replay, payload: JSON.parse(JSON.stringify(replay.payload)) };
+    await assert.rejects(plugin.outbound.sendPayload({ ...queued, accountId: "beta" }));
+    await assert.rejects(plugin.outbound.sendPayload({ ...queued, to: channel + ":23" }));
+    await assert.rejects(plugin.outbound.sendPayload({ ...queued, replyToId: "102" }));
+
+    count = posts.length;
+    for (const [params, options] of [
+      [{ target: channel + ":23" }, {}],
+      [{ accountId: "beta" }, {}],
+      [{ replyTo: "102" }, {}],
+      [{}, { requesterSenderId: "alpha:41" }],
+      [{}, { requesterAccountId: "beta" }],
+      [{}, { toolContext: { ...toolContext, currentMessageId: "109" } }],
+      [{}, { toolContext: { ...toolContext, currentChannelProvider: "discord" } }],
+      [{}, { toolContext: { ...toolContext, currentChannelId: "23" } }],
+      [{}, { toolContext: { ...toolContext, currentChatType: "channel" } }],
+      [{}, { forceCoreDelivery: true }],
+      [{}, { requireQueuePersistence: true }],
+    ]) await assert.rejects(nativeSend(params, options));
+    assert.deepEqual(postsSince(count), []);
+
+    for (const wrong of [
+      { id: "23", type: 1, recipients: [{ id: "40" }] },
+      { id: "22", recipients: [{ id: "40" }] },
+      { id: "22", type: 3, recipients: [{ id: "40" }] },
+      { id: "22", type: 1, recipients: [{ id: "41" }] },
+      { id: "22", type: 1, guild_id: "30", recipients: [{ id: "40" }] },
+    ]) {
+      const good = dmChannel;
+      dmChannel = wrong;
+      try { await assert.rejects(nativeSend()); } finally { dmChannel = good; }
+    }
+
+    // Revocation is read from the current host snapshot, including after the
+    // SDK's dispatch hook and before the plugin starts writing to Fluxer.
+    const revoked = structuredClone(cfg);
+    revoked.channels[channel].accounts.alpha.allowFrom = ["41"];
+    setRuntimeConfigSnapshot(revoked);
+    try {
+      await assert.rejects(plugin.outbound.sendPayload(queued));
+    } finally {
+      setRuntimeConfigSnapshot(cfg);
+    }
+    await assert.rejects(plugin.outbound.sendPayload({
+      ...queued, onPlatformSendDispatch: async () => setRuntimeConfigSnapshot(revoked),
+    }));
+    setRuntimeConfigSnapshot(cfg);
+    assert.deepEqual(postsSince(count), []);
+  } finally {
+    revoke(token);
+  }
+}
+
+const alphaRun = start("alpha");
+const betaRun = start("beta");
+async function waitFor(predicate) {
+  const until = performance.now() + 15_000;
+  while (!predicate() && !failures.length && performance.now() < until) await sleep(10);
+  if (failures.length) throw failures[0];
+  assert.ok(predicate(), "DM fixture did not finish in time");
+}
+try {
+  await waitFor(() => alphaRun.connected() && betaRun.connected());
+  const socket = sockets.get("alpha");
+  socket.message("97", 3);
+  socket.message("98", 1, "41");
+  socket.message("101", 1);
+  await waitFor(() => done);
+  assert.equal(posts.at(-1).fields.content, "Automatic DM reply");
+  const count = posts.length;
+  await assert.rejects(outsideTurn());
+  await assert.rejects(plugin.outbound.sendText({ cfg, accountId: "alpha", to: channel + ":22", text: "Unsolicited" }));
+  await assert.rejects(plugin.outbound.sendPayload({ cfg, accountId: "alpha", to: channel + ":22",
+    payload: { text: "Forged", channelData: { fluxerCurrentDmReply: "fake" } } }));
+  for (const target of ["22", "23"]) await assert.rejects(plugin.outbound.sendText({
+    cfg, accountId: "beta", to: channel + ":" + target, text: "Unsolicited",
+  }));
+  // The reserved DM marker is never a community-send fallback. Exercise
+  // malformed / unknown markers without allowing a transport lookup or write.
+  const allowedCommunity = { cfg, accountId: "alpha", to: channel + ":20" };
+  const lookupCount = lookups.length;
+  for (const marker of [undefined, null, 0, "unknown"]) {
+    await assert.rejects(plugin.outbound.sendPayload({
+      ...allowedCommunity, payload: { text: "Fixture", channelData: { fluxerCurrentDmReply: marker } },
+    }), /requires an authorized reply/);
+  }
+  assert.equal(lookups.length, lookupCount);
+  assert.deepEqual(postsSince(count), []);
+  const queued = { ...replay, payload: JSON.parse(JSON.stringify(replay.payload)) };
+  alphaRun.abort.abort();
+  await alphaRun.task;
+  await assert.rejects(plugin.outbound.sendPayload(queued), /requires an authorized reply/);
+
+  // The queued marker remains DM-only after the same account reconnects to
+  // a different origin, even when that config permits the numeric target.
+  const nextCfg = structuredClone(cfg);
+  nextCfg.channels[channel].accounts.alpha.origin = nextOrigin;
+  nextCfg.channels[channel].accounts.alpha.channels["22"] = {};
+  setRuntimeConfigSnapshot(nextCfg);
+  const nextRun = start("alpha", nextCfg);
+  await waitFor(() => nextRun.connected());
+  await assert.rejects(plugin.outbound.sendPayload({ ...queued, cfg: nextCfg }), /requires an authorized reply/);
+  assert.equal(lookups.length, lookupCount);
+  assert.deepEqual(postsSince(count), []);
+  assert.ok(lookups.some(p => p.accountId === "alpha" && p.target === "22"));
+  assert.deepEqual(unexpected, []);
+} finally {
+  for (const abort of controllers) abort.abort();
+  await Promise.allSettled([alphaRun.task, betaRun.task]);
+  clearRuntimeConfigSnapshot();
+  setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-dm-reset");
+}
+// Build the policy key independently, just as the hosted runner does before
+// minting its native message capability. Never key the fixture from a guessed alias.
+for (const { session, binding, base, expected } of [
+  { session: {}, base: "agent:fixture:main", expected: `agent:fixture:${channel}:default:direct:40` },
+  {
+    session: { mainKey: "personal", dmScope: "per-peer", identityLinks: { linked: [`${channel}:40`] } },
+    binding: { dmScope: "main" }, base: "agent:fixture:personal",
+    expected: `agent:fixture:${channel}:default:direct:linked`,
+  },
+  {
+    session: { dmScope: "main" }, binding: { dmScope: "per-channel-peer" },
+    base: `agent:fixture:${channel}:direct:40`, expected: `agent:fixture:${channel}:direct:40`,
+  },
+  {
+    session: { dmScope: "per-peer" }, base: "agent:fixture:direct:40", expected: "agent:fixture:direct:40",
+  },
+]) {
+  const { token, ...flat } = alpha;
+  const legacyCfg = {
+    ...cfg, channels: { [channel]: { ...flat, agentId: "fixture" } }, session,
+    bindings: [{ agentId: "fixture", match: { channel, accountId: "default" }, ...(binding && { session: binding }) }],
+  };
+  done = false;
+  setActivePluginRegistry(registry, "fluxer-flat-dm-fixture");
+  setRuntimeConfigSnapshot(legacyCfg);
+  const run = start("default", legacyCfg, async ({ ctxPayload: p, route }) => {
+    const nativeRoute = resolveAgentRoute({
+      cfg: legacyCfg, channel, accountId: "default", peer: { kind: "direct", id: "40" },
+    });
+    assert.equal(nativeRoute.sessionKey, base);
+    const policyKey = resolveRuntimePolicySessionKey({ cfg: legacyCfg, ctx: p, sessionKey: base, agentId: "fixture" });
+    assert.equal(policyKey, expected);
+    assert.equal(p.SessionKey, policyKey, "admitted DM context and native capability must share a session");
+    assert.equal(route.sessionKey, policyKey);
+    const runId = "fixture-flat-dm-run", sessionId = "session-fixture-flat-dm";
+    const toolContext = { ...buildThreadingToolContext({ config: legacyCfg, sessionCtx: p }), currentChatType: p.ChatType };
+    const capability = mint({
+      agentId: "fixture", sessionId, sessionKey: policyKey, runId,
+      requesterAccountId: p.AccountId, requesterSenderId: p.SenderId, toolContext,
+    });
+    try {
+      const message = createOpenClawTools({
+        config: legacyCfg, disablePluginTools: true, workspaceDir: stateDir, runId, sessionId,
+        agentSessionKey: policyKey, runSessionKey: p.SessionKey, requesterAgentIdOverride: "fixture",
+        agentChannel: channel, agentAccountId: p.AccountId, agentTo: p.OriginatingTo,
+        currentChannelId: toolContext.currentChannelId, currentMessageId: toolContext.currentMessageId,
+        currentChatType: p.ChatType, requesterSenderId: p.SenderId, messageActionTurnCapability: capability,
+      }).find(tool => tool.name === "message");
+      const count = posts.length;
+      await message.execute("fixture-flat-dm-text", {
+        action: "send", channel, target: channel + ":22", message: "Flat tool DM reply", replyTo: "101",
+      });
+      assert.deepEqual(postsSince(count), [["default", "22", "Flat tool DM reply", "101"]]);
+      const outbound = await resolveOutboundSessionRoute({
+        cfg: legacyCfg, channel, plugin: nativePlugin, accountId: "default", agentId: "fixture",
+        target: channel + ":22", currentSessionKey: p.SessionKey,
+      });
+      assert.equal(outbound.sessionKey, policyKey);
+    } finally { revoke(capability); }
+  });
+  try {
+    await waitFor(run.connected);
+    sockets.get("default").message("101", 1);
+    await waitFor(() => done);
+    assert.equal(posts.at(-1).fields.content, "Automatic DM reply");
+    assert.deepEqual(unexpected, []);
+  } finally {
+    run.abort.abort();
+    await run.task;
+    clearRuntimeConfigSnapshot();
+    setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-dm-reset");
+  }
+}
+console.log("OpenClaw " + version + " native DM tool, scoped transcript routing, and queue/adapter authorization smoke passed (mock Fluxer)");

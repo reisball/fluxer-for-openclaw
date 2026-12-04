@@ -1,14 +1,16 @@
+import type { ResolvedAgentRoute, RoutePeer } from "openclaw/plugin-sdk/routing";
+import type { resolveStableChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { messageTextLimit, type FluxerMessage, type FluxerReaction, type Transport } from "./transport.ts";
 import { attachmentFailureNotice, attachmentLimitNotice, discardStoredAttachments, releaseStoredAttachments } from "./inbound-attachments.ts";
 import { resolveAttachmentLimits, resolveOutboundAttachmentSettings } from "./attachment-limits.ts";
 import type { StoredAttachment } from "./inbound-attachments.ts";
 import { transcribeVoice } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
-import { deliverVoicePayload, voiceMediaOptions, type VoicePayload } from "./outbound-voice.ts";
+import { deliverVoicePayload, resolveVoiceMediaLoadTimeoutSeconds, voiceMediaOptions, type VoicePayload } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import { OutboundAttachmentError } from "./outbound-attachment-error.ts";
 import { createStatusCard, statusCardModes, statusCardSummaryPlacements, statusCardToolRows, type ConfirmedFinalReply, type StatusToolPresentation } from "./status-card.ts";
-import { channel, targetPrefix } from "./identity.ts";
+import { channel, targetPrefix, accountId, isNamedAccountId } from "./identity.ts";
 
 type CommandAuth = typeof import("openclaw/plugin-sdk/command-auth-native").resolveCommandAuthorizationAsync;
 type ReadSessionEntry = typeof import("openclaw/plugin-sdk/session-store-runtime").getSessionEntryAsync;
@@ -22,11 +24,14 @@ export type FluxerCommandSession = {
   lifecycleRevision?: string;
 };
 type CommandRoute = { agentId: string; sessionKey: string; matchedBy?: string };
-type CommandCandidate = { name: FluxerMenuCommand | "status"; body: string; hasArgs: boolean };
+type CommandCandidate = { name: FluxerMenuCommand | "status" | "stop"; body: string; hasArgs: boolean };
 type CommandMessage = Pick<FluxerMessage, "channelId" | "guildId" | "senderId" | "id" | "senderIsBot">;
+type CommandSender = { id: string; cfg: RoutingConfig; assertCurrent: () => void };
+type CommandAdmission = { sender: CommandSender; assertAuthorizedCurrent: () => void };
 type CommandDeps = {
   authorize?: CommandAuth;
   readSession?: (ctx: any, route: CommandRoute) => ReturnType<ReadSessionEntry>;
+  readConfig?: () => RoutingConfig | undefined;
 };
 export type FluxerMenuRequest = {
   name: FluxerMenuCommand;
@@ -36,6 +41,10 @@ export type FluxerMenuRequest = {
 };
 export type FluxerCommandIngress = CommandDeps & {
   onMenu?: (request: FluxerMenuRequest) => Promise<boolean>;
+  onAdmittedDmDispatch?: (turn: {
+    target: string; anchor: string; senderId: string; requesterId: string;
+    agentId: string; sessionKey: string;
+  }) => (() => void) | undefined;
 };
 
 function parseMenuCommand(text: string): (CommandCandidate & { name: FluxerMenuCommand }) | undefined {
@@ -46,35 +55,140 @@ function parseMenuCommand(text: string): (CommandCandidate & { name: FluxerMenuC
   return { name, body: match[2] ? `/${name} ${match[2]}` : `/${name}`, hasArgs: !!match[2] };
 }
 
-function resolveFluxerRoute(ctx: any, channelId: string, guildId?: string): CommandRoute | undefined {
-  const { account, channelRuntime: runtime, cfg } = ctx;
-  if (guildId !== account.guildId || !acceptsChannel(account, channelId)) return;
-  const route = runtime.routing.resolveAgentRoute({
-    cfg, channel, accountId, peer: { kind: "channel", id: channelId }, guildId,
-  });
-  return route.agentId === account.agentId && route.matchedBy?.startsWith("binding.")
-    ? route : undefined;
+function normalizedOrigin(origin: unknown) {
+  return typeof origin === "string" ? URL.parse(origin)?.origin : undefined;
+}
+
+function accountCommandScope(cfg: RoutingConfig, account: Account) {
+  type AccountOrigin = { enabled?: boolean; origin?: unknown };
+  const root = cfg.channels?.[channel] as (AccountOrigin & { accounts?: Record<string, AccountOrigin> }) | undefined;
+  const configured = account.named ? root?.accounts?.[account.accountId] : root;
+  const origin = normalizedOrigin(account.origin);
+  // A stale event must not acquire a grant for an account whose origin changed.
+  if (root?.enabled === false || normalizedOrigin(configured?.origin) !== origin ||
+      (account.enabled && configured?.enabled !== true)) return;
+  const accounts = [root, ...Object.entries(root?.accounts ?? {})
+    .filter(([id]) => isNamedAccountId(id)).map(([, config]) => config)];
+  // Disabling a configured bot must not silently restore bare grants on a different origin.
+  const origins = new Set(accounts.map(config => normalizedOrigin(config?.origin)).filter(Boolean));
+  return origins.size > 1 ? "qualified" : "raw";
+}
+
+async function prepareInboundSender(
+  ctx: any, senderId: string, deps?: CommandDeps, potentialCommand = true, preparedCfg?: RoutingConfig, launchCfg: RoutingConfig = ctx.cfg,
+) {
+  // Gateway account contexts retain their launch config. Read the published
+  // snapshot even when it has already changed before this turn starts.
+  let readConfig = () => launchCfg;
+  if (deps?.readConfig) {
+    const { readConfig: readSnapshot } = deps;
+    readConfig = () => readSnapshot() ?? launchCfg;
+  } else if (!deps?.authorize && (deps || potentialCommand)) {
+    const { getRuntimeConfigSnapshot } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
+    readConfig = () => getRuntimeConfigSnapshot() ?? launchCfg;
+  }
+  const cfg = preparedCfg ?? readConfig();
+  const scope = accountCommandScope(cfg, ctx.account);
+  if (!scope) return;
+  const textCommandsEnabled = cfg.commands?.text !== false;
+  const sender: CommandSender = {
+    cfg,
+    id: scope === "qualified" ? `${ctx.account.accountId}:${senderId}` : senderId,
+    assertCurrent() {
+      const current = readConfig();
+      if (accountCommandScope(current, ctx.account) !== scope ||
+          (potentialCommand && textCommandsEnabled && current.commands?.text === false)) {
+        throw new Error("Fluxer command account scope changed; send a new request.");
+      }
+      // Core receives the prepared snapshot, including its command and owner
+      // grants. Don't pass that snapshot through a reload at SDK handoff.
+      if (current !== cfg) {
+        throw new Error("Fluxer command configuration changed; send a new request.");
+      }
+    },
+  };
+  return sender;
+}
+
+type StopDetector = (
+  text: string, cfg: RoutingConfig, route: CommandRoute | undefined, community: boolean,
+  botUsername?: string,
+) => boolean;
+
+export async function loadFluxerStopDetector(): Promise<StopDetector> {
+  const [{ isAbortRequestText }, { buildMentionRegexes }, { parseAgentSessionKey }, { normalizeCommandBody }] =
+    await Promise.all([
+      import("openclaw/plugin-sdk/command-primitives-runtime"),
+      import("openclaw/plugin-sdk/channel-mention-gating"),
+      import("openclaw/plugin-sdk/routing"),
+      import("openclaw/plugin-sdk/command-auth-native"),
+    ]);
+  return (text, cfg, route, community, botUsername) => {
+    const isStop = (body: string) => isAbortRequestText(body, { botUsername });
+    const input = text.replace(/\r\n?/g, "\n");
+    const agentId = (route?.sessionKey && parseAgentSessionKey(route.sessionKey)?.agentId) || route?.agentId;
+    // The pinned SDKs expose the validated patterns, not Core's command
+    // mention stripper. Command stripping is independent of mention gating.
+    const mentions = community ? buildMentionRegexes(cfg, agentId).map(pattern =>
+      new RegExp(pattern.source, pattern.flags + "g")) : undefined;
+    const [fastAbortText, rawTriggerText, finalCommandText] = normalizeStopCommandText(input, mentions);
+    if (isStop(fastAbortText)) return true;
+    // Core's raw trigger handles phrases, not slash commands. The SDK's
+    // abort predicate has the same phrase semantics for non-slash text.
+    if (!rawTriggerText.startsWith("/") && isStop(rawTriggerText)) return true;
+    return normalizeCommandBody(finalCommandText ?? rawTriggerText, { botUsername }) === "/stop";
+  };
+}
+
+export function normalizeStopCommandText(text: string, mentions?: RegExp[]) {
+  const stripMentions = (body: string) => {
+    for (const mention of mentions ?? []) body = body.replace(mention, " ");
+    const stripped = body.replace(/@[0-9+]{5,}/g, " ").trim();
+    return stripped.startsWith("/") ? stripped : stripped.replace(/\s+/g, " ");
+  };
+  const stripped = mentions ? stripMentions(text) : text;
+  const commandText = stripped.replaceAll("\\n", " ").trim();
+  // Core fast abort keeps the original text for Fluxer's channel and
+  // direct contexts. Only the later command stages strip mentions.
+  return mentions ? [text, commandText, stripMentions(commandText)] as const : [text, commandText] as const;
 }
 
 async function authorizeMenuCommand(
-  ctx: any, message: CommandMessage, candidate: CommandCandidate, authorize?: CommandAuth,
-) {
-  const { cfg } = ctx;
+  ctx: any, message: CommandMessage, candidate: CommandCandidate, sender: CommandSender, authorize?: CommandAuth,
+  chatType: "channel" | "direct" = "channel",
+): Promise<CommandAdmission | undefined> {
+  const { account } = ctx;
+  const { cfg } = sender;
   if (message.senderIsBot !== false || cfg.commands?.text === false) return;
   const address = `${targetPrefix}${message.channelId}`;
   const resolve = authorize ?? (await import("openclaw/plugin-sdk/command-auth-native")).resolveCommandAuthorizationAsync;
-  // Fluxer chat admission is not command authority. Ask core for an explicit
-  // commands.allowFrom grant (channel-specific, or its native global fallback).
+  // Core owns grant selection (including its intentional wildcard and global fallback).
   const authority = await resolve({
     cfg, commandAuthorized: false,
     ctx: {
-      Provider: channel, Surface: channel, OriginatingChannel: channel, AccountId: accountId,
-      ChatType: "channel", From: address, To: address, SenderId: message.senderId,
+      Provider: channel, Surface: channel, OriginatingChannel: channel, AccountId: account.accountId,
+      ChatType: chatType, From: address, To: address, SenderId: sender.id,
       CommandBody: candidate.body, CommandAuthorized: false,
     },
   });
-  return authority.providerId === channel && authority.isAuthorizedSender === true &&
-    typeof authority.assertAuthorizedCurrent === "function" ? authority.assertAuthorizedCurrent : undefined;
+  const assertAuthorizedCurrent = authority.assertAuthorizedCurrent;
+  if (authority.providerId !== channel || !authority.isAuthorizedSender || typeof assertAuthorizedCurrent !== "function") return;
+  return { sender, assertAuthorizedCurrent() {
+    sender.assertCurrent();
+    assertAuthorizedCurrent();
+  } };
+}
+
+async function couldBeNativeCommand(body: string, cfg: RoutingConfig) {
+  if (body.startsWith("/")) return true;
+  const { shouldComputeCommandAuthorized, normalizeCommandBody } = await import("openclaw/plugin-sdk/command-auth-native");
+  if (shouldComputeCommandAuthorized(body, cfg)) return true;
+  // Configured reset triggers need not start with a slash.
+  const text = normalizeCommandBody(body.replaceAll("\n", " ")).toLowerCase();
+  return cfg.session?.resetTriggers?.some(trigger => {
+    const prefix = normalizeCommandBody(trigger).toLowerCase();
+    return prefix && (text === prefix || (text.startsWith(prefix) && /\s/.test(text.charAt(prefix.length))));
+  }) === true;
 }
 
 export async function readFluxerCommandSession(ctx: any, route: CommandRoute, read?: CommandDeps["readSession"]) {
@@ -98,19 +212,21 @@ async function prepareMenuSelection(
 ) {
   if (transport.signal.aborted || reaction.userId !== expected.userId || reaction.userId === transport.botId ||
       reaction.channelId !== expected.channelId || !isId(reaction.userId) || !isId(reaction.messageId) ||
-      !expected.sessionId || (reaction.guildId !== undefined && reaction.guildId !== ctx.account.guildId)) return;
+       !expected.sessionId || !acceptsCommunitySender(ctx.account, reaction.channelId, reaction.userId)) return;
   const message: FluxerMessage = {
-    id: reaction.messageId, guildId: ctx.account.guildId, channelId: reaction.channelId,
+    id: reaction.messageId, guildId: reaction.guildId, channelId: reaction.channelId,
     senderId: reaction.userId, senderIsBot: false, text: candidate.body, mentionedIds: [],
   };
-  const route = resolveFluxerRoute(ctx, message.channelId, message.guildId);
+  if (!acceptsCommunity(ctx.account, message.guildId) || !acceptsChannel(ctx.account, message.channelId)) return;
+  const route = await resolveInboundRoute(ctx, resolveInboundPeer(message), message, () => {});
   if (!route || route.sessionKey !== expected.sessionKey) return;
-  const assertAuthorizedCurrent = await authorizeMenuCommand(ctx, message, candidate, deps?.authorize);
-  if (!assertAuthorizedCurrent || transport.signal.aborted ||
+  const sender = await prepareInboundSender(ctx, message.senderId, deps);
+  const admission = sender && await authorizeMenuCommand(ctx, message, candidate, sender, deps?.authorize);
+  if (!admission || transport.signal.aborted ||
       !sameCommandSession(await readFluxerCommandSession(ctx, route, deps?.readSession), expected) ||
       transport.signal.aborted) return;
-  assertAuthorizedCurrent();
-  return { route, message, assertAuthorizedCurrent };
+  admission.assertAuthorizedCurrent();
+  return { route, message, ...admission };
 }
 
 /** Authorize a reaction before showing another page or the model list. */
@@ -133,30 +249,48 @@ export async function dispatchFluxerMenuSelection(
   if (!prepared) return false;
   // Core owns the command transaction and reply. The lifecycle read is a
   // preflight, not a lock spanning core's independent session acquisition.
-  const { route, message, assertAuthorizedCurrent } = prepared;
+  const { route, message, sender, assertAuthorizedCurrent } = prepared;
+  const isStop = deps?.authorize ? undefined : await loadFluxerStopDetector();
   return await dispatchInboundTurn(ctx, transport, message, log, route,
     { body: candidate.body, mention: false, reply: false, requireMention: false },
-    undefined, undefined, { candidate, assertAuthorizedCurrent }, expected, deps) === true;
+    undefined, undefined, { sender, command: { candidate, assertAuthorizedCurrent }, isStop }, expected, deps) === true;
 }
 
-export const accountId = "default";
+export { accountId };
 export const textChunkLimit = 1900;
 const levels = ["debug", "info", "warn", "error"] as const;
 const maxPending = 32;
 const recentLimit = 2048;
+const dmPolicies = ["disabled", "pairing", "allowlist", "open"] as const;
 
 export const isId = (value: unknown): value is string =>
   typeof value === "string" && /^[1-9][0-9]{0,19}$/.test(value);
 
-export function resolveAccount(cfg: any, env = process.env) {
-  const raw = cfg.channels?.[channel];
+export function listAccountIds(cfg: any) {
+  const root = cfg?.channels?.[channel];
+  const named = Object.keys(root?.accounts ?? {}).filter(isNamedAccountId).sort();
+  const hasLegacy = root?.enabled === true || root?.origin !== undefined;
+  return hasLegacy || named.length === 0 ? [accountId, ...named] : named;
+}
+
+export function resolveAccount(cfg: any, env = process.env, id = accountId) {
+  const root = cfg?.channels?.[channel];
+  const named = id !== accountId;
+  const raw = named
+    ? (isNamedAccountId(id) && root?.accounts && Object.hasOwn(root.accounts, id) ? root.accounts[id] : undefined)
+    : root;
   return {
-    accountId,
-    enabled: raw?.enabled === true,
+    accountId: id,
+    named,
+    enabled: root?.enabled !== false && raw?.enabled === true,
     origin: raw?.origin,
     guildId: raw?.guildId,
+    guildIds: raw?.guildIds as string[] | undefined,
+    dmPolicy: raw?.dmPolicy === undefined ? "disabled" : raw.dmPolicy,
+    allowFrom: raw?.allowFrom === undefined ? [] : raw.allowFrom,
     channelId: raw?.channelId,
     channels: raw?.channels as Record<string, { requireMention?: boolean }> | undefined,
+    channelAllowFrom: raw?.channelAllowFrom as Record<string, string[]> | undefined,
     requireMention: raw?.requireMention ?? (raw?.channelId !== undefined),
     botAllowFrom: (raw?.botAllowFrom ?? []) as string[],
     botRequireMention: raw?.botRequireMention ?? true,
@@ -165,6 +299,8 @@ export function resolveAccount(cfg: any, env = process.env) {
     includeReplyContext: raw?.includeReplyContext === undefined ? false : raw.includeReplyContext,
     inboundAttachmentLimits: resolveAttachmentLimits(raw?.inboundAttachments),
     outboundAttachmentSettings: resolveOutboundAttachmentSettings(raw?.outboundAttachments),
+    voiceMediaLoadTimeoutSeconds: resolveVoiceMediaLoadTimeoutSeconds(raw?.voiceMediaLoadTimeoutSeconds),
+    captionedFinalText: raw?.captionedFinalText === undefined ? false : raw.captionedFinalText,
     showVoiceTranscript: raw?.showVoiceTranscript === true,
     voiceTranscriptReply: raw?.voiceTranscriptReply === true,
     statusCard: raw?.statusCard === undefined ? "off" : raw.statusCard,
@@ -175,16 +311,18 @@ export function resolveAccount(cfg: any, env = process.env) {
     statusCardMaxToolRows: raw?.statusCardMaxToolRows === undefined ? statusCardToolRows.default : raw.statusCardMaxToolRows,
     agentId: raw?.agentId,
     logLevel: levels.includes(raw?.logLevel) ? raw.logLevel : "info",
-    token: env.FLUXER_BOT_TOKEN?.trim(),
+    token: named ? (typeof raw?.token === "string" ? raw.token.trim() : undefined) : env.FLUXER_BOT_TOKEN?.trim(),
   };
 }
 
 // OpenClaw passes accountId as the second positional argument, never an environment.
-export function resolveChannelAccount(cfg: unknown, _accountId?: string) {
-  return resolveAccount(cfg);
+export function resolveChannelAccount(cfg: unknown, id?: string | null) {
+  return resolveAccount(cfg, process.env, id ?? accountId);
 }
 
 export type Account = ReturnType<typeof resolveAccount>;
+
+const isIdList = (value: unknown): value is string[] => Array.isArray(value) && value.every(isId);
 
 export function configurationError(account: Account) {
   try {
@@ -195,7 +333,14 @@ export function configurationError(account: Account) {
   } catch {
     return "origin must be an HTTPS origin without credentials or path";
   }
-  if (!isId(account.guildId)) return "guildId is required";
+  if (account.guildId !== undefined && !isId(account.guildId)) return "guildId is invalid";
+  if (account.guildIds !== undefined && !isIdList(account.guildIds)) return "guildIds must be an array of community IDs";
+  if (!dmPolicies.includes(account.dmPolicy) || !Array.isArray(account.allowFrom) ||
+      !account.allowFrom.every((entry: unknown) => isId(entry) || entry === "*")) {
+    return "invalid dmPolicy or allowFrom";
+  }
+  if (account.dmPolicy === "open" && !account.allowFrom.includes("*")) return "open dmPolicy requires allowFrom to include '*'";
+  if (account.dmPolicy === "allowlist" && !account.allowFrom.length) return "allowlist dmPolicy requires allowFrom";
   if (account.channelId !== undefined && !isId(account.channelId)) return "channelId is invalid";
   if (account.channels !== undefined && (account.channelId !== undefined || !account.channels ||
       Array.isArray(account.channels) || typeof account.channels !== "object" ||
@@ -203,11 +348,17 @@ export function configurationError(account: Account) {
         typeof value === "object" && (value.requireMention === undefined || typeof value.requireMention === "boolean")))) {
     return "channels must be a channel map and cannot be combined with channelId";
   }
+  if (account.channelAllowFrom !== undefined && (!account.channelAllowFrom ||
+      Array.isArray(account.channelAllowFrom) || typeof account.channelAllowFrom !== "object" ||
+      !Object.entries(account.channelAllowFrom).every(([id, senders]) => isId(id) && isIdList(senders)))) {
+    return "channelAllowFrom must map channel IDs to arrays of sender IDs";
+  }
   if (!Array.isArray(account.botAllowFrom) || !account.botAllowFrom.every(isId) ||
       typeof account.botRequireMention !== "boolean" || typeof account.requireMention !== "boolean") {
     return "invalid mention or bot policy";
   }
-  if (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId)) {
+  if ((!account.named || account.agentId !== undefined) &&
+      (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId))) {
     return "agentId must name the intended OpenClaw agent";
   }
   if (!statusCardModes.includes(account.statusCard) || typeof account.statusCardSummary !== "boolean" ||
@@ -231,13 +382,18 @@ export function configurationError(account: Account) {
   if (!account.outboundAttachmentSettings) {
     return "invalid outboundAttachments: expected bounded integers and maxFileBytes at most maxTotalBytes";
   }
-  if (!account.token) return "FLUXER_BOT_TOKEN is required in the Gateway environment";
+  if (account.voiceMediaLoadTimeoutSeconds === undefined) {
+    return "invalid voiceMediaLoadTimeoutSeconds: expected a bounded positive integer";
+  }
+  if (typeof account.captionedFinalText !== "boolean") return "invalid captionedFinalText";
+  if (!account.token) return account.named ? "a resolved bot token is required for this account" :
+    "FLUXER_BOT_TOKEN is required in the Gateway environment";
 }
 
 export function createLogger(ctx: any) {
   return (level: typeof levels[number], event: string) => {
     if (levels.indexOf(level) < levels.indexOf(ctx.account.logLevel)) return;
-    const line = JSON.stringify({ timestamp: new Date().toISOString(), level, service: channel, accountId, event });
+    const line = JSON.stringify({ timestamp: new Date().toISOString(), level, service: channel, accountId: ctx.account.accountId, event });
     ctx.log?.[level]?.(line);
   };
 }
@@ -247,15 +403,29 @@ export function acceptsChannel(account: Account, id: string) {
     (account.channels === undefined || Object.hasOwn(account.channels, id));
 }
 
+export function acceptsCommunity(account: Account, id: unknown) {
+  return isId(id) && (account.guildId === undefined || id === account.guildId) &&
+    (account.guildIds === undefined || account.guildIds.includes(id));
+}
+
+function acceptsCommunitySender(account: Account, channelId: string, senderId: string) {
+  const allowedSenders = account.channelAllowFrom?.[channelId];
+  return allowedSenders === undefined || allowedSenders.includes(senderId);
+}
+
 export function inboundTrigger(message: FluxerMessage, account: Account, botId: string) {
+  const direct = message.scope === "direct";
   if (!isId(botId) || !isId(message.id) || !isId(message.senderId) ||
-      typeof message.senderIsBot !== "boolean" || message.senderId === botId ||
-      (message.senderIsBot && !account.botAllowFrom.includes(message.senderId)) ||
-      message.guildId !== account.guildId || !acceptsChannel(account, message.channelId)) return;
+      !isId(message.channelId) || typeof message.senderIsBot !== "boolean" || message.senderId === botId) return;
+  if (direct) {
+    if (message.guildId !== undefined || message.senderIsBot || account.dmPolicy === "disabled") return;
+  } else if ((message.senderIsBot && !account.botAllowFrom.includes(message.senderId)) ||
+      !acceptsCommunity(account, message.guildId) || !acceptsChannel(account, message.channelId)) return;
+  if (!direct && !acceptsCommunitySender(account, message.channelId, message.senderId)) return;
   const mention = message.mentionedIds.includes(botId);
   const reply = isId(message.referenceId) && message.referencedAuthorId === botId;
-  const requireMention = message.senderIsBot ? account.botRequireMention :
-    account.channels?.[message.channelId]?.requireMention ?? account.requireMention;
+  const requireMention = !direct && (message.senderIsBot ? account.botRequireMention :
+    account.channels?.[message.channelId]?.requireMention ?? account.requireMention);
   if (requireMention && !mention && !reply) return;
   const body = message.text.replaceAll(`<@${botId}>`, "").replaceAll(`<@!${botId}>`, "").trim();
   const inbound = message.inboundAttachments;
@@ -263,12 +433,13 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
     ? { body, mention, reply, requireMention } : undefined;
 }
 
-export function createQueue(
+export function createQueue<T extends { id: string } = FluxerMessage>(
   signal: AbortSignal,
-  consume: (message: FluxerMessage) => Promise<void>,
+  consume: (message: T) => Promise<void | "retry">,
   report: (level: "warn" | "error", event: string) => void,
+  { rememberDropped = false } = {},
 ) {
-  const waiting: FluxerMessage[] = [];
+  const waiting: T[] = [];
   const seen = new Set<string>();
   let draining = false;
   async function drain() {
@@ -278,7 +449,7 @@ export function createQueue(
       while (!signal.aborted && waiting.length) {
         const message = waiting.shift()!;
         try {
-          await consume(message);
+          if (await consume(message) === "retry") seen.delete(message.id);
         } catch {
           if (!signal.aborted) report("error", "inbound_dispatch_failed");
         }
@@ -288,13 +459,22 @@ export function createQueue(
       draining = false;
     }
   }
-  return (message: FluxerMessage) => {
-    if (signal.aborted || seen.has(message.id)) return;
-    if (waiting.length >= maxPending) return report("warn", "inbound_queue_full");
-    seen.add(message.id);
+  function remember(id: string) {
+    seen.add(id);
     if (seen.size > recentLimit) seen.delete(seen.values().next().value!);
+  }
+  return (message: T) => {
+    if (signal.aborted) return "aborted";
+    if (seen.has(message.id)) return "duplicate";
+    if (waiting.length >= maxPending) {
+      if (rememberDropped) remember(message.id);
+      report("warn", "inbound_queue_full");
+      return "full";
+    }
+    remember(message.id);
     waiting.push(message);
     void drain();
+    return "queued";
   };
 }
 
@@ -318,17 +498,24 @@ export function startTyping(transport: Transport, target: string, log: ReturnTyp
   return () => clearInterval(timer);
 }
 
-type ReplyModeConfig = Parameters<ReturnType<typeof import("openclaw/plugin-sdk/conversation-runtime")
-  .createTopLevelChannelReplyToModeResolver>>[0]["cfg"];
-
-async function resolveAutomaticReplyPlan(account: Account, cfg: ReplyModeConfig, startId: string) {
+async function resolveAutomaticReplyPlan(account: Account, startId: string) {
   // Unset is not "all": legacy media continuations are ordinary posts.
   if (account.replyToMode === undefined) return;
-  const [{ createTopLevelChannelReplyToModeResolver }, { createReplyReferencePlanner }] = await Promise.all([
-    import("openclaw/plugin-sdk/conversation-runtime"), import("openclaw/plugin-sdk/reply-runtime"),
-  ]);
-  const resolveMode = createTopLevelChannelReplyToModeResolver(channel);
-  return createReplyReferencePlanner({ replyToMode: resolveMode({ cfg, accountId, chatType: "channel" }), startId });
+  const { createReplyReferencePlanner } = await import("openclaw/plugin-sdk/reply-runtime");
+  return createReplyReferencePlanner({ replyToMode: account.replyToMode, startId });
+}
+
+type RoutingConfig = Parameters<typeof import("openclaw/plugin-sdk/routing").resolveAgentRoute>[0]["cfg"];
+
+export async function accountConversationSessionKey(cfg: RoutingConfig, account: Account, agentId: string, channelId: string) {
+  const { buildAgentSessionKey } = await import("openclaw/plugin-sdk/routing");
+  // Binding resolution always sees the real platform peer. Only the session
+  // identity is qualified; otherwise Core can share history between two bots.
+  return buildAgentSessionKey({
+    agentId, mainKey: cfg.session?.mainKey, channel, accountId: account.accountId,
+    peer: { kind: "channel", id: account.named ? `${account.accountId}-${channelId}` : channelId },
+    groupScope: account.named ? "per-group" : cfg.session?.groupScope,
+  });
 }
 
 async function resolveReferencedText(message: FluxerMessage, account: Account, botId: string) {
@@ -342,53 +529,311 @@ async function resolveReferencedText(message: FluxerMessage, account: Account, b
   if (text.trim()) return { id: referenceId, body: text };
 }
 
+function resolveInboundPeer(message: FluxerMessage): RoutePeer & { kind: "channel" | "direct" } {
+  return message.scope === "direct"
+    ? { kind: "direct", id: message.senderId }
+    : { kind: "channel", id: message.channelId };
+}
+
+function resolveBaseInboundRoute(ctx: any, peer: RoutePeer, message: FluxerMessage): ResolvedAgentRoute {
+  const { cfg, account, channelRuntime: runtime } = ctx;
+  return runtime.routing.resolveAgentRoute({
+    cfg, channel, accountId: account.accountId, peer, ...(peer.kind === "direct" ? {} : { guildId: message.guildId }),
+  });
+}
+
+async function resolveInboundRoute(
+  ctx: any, peer: RoutePeer, message: FluxerMessage, log: ReturnType<typeof createLogger>,
+): Promise<ResolvedAgentRoute | undefined> {
+  const { cfg, account } = ctx;
+  const route = resolveBaseInboundRoute(ctx, peer, message);
+  if ((account.agentId !== undefined && route.agentId !== account.agentId) || !route.matchedBy?.startsWith("binding.")) {
+    log("warn", "agent_binding_missing_or_mismatched");
+    return;
+  }
+  if (peer.kind !== "direct") return account.named ? { ...route,
+    sessionKey: await accountConversationSessionKey(cfg, account, route.agentId, peer.id),
+  } : route;
+  if (!account.named && route.sessionKey !== route.mainSessionKey) return route;
+  // Core scopes a direct main route to the account and peer when minting a
+  // native message capability. Use that same key from admission onward. Named
+  // bots also keep their existing separate sessions under explicit DM scopes.
+  const { buildAgentSessionKey, deriveLastRoutePolicy } = await import("openclaw/plugin-sdk/routing");
+  const dmScope = "per-account-channel-peer";
+  const sessionKey = buildAgentSessionKey({
+    agentId: route.agentId, mainKey: cfg.session?.mainKey, channel,
+    accountId: account.accountId, peer, dmScope, identityLinks: cfg.session?.identityLinks,
+  });
+  return { ...route, dmScope, sessionKey, lastRoutePolicy: deriveLastRoutePolicy({ sessionKey, mainSessionKey: route.mainSessionKey }) };
+}
+
+async function prepareDirectIngress(
+  ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
+  { issuePairingChallenge = true } = {},
+) {
+  const { account, channelRuntime: runtime, cfg } = ctx;
+  const abortSignal = transport.signal;
+  const accountId = account.accountId;
+  const route = await resolveInboundRoute(ctx, resolveInboundPeer(message), message, log);
+  if (!route || abortSignal.aborted) return;
+  // Resolve before any contact, media processing, or agent dispatch.
+  const channelIngress: Awaited<ReturnType<typeof resolveStableChannelMessageIngress>> = await runtime.inbound.ingress.resolveStable({
+    cfg, channelId: channel, accountId, dmPolicy: account.dmPolicy, allowFrom: account.allowFrom,
+    useDefaultPairingStore: true,
+    subject: { stableId: message.senderId },
+    conversation: { kind: "direct", id: message.channelId },
+    contextBinding: {
+      agentId: route.agentId, sessionKey: route.sessionKey, messageId: message.id,
+      nativeChannelId: message.channelId, inboundEventKind: "user_request",
+    },
+  });
+  if (abortSignal.aborted) return;
+  if (channelIngress.ingress.admission !== "dispatch") {
+    if (issuePairingChallenge && channelIngress.ingress.admission === "pairing-required") {
+      const { createChannelPairingChallengeIssuer } = await import("openclaw/plugin-sdk/channel-pairing");
+      abortSignal.throwIfAborted();
+      const issue = createChannelPairingChallengeIssuer({
+        channel, accountId,
+        upsertPairingRequest: input => runtime.pairing.upsertPairingRequest({ ...input, channel, accountId }),
+      });
+      await issue({
+        senderId: message.senderId,
+        senderIdLine: `Your Fluxer user ID: ${message.senderId}`,
+        sendPairingReply: async text => { await transport.send(message.channelId, text, undefined, { signal: abortSignal }); },
+        onReplyError: () => { if (!abortSignal.aborted) log("warn", "dm_pairing_reply_failed"); },
+      });
+    }
+    return;
+  }
+  return { route, channelIngress };
+}
+
+// Take a fresh snapshot at admission and again at dequeue. A reload must
+// not mix launch-time filters, routes or DM proofs with live dispatch config.
+function inboundSnapshotContext(ctx: any, cfg: RoutingConfig, recheckAccount = false) {
+  if (!recheckAccount && cfg === ctx.cfg) return ctx;
+  const account = resolveChannelAccount(cfg, ctx.account.accountId);
+  if (!account.enabled || account.origin !== ctx.account.origin || account.token !== ctx.account.token ||
+      configurationError(account)) return;
+  return { ...ctx, cfg, account };
+}
+
+export function createInboundQueue(
+  ctx: any, transport: Transport, log: ReturnType<typeof createLogger>,
+  isStop: StopDetector,
+  allowBot?: (channelId: string, senderId: string) => boolean,
+  toolPresentation?: (name: string) => StatusToolPresentation | undefined,
+  commands?: FluxerCommandIngress,
+) {
+  // Only an active turn from this bot and native conversation is a stop target.
+  // Explicit DM scopes or identity links can still share a session key.
+  type ActiveTurn = { message: FluxerMessage; route: CommandRoute; stop: () => boolean };
+  let active: ActiveTurn | undefined;
+  const dispatch = createQueue(transport.signal, async message => {
+    // Pairing approval may have been revoked while this DM waited to run.
+    // Recheck with the SDK before media or dispatch; only admission can issue a challenge.
+    const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
+    if (!current) return;
+    const direct = message.scope === "direct"
+      ? await prepareDirectIngress(current, transport, message, log, { issuePairingChallenge: false })
+      : undefined;
+    await dispatchPreparedInbound(current, transport, message, log, allowBot, undefined, toolPresentation, direct, commands,
+      (route, stop) => {
+        const current = { message, route, stop };
+        active = current;
+        return () => { if (active === current) active = undefined; };
+      }, isStop, ctx.cfg);
+  }, log);
+  // Cancel this dispatch through its own SDK signal, never through a host-wide session stop.
+  const stop = createQueue(transport.signal, async ({ message, target }: {
+    id: string; message: FluxerMessage; target?: ActiveTurn;
+  }) => {
+    if (!target) return;
+    const matches = () => active === target &&
+      target.message.channelId === message.channelId && target.message.scope === message.scope;
+    if (!matches()) return;
+    const sender = await prepareInboundSender(ctx, message.senderId, commands);
+    if (!sender || transport.signal.aborted) return;
+    // The legacy token can change even when the config object is unchanged.
+    const current = message.scope === "direct" ? inboundSnapshotContext(ctx, sender.cfg, true)
+      : { ...ctx, cfg: sender.cfg, account: resolveChannelAccount(sender.cfg, ctx.account.accountId) };
+    if (!current) return;
+    const trigger = inboundTrigger(message, current.account, transport.botId);
+    if (!trigger || !current.account.enabled || current.account.token !== ctx.account.token) return;
+    const direct = message.scope === "direct"
+      ? await prepareDirectIngress(current, transport, message, log, { issuePairingChallenge: false })
+      : undefined;
+    if (message.scope === "direct" && !direct) return;
+    const route = direct?.route ?? await resolveInboundRoute(current, resolveInboundPeer(message), message, log);
+    if (!route || transport.signal.aborted ||
+        !isStop(trigger.body, sender.cfg, route, message.scope !== "direct")) return;
+    const candidate = { name: "stop", body: "/stop", hasArgs: false } as const;
+    const admission = await authorizeMenuCommand(current, message, candidate, sender, commands?.authorize,
+      message.scope === "direct" ? "direct" : "channel");
+    if (!admission || transport.signal.aborted) return;
+    if (!matches() || target.route.sessionKey !== route.sessionKey || target.route.agentId !== route.agentId) return;
+    admission.assertAuthorizedCurrent();
+    // DM admission and command authorization can yield after the first token check.
+    if (message.scope === "direct" && !inboundSnapshotContext(ctx, sender.cfg, true)) return;
+    if (!target.stop()) return;
+    try {
+      await transport.send(message.channelId, "Stop requested.", message.id, { signal: transport.signal });
+    } catch {
+      if (!transport.signal.aborted) log("warn", "stop_acknowledgment_failed");
+    }
+  }, log, { rememberDropped: true });
+  // A slow turn must not let unadmitted DMs consume the community's dispatch
+  // capacity. Bound SDK admission/pairing separately from admitted turns.
+  const admitDirect = createQueue(transport.signal, async message => {
+    const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
+    if (!current) return;
+    const direct = await prepareDirectIngress(current, transport, message, log);
+    // A full dispatch queue never took ownership. Let a replay retry admission.
+    if (direct && dispatch(message) === "full") return "retry";
+  }, level => log(level, level === "warn" ? "dm_admission_queue_full" : "dm_admission_failed"));
+  return (message: FluxerMessage) => {
+    if (transport.signal.aborted) return;
+    const community = message.scope !== "direct";
+    const inbound = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
+    if (!inbound) return;
+    const trigger = inboundTrigger(message, inbound.account, transport.botId);
+    if (!trigger) return;
+    if (!message.senderIsBot && !message.voiceMessage && !message.inboundAttachments) {
+      const current = inbound.cfg;
+      const route = community ? resolveBaseInboundRoute(inbound, resolveInboundPeer(message), message) : undefined;
+      if (isStop(trigger.body, current, route, community)) {
+        stop({ id: message.id, message, target: active });
+        return;
+      }
+    }
+    if (message.scope === "direct") admitDirect(message);
+    else dispatch(message);
+  };
+}
+
 export async function dispatchInbound(
   ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
   allowBot?: (channelId: string, senderId: string) => boolean, transcriber?: VoiceTranscriber,
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
   commands?: FluxerCommandIngress,
 ) {
-  const { account } = ctx;
+  // The gateway queue already receives the SDK reader at startup. Standalone
+  // command dispatch must select it before resolving the account and route too.
+  if (!commands?.readConfig && !commands?.authorize &&
+      (commands || (!message.senderIsBot && !message.voiceMessage && !message.inboundAttachments &&
+        (/[/!]/.test(message.text) || ctx.cfg?.session?.resetTriggers?.length)))) {
+    const { getRuntimeConfigSnapshot } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
+    commands = { ...commands, readConfig: getRuntimeConfigSnapshot };
+  }
+  const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
+  if (!current || transport.signal.aborted || !inboundTrigger(message, current.account, transport.botId)) return;
+  const direct = message.scope === "direct" ? await prepareDirectIngress(current, transport, message, log) : undefined;
+  return dispatchPreparedInbound(current, transport, message, log, allowBot, transcriber, toolPresentation, direct, commands, undefined, undefined, ctx.cfg);
+}
+
+async function dispatchPreparedInbound(
+  ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
+  allowBot?: (channelId: string, senderId: string) => boolean, transcriber?: VoiceTranscriber,
+  toolPresentation?: (name: string) => StatusToolPresentation | undefined,
+  direct?: Awaited<ReturnType<typeof prepareDirectIngress>>,
+  commands?: FluxerCommandIngress,
+  onDispatch?: (route: CommandRoute, stop: () => boolean) => () => void,
+  isStop?: StopDetector, launchCfg: RoutingConfig = ctx.cfg,
+) {
+  const { account, cfg } = ctx;
   const abortSignal = transport.signal;
   const trigger = inboundTrigger(message, account, transport.botId);
   if (!trigger || abortSignal.aborted) return;
-  const route = resolveFluxerRoute(ctx, message.channelId, message.guildId);
-  if (!route) {
-    log("warn", "agent_binding_missing_or_mismatched");
-    return;
-  }
+  const peer = resolveInboundPeer(message);
+  if (peer.kind === "direct" && !direct) return;
+  const route = direct?.route ?? await resolveInboundRoute(ctx, peer, message, log);
+  if (!route || abortSignal.aborted) return;
   if (message.senderIsBot && !allowBot?.(message.channelId, message.senderId)) {
     log("debug", "bot_loop_guard_blocked");
     return;
   }
-  let admitted: { candidate: CommandCandidate; assertAuthorizedCurrent: () => void } | undefined;
-  const candidate = route.sessionKey && !message.senderIsBot && !message.voiceMessage && !message.inboundAttachments
+  const literal = message.senderIsBot || message.voiceMessage || message.inboundAttachments;
+  const candidate = peer.kind === "channel" && route.sessionKey && !literal
     ? (/^\/status$/i.test(trigger.body) ? {name: "status" as const, body: "/status", hasArgs: false} : parseMenuCommand(trigger.body)) : undefined;
+  const commandSyntax = !literal && !!(candidate || /[/!]/.test(trigger.body));
+  const sender = await prepareInboundSender(ctx, message.senderId, commands,
+    !literal && (commandSyntax || !!cfg.session?.resetTriggers?.length),
+    // Account filters, route, sender and SDK dispatch share the dequeue snapshot.
+    cfg, launchCfg);
+  if (!sender || abortSignal.aborted) return;
+  const mayInterpretCommand = !literal && (sender.id === message.senderId || !!candidate ||
+    ((commandSyntax || !!sender.cfg.session?.resetTriggers?.length) &&
+      await couldBeNativeCommand(trigger.body, sender.cfg)));
+  let command: { candidate: CommandCandidate; assertAuthorizedCurrent: () => void } | undefined;
   if (candidate) {
-    const assertAuthorizedCurrent = await authorizeMenuCommand(ctx, message, candidate, commands?.authorize);
+    const admission = await authorizeMenuCommand(ctx, message, candidate, sender, commands?.authorize);
     if (abortSignal.aborted) return;
-    if (assertAuthorizedCurrent) {
+    if (admission) {
+      const { assertAuthorizedCurrent } = admission;
       assertAuthorizedCurrent();
-      admitted = { candidate, assertAuthorizedCurrent };
+      command = { candidate, assertAuthorizedCurrent };
       if (candidate.name !== "status" && !candidate.hasArgs && await commands?.onMenu?.({
         name: candidate.name, message, route, assertAuthorizedCurrent,
       })) return;
     }
   }
-  await dispatchInboundTurn(ctx, transport, message, log, route, trigger, transcriber, toolPresentation, admitted);
+  await dispatchInboundTurn(ctx, transport, message, log, route, trigger, transcriber, toolPresentation, {
+    sender, command, suppress: !mayInterpretCommand, isStop,
+  }, undefined, undefined, direct?.channelIngress, {
+    stoppable: !!onDispatch,
+    onDispatch(activeRoute, stop) {
+      const endDm = direct && commands?.onAdmittedDmDispatch?.({
+        target: message.channelId, anchor: message.id, senderId: message.senderId,
+        requesterId: sender.id, agentId: activeRoute.agentId, sessionKey: activeRoute.sessionKey,
+      });
+      const endActive = onDispatch?.(activeRoute, stop);
+      return () => { endDm?.(); endActive?.(); };
+    },
+  });
+}
+
+async function shouldHoldFinalVoiceText(ctx: any, route: CommandRoute,
+  media?: readonly { kind?: string; contentType?: string }[],
+) {
+  const sdk = await import("openclaw/plugin-sdk/tts-runtime");
+  const config = sdk.resolveTtsConfig(ctx.cfg, {
+    agentId: route.agentId, channelId: channel, accountId: ctx.account.accountId,
+  });
+  if (config.mode !== "final") return false;
+  const session = await readFluxerCommandSession(ctx, route);
+  const auto = sdk.resolveTtsAutoMode({
+    config, prefsPath: await sdk.resolveTtsPrefsPathAsync(config), sessionAuto: session?.ttsAuto,
+  });
+  if (auto === "always") return true;
+  if (auto !== "inbound" || !media?.length) return false;
+  // Match Core's inbound audio gate on the built media facts. A native
+  // Fluxer recording handed off only as a transcript is not a media fact.
+  const { normalizeMimeType } = await import("openclaw/plugin-sdk/media-mime");
+  return media.some(item => {
+    const mime = normalizeMimeType(item.contentType);
+    return item.kind === "audio" || mime === "audio" || mime?.startsWith("audio/") === true;
+  });
 }
 
 async function dispatchInboundTurn(
   ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
   route: CommandRoute, trigger: NonNullable<ReturnType<typeof inboundTrigger>>, transcriber?: VoiceTranscriber,
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
-  command?: { candidate: CommandCandidate; assertAuthorizedCurrent: () => void },
+  commandContext: { sender: CommandSender; command?: {
+    candidate: CommandCandidate; assertAuthorizedCurrent: () => void;
+  }; suppress?: boolean; isStop?: StopDetector },
   expected?: FluxerCommandSession, deps?: CommandDeps,
+  channelIngress?: Awaited<ReturnType<typeof resolveStableChannelMessageIngress>>,
+  lifecycle?: { stoppable?: boolean; onDispatch?: (route: CommandRoute, stop: () => boolean) => () => void },
 ) {
   const { account, channelRuntime: runtime, cfg } = ctx;
-  const abortSignal = transport.signal;
-  const peer = { kind: "channel", id: message.channelId };
+  const turnStop = lifecycle?.stoppable ? new AbortController() : undefined;
+  const abortSignal = turnStop ? AbortSignal.any([transport.signal, turnStop.signal]) : transport.signal;
+  const peer = resolveInboundPeer(message);
+  const accountId = account.accountId;
   const address = `${targetPrefix}${message.channelId}`;
+  const { command, sender, suppress, isStop } = commandContext;
+  const assertCommandCurrent = command?.assertAuthorizedCurrent ?? sender.assertCurrent;
   const limitViolation = message.inboundAttachments?.limitViolation;
   if (limitViolation) {
     try {
@@ -403,7 +848,7 @@ async function dispatchInboundTurn(
     try {
       if (cfg.tools?.media?.audio?.enabled !== false && message.voiceMessage.attachment) {
         const audio = await transport.downloadVoice(message);
-        if (audio && !abortSignal.aborted) transcript = await transcribeVoice(audio, cfg, route, abortSignal, transcriber);
+        if (audio && !abortSignal.aborted) transcript = await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber);
       }
     } catch { /* Provider failures can contain paths or secrets. */ }
     if (abortSignal.aborted) return;
@@ -466,17 +911,24 @@ async function dispatchInboundTurn(
     const ctxPayload = await runtime.inbound.buildContext({
       channel, accountId, messageId: message.id, from: address,
       sender: { id: message.senderId, name: message.senderName, isBot: message.senderIsBot, isSelf: false },
-      conversation: { ...peer, nativeChannelId: message.channelId, spaceId: message.guildId, routePeer: peer },
+      conversation: { ...peer, id: message.channelId, nativeChannelId: message.channelId, spaceId: message.guildId, routePeer: peer },
+      ...(channelIngress ? { channelIngress } : {}),
       route: { agentId: route.agentId, accountId, routeSessionKey: route.sessionKey },
       reply: { to: address, originatingTo: address, nativeChannelId: message.channelId, replyToId: message.referenceId },
       message: { body, bodyForAgent: body, rawBody: trigger.body,
         ...(command ? { commandBody: command.candidate.body } : {}) },
       ...(command ? {
         command: { kind: "text-slash", name: command.candidate.name, body: command.candidate.body, authorized: true },
-      } : message.senderIsBot || message.voiceMessage || inbound ? {
-        // Keep bot, attachment and transcript turns literal even with explicit allowFrom.
-        extra: { CommandInterpretationSuppressed: true },
       } : {}),
+      extra: {
+        // Keep the platform ID for DM admission and routing. The SDK also uses
+        // final SenderId for owner checks, independently of command suppression.
+        ...(sender.id !== message.senderId ? {
+          SenderId: sender.id,
+          ...(peer.kind === "direct" ? { NativeDirectUserId: message.senderId } : {}),
+        } : {}),
+        ...(suppress ? { CommandInterpretationSuppressed: true } : {}),
+      },
       ...(quote ? { supplemental: { quote } } : {}),
       ...(media.length ? { media } : {}),
       access: {
@@ -490,11 +942,23 @@ async function dispatchInboundTurn(
       },
     });
     if (abortSignal.aborted) return;
-    const replyPlan = await resolveAutomaticReplyPlan(account, cfg, message.id);
+    // A queued message can change classification after reload or context
+    // preparation. Do not send a stop to Core or give it a newer local target.
+    const nativeStopAtHandoff = () => {
+      if (suppress || !isStop) return false;
+      const source = command?.candidate.body ?? trigger.body;
+      const currentRoute = { agentId: route.agentId, sessionKey: ctxPayload.SessionKey ?? route.sessionKey };
+      const isStopText = (text: string) => isStop(text, sender.cfg, currentRoute,
+        peer.kind === "channel", ctxPayload.BotUsername);
+      return isStopText(source) || (typeof ctxPayload.commandText === "string" &&
+        ctxPayload.commandText !== source && isStopText(ctxPayload.commandText));
+    };
+    if (nativeStopAtHandoff()) return;
+    const replyPlan = await resolveAutomaticReplyPlan(account, message.id);
     if (abortSignal.aborted) return;
     if (expected && !sameCommandSession(await readFluxerCommandSession(ctx, route, deps?.readSession), expected)) return;
     if (abortSignal.aborted) return;
-    command?.assertAuthorizedCurrent();
+    assertCommandCurrent();
     // The card measures from here, after inbound preparation and just before SDK dispatch.
     const cardMode = account.statusCard;
     const card = toolPresentation && (cardMode === "plain" || cardMode === "icons" || cardMode === "detailed")
@@ -506,19 +970,31 @@ async function dispatchInboundTurn(
         onError: event => log("warn", event),
       })
       : undefined;
+    const captionFinal = account.captionedFinalText === true;
+    const holdFinalText = captionFinal && !command &&
+      await shouldHoldFinalVoiceText({ ...ctx, cfg: sender.cfg }, route, ctxPayload.media);
+    if (abortSignal.aborted) return;
+    assertCommandCurrent();
     const stopTyping = startTyping(transport, message.channelId, log);
     const wantsRecap = !!card && (account.statusCardSummary || account.statusCardRecap);
     const appendSummary = !!card && account.statusCardSummary && account.statusCardSummaryPlacement === "append";
     let confirmedFinalReply: ConfirmedFinalReply | undefined;
     let lastAcceptedFinalReply: ConfirmedFinalReply | undefined;
     let lastSentFinalText: { id: string; text: string } | undefined;
+    let endDispatch: (() => void) | undefined;
     try {
       abortSignal.addEventListener("abort", stopTyping, { once: true });
       log("debug", "inbound_dispatched");
       if (abortSignal.aborted) return;
       releaseStoredAttachments(stored);
+      endDispatch = lifecycle?.onDispatch?.(route, () => {
+        if (!turnStop || abortSignal.aborted) return false;
+        turnStop.abort();
+        return true;
+      });
       const turn = await runtime.inbound.dispatch({
-        cfg, channel, accountId, route: { agentId: route.agentId, sessionKey: route.sessionKey }, ctxPayload,
+        // Native authorization must see the same snapshot used to prepare the sender.
+        cfg: sender.cfg, channel, accountId, route: { agentId: route.agentId, sessionKey: route.sessionKey }, ctxPayload,
         delivery: {
           durable: false,
           deliver: async (payload: VoicePayload, info?: { kind: string }) => {
@@ -527,7 +1003,7 @@ async function dispatchInboundTurn(
             const sources = voice ? [] : attachmentSources(payload);
             const trackFinal = wantsRecap && info?.kind === "final";
             if (trackFinal) lastSentFinalText = undefined;
-            const track = voice || sources.length > 0 || trackFinal;
+            const track = peer.kind === "channel" || voice || sources.length > 0 || trackFinal;
             const sdk = track ? await import("openclaw/plugin-sdk/channel-inbound") : undefined;
             let finalTextChunk: typeof lastSentFinalText;
             const results: { messageId: string; replyToId?: string }[] = [];
@@ -559,11 +1035,40 @@ async function dispatchInboundTurn(
               replyPlan?.markSent();
               if (track) recordConfirmed(messageId, replyToId, text);
             };
+            const sendPlainText = async (text: string) => {
+              let firstId: string | undefined;
+              for (const chunk of runtime.text.chunkText(text, textChunkLimit)) {
+                if (abortSignal.aborted && !track) return;
+                abortSignal.throwIfAborted();
+                const replyToId = replyPlan ? replyPlan.peek() : postReplyToId;
+                const id = turnStop
+                  ? await transport.send(message.channelId, chunk, replyToId, { signal: abortSignal })
+                  : await transport.send(message.channelId, chunk, replyToId);
+                firstId ??= id;
+                afterSend(id, replyToId, chunk);
+                if (appendSummary && trackFinal) finalTextChunk = { id, text: chunk };
+              }
+              return firstId;
+            };
             try {
               if (voice) {
+                const supplement = captionFinal && info?.kind === "final" && payload.text?.trim()
+                  ? (await import("openclaw/plugin-sdk/reply-payload")).getReplyPayloadTtsSupplement(payload)
+                  : undefined;
+                const standaloneFinalText = !!supplement && !supplement.visibleTextAlreadyDelivered;
                 await deliverVoicePayload({
-                  transport, target: message.channelId, payload, replyToId: postReplyToId, continuationReplyToId,
-                  media: await voiceMediaOptions(cfg), signal: abortSignal,
+                  transport, target: message.channelId,
+                  payload: supplement?.visibleTextAlreadyDelivered ? { ...payload, text: undefined } : payload,
+                  replyToId: postReplyToId,
+                  continuationReplyToId,
+                  standaloneFinalText,
+                  onVoicePreparationFailure: standaloneFinalText ? async text => {
+                    const id = await sendPlainText(text);
+                    if (!id) throw new Error("fluxer_voice_delivery_unconfirmed");
+                    return id;
+                  } : undefined,
+                  media: () => voiceMediaOptions(cfg), mediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds,
+                  signal: abortSignal,
                   textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
                   afterSend,
                 });
@@ -595,14 +1100,7 @@ async function dispatchInboundTurn(
                 }
               } else {
                 if (!payload.text?.trim()) return { visibleReplySent: false };
-                for (const chunk of runtime.text.chunkText(payload.text, textChunkLimit)) {
-                  if (abortSignal.aborted && !track) return;
-                  abortSignal.throwIfAborted();
-                  const replyToId = replyPlan ? replyPlan.peek() : postReplyToId;
-                  const id = await transport.send(message.channelId, chunk, replyToId);
-                  afterSend(id, replyToId, chunk);
-                  if (appendSummary && trackFinal) finalTextChunk = { id, text: chunk };
-                }
+                await sendPlainText(payload.text);
               }
             } catch (error) {
               throw results.length ? sdk!.createChannelPartialDeliveryError(error, accepted()) : error;
@@ -638,10 +1136,14 @@ async function dispatchInboundTurn(
         },
         assertAuthority: () => {
           abortSignal.throwIfAborted();
-          command?.assertAuthorizedCurrent();
+          assertCommandCurrent();
+          if (nativeStopAtHandoff()) throw new Error("Fluxer stop commands must be scoped at ingress.");
         },
         replyPipeline: {},
-        replyOptions: { abortSignal, ...card?.options },
+        replyOptions: {
+          ...card?.options, abortSignal,
+          ...(holdFinalText ? { disableBlockStreaming: true } : {}),
+        },
         record: { onRecordError: () => log("warn", "session_record_failed") },
       });
       // The observer qualifies the content; the SDK's completed dispatch result
@@ -652,7 +1154,10 @@ async function dispatchInboundTurn(
           final.failedBeforeSend === 0 && final.failedAfterSend === 0) {
         confirmedFinalReply = lastAcceptedFinalReply;
       }
+    } catch (error) {
+      if (!turnStop?.signal.aborted || error !== abortSignal.reason) throw error;
     } finally {
+      endDispatch?.();
       abortSignal.removeEventListener("abort", stopTyping);
       stopTyping();
       await card?.close(confirmedFinalReply);

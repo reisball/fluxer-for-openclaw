@@ -18,9 +18,11 @@ process.env.OPENCLAW_CONFIG_PATH = join(stateDir, "openclaw.json");
 process.env.FLUXER_BOT_TOKEN = "fixture-token-not-a-secret";
 const sdkPath = join(staged, "node_modules/openclaw");
 const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8"));
-assert.ok(["2026.11.12", "2026.12.1-beta.3"].includes(version), "Use a pinned SDK fixture");
+assert.ok(["2026.11.12", "2026.12.1-beta.3", "2026.12.1", "2026.12.2"].includes(version), "Use a pinned SDK fixture");
 const { getMediaDir, encodePngRgba, saveMediaBuffer } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/media-runtime.js")));
 const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-inbound.js")));
+const { resolveStableChannelMessageIngress } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-ingress-runtime.js")));
+const { upsertChannelPairingRequest } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/conversation-runtime.js")));
 const { resolveAgentRoute } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/routing.js")));
 const { chunkText } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/reply-runtime.js")));
 const mediaDir = getMediaDir();
@@ -65,6 +67,8 @@ let remoteStallStarted = Promise.withResolvers();
 let remoteStallAborted = Promise.withResolvers();
 const origin = "https://fluxer.invalid";
 const gateway = "wss://fluxer.invalid/ws";
+const dmChannelId = "120";
+const dmRequests = [];
 const posts = [];
 const confirmedPosts = new Map();
 const deletes = [];
@@ -165,10 +169,16 @@ globalThis.WebSocket = class extends EventEmitter {
       type: 0, content: "Hello <@99>", mentions: [{ id: "99" }], ...fields,
     } }));
   }
-  react(messageId, userId, emoji) {
+  react(messageId, userId, emoji, guildId) {
     this.emit("message", JSON.stringify({ op: 0, t: "MESSAGE_REACTION_ADD", s: 2, d: {
-      guild_id: "30", channel_id: "20", message_id: messageId, user_id: userId, emoji: { id: null, name: emoji },
+      guild_id: guildId, channel_id: "20", message_id: messageId, user_id: userId, emoji: { id: null, name: emoji },
     } }));
+  }
+  dm(id, authorId) {
+    this.message(id, {
+      guild_id: undefined, channel_id: dmChannelId, channel_type: 1,
+      author: { id: authorId }, content: "Unmentioned DM " + id, mentions: [],
+    });
   }
   close() { this.readyState = 3; }
 };
@@ -238,8 +248,38 @@ globalThis.fetch = async (url, init) => {
       return Response.json({ url: gateway, shards: 1 });
     case origin + "/api/v1/channels/20":
       return Response.json({ id: "20", guild_id: "30" });
+    case origin + "/api/v1/channels/801":
+      return Response.json({ id: "801", guild_id: "901" });
+    case origin + "/api/v1/channels/802":
+      return Response.json({ id: "802", guild_id: "902" });
+    case origin + "/api/v1/channels/803":
+      return Response.json({ id: "803", guild_id: "903" });
+    case origin + "/api/v1/channels/804":
+      return new Response(null, { status: 403 });
+    case origin + "/api/v1/channels/805":
+      return Response.json({ id: "805", type: 1 });
+    case origin + "/api/v1/channels/806":
+      return Response.json({ id: "806", guild_id: "901" });
+    case origin + "/api/v1/channels/801/messages":
+    case origin + "/api/v1/channels/802/messages":
+    case origin + "/api/v1/channels/803/messages":
+    case origin + "/api/v1/channels/806/messages":
+      posts.push(init.body);
+      return Response.json({ id: String(100 + posts.length - 1) });
     case origin + "/api/v1/channels/20/typing":
       return new Response(null, { status: 204 });
+    case origin + "/api/v1/channels/" + dmChannelId:
+      assert.equal(init.method, "GET");
+      dmRequests.push({ kind: "lookup" });
+      return Response.json({ id: dmChannelId, type: 1 });
+    case origin + "/api/v1/channels/" + dmChannelId + "/typing":
+      assert.equal(init.method, "POST");
+      dmRequests.push({ kind: "typing" });
+      return new Response(null, { status: 204 });
+    case origin + "/api/v1/channels/" + dmChannelId + "/messages":
+      assert.equal(init.method, "POST");
+      dmRequests.push({ kind: "message", body: JSON.parse(init.body) });
+      return Response.json({ id: String(9000 + dmRequests.length), channel_id: dmChannelId });
     case origin + "/api/v1/channels/20/messages": {
       const n = posts.length;
       const multipart = init.body instanceof FormData || init.body instanceof ReadableStream;
@@ -295,12 +335,14 @@ assert.deepEqual(plugin.meta, JSON.parse(await readFile(join(staged, "package.js
 assert.equal(plugin.messaging.targetResolver.hint, "fluxer-for-openclaw:<channel-id>");
 assert.equal(plugin.capabilities.media, true);
 assert.deepEqual(plugin.capabilities.tts.voice, {
-  synthesisTarget: "audio-file", audioFileFormats: ["wav"], captionedFinalText: false,
+  synthesisTarget: "audio-file",
+  audioFileFormats: ["wav", "mp3", "ogg", "opus", "webm", "m4a", "aac"],
+  captionedFinalText: false,
 });
 assert.equal(typeof plugin.outbound.sendMedia, "function");
 const cfg = {
   channels: { [channel]: {
-    enabled: true, origin, guildId: "30", channelId: "20", agentId: "fixture",
+    enabled: true, origin, guildId: "30", channelId: "20", agentId: "fixture", voiceMediaLoadTimeoutSeconds: 37,
   } },
   bindings: [{ agentId: "fixture", match: { channel, accountId: "default", guildId: "30" } }],
 };
@@ -326,7 +368,7 @@ resolved.statusCardSummaryPlacement = "reply";
 assert.equal(resolved.statusCardRecap, false);
 assert.equal(resolved.statusCardMaxToolRows, 5);
 const started = plugin.gateway.startAccount({
-  cfg, account: resolved, abortSignal: controller.signal,
+  cfg, accountId: "default", account: resolved, abortSignal: controller.signal,
   getStatus: () => status, setStatus: (s) => { status = s; },
   channelRuntime: {
     routing: { resolveAgentRoute },
@@ -475,8 +517,20 @@ try {
   await waitFor(() => socket);
   socket.ready();
   await waitFor(() => status.connected);
-  socket.message();
-  const receipt = await Promise.race([inbound.promise, sleep(2500).then(() => assert.fail("No inbound result"))]);
+  const automaticVoiceBudgets = [];
+  const voiceTimeout = AbortSignal.timeout;
+  let receipt;
+  try {
+    AbortSignal.timeout = ms => {
+      if (ms === 37_000 || ms === 15_000) automaticVoiceBudgets.push(ms);
+      return voiceTimeout(ms);
+    };
+    socket.message();
+    receipt = await Promise.race([inbound.promise, sleep(2500).then(() => assert.fail("No inbound result"))]);
+  } finally {
+    AbortSignal.timeout = voiceTimeout;
+  }
+  assert.deepEqual(automaticVoiceBudgets, [37_000], "Automatic voice reply uses the active bot's media-loading deadline");
   assert.deepEqual(receipt.messageIds, ["100", "101"]);
   assert.equal(voiceJson(posts[0]).flags, 8192);
   assert.equal(voiceJson(posts[0]).message_reference.message_id, "10");
@@ -742,7 +796,9 @@ try {
   assert.deepEqual(await readFile(jarFact.path), jarBytes);
   for (const [id, file, bytes, type, suffix] of [
     ["28", inboundDocx, docxBytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", /\.docx$/],
-    ["29", mislabeledZip, zipBytes, "application/zip", /\.zip$/],
+    // The pinned stable SDK classifies this ZIP by its .jar extension.
+    ["29", mislabeledZip, zipBytes, ...(["2026.12.1", "2026.12.2"].includes(version)
+      ? ["application/java-archive", /\.jar$/] : ["application/zip", /\.zip$/])],
   ]) {
     socket.message(id, { content: "", attachments: [file] });
     await waitFor(() => dispatchedMessages.includes(id));
@@ -1168,22 +1224,27 @@ const quoteExpected = (ctx, enabled) => {
   assert.ok(ctx.ReplyToBody.length <= 2000);
   assert.doesNotMatch(ctx.ReplyToBody, /<\|im_start\|>|<<<END_EXTERNAL_UNTRUSTED_CONTENT/);
 };
-for (const mode of [undefined, "off", "first", "all"]) {
+for (const [mode, accountId] of [
+  [undefined, "default"], ["off", "default"], ["first", "default"], ["all", "default"], ["first", "card-bot"],
+]) {
+  const named = accountId !== "default";
   const withQuote = mode !== undefined;
   const withCard = mode === "first";
+  const settings = { ...cfg.channels[channel], replyToMode: mode,
+    includeReplyContext: withQuote, statusCard: withCard ? "plain" : "off", statusCardSummary: false,
+    statusCardReply: named, statusCardRecap: withCard, botAllowFrom: ["57"],
+  };
   const modeConfig = {
-    ...cfg, channels: { [channel]: { ...cfg.channels[channel], replyToMode: mode,
-      includeReplyContext: withQuote, statusCard: withCard ? "plain" : "off", statusCardSummary: false,
-      statusCardRecap: withCard,
-      botAllowFrom: ["57"],
-    } },
+    ...cfg, channels: { [channel]: named
+      ? { accounts: { [accountId]: { ...settings, token: process.env.FLUXER_BOT_TOKEN } } } : settings },
+    bindings: [{ agentId: "fixture", match: { channel, accountId, guildId: "30" } }],
   };
   const cancel = new AbortController();
   const turns = new Map();
   status = {};
   socket = undefined;
   const running = plugin.gateway.startAccount({
-    cfg: modeConfig, account: plugin.config.resolveAccount(modeConfig), abortSignal: cancel.signal,
+    cfg: modeConfig, accountId, account: plugin.config.resolveAccount(modeConfig, accountId), abortSignal: cancel.signal,
     getStatus: () => status, setStatus: s => { status = s; },
     channelRuntime: {
       routing: { resolveAgentRoute },
@@ -1277,7 +1338,7 @@ for (const mode of [undefined, "off", "first", "all"]) {
     ]) {
       const expected = mode === undefined ? legacy : legacy.map((_, i) => mode === "all" ||
         (mode === "first" && i === 0) ? id : undefined);
-      assert.deepEqual(actual, withCard && id === "301" ? [undefined, ...expected] : expected, mode + " " + id);
+      assert.deepEqual(actual, withCard && id === "301" ? [named ? id : undefined, ...expected] : expected, mode + " " + id);
     }
     assertReceiptRefs(attachmentReply.receipts[0], attachmentReply.ids.slice(0, 2), `${mode} file and caption`);
     assertReceiptRefs(voice.receipts[0], voice.ids.slice(0, 3), `${mode} voice and captions`);
@@ -1328,7 +1389,7 @@ for (const mode of [undefined, "off", "first", "all"]) {
     assert.equal(downloads.length, beforeDownloads, "Quoted attachments must not be downloaded");
     assert.equal(unexpectedRequests.length, beforeUnexpected, "Quote processing must not fetch the original");
     const explicit = await plugin.outbound.sendText({
-      cfg: modeConfig, to: "20", text: "explicit reply", replyToId: "10",
+      cfg: modeConfig, accountId, to: "20", text: "explicit reply", replyToId: "10",
     });
     assert.ok(explicit.messageId);
     assert.equal(replyId(posts.at(-1)), "10");
@@ -1339,15 +1400,40 @@ for (const mode of [undefined, "off", "first", "all"]) {
   }
 }
 // Use the pinned SDK's real session store, command authorization, menu
-// resolver and inbound context. Only Fluxer I/O and the final dispatch to
-// core's command transaction are mocked here.
-{
-  const commandCfg = { ...cfg, commands: { allowFrom: { [channel]: ["40"] } } };
+// resolver and inbound context. Recheck the exact final dispatch context with
+// native auth as core does; Fluxer I/O and core's command transaction are mocked.
+const { resolveCommandAuthorizationAsync } = await import(
+  pathToFileURL(join(sdkPath, "dist/plugin-sdk/command-auth-native.js"))
+);
+for (const scenario of ["default", "same-origin", "bare", "other-account", "scoped", "wildcard"]) {
+  const accountId = scenario === "default" ? "default" : "commands-bot";
+  const multiOrigin = scenario !== "default" && scenario !== "same-origin";
+  const authorized = scenario !== "bare" && scenario !== "other-account";
+  const grant = scenario === "scoped" ? accountId + ":40" : scenario === "other-account" ? "default:40" : "40";
+  const allowFrom = scenario === "wildcard" ? { "*": ["*"] } :
+    scenario === "bare" ? { "*": [grant] } : { [channel]: [grant] };
+  const options = { ...cfg.channels[channel], guildId: undefined, guildIds: ["30", "31"],
+    channelAllowFrom: { "20": ["40", "41"] } };
+  const named = accountId !== "default";
+  const sessionKey = named ? `agent:fixture:${channel}:channel:${accountId}-20` : route.sessionKey;
+  const independentOrigin = "https://independent-fluxer.invalid";
+  const commandCfg = {
+    ...cfg, commands: { allowFrom, ownerAllowFrom: [grant] },
+    channels: { [channel]: named
+      ? { ...options,
+        origin: multiOrigin && scenario !== "other-account" ? independentOrigin : options.origin + "/",
+        accounts: {
+          [accountId]: { ...options, token: process.env.FLUXER_BOT_TOKEN },
+          // A configured but disabled origin must not re-enable bare grants.
+          ...(scenario === "other-account" ? { "other-bot": { enabled: false, origin: independentOrigin } } : {}),
+        } } : options },
+    bindings: [{ agentId: "fixture", match: { channel, accountId, guildId: "30" } }],
+  };
   const { upsertSessionEntry, resolveStorePath } = await import(
     pathToFileURL(join(sdkPath, "dist/plugin-sdk/session-store-runtime.js"))
   );
   await upsertSessionEntry({
-    agentId: route.agentId, sessionKey: route.sessionKey,
+    agentId: route.agentId, sessionKey,
     storePath: resolveStorePath(commandCfg.session?.store, { agentId: route.agentId }),
     entry: { sessionId: "verbose-menu-fixture", updatedAt: Date.now(), verboseLevel: "full" },
   });
@@ -1356,15 +1442,19 @@ for (const mode of [undefined, "off", "first", "all"]) {
   status = {};
   socket = undefined;
   const running = plugin.gateway.startAccount({
-    cfg: commandCfg, account: plugin.config.resolveAccount(commandCfg), abortSignal: cancel.signal,
+    cfg: commandCfg, account: plugin.config.resolveAccount(commandCfg, accountId), abortSignal: cancel.signal,
     getStatus: () => status, setStatus: s => { status = s; },
     channelRuntime: {
       routing: { resolveAgentRoute },
       text: { chunkText },
       inbound: {
         buildContext: buildChannelInboundEventContext,
-        async dispatch({ ctxPayload }) {
-          commandTurns.push(ctxPayload);
+        async dispatch({ cfg, ctxPayload, assertAuthority }) {
+          assertAuthority();
+          const authority = await resolveCommandAuthorizationAsync({
+            cfg, ctx: ctxPayload, commandAuthorized: ctxPayload.CommandAuthorized,
+          });
+          commandTurns.push({ ...ctxPayload, nativeAuthorized: authority.isAuthorizedSender, nativeOwner: authority.senderIsOwner });
           return { queuedFinal: false, counts: {} };
         },
       },
@@ -1376,27 +1466,294 @@ for (const mode of [undefined, "off", "first", "all"]) {
     await waitFor(() => status.connected);
     const offset = posts.length;
     socket.message("401", { content: "/verbose <@99>" });
-    // The following ungranted request is both the auth negative control and
-    // a queue barrier: the authorized menu must be registered before it runs.
-    socket.message("402", { content: "/verbose <@99>", author: { id: "41" } });
-    await waitFor(() => commandTurns.some(turn => turn.MessageSid === "402"), "No ungranted /verbose dispatch");
-    assert.deepEqual(commandTurns.map(turn => turn.MessageSid), ["402"], "Authorized /verbose must open a menu instead");
-    assert.equal(commandTurns[0].CommandAuthorized, false);
-    assert.equal(posts.length, offset + 1, "Only the authorized request may send a menu");
-    const menuId = String(100 + offset);
-    const menuText = JSON.parse(confirmedPosts.get(menuId)).content;
-    assert.match(menuText, /Current verbose level: full\b/);
-    assert.match(menuText, /^1️⃣ on$\n^2️⃣ off$\n^3️⃣ full$/m);
-    socket.react(menuId, "40", "2️⃣");
-    await waitFor(() => commandTurns.length > 1, "No native command dispatch from the /verbose reaction");
-    const [, selection] = commandTurns;
-    assert.equal(selection.CommandAuthorized, true);
-    assert.equal(selection.CommandBody, "/verbose off");
-    assert.equal(selection.SenderId, "40");
-    assert.equal(selection.SessionKey, route.sessionKey);
+    // Queue barrier: any menu from the preceding turn must be registered.
+    socket.message("402", { content: "/verbose on <@99>", author: { id: "41" } });
+    await waitFor(() => commandTurns.some(turn => turn.MessageSid === "402"), "No command queue barrier");
+    assert.equal(commandTurns.find(turn => turn.MessageSid === "401")?.nativeAuthorized, authorized ? undefined : false);
+    assert.equal(commandTurns.find(turn => turn.MessageSid === "402").nativeAuthorized, scenario === "wildcard");
+    assert.equal(posts.length, offset + (authorized ? 1 : 0), "Only an authorized request may send a menu");
+    if (authorized) {
+      const menuId = String(100 + offset);
+      const menuText = JSON.parse(confirmedPosts.get(menuId)).content;
+      assert.match(menuText, /Current verbose level: full\b/);
+      assert.match(menuText, /^1️⃣ on$\n^2️⃣ off$\n^3️⃣ full$/m);
+      socket.react(menuId, "40", "2️⃣");
+      await waitFor(() => commandTurns.some(turn => turn.CommandBody === "/verbose off"), "No native reaction selection");
+      const selection = commandTurns.find(turn => turn.CommandBody === "/verbose off");
+      assert.equal(selection.CommandAuthorized, true);
+      assert.equal(selection.nativeAuthorized, true);
+      assert.equal(selection.SenderId, multiOrigin ? accountId + ":40" : "40");
+      assert.equal(selection.SessionKey, sessionKey);
+      assert.equal(selection.AccountId, accountId);
+    }
+    socket.message("403", { content: "/status <@99>" });
+    await waitFor(() => commandTurns.at(-1)?.MessageSid === "403");
+    assert.equal(commandTurns.at(-1).CommandAuthorized, authorized);
+    assert.equal(commandTurns.at(-1).nativeAuthorized, authorized);
+    assert.equal(commandTurns.at(-1).CommandBody, "/status");
+    assert.equal(commandTurns.at(-1).SenderId, multiOrigin ? accountId + ":40" : "40");
+    assert.equal(commandTurns.at(-1).AccountId, accountId);
+    assert.equal(commandTurns.at(-1).SessionKey, sessionKey);
+    for (const [id, content] of [["404", "/new"], ["405", "ordinary chat"]]) {
+      socket.message(id, { content: content + " <@99>" });
+      await waitFor(() => commandTurns.at(-1)?.MessageSid === id);
+    }
+    assert.equal(commandTurns.find(turn => turn.MessageSid === "404").nativeAuthorized, authorized);
+    const ordinary = commandTurns.at(-1);
+    assert.equal(ordinary.SenderId, multiOrigin ? accountId + ":40" : "40");
+    assert.equal(ordinary.CommandInterpretationSuppressed === true, multiOrigin);
+    assert.equal(ordinary.nativeOwner, !multiOrigin || scenario === "scoped");
   } finally {
     cancel.abort();
     await running;
   }
 }
-console.log("OpenClaw " + version + " packaged identity, routing, reply modes and context, status-card, native /verbose reaction menu, voice (including opt-in inbound transcript display), image (including fifty in one message) and generic attachment (including streamed 29 MB round-trip, outbound limits/deadlines, failure notices, and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");
+// Keep the policy, routing, inbound context and pairing storage in the pinned
+// SDK. Only the Fluxer wire and the agent's deterministic reply are fixtures.
+for (const [accountId, dmPolicy] of [
+  ["default", undefined], ["default", "allowlist"], ["default", "pairing"],
+  ["direct-bot", "allowlist"], ["direct-bot", "pairing"],
+]) {
+  const named = accountId !== "default";
+  const settings = { ...cfg.channels[channel], dmPolicy, allowFrom: ["40"], replyToMode: "all" };
+  const dmConfig = {
+    ...cfg,
+    session: { dmScope: named ? "main" : "per-channel-peer" },
+    channels: { [channel]: named
+      ? { accounts: { [accountId]: { ...settings, token: process.env.FLUXER_BOT_TOKEN } } } : settings },
+    // The guild binding stays in place. The account fallback also routes the
+    // unlisted sender, so a denied DM cannot be mistaken for missing routing.
+    bindings: [{ agentId: "fixture", match: { channel, accountId, guildId: "30" } },
+      { agentId: "fixture", match: { channel, accountId } }],
+  };
+  const cancel = new AbortController();
+  const dispatched = [];
+  const upserts = [];
+  const barrier = Promise.withResolvers();
+  const directReplied = Promise.withResolvers();
+  const communityStarted = Promise.withResolvers();
+  const releaseCommunity = Promise.withResolvers();
+  const communityFollowup = Promise.withResolvers();
+  status = {};
+  socket = undefined;
+  dmRequests.length = 0;
+  const beforeUnexpected = unexpectedRequests.length;
+  const beforeCommunityPosts = posts.length;
+  const account = plugin.config.resolveAccount(dmConfig, accountId);
+  assert.equal(account.dmPolicy, dmPolicy ?? "disabled");
+  const running = plugin.gateway.startAccount({
+    cfg: dmConfig, account, abortSignal: cancel.signal,
+    getStatus: () => status, setStatus: s => { status = s; },
+    channelRuntime: {
+      routing: { resolveAgentRoute },
+      text: { chunkText },
+      pairing: {
+        async upsertPairingRequest(input) {
+          const result = await upsertChannelPairingRequest(input);
+          upserts.push({ input, result });
+          return result;
+        },
+      },
+      inbound: {
+        ingress: { resolveStable: resolveStableChannelMessageIngress },
+        buildContext: buildChannelInboundEventContext,
+        async dispatch(params) {
+          const id = params.ctxPayload.MessageSid;
+          if (id === "410") {
+            communityStarted.resolve();
+            await releaseCommunity.promise;
+            return { queuedFinal: false, counts: {} };
+          }
+          if (id === "411") communityFollowup.resolve();
+          dispatched.push(params.ctxPayload);
+          if (id === "409") {
+            barrier.resolve();
+            return { queuedFinal: false, counts: {} };
+          }
+          const result = await dispatchChannelInboundTurn({
+            ...params,
+            dispatchReplyFromConfig: async ({ dispatcher }) => {
+              const queuedFinal = dispatcher.sendFinalReply({ text: "Automatic DM reply " + id });
+              return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+            },
+          });
+          if (id === "403") directReplied.resolve();
+          return result;
+        },
+      },
+    },
+  });
+  try {
+    await waitFor(() => socket);
+    socket.ready();
+    await waitFor(() => status.connected);
+    socket.dm("401", "41"); // Unlisted, but has the same account binding.
+    if (dmPolicy === "pairing") socket.dm("402", "41"); // Only the first gets a challenge.
+    socket.dm("403", "40"); // Allowlisted, with no bot mention and a different channel ID.
+    socket.message("409");
+    await Promise.race([
+      Promise.all([barrier.promise, ...(dmPolicy ? [directReplied.promise] : [])]),
+      sleep(2500).then(() => assert.fail(`Packaged turn did not finish for ${dmPolicy ?? "disabled"}`)),
+    ]);
+
+    assert.deepEqual(dispatched.map(ctx => ctx.MessageSid).sort(), dmPolicy ? ["403", "409"] : ["409"]);
+    assert.equal(dispatched.find(ctx => ctx.MessageSid === "409").SessionKey,
+      named ? `agent:fixture:${channel}:channel:${accountId}-20` : route.sessionKey,
+      "The community binding still routes normally");
+    const dmAddress = channel + ":" + dmChannelId;
+    if (dmPolicy) {
+      const dm = dispatched.find(ctx => ctx.MessageSid === "403");
+      assert.equal(dm.Provider, channel);
+      assert.equal(dm.ChatType, "direct");
+      assert.equal(dm.From, dmAddress);
+      assert.equal(dm.To, dmAddress);
+      assert.equal(dm.OriginatingTo, dmAddress);
+      assert.equal(dm.NativeChannelId, dmChannelId);
+      assert.equal(dm.ChatId, dmChannelId);
+      assert.equal(dm.SenderId, "40");
+      assert.equal(dm.ConversationRoutePeerId, "40");
+      assert.equal(dm.AccountId, accountId);
+      assert.equal(dm.SessionKey, named
+        ? `agent:fixture:${channel}:${accountId}:direct:40` : `agent:fixture:${channel}:direct:40`);
+      assert.equal(dm.BodyForAgent, "Unmentioned DM 403");
+    }
+    const trafficKinds = dmPolicy === "pairing" ? ["message", "typing", "message"] :
+      dmPolicy === "allowlist" ? ["typing", "message"] : [];
+    assert.deepEqual(dmRequests.map(request => request.kind), trafficKinds);
+    if (dmPolicy) {
+      const reply = dmRequests.at(-1).body;
+      assert.equal(reply.content, "Automatic DM reply 403");
+      assert.deepEqual(reply.message_reference, { channel_id: dmChannelId, message_id: "403" });
+    }
+    if (dmPolicy === "pairing") {
+      assert.deepEqual(upserts.map(({ input, result }) => [input.channel, input.accountId, input.id, result.created]),
+        [[channel, accountId, "41", true], [channel, accountId, "41", false]]);
+      const code = upserts[0].result.code;
+      assert.ok(code);
+      assert.equal(upserts[1].result.code, code);
+      assert.ok(dmRequests[0].body.content.includes(code), "The SDK-issued code must reach the same Fluxer DM");
+      assert.equal(dmRequests[0].body.message_reference, undefined);
+    } else {
+      assert.deepEqual(upserts, []);
+    }
+
+    if (dmPolicy === "allowlist") {
+      // Allow the target past the local channel filter, then prove that
+      // explicit outbound still rejects a confirmed DM after the channel lookup.
+      const explicitConfig = { ...dmConfig, channels: {
+        [channel]: named ? { accounts: { [accountId]: {
+          ...dmConfig.channels[channel].accounts[accountId], channelId: undefined,
+        } } } : { ...settings, channelId: undefined },
+      } };
+      await assert.rejects(plugin.outbound.sendText({
+        cfg: explicitConfig, accountId, to: dmAddress, text: "Not an explicit DM",
+      }), {
+        name: "PlatformMessageNotDispatchedError",
+        message: "Fluxer DM send requires an authorized reply to the current direct conversation",
+        retryable: false,
+      });
+      assert.deepEqual(dmRequests.map(request => request.kind), [...trafficKinds, "lookup"]);
+    }
+    assert.equal(posts.length, beforeCommunityPosts, "DM replies must not use the configured community channel");
+    if (dmPolicy === "allowlist") {
+      socket.message("410");
+      await Promise.race([communityStarted.promise, sleep(2500)
+        .then(() => assert.fail("Community dispatch did not start"))]);
+      for (let id = 500; id < 533; id++) socket.dm(String(id), "41");
+      socket.message("411");
+      releaseCommunity.resolve();
+      await Promise.race([communityFollowup.promise, sleep(2500)
+        .then(() => assert.fail("Unlisted DMs displaced a queued community message"))]);
+      assert.equal(dispatched.at(-1).MessageSid, "411");
+    }
+    assert.equal(unexpectedRequests.length, beforeUnexpected, "DM processing must not address an unexpected endpoint");
+  } finally {
+    releaseCommunity.resolve();
+    cancel.abort();
+    await running;
+  }
+}
+const { createJsonSchemaValidatorProvider } = await import(
+  pathToFileURL(join(sdkPath, "dist/plugin-sdk/json-schema-validator.js"))
+);
+const manifest = JSON.parse(await readFile(join(staged, "openclaw.plugin.json"), "utf8"));
+const validator = createJsonSchemaValidatorProvider({ dialect: "draft7", formats: new Map() })
+  .getValidator(manifest.channelConfigs[channel].schema);
+const base = { enabled: true, origin, agentId: "fixture" };
+const senderFilter = { channelAllowFrom: { "801": ["40", "41"] } };
+const combinedFilters = {
+  guildIds: ["901", "902"], channels: { "801": {}, "802": {}, "803": {} }, ...senderFilter,
+};
+for (const invalid of [
+  { ...base, guildIds: ["*"] }, { ...base, channelAllowFrom: { "801": [40] } },
+  { ...base, channelAllowFrom: { "*": ["40"] } }, { ...base, channelId: "801", channels: { "801": {} } },
+]) assert.equal(validator.check(invalid), false, JSON.stringify(invalid));
+
+for (const [filters, accepted, sent, rejected] of [
+  [{}, ["801", "802", "803", "806"], ["801", "802", "803", "806"], ["804", "805"]],
+  [{ guildId: "901" }, ["801", "806"], ["801", "806"], ["802"]],
+  [{ channelId: "801", requireMention: false }, ["801"], ["801"], ["802"]],
+  [{ channels: { "801": {}, "802": {} } }, ["801", "802"], ["801", "802"], ["803"]],
+  [senderFilter, ["802", "803", "806"], ["801", "802", "803", "806"], []],
+  [combinedFilters, ["802"], ["801", "802"], ["803", "806"]],
+]) {
+  const options = { ...base, ...filters };
+  assert.ok(validator.check(options), JSON.stringify(validator.errors(options)));
+  const routingConfig = {
+    channels: { [channel]: options },
+    bindings: [{ agentId: "fixture", match: { channel, accountId: "default" } }],
+  };
+  const cancel = new AbortController();
+  const routed = [];
+  let connected = false;
+  socket = undefined;
+  const account = plugin.config.resolveAccount(routingConfig);
+  assert.ok(plugin.config.isConfigured(account));
+  const running = plugin.gateway.startAccount({
+    cfg: routingConfig, account, abortSignal: cancel.signal,
+    getStatus: () => ({ connected }), setStatus: (value) => { connected = value.connected; },
+    channelRuntime: {
+      routing: { resolveAgentRoute },
+      text: { chunkText },
+      inbound: {
+        buildContext: buildChannelInboundEventContext,
+        async dispatch({ ctxPayload }) {
+          routed.push([ctxPayload.MessageSid, ctxPayload.From, ctxPayload.SessionKey]);
+          return { queuedFinal: false, counts: {} };
+        },
+      },
+    },
+  });
+  const expectedRoute = (id, target) => [id, channel + ":" + target, "agent:fixture:" + channel + ":channel:" + target];
+  try {
+    await waitFor(() => socket);
+    socket.ready();
+    await waitFor(() => connected);
+    socket.message("840", { channel_id: "805", guild_id: undefined, content: "Not a community message", mentions: [] });
+    for (const [target, guild] of [["801", "901"], ["802", "902"], ["803", "903"], ["806", "901"]]) {
+      socket.message(target, { channel_id: target, guild_id: guild, author: { id: "42" }, content: "No mention", mentions: [] });
+    }
+    for (const sender of ["40", "41"]) {
+      socket.message(sender, { channel_id: "801", guild_id: "901", author: { id: sender }, content: "No mention", mentions: [] });
+    }
+    // Both sentinels must reach SDK dispatch after all previous messages have drained.
+    await waitFor(() => routed.at(-1)?.[0] === "41");
+    assert.deepEqual(routed, [...accepted.map(id => expectedRoute(id, id)), expectedRoute("40", "801"), expectedRoute("41", "801")]);
+
+    const before = posts.length;
+    for (const to of rejected) {
+      await assert.rejects(plugin.outbound.sendText({ cfg: routingConfig, to, text: "Rejected" }), to === "805"
+        ? { message: "Fluxer DM send requires an authorized reply to the current direct conversation", retryable: false }
+        : /Fluxer target/);
+    }
+    assert.equal(posts.length, before, "No POST for rejected destinations");
+    for (const to of sent) {
+      assert.equal((await plugin.outbound.sendText({ cfg: routingConfig, to, text: "Allowed" })).chatId, to);
+    }
+    assert.equal(posts.length, before + sent.length);
+  } finally {
+    cancel.abort();
+    await running;
+  }
+}
+console.log("OpenClaw " + version + " packaged identity, optional routing filters, DM policy/replies/pairing, native /status and /verbose reaction menu, reply modes and context, status-card, voice (including opt-in inbound transcript display), image (including fifty in one message) and generic attachment (including streamed 29 MB round-trip, outbound limits/deadlines, failure notices, and cleanup after truncation or cancellation) smoke passed (mock Fluxer)");

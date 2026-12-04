@@ -8,7 +8,7 @@ const temp = mkdtempSync(join(tmpdir(), "fluxer-for-openclaw-pack-"));
 try {
   const [result] = JSON.parse(execFileSync("npm", ["pack", "--json", "--pack-destination", temp], { encoding: "utf8" }));
   const members = result.files.map(({ path }) => path).sort();
-  assert.deepEqual(members, ["LICENSE", "README.md", "dist/index.js", "docs/setup.md", "openclaw.plugin.json", "package.json"]);
+  assert.deepEqual(members, ["LICENSE", "README.md", "dist/index.js", "dist/secret-contract-api.js", "docs/configuration.md", "docs/setup.md", "openclaw.plugin.json", "package.json"]);
   const archive = join(temp, result.filename);
   const read = (path) => execFileSync("tar", ["-xOf", archive, "package/" + path], { encoding: "utf8" });
   const manifest = JSON.parse(read("openclaw.plugin.json"));
@@ -33,8 +33,32 @@ try {
   assert.deepEqual(pkg.openclaw.extensions, ["./dist/index.js"]);
   const cfg = manifest.channelConfigs[channelId];
   assert.equal(cfg.schema.additionalProperties, false);
-  assert.deepEqual(cfg.schema.allOf[0].then.required, ["origin", "guildId", "agentId"]);
+  assert.deepEqual(cfg.schema.allOf[0].then.required, ["origin", "agentId"]);
+  const { accounts, ...legacyFields } = cfg.schema.properties;
+  const { token, ...namedFields } = accounts.additionalProperties.properties;
+  assert.deepEqual(namedFields, legacyFields);
+  assert.ok(token && cfg.uiHints["accounts.*.token"].sensitive);
+  assert.deepEqual(accounts.additionalProperties.allOf[0].then.required, ["origin", "token"]);
+  assert.deepEqual(accounts.additionalProperties.allOf.slice(1), cfg.schema.allOf.slice(1));
+  const exactId = { type: "string", pattern: "^[1-9][0-9]{0,19}$" };
+  const idList = { type: "array", items: exactId };
+  assert.deepEqual(cfg.schema.properties.guildId, exactId);
+  assert.deepEqual(cfg.schema.properties.guildIds, idList);
+  assert.deepEqual(cfg.schema.properties.channelAllowFrom, {
+    type: "object", propertyNames: { pattern: exactId.pattern }, additionalProperties: idList,
+  });
+  assert.deepEqual(cfg.schema.allOf[1], { not: { required: ["channelId", "channels"] } });
+  assert.ok(cfg.uiHints.guildIds.help && cfg.uiHints.channelAllowFrom.help);
   assert.ok(Object.hasOwn(cfg.uiHints, "botAllowFrom"));
+  assert.deepEqual(cfg.schema.properties.dmPolicy, {
+    type: "string", enum: ["disabled", "pairing", "allowlist", "open"], default: "disabled",
+  });
+  const allowFrom = cfg.schema.properties.allowFrom;
+  assert.equal(allowFrom.type, "array");
+  assert.equal(allowFrom.items.type, "string");
+  const allowEntry = new RegExp(allowFrom.items.pattern);
+  assert.ok(allowEntry.test("*") && allowEntry.test("12345") && !allowEntry.test("someone"));
+  assert.ok(cfg.uiHints.dmPolicy.help && cfg.uiHints.allowFrom.help);
   assert.ok(Object.hasOwn(cfg.schema.properties, "requireMention"));
   assert.ok(!Object.hasOwn(cfg.schema.properties, "token"));
   assert.deepEqual(cfg.schema.properties.replyToMode, {
@@ -42,6 +66,15 @@ try {
   });
   assert.deepEqual(cfg.schema.properties.includeReplyContext, { type: "boolean", default: false });
   assert.ok(cfg.uiHints.replyToMode.help && cfg.uiHints.includeReplyContext.help);
+  assert.deepEqual(legacyFields.voiceMediaLoadTimeoutSeconds, {
+    type: "integer", minimum: 1, maximum: 2147483, default: 15,
+  });
+  assert.deepEqual(namedFields.voiceMediaLoadTimeoutSeconds, legacyFields.voiceMediaLoadTimeoutSeconds);
+  for (const key of ["voiceMediaLoadTimeoutSeconds", "accounts.*.voiceMediaLoadTimeoutSeconds"]) {
+    assert.ok(cfg.uiHints[key].label && cfg.uiHints[key].help);
+  }
+  assert.match(read("docs/setup.md"), /\]\(configuration\.md\)/);
+  assert.match(read("docs/configuration.md"), /`voiceMediaLoadTimeoutSeconds`/);
   assert.deepEqual(cfg.schema.properties.showVoiceTranscript, { type: "boolean", default: false });
   assert.ok(cfg.uiHints.showVoiceTranscript.label && cfg.uiHints.showVoiceTranscript.help);
   assert.deepEqual(cfg.schema.properties.voiceTranscriptReply, { type: "boolean", default: false });
@@ -92,6 +125,9 @@ try {
     }
     symlinkSync(resolve(process.env.OPENCLAW_SDK_ROOT), join(deps, "openclaw"), "dir");
     execFileSync(process.execPath, ["scripts/smoke-channel-package.mjs", staged, join(temp, "state")], { stdio: "inherit" });
+    execFileSync(process.execPath, ["scripts/smoke-multi-account.mjs", staged, join(temp, "accounts-state")], { stdio: "inherit" });
+    execFileSync(process.execPath, ["scripts/smoke-dm-reply.mjs", staged, join(temp, "dm-state")], { stdio: "inherit" });
+    execFileSync(process.execPath, ["scripts/smoke-account-lifecycle.mjs", staged, join(temp, "lifecycle-state")], { stdio: "inherit" });
   }
   console.log(`Package verified: ${result.filename} (${result.integrity})`);
 } finally {

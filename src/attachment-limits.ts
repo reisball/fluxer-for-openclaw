@@ -1,3 +1,5 @@
+import { MAX_TIMER_MS, MAX_TIMER_SECONDS } from "./timer-limits.ts";
+
 export const DEFAULT_ATTACHMENT_FILE_BYTES = 50_000_000;
 // Bound attachment batches independently of upstream limits.
 export const MAX_WIRE_ATTACHMENTS = 50;
@@ -8,9 +10,6 @@ export const defaultAttachmentLimits: AttachmentLimits = Object.freeze({
   maxCount: MAX_WIRE_ATTACHMENTS, maxFileBytes: DEFAULT_ATTACHMENT_FILE_BYTES, maxTotalBytes: 200_000_000,
 });
 
-// Node timers cannot schedule delays above a signed 32-bit millisecond count.
-const MAX_TIMER_MS = 2 ** 31 - 1;
-const MAX_TIMER_SECONDS = Math.floor(MAX_TIMER_MS / 1_000);
 const defaultOutboundAttachmentTiming = {
   preparationTimeoutSeconds: 300, uploadBaseTimeoutSeconds: 30, assumedUploadBitsPerSecond: 2_000_000,
 };

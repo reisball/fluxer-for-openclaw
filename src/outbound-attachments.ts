@@ -1,4 +1,4 @@
-import { addAbortListener } from "node:events";
+import { untilAborted } from "./abortable-wait.ts";
 import { openAsBlob } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -31,20 +31,6 @@ function sdkSizeExceeded(error: unknown) {
 }
 
 export type OutboundAttachment = { blob: Blob; contentType: string; filename: string };
-
-// The SDK forwards requestInit.signal to HTTP but its local and host readers
-// do not accept it. Stop waiting on an in-flight read without changing its
-// authorization or byte limit. A late result must never reach staging.
-async function untilAborted<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
-  signal.throwIfAborted();
-  const aborted = Promise.withResolvers<never>();
-  const listener = addAbortListener(signal, () => aborted.reject(signal.reason));
-  try {
-    return await Promise.race([aborted.promise, run()]);
-  } finally {
-    listener[Symbol.dispose]();
-  }
-}
 
 export function attachmentSources(payload: Pick<VoicePayload, "mediaUrl" | "mediaUrls">) {
   return [...new Set([payload.mediaUrl, ...(payload.mediaUrls ?? [])]
