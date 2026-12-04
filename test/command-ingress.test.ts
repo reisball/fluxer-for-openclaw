@@ -816,11 +816,10 @@ test("plain community text reports confirmed chunks through native delivery rece
         if (outcome === "cancel after first chunk") controller.abort();
         return String(200 + sent.length);
       } });
-      Object.assign(ctx.channelRuntime, { text: { chunkText: (s: string) => s.split("|") } });
       let result: any;
       ctx.channelRuntime.inbound.dispatch = async ({ delivery }: any) => {
         try {
-          result = await delivery.deliver({ text: "one|two" }, { kind: "final" });
+          result = await delivery.deliver({ text: "a".repeat(3900) + "two" }, { kind: "final" });
           assert.equal(outcome, "success");
         } catch (error) {
           assert.notEqual(outcome, "success");
@@ -830,7 +829,7 @@ test("plain community text reports confirmed chunks through native delivery rece
       };
       await dispatchInbound(ctx, transport, { ...message, text: "hello" }, log, undefined, undefined, undefined, deps);
       const ids = outcome === "success" ? ["201", "202"] : ["201"];
-      assert.deepEqual(sent, outcome === "success" ? ["one", "two"] : ["one"]);
+      assert.deepEqual(sent, outcome === "success" ? ["a".repeat(3900), "two"] : ["a".repeat(3900)]);
       assert.equal(result.visibleReplySent, true);
       assert.deepEqual(result.messageIds, ids);
       assert.deepEqual(result.receipt.parts.map((p: any) => [p.platformMessageId, p.replyToId]), ids.map(id => [id, message.id]));

@@ -138,7 +138,7 @@ const available = new Map([
 ]);
 const inboundVoice = attachment("40", "recording.wav", "audio/wav", audio);
 available.set(inboundVoice.url, [audio, inboundVoice]);
-const voiceTranscript = "<@40> <@&41> @everyone " + "fixture transcript ".repeat(120).trim();
+const voiceTranscript = "<@40> <@&41> @everyone " + "fixture transcript ".repeat(240).trim();
 const voiceTurns = new Map();
 const fiftyImages = Array.from({ length: 50 }, (_, i) =>
   attachment(String(i + 60), "photo-" + i + ".png", "image/png", png));
@@ -1158,7 +1158,7 @@ try {
   assert.ok(transcriptPosts.length > 1, "The fixture transcript must exercise native chunking");
   assert.deepEqual(transcriptPosts.map(post => post.content.slice(label.length)).join(" "), voiceTranscript);
   for (const post of transcriptPosts) {
-    assert.ok(post.content.startsWith(label) && post.content.length <= 1900);
+    assert.ok(post.content.startsWith(label) && post.content.length <= 3900);
     assert.deepEqual(post.allowed_mentions, { parse: [], replied_user: false });
     assert.equal(Object.hasOwn(post, "message_reference"), false);
   }

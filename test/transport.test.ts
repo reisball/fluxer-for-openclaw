@@ -363,7 +363,7 @@ test("sends unpinged native reply and plain messages; typing uses the scoped rou
   ]);
   await assert.rejects(transport.send("20?other", "text"), /target_invalid/);
   await assert.rejects(transport.send("20", "text", "invalid"), /target_invalid/);
-  await assert.rejects(transport.send("20", "a".repeat(2001)), /text_invalid/);
+  await assert.rejects(transport.send("20", "a".repeat(3901)), /text_invalid/);
   assert.equal(calls.length, 5);
 });
 
@@ -1095,7 +1095,7 @@ test("native PATCH edits just the confirmed bot message with no mentions or repl
   });
   const count = calls.length;
   await assert.rejects(transport.editText("20", "../101", "Updated"), /target_invalid/);
-  await assert.rejects(transport.editText("20", id, "x".repeat(2001)), /text_invalid/);
+  await assert.rejects(transport.editText("20", id, "x".repeat(3901)), /text_invalid/);
   assert.equal(calls.length, count);
 });
 

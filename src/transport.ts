@@ -48,7 +48,7 @@ export interface FluxerReaction {
   emoji: string;
 }
 
-export const messageTextLimit = 2_000;
+export const messageTextLimit = 3_900;
 
 export interface SendOptions { signal?: AbortSignal; silent?: boolean }
 
