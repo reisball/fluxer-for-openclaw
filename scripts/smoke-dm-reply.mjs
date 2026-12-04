@@ -309,6 +309,11 @@ async function checkDm(input) {
     assert.deepEqual(postsSince(count), [["alpha", "22", "Implicit current DM", undefined]]);
 
     count = posts.length;
+    const emoji = "<a:party:123456789012345678>";
+    const prefix = "x".repeat(3896);
+    await message.execute("fixture-message-dm-emoji", { ...send, message: prefix + emoji });
+    assert.deepEqual(postsSince(count).map(p => p[2]), [prefix, emoji]);
+    count = posts.length;
     const table = ["Key | Value", "--- | ---", ...Array(205).fill("item | example")].join("\n");
     assert.ok(table.length > 3000 && table.length <= 3900);
     await message.execute("fixture-message-dm-table", { ...send, message: table });

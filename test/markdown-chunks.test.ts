@@ -60,3 +60,47 @@ test("honors the transport cap even when asked for more, without splitting surro
   assert.ok(parts.every(p => p.length <= 3900 && p.isWellFormed()));
   assert.equal(parts.join(""), text);
 });
+
+test("hard breaks keep adjacent static and animated community emoji intact", sdk, () => {
+  const tokens = ["<:wave_2:123456789012345678>", "<a:dance:987654321098765432>"];
+  const text = "😀".repeat(1948) + tokens.join("") + "x".repeat(3890) + tokens[0] + "z".repeat(4000);
+  const parts = chunkFluxerMarkdown(text);
+  assert.ok(parts.every(p => p.length <= 3900 && p.isWellFormed()));
+  assert.equal(parts.join(""), text);
+  assert.deepEqual(parts.flatMap(p => [...p.matchAll(/<a?:\w+:\d+>/g)].map(m => m[0])), [...tokens, tokens[0]]);
+});
+
+test("emoji-like literal text in a fence retains SDK chunking", sdk, async () => {
+  const { chunkMarkdownTextWithMode } = await import("openclaw/plugin-sdk/reply-chunking");
+  const text = "```txt\n" + "x".repeat(22) + "<:name:123456789012345678>".repeat(3) + "\n```";
+  assert.deepEqual(chunkFluxerMarkdown(text, 40), chunkMarkdownTextWithMode(text, 40, "length"));
+});
+
+test("emoji in regular prose retain the SDK's word boundaries", sdk, async () => {
+  const { chunkMarkdownTextWithMode } = await import("openclaw/plugin-sdk/reply-chunking");
+  const text = "alpha bravo <:wave:123456789> charlie delta ".repeat(50);
+  assert.deepEqual(chunkFluxerMarkdown(text, 32), chunkMarkdownTextWithMode(text, 32, "length"));
+});
+
+test("authored private-use text and combining marks next to emoji survive hard cuts", sdk, () => {
+  const token = "<:a:1>";
+  const text = "\uE000" + "\u0300".repeat(5) + "\u0600" + token + "\u0300".repeat(10) + "tail";
+  const parts = chunkFluxerMarkdown(text, token.length);
+  assert.ok(parts.every(p => p.length <= token.length));
+  assert.equal(parts.join(""), text);
+  assert.ok(parts.some(p => p.includes(token)));
+});
+
+test("fitting links containing custom emoji keep their SDK boundaries", sdk, async () => {
+  const { chunkMarkdownTextWithMode } = await import("openclaw/plugin-sdk/reply-chunking");
+  const link = "[wave <:wave:123456789>](https://example.org)";
+  const text = "before ".repeat(9) + link + " after".repeat(12);
+  assert.deepEqual(chunkFluxerMarkdown(text, link.length + 2), chunkMarkdownTextWithMode(text, link.length + 2, "length"));
+});
+
+test("rejects a limit smaller than a renderable token but not its fenced literal", sdk, () => {
+  const token = "<a:long_name:123456789012345678>";
+  assert.throws(() => chunkFluxerMarkdown(token, 20), /limit too small for custom emoji/);
+  const parts = chunkFluxerMarkdown("```\n" + token + "\n```", 20);
+  assert.ok(parts.every(p => p.length <= 20));
+});
