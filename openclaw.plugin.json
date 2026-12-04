@@ -683,7 +683,7 @@
         },
         "statusCardMaxToolRows": {
           "label": "Maximum status card tool rows",
-          "help": "Show 1–12 tool rows (default 5), running calls first. Does not cap the observed call count."
+          "help": "Show the most recently started tool calls in start order (1–12 rows, default 5). The summary still counts all observed calls."
         },
         "inboundAttachments": {
           "label": "Inbound attachment limits",
