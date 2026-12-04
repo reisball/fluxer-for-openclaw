@@ -308,6 +308,7 @@ test("real SDK keeps command and owner authorization scoped on final context", {
 test("inbound authority follows the SDK live snapshot before and during turn preparation", {
   skip: !sdkRoot && "Set OPENCLAW_SDK_ROOT to a pinned OpenClaw SDK checkout.",
 }, async (t) => {
+  withFixtureToken(t);
   const snapshotUrl = pathToFileURL(join(sdkRoot!, "dist", "plugin-sdk", "runtime-config-snapshot.js")).href;
   const { setRuntimeConfigSnapshot, getRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } = await import(snapshotUrl);
   const sdkUrl = (module: string) => pathToFileURL(join(sdkRoot!, "dist", "plugin-sdk", module + ".js")).href;
@@ -473,8 +474,9 @@ test("DM handoff rejects a cleared snapshot and admission rejects invalid refres
   assert.equal(dispatched.length, 0);
 });
 
-test("inbound handoff cannot dispatch a late-classified stop", { timeout: 5000 }, async () => {
-  const initial = { channels: { [channel]: { enabled: true, guildId: "11", agentId: "example" } } };
+test("inbound handoff cannot dispatch a late-classified stop", { timeout: 5000 }, async t => {
+  withFixtureToken(t);
+  const initial = { channels: { [channel]: { enabled: true, origin: "https://first.invalid", guildId: "11", agentId: "example" } } };
   const { ctx, transport, deps } = harness(initial);
   const started = Promise.withResolvers<void>();
   const settled = Promise.withResolvers<void>();
@@ -753,4 +755,43 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
     assert.deepEqual(dispatchIds, ["101", "109"]);
     assert.equal(dmAdmissionChecks, 0, "an idle DM stop never enters the ordinary admission queue");
   } finally { foreignWork.abort(); }
+});
+
+test("queued and fresh community messages follow the current binding without restarting", { timeout: 5000 }, async t => {
+  withFixtureToken(t);
+  const initial = { channels: { [channel]: { enabled: true, origin: "https://first.invalid",
+    channelId: "22", agentId: "example" } }, bindings: [{ agentId: "example", match: { channel } }] };
+  const changed = structuredClone(initial);
+  changed.bindings[0].agentId = changed.channels[channel].agentId = "second";
+  const removed = { ...changed, bindings: [] };
+  let live = initial;
+  const { ctx, deps, transport } = harness(initial);
+  const preparing = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const processed = Promise.withResolvers<void>();
+  const dispatched: unknown[] = [];
+  Object.assign(ctx.channelRuntime.routing, { resolveAgentRoute: ({ cfg }: any) => ({
+    agentId: cfg.bindings[0]?.agentId ?? "default", sessionKey: "fixture",
+    matchedBy: cfg.bindings.length ? "binding.peer" : "default",
+  }) });
+  ctx.channelRuntime.inbound.dispatch = async input => {
+    input.assertAuthority();
+    dispatched.push([input.ctxPayload.messageId, input.route.agentId, input.cfg.bindings[0]?.agentId]);
+    if (input.ctxPayload.messageId === "101") { preparing.resolve(); await resume.promise; }
+    if (input.ctxPayload.messageId === "103") processed.resolve();
+  };
+  const enqueue = createInboundQueue(ctx, transport, log, () => false, undefined, undefined,
+    { ...deps, readConfig: () => live });
+  const chat = { ...message, text: "hello" };
+  enqueue(chat);
+  await preparing.promise;
+  enqueue({ ...chat, id: "102" });
+  live = changed;
+  enqueue({ ...chat, id: "103" });
+  resume.resolve();
+  await processed.promise;
+  live = removed;
+  await dispatchInbound(ctx, transport, { ...chat, id: "104" }, log, undefined, undefined, undefined,
+    { ...deps, readConfig: () => live });
+  assert.deepEqual(dispatched, [["101", "example", "example"], ["102", "second", "second"], ["103", "second", "second"]]);
 });
