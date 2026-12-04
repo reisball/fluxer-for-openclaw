@@ -14,29 +14,27 @@ Use Fluxer as a native OpenClaw channel. Route community channels to different a
 
 ## Getting started
 
-Requires Node.js 24.16+ (24.x) or 26.1+ and OpenClaw 2026.11.12 or newer. The package is `@reisball/fluxer-for-openclaw`; the plugin and channel ID is `fluxer-for-openclaw`.
-
-### Tested OpenClaw versions
-
-- **2026.11.12** — minimum supported version; package integration tests.
-- **2026.12.1** — package integration tests.
-- **2026.12.2** — package integration tests and a live Fluxer DM check.
-
-### Install the plugin
-
-Install the latest published version from [ClawHub](https://clawhub.ai/reisball/plugins/fluxer-for-openclaw):
+Install the plugin from [ClawHub](https://clawhub.ai/reisball/plugins/fluxer-for-openclaw):
 
 ```sh
 openclaw plugins install clawhub:@reisball/fluxer-for-openclaw
 ```
 
-Alternatively, download the plugin archive from [GitHub Releases](https://github.com/reisball/fluxer-for-openclaw/releases), or build it from source below. Replace VERSION with the downloaded release number:
+Then follow [Setup](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/docs/setup.md) to connect your first Fluxer bot and get a reply. To add more bots or change who they respond to, see [Plugin Configuration](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/docs/configuration.md).
+
+### Compatibility
+
+- **OpenClaw:** `2026.11.12` or later.
+- **Tested OpenClaw versions:** `2026.11.12`, `2026.12.1`, and `2026.12.2` in CI. Direct messages were also tested live on `2026.12.2`.
+- **Node.js:** `24.16.0` or later in the 24.x series, or `26.1.0` and later.
+
+### Install from an archive
+
+Download the `.tgz` file from [GitHub Releases](https://github.com/reisball/fluxer-for-openclaw/releases) and install it by path:
 
 ```sh
-openclaw plugins install ./reisball-fluxer-for-openclaw-VERSION.tgz
+openclaw plugins install ./path/to/downloaded-plugin.tgz
 ```
-
-Follow the [setup guide](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/docs/setup.md) to create the bot, bind your agent, and test the connection. For all channel options and defaults, see the [Plugin Configuration](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/docs/configuration.md).
 
 ## Build from source
 
