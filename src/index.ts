@@ -360,5 +360,5 @@ async function resolveOutboundTarget(ctx: any) {
 }
 
 export default defineChannelPluginEntry({
-  id: channel, name: displayName, description: "Native Fluxer messaging channel for OpenClaw", plugin,
+  id: channel, name: displayName, description: "Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.", plugin,
 });
