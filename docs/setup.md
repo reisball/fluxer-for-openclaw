@@ -170,6 +170,30 @@ This example links the first automatic reply, lets the agent see eligible quoted
 
 See [reply references](#reply-references-and-context), [attachment limits](#attachment-limits), and [outbound deadlines](#outbound-attachment-deadlines) for defaults and other values.
 
+### Plugin settings reference
+
+Configure the flat bot at `channels.fluxer-for-openclaw`. For a named bot, put its settings under `accounts.<id>` instead: named bots do not inherit the flat bot’s options. These are **channel settings**, not keys for `plugins.entries`.
+
+| Setting | Default or allowed values | What it controls |
+| --- | --- | --- |
+| `enabled` | Set to `true` for each active bot | At the root, `false` disables all accounts. |
+| `origin`, `agentId` | Required for an active account | Fluxer HTTPS origin and configured OpenClaw agent. See [bindings and account examples](#multiple-bots-on-one-gateway). |
+| `accounts`, `token` | Named bots only | Map an account ID to its bot configuration. Each named bot needs its own token; the flat bot uses `FLUXER_BOT_TOKEN`. |
+| `guildId`, `guildIds` | Unset | Allow one community or a list of communities. Use one form, not both. |
+| `channelId`, `channels`, `channelAllowFrom` | Unset | Restrict channels, override mentions per channel with `channels.<id>.requireMention`, or restrict human senders by channel. [Filter examples](#optional-plugin-routing-filters). |
+| `requireMention` | True when `channelId` is set; otherwise false | Require a mention or reply to the bot from human senders in community channels. |
+| `botAllowFrom`, `botRequireMention` | Empty list; true | Allow only listed bots to address this bot. By default they must also mention or reply to it. |
+| `botLoop` | `maxEvents: 12`, `windowSeconds: 60`, `cooldownSeconds: 60` | Bound repeated bot-to-bot messages and set the cooldown. |
+| `dmPolicy`, `allowFrom` | `disabled`; empty list | Choose `disabled`, `pairing`, `allowlist` or `open`. Follow the [DM setup](#direct-messages) for the corresponding sender rules. |
+| `replyToMode`, `includeReplyContext` | Mode unset; context false | Choose `off`, `first` or `all` for automatic reply links. Unset is **not** the same as off. Quoted text is a separate option; see [reply behavior](#reply-references-and-context). |
+| `statusCard`, `statusCardReply` | `off`; false | Choose `plain`, `icons` or `detailed` to show a temporary tool card. Enable the reply link to attach it to the triggering message. |
+| `statusCardSummary`, `statusCardSummaryPlacement` | true; `append` | With cards enabled, append the short summary to the last text reply when possible, or choose `reply` for a separate reply. |
+| `statusCardRecap`, `statusCardMaxToolRows` | false; 5 (1–12) | Enable a detailed recap or change the maximum number of tool rows. |
+| `showVoiceTranscript`, `voiceTranscriptReply` | Both false | Publish the incoming voice transcript; optionally link that post to the recording. |
+| `captionedFinalText`, `voiceMediaLoadTimeoutSeconds` | false; 15 seconds | Post final text separately after an automatic spoken reply (excludes ACP); set the deadline for loading outbound voice media. |
+| `inboundAttachments`, `outboundAttachments` | 50 files, 50 MB each, 200 MB total per direction | Set `maxCount`, `maxFileBytes` and `maxTotalBytes` independently. See [limits](#attachment-limits) and the outbound-only [deadline settings](#outbound-attachment-deadlines). |
+| `logLevel` | `info` | Choose `debug`, `info`, `warn` or `error` for plugin logging. |
+
 ## Features and options
 
 Settings below go under `channels.fluxer-for-openclaw` for the default bot, or under `channels.fluxer-for-openclaw.accounts.<id>` for a named bot.
