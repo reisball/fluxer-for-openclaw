@@ -1,8 +1,8 @@
 # Fluxer for OpenClaw
 
-Connect OpenClaw agents to Fluxer community channels and opt-in one-to-one DMs.
+Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.
 
-[Release notes](https://github.com/reisball/fluxer-for-openclaw/blob/main/CHANGELOG.md)
+[Release notes](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/CHANGELOG.md) · [Setup](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/docs/setup.md) · [Plugin Configuration](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/docs/configuration.md)
 
 ## Features
 
@@ -35,7 +35,7 @@ Alternatively, download the plugin archive from [GitHub Releases](https://github
 openclaw plugins install ./reisball-fluxer-for-openclaw-VERSION.tgz
 ```
 
-Follow the [setup guide](https://github.com/reisball/fluxer-for-openclaw/blob/92fb9257cb8200111027572ba7a9a03ccf4a881d/docs/setup.md) to create the bot, bind your agent, and test the connection. For all channel options and defaults, see the [plugin settings reference](https://github.com/reisball/fluxer-for-openclaw/blob/92fb9257cb8200111027572ba7a9a03ccf4a881d/docs/configuration.md).
+Follow the [setup guide](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/docs/setup.md) to create the bot, bind your agent, and test the connection. For all channel options and defaults, see the [Plugin Configuration](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620cf908f7373e0a65e540a5de132f102948/docs/configuration.md).
 
 ## Build from source
 
