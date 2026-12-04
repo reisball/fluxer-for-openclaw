@@ -1,6 +1,6 @@
 # Fluxer for OpenClaw
 
-A plugin that connects OpenClaw to Fluxer.
+Connect OpenClaw agents to Fluxer community channels and opt-in one-to-one DMs.
 
 ## What's new in 0.3.0
 
@@ -9,6 +9,7 @@ A plugin that connects OpenClaw to Fluxer.
 - Use `/status`, `/stop` and numbered reaction menus for session settings.
 - Live status cards are standalone by default; opt into linked cards with `statusCardReply`.
 - Send native voice notes and automatic spoken replies from WAV, Ogg/Opus, WebM/Opus, MP3, or M4A/AAC. Formats other than compatible PCM WAV need FFmpeg.
+- Set `captionedFinalText: true` to post the final text separately after an automatic voice reply. Off by default; excludes ACP sessions.
 
 ## Features
 
@@ -26,13 +27,19 @@ Requires Node.js 24.16+ (24.x) or 26.1+ and OpenClaw 2026.11.12 or newer. The pa
 - `2026.11.12`
 - `2026.12.1`
 
-Download the plugin archive from [GitHub Releases](https://github.com/reisball/fluxer-for-openclaw/releases), or build it from source below. To install the 0.3.0 archive:
+Install the latest published version from [ClawHub](https://clawhub.ai/reisball/plugins/fluxer-for-openclaw):
+
+```sh
+openclaw plugins install clawhub:@reisball/fluxer-for-openclaw
+```
+
+Alternatively, download the plugin archive from [GitHub Releases](https://github.com/reisball/fluxer-for-openclaw/releases), or build it from source below. To install the 0.3.0 archive:
 
 ```sh
 openclaw plugins install ./reisball-fluxer-for-openclaw-0.3.0.tgz
 ```
 
-Follow the [setup guide](docs/setup.md) to create the bot, bind your agent, and test the connection. It also covers reply settings, voice transcripts, attachment limits, and optional status cards.
+Follow the [setup guide](https://github.com/reisball/fluxer-for-openclaw/blob/85d09f9/docs/setup.md) to create the bot, bind your agent, and test the connection. It also covers reply settings, voice transcripts, attachment limits, and optional status cards.
 
 ## Build from source
 
@@ -46,8 +53,8 @@ npm pack
 
 ## Contributing
 
-See the [contribution guidelines](CONTRIBUTING.md).
+See the [contribution guidelines](https://github.com/reisball/fluxer-for-openclaw/blob/main/CONTRIBUTING.md).
 
 ## License
 
-[Apache License 2.0](LICENSE).
+[Apache License 2.0](https://github.com/reisball/fluxer-for-openclaw/blob/main/LICENSE).
