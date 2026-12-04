@@ -22,10 +22,13 @@ Connect OpenClaw agents to Fluxer community channels and opt-in one-to-one DMs.
 
 Requires Node.js 24.16+ (24.x) or 26.1+ and OpenClaw 2026.11.12 or newer. The package is `@reisball/fluxer-for-openclaw`; the plugin and channel ID is `fluxer-for-openclaw`.
 
-**Tested OpenClaw versions:**
+### Tested OpenClaw versions
 
-- `2026.11.12`
-- `2026.12.1`
+- **2026.11.12** — minimum supported version; package integration tests.
+- **2026.12.1** — package integration tests.
+- **2026.12.2** — live Fluxer DM check; not part of the CI matrix.
+
+### Install the plugin
 
 Install the latest published version from [ClawHub](https://clawhub.ai/reisball/plugins/fluxer-for-openclaw):
 
@@ -39,7 +42,7 @@ Alternatively, download the plugin archive from [GitHub Releases](https://github
 openclaw plugins install ./reisball-fluxer-for-openclaw-0.3.0.tgz
 ```
 
-Follow the [setup guide](https://github.com/reisball/fluxer-for-openclaw/blob/85d09f9/docs/setup.md) to create the bot, bind your agent, and test the connection. It also covers reply settings, voice transcripts, attachment limits, and optional status cards.
+Follow the [setup guide](https://github.com/reisball/fluxer-for-openclaw/blob/5690fe38e54151e1d6ce3fe54628d376d28b6546/docs/setup.md) to create the bot, bind your agent, and test the connection. For all channel options and defaults, see the [plugin settings reference](https://github.com/reisball/fluxer-for-openclaw/blob/5690fe38e54151e1d6ce3fe54628d376d28b6546/docs/setup.md#plugin-settings-reference).
 
 ## Build from source
 
