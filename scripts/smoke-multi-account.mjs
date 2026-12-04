@@ -284,6 +284,31 @@ async function checkNativeDelivery(hostModule) {
     sockets.get("default").ready();
     await waitFor(() => runningLegacy.status.connected, "Legacy account must be connected");
     const sessionContext = { usedSharedMainFallback: false };
+    // A flat account uses exactly the group scope of its matching binding,
+    // not necessarily the global groupScope. Exercise both real planners.
+    for (const [match, global, bound, expected, guildFilter = { guildId }] of [
+      [{ peer: { kind: "channel", id: "20" } }, "per-group", "main", "main"],
+      [{}, "main", "per-group", channel + ":channel:20"],
+      [{ guildId }, "per-group", "main", "main"],
+      [{ guildId }, "per-group", "main", "main", { guildIds: [guildId] }],
+      [{ guildId }, "per-group", "main", channel + ":channel:20", { guildIds: [guildId, "31"] }],
+    ]) {
+      const scoped = {
+        ...legacyCfg, channels: { [channel]: { enabled: true, origin, ...guildFilter } },
+        session: { groupScope: global },
+        bindings: [{ agentId: "fixture", match: { channel, accountId: "default", ...match },
+          session: { groupScope: bound } }],
+      };
+      const inbound = resolveAgentRoute({ cfg: scoped, channel, accountId: "default",
+        guildId: guildFilter.guildIds?.length > 1 ? undefined : guildId, peer: { kind: "channel", id: "20" } });
+      assert.equal(inbound.sessionKey, "agent:fixture:" + expected);
+      const cron = await resolveDeliveryTarget(scoped, "fixture", { channel, to: "20" }, { sessionContext });
+      const agent = await resolveAgentDeliveryPlanWithSessionRoute({
+        cfg: scoped, agentId: "fixture", requestedChannel: channel, explicitTo: "20", wantsDelivery: true,
+      });
+      assert.equal(cron.sessionRoute?.sessionKey, inbound.sessionKey, "Cron must mirror the inbound binding scope");
+      assert.equal(agent.resolvedSessionKey, inbound.sessionKey, "Agent must use the inbound binding scope");
+    }
     for (const [config, accountId] of [[cfg, "alpha"], [cfg, "beta"], [legacyCfg, undefined]]) {
       const bot = accountId ?? "default";
       // Preserve the channel session used by the single-account plugin's native cron.

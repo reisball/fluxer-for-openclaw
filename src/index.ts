@@ -32,6 +32,19 @@ type AccountRun = {
 };
 const accountRuns = new Map<string, AccountRun>();
 
+async function flatOutboundSessionKey(cfg: Parameters<typeof accountConversationSessionKey>[0],
+  account: Account, agentId: string, peer: { kind: "channel"; id: string }) {
+  const { resolveAgentRoute, buildOutboundBaseSessionKey } = await import("openclaw/plugin-sdk/routing");
+  // Only an exclusive community filter identifies the guild of a successful
+  // send. With several possible guilds resolve only the known account/peer.
+  const guildId = account.guildId ?? (account.guildIds?.length === 1 ? account.guildIds[0] : undefined);
+  const target = { cfg, channel, accountId: account.accountId, peer };
+  const route = resolveAgentRoute({ ...target, defaultAgentId: agentId, guildId });
+  // An explicit outbound agent owns its transcript even if a different
+  // agent would receive messages from this peer.
+  return route.agentId === agentId ? route.sessionKey : buildOutboundBaseSessionKey({ ...target, agentId });
+}
+
 export const plugin = {
   id: channel,
   meta: {
@@ -87,9 +100,7 @@ export const plugin = {
       // native legacy session key so confirmed cron/gateway sends are recorded.
       const sessionKey = account.named
         ? await accountConversationSessionKey(ctx.cfg, account, ctx.agentId, id)
-        : (await import("openclaw/plugin-sdk/routing")).buildOutboundBaseSessionKey({
-          cfg: ctx.cfg, agentId: ctx.agentId, channel, accountId: account.accountId, peer,
-        });
+        : await flatOutboundSessionKey(ctx.cfg, account, ctx.agentId, peer);
       return {
         sessionKey, baseSessionKey: sessionKey, recipientSessionExact: false,
         peer, chatType: "channel" as const,
