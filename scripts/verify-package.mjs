@@ -8,7 +8,7 @@ const temp = mkdtempSync(join(tmpdir(), "fluxer-for-openclaw-pack-"));
 try {
   const [result] = JSON.parse(execFileSync("npm", ["pack", "--json", "--pack-destination", temp], { encoding: "utf8" }));
   const members = result.files.map(({ path }) => path).sort();
-  assert.deepEqual(members, ["LICENSE", "README.md", "dist/index.js", "dist/secret-contract-api.js", "docs/setup.md", "openclaw.plugin.json", "package.json"]);
+  assert.deepEqual(members, ["LICENSE", "README.md", "dist/index.js", "dist/secret-contract-api.js", "docs/configuration.md", "docs/setup.md", "openclaw.plugin.json", "package.json"]);
   const archive = join(temp, result.filename);
   const read = (path) => execFileSync("tar", ["-xOf", archive, "package/" + path], { encoding: "utf8" });
   const manifest = JSON.parse(read("openclaw.plugin.json"));
@@ -73,7 +73,8 @@ try {
   for (const key of ["voiceMediaLoadTimeoutSeconds", "accounts.*.voiceMediaLoadTimeoutSeconds"]) {
     assert.ok(cfg.uiHints[key].label && cfg.uiHints[key].help);
   }
-  assert.match(read("docs/setup.md"), /`voiceMediaLoadTimeoutSeconds`/);
+  assert.match(read("docs/setup.md"), /\]\(configuration\.md\)/);
+  assert.match(read("docs/configuration.md"), /`voiceMediaLoadTimeoutSeconds`/);
   assert.deepEqual(cfg.schema.properties.showVoiceTranscript, { type: "boolean", default: false });
   assert.ok(cfg.uiHints.showVoiceTranscript.label && cfg.uiHints.showVoiceTranscript.help);
   assert.deepEqual(cfg.schema.properties.voiceTranscriptReply, { type: "boolean", default: false });

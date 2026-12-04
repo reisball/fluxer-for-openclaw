@@ -1,0 +1,160 @@
+# Fluxer configuration
+
+For installation and a first reply, follow [Connect your first Fluxer bot](setup.md). The settings below belong in `channels.fluxer-for-openclaw` for the default bot, or in its `accounts.<id>` entry for a named bot. OpenClaw `bindings` and `commands` go at the top level, not in the channel settings.
+
+## Connect accounts and route them to agents
+
+| Setting | How to use it |
+| --- | --- |
+| `enabled` | Set to `true` for each active bot. Leave the root setting unset to run named bots only; root `false` disables **every** bot. |
+| `origin` | Required: Fluxer HTTPS origin, without credentials, path, query, or fragment. Invite each bot separately to every intended community. |
+| `agentId` | Required for the flat account; optional for a named account. When set, the agent selected by the binding must match. |
+| `accounts` | Map named account IDs to complete bot configurations. Settings and credentials are not inherited. Use 1–64 lowercase letters, digits, underscores or hyphens, starting with a letter or digit. The names `default`, `constructor` and `prototype` are reserved. |
+| `token` | Required for named bots: token string or native SecretRef (`source`, `provider`, `id`; sources: `env`, `file`, `exec`, `store`). Use a distinct token for each bot on the same origin. Only the flat account uses the protected Gateway variable `FLUXER_BOT_TOKEN`. |
+| `logLevel` | `info` (default), `debug`, `warn` or `error`. For a missing reply, check `openclaw channels status` and the Gateway logs. |
+
+For example, set `FLUXER_LAB_TOKEN` in the protected Gateway environment. This configuration routes the lab bot to one agent by default and another in a specific channel:
+
+```json
+{
+  "channels": {
+    "fluxer-for-openclaw": {
+      "accounts": {
+        "lab": {
+          "enabled": true, "origin": "https://fluxer.example",
+          "token": { "source": "env", "provider": "default", "id": "FLUXER_LAB_TOKEN" }
+        }
+      }
+    }
+  },
+  "bindings": [
+    { "agentId": "lab-agent", "match": { "channel": "fluxer-for-openclaw", "accountId": "lab" } },
+    { "agentId": "qa-agent", "match": {
+      "channel": "fluxer-for-openclaw", "accountId": "lab",
+      "peer": { "kind": "channel", "id": "987654321098765433" }
+    } }
+  ]
+}
+```
+
+A channel binding takes precedence over a community or account binding. Use raw Fluxer IDs in bindings. Unmatched messages are ignored. To serve several communities, remove `match.guildId` from the account binding or add a binding for each community; expanding the plugin allowlist alone cannot broaden a binding.
+
+Named bots keep community sessions separate even with the same agent, channel ID or `session.groupScope: "main"`. For the flat bot, scheduled sends and `openclaw agent --deliver` use the matching binding's session scope when identifiable; without a known community, inbound community-specific bindings may select a different history. For Gateway lifecycle operations, specify the account ID if several named bots are configured; a sole named bot with no flat bot is selected automatically.
+
+## Limit community access and mentions
+
+Without filters, anyone who can post in a community channel the bot can read and route can reach the bound agent and its tools. Keep the bot private, or restrict a public bot to trusted communities. Filters narrow routing; they do not grant Fluxer permissions. Use exact numeric IDs as strings, not names or wildcards.
+
+| Setting | Rule |
+| --- | --- |
+| `guildId`, `guildIds` | One community or a list of allowed communities. Unset means unrestricted; if both are set, both must match. |
+| `channelId`, `channels` | One channel or a map keyed by allowed channel IDs (up to 256); never combine them. An entry can be empty or set `requireMention` for that channel. No channel restriction by default. |
+| `requireMention` | Human messages must mention or reply to the bot if true. Defaults to true with `channelId`, false otherwise. A channel entry overrides the account setting. |
+| `channelAllowFrom` | Map exact channel IDs to allowed inbound sender IDs. Unlisted channels remain unrestricted by this map. Threads and forum posts do not inherit a parent's list. Pair with a channel filter to exclude other channels. |
+| `botAllowFrom`, `botRequireMention` | Other bots are ignored unless listed (default empty; up to 256 distinct IDs). Listed bots must also mention or reply by default. |
+| `botLoop` | Per sending bot and channel: `maxEvents` 12 (1–120) per `windowSeconds` 60 (1–600); exceeding the limit starts a `cooldownSeconds` of 60 (1–3,600). |
+
+Example account settings: allow two channels in one community, requiring a mention and restricting senders in the first.
+
+```json
+{
+  "guildIds": ["123456789012345678"],
+  "channels": { "234567890123456781": { "requireMention": true }, "234567890123456782": {} },
+  "channelAllowFrom": { "234567890123456781": ["345678901234567891"] }
+}
+```
+
+All applicable filters must match. An empty community list or channel map matches nothing; an empty sender list blocks all inbound messages in that channel. For explicit community sends via `message`, use `channel: "fluxer-for-openclaw"`, `target: "fluxer-for-openclaw:<channel-id>"` and the intended `accountId`. The plugin checks destination access and community/channel filters, not inbound sender lists; it never falls back to another bot. Automatic replies use the receiving bot.
+
+## Admit one-to-one DMs
+
+Set `dmPolicy` and `allowFrom` (default empty) for the bot, **and** add a matching binding. Community membership and command grants do not grant DM access; Fluxer must permit the DM. No mention is needed.
+
+| `dmPolicy` | Who can reach the agent |
+| --- | --- |
+| `disabled` (default) | Nobody via DM. |
+| `allowlist` | Only configured senders. Example: `{"dmPolicy":"allowlist","allowFrom":["234567890123456789"]}`. |
+| `pairing` | New senders get a code in the DM. Run `openclaw pairing approve fluxer-for-openclaw <code>` (add `--account <id>` for a named bot), then have the sender send a new DM. Approvals are account-specific. |
+| `open` | Anyone Fluxer allows to DM the bot. Requires explicit `"allowFrom": ["*"]`. |
+
+When leaving open access, **remove the wildcard**; changing only the policy does not restrict access under pairing or allowlist. Before approving a DM-only user, set `commands.ownerAllowFrom` to your intended owner: with no owner configured, the CLI also makes the first approved sender a command owner.
+
+Append a direct binding for each known sender, for example:
+
+```json
+{ "agentId": "lab-agent", "match": {
+  "channel": "fluxer-for-openclaw", "accountId": "lab",
+  "peer": { "kind": "direct", "id": "234567890123456789" }
+} }
+```
+
+For unknown senders (pairing/open), omit `peer` for an account-wide binding; this also routes community messages without a more specific binding. A community-only binding does not match DMs.
+
+Named bots isolate DM history by account and peer. The flat bot honors OpenClaw's effective DM scope except `main` (including implicit main): those DMs use the native account-and-peer session with configured identity links, not the shared main transcript. Existing history is not copied.
+
+Replies stay in the inbound DM. During that turn, `message` can send text or attachments through the same bot; for a linked reply use the triggering ID as `replyTo`. This authority does not persist across turns or restarts. Group, unsolicited, queued restart-safe and [deferred DM sends](https://github.com/reisball/fluxer-for-openclaw/issues/82) are not supported.
+
+## Choose reply links, quoted text and status cards
+
+| Setting | Behavior |
+| --- | --- |
+| `replyToMode` | Unset: link automatic text chunks and initial attachment/voice posts, but not media caption continuations. `off`: no links. `first`: link only the first successfully sent automatic post each turn. `all`: link every automatic post, including continuations. |
+| `includeReplyContext` | False by default. Pass validated same-channel quoted text supplied by Fluxer as untrusted context. No fetch or quoted attachments. Quotes from unlisted bots are omitted except the connected bot itself. Sender filters check the triggering sender, not the quoted author; ineligible text does not change reply or mention detection. |
+| `statusCard` | `off` (default), `plain`, `icons` or `detailed`. Show temporary elapsed time and tool activity; detailed mode adds progress when available. |
+| `statusCardReply` | False: standalone card. True: link the card to the triggering message without pinging its author. |
+| `statusCardMaxToolRows` | Maximum tool rows: 5 by default, range 1–12. |
+| `statusCardSummary`, `statusCardSummaryPlacement` | With cards enabled, the short summary defaults to true; `append` adds it to the last text reply when possible. Choose `reply` for a separate reply. |
+| `statusCardRecap` | False by default; enable for a detailed recap. |
+
+Cards, summaries, transcript posts, adapter error notices and explicit sends do not consume the first automatic reply slot. For an explicit `message` send, pass the original ID as `replyTo` to request a link, [including for voice](https://github.com/reisball/fluxer-for-openclaw/issues/67).
+
+## Send and receive files
+
+Grant **Attach Files** in Fluxer for outbound files and voice. Use `message` with `media` and an optional text caption, or return an attachment in an automatic reply. Separate sends can post files individually. Filenames may be sanitized; OpenClaw media access rules and instance upload limits still apply.
+
+Configure `inboundAttachments` and `outboundAttachments` independently. Limits are inclusive integers per message; for example, `"inboundAttachments": {"maxCount": 4, "maxFileBytes": 8388608}` accepts four files of up to 8 MiB each.
+
+| Setting | Default | Range |
+| --- | ---: | ---: |
+| `maxCount` | 50 | 1–50 |
+| `maxFileBytes` | 50,000,000 | 1–500,000,000 |
+| `maxTotalBytes` | 200,000,000 | 1–500,000,000 |
+| `preparationTimeoutSeconds` (outbound only) | 300 | 1–2,147,483 |
+| `uploadBaseTimeoutSeconds` (outbound only) | 30 | 1–2,147,483 |
+| `assumedUploadBitsPerSecond` (outbound only) | 2,000,000 | 1–9,007,199,254,740,991 |
+
+Keep the per-file limit at or below the total, **including omitted defaults**. Local limits do not raise [Fluxer Cloud upload allowances](https://fluxer.com/plutonium) (25 MB per file for free accounts, 500 MB for Plutonium) or self-hosted limits. Native voice uses separate limits.
+
+An over-limit inbound message gets a notice instead of reaching the agent. If only one file is unreadable, usable files and the caption can still reach the agent.
+
+Outbound upload time is the base timeout plus total bytes × 8 ÷ assumed bits/s. Lower the assumed rate for a slower connection; it does not throttle uploads. If delivery is unconfirmed after an upload starts, check the destination before retrying.
+
+## Use voice notes and transcripts
+
+Incoming native WAV/M4A recordings use OpenClaw's configured audio transcription. To send a native note, use `message` with audio `media` and `asVoice: true`. Compatible 16-bit PCM WAV passes through; other supported WAV, Ogg/Opus, WebM/Opus, MP3 and AAC (raw AAC or M4A) need Gateway `ffmpeg` and `ffprobe` for conversion. Raw PCM and video are not voice-note inputs. Source and converted WAV must fit Fluxer's byte limit and final WAV its duration limit. Preparation failure prevents upload; ordinary files are not converted. Fluxer may display [0:00 until playback](https://github.com/reisball/fluxer-for-openclaw/issues/62).
+
+| Setting | Behavior |
+| --- | --- |
+| `showVoiceTranscript` | False by default. Publish the non-empty transcript as a 📝 post without a ping after access and mention checks. Everyone who can read the conversation can see it. Posting failure on an active channel does not withhold the transcript from the agent. |
+| `voiceTranscriptReply` | False by default. Link the visible transcript to the recording rather than posting it separately. |
+| `captionedFinalText` | False by default. Hold final text for a separate post after an automatic spoken reply; send text alone if no voice is produced or preparation fails. Native voice cannot contain a caption. Does not affect explicit sends, transcripts or ACP streaming/order. |
+| `voiceMediaLoadTimeoutSeconds` | Source audio read/download deadline for explicit and automatic voice: 15 seconds (integer, 1–2,147,483). Does not limit TTS synthesis, conversion, upload or ordinary attachments. |
+
+## Grant commands and use reaction menus
+
+Enable native text commands and grant access to specific Fluxer IDs. This grants command access, not just menu access; chat access alone is insufficient.
+
+```json
+{ "commands": { "text": true, "allowFrom": { "fluxer-for-openclaw": ["234567890123456789"] } } }
+```
+
+Bare IDs work with a single configured origin. If accounts span multiple origins (even disabled accounts), use `ACCOUNT_ID:USER_ID`, e.g. `lab:234567890123456789`, in the channel grant or global `commands.allowFrom["*"]` fallback. Use `default` for the flat account. An explicit `"*"` list entry grants commands to any otherwise admitted sender in scope. For explicit owners in `commands.ownerAllowFrom`, include the channel prefix, e.g. `fluxer-for-openclaw:lab:234567890123456789`; owner checks also apply to ordinary messages. DM allowlists and pairing still use raw IDs.
+
+| Command | What to do |
+| --- | --- |
+| `/status` | Show current session status without opening a menu. |
+| `/stop` | Interrupt this conversation's active dispatch, not other work in a shared session or a future turn. Recognized stop phrases (e.g. `stop`, `/stop.`) follow the same command, mention and DM access rules. |
+| `/model` | Choose a provider, then a model; check route, billing and sign-in information before selecting. |
+| `/think`, `/reasoning`, `/verbose` | Select a session setting. Menus show the current value when known. |
+
+React with the numbered emoji on the current menu (9️⃣/🔟 page when offered). Only the requester can use each menu message, once, within two minutes. Uninitialized sessions, unavailable catalogs or unknown thinking levels may give a text response instead. Reopen after a catalog change or session reset; a reset during application can apply a setting to the new session. If a config reload drops the request, resend the command or reopen the menu.
