@@ -4,12 +4,23 @@ Connect OpenClaw agents to Fluxer community channels and opt-in one-to-one DMs.
 
 ## What's new in 0.3.0
 
-- Run multiple bots on one Gateway and opt into one-to-one DMs per bot.
-- Choose which communities, channels and senders can reach each bot.
-- Use `/status`, `/stop` and numbered reaction menus for session settings.
-- Live status cards are standalone by default; opt into linked cards with `statusCardReply`.
-- Send native voice notes and automatic spoken replies from WAV, Ogg/Opus, WebM/Opus, MP3, or M4A/AAC. Formats other than compatible PCM WAV need FFmpeg.
-- Set `captionedFinalText: true` to post the final text separately after an automatic voice reply. Off by default; excludes ACP sessions.
+### Added
+
+- **Multiple bots on one Gateway.** Connect bots to different Fluxer instances and route each community or channel to the OpenClaw agent you choose.
+- **Direct messages per bot.** Enable one-to-one DMs with pairing, an allowlist, or open access. DMs are off by default.
+- **Session commands in Fluxer.** Use `/status` to inspect the session, `/stop` to interrupt a running turn, and `/new` to start with a fresh conversation context. In community channels, `/model`, `/think`, `/reasoning`, and `/verbose` offer numbered reaction menus.
+- **Text after voice replies.** Set `captionedFinalText: true` to post the final answer as a separate text message after an automatic voice reply. Off by default; excludes ACP sessions.
+
+### Changed
+
+- **Live status cards** remain off by default. When enabled, they now appear as standalone messages. Set `statusCardReply: true` to link each card to the message that triggered it.
+- **Native voice notes** now accept Ogg/Opus, WebM/Opus, MP3, and M4A/AAC in addition to WAV. Compatible PCM WAV needs no conversion; other supported formats require FFmpeg.
+- **Community filters** are now optional. Restrict a bot to selected communities, channels, or senders when needed; Fluxer permissions still apply.
+
+### Fixed
+
+- **Routing after configuration changes.** New and queued community messages follow the updated agent binding instead of reaching the previous agent.
+- **Voice transcription across bots.** A slow transcription on one bot no longer blocks voice messages from being transcribed on another.
 
 ## Features
 
