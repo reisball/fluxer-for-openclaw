@@ -840,7 +840,7 @@ async function dispatchInboundTurn(
     try {
       if (cfg.tools?.media?.audio?.enabled !== false && message.voiceMessage.attachment) {
         const audio = await transport.downloadVoice(message);
-        if (audio && !abortSignal.aborted) transcript = await transcribeVoice(audio, cfg, route, peer.kind, abortSignal, transcriber);
+        if (audio && !abortSignal.aborted) transcript = await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber);
       }
     } catch { /* Provider failures can contain paths or secrets. */ }
     if (abortSignal.aborted) return;

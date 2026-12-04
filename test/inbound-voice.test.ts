@@ -140,7 +140,7 @@ test("a single download deadline and transport lifetime cover the streamed body"
   assert.equal(await downloadVoice(attachment, endpoints, scope, "test-hidden", life.signal), undefined);
 });
 
-function pipeline(variant?: { disabled?: boolean; binding?: string; downloadFails?: boolean; mention?: boolean; showVoiceTranscript?: boolean; voiceTranscriptReply?: boolean }) {
+function pipeline(variant?: { namedAccount?: string; disabled?: boolean; binding?: string; downloadFails?: boolean; mention?: boolean; showVoiceTranscript?: boolean; voiceTranscriptReply?: boolean }) {
   const cfg = {
     channels: { "fluxer-for-openclaw": { enabled: true, origin, guildId: "11", channelId: "22", agentId: "voice-agent",
       requireMention: variant?.mention ?? false, botAllowFrom: ["33"],
@@ -148,7 +148,11 @@ function pipeline(variant?: { disabled?: boolean; binding?: string; downloadFail
       voiceTranscriptReply: variant?.voiceTranscriptReply } },
     tools: { media: { audio: { enabled: !variant?.disabled, echoTranscript: true } } },
   };
-  const account = resolveAccount(cfg, { FLUXER_BOT_TOKEN: "test-hidden" });
+  if (variant?.namedAccount) {
+    const settings = cfg.channels["fluxer-for-openclaw"];
+    Object.assign(settings, { accounts: { [variant.namedAccount]: { ...settings, token: "test-hidden" } } });
+  }
+  const account = resolveAccount(cfg, { FLUXER_BOT_TOKEN: "test-hidden" }, variant?.namedAccount);
   const route = { agentId: variant?.binding ?? "voice-agent", sessionKey: "agent:voice-agent:fluxer-for-openclaw:channel:22", matchedBy: "binding.peer" };
   const controller = new AbortController();
   const contexts: any[] = [];
@@ -356,6 +360,38 @@ test("the transcription deadline produces one failure rather than dispatching a 
   assert.equal(p.sent[0][2], voice.id);
   assert.deepEqual(p.dispatched, []);
   await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
+});
+
+test("unsettled transcription survives an account restart without blocking another bot", { timeout: 5000 }, async () => {
+  const first = pipeline({ namedAccount: "first" });
+  const restarted = pipeline({ namedAccount: "first" });
+  const other = pipeline({ namedAccount: "other" });
+  const entered = Promise.withResolvers<void>();
+  const stalled = Promise.withResolvers<Awaited<ReturnType<VoiceTranscriber>>>();
+  const running = dispatchInbound(first.ctx, first.transport, voice, first.log, undefined, () => {
+    entered.resolve();
+    return stalled.promise;
+  });
+  const run = (bot: typeof first, provider: VoiceTranscriber) =>
+    dispatchInbound(bot.ctx, bot.transport, voice, bot.log, undefined, provider);
+  let restartedCalls = 0;
+  const provider = async () => { restartedCalls++; return { text: "resumed" }; };
+  try {
+    await entered.promise;
+    first.controller.abort();
+    await running;
+    await run(other, async () => ({ text: "independent" }));
+    assert.equal(other.contexts[0]?.message.body, "[Fluxer voice message; untrusted transcript]\nindependent");
+    await run(restarted, provider);
+    assert.equal(restartedCalls, 0);
+    stalled.resolve({ text: "late" });
+    await nextTurn();
+    await run(restarted, provider);
+    assert.equal(restartedCalls, 1);
+    assert.equal(first.contexts.length, 0);
+  } finally {
+    stalled.resolve({ text: "late" });
+  }
 });
 
 test("a provider that ignores abort does not retain scratch or block the inbound queue", { timeout: 2000 }, async (t) => {

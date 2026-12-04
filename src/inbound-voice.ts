@@ -197,21 +197,21 @@ const transcribeWithSdk: VoiceTranscriber = async (params, execution) => {
   return runMediaUnderstandingFile(params, execution);
 };
 
-// Fluxer has one account. Keep its SDK slot across transport restarts until
-// the actual operation settles, even after the caller stops waiting.
-let transcriptionInFlight = false;
+// Keep each account’s slot across transport restarts until its SDK operation
+// settles, even after the caller stops waiting.
+const transcribingAccounts = new Set<string>();
 
-async function runBoundedTranscription(params: TranscribeParams, signal: AbortSignal, transcribe: VoiceTranscriber) {
+async function runBoundedTranscription(accountId: string, params: TranscribeParams, signal: AbortSignal, transcribe: VoiceTranscriber) {
   signal.throwIfAborted();
-  if (transcriptionInFlight) return;
+  if (transcribingAccounts.has(accountId)) return;
   const abort = Promise.withResolvers<never>();
   const onAbort = () => abort.reject(signal.reason);
   signal.addEventListener("abort", onAbort, { once: true });
-  transcriptionInFlight = true;
+  transcribingAccounts.add(accountId);
   const operation = Promise.resolve().then(() => {
     signal.throwIfAborted();
     return transcribe(params, { signal, assertCurrent: () => signal.throwIfAborted() });
-  }).finally(() => { transcriptionInFlight = false; });
+  }).finally(() => { transcribingAccounts.delete(accountId); });
   try {
     // Attach handlers to both branches, including late SDK failures.
     return await Promise.race([operation, abort.promise]);
@@ -221,6 +221,7 @@ async function runBoundedTranscription(params: TranscribeParams, signal: AbortSi
 }
 
 export async function transcribeVoice(
+  accountId: string,
   audio: DownloadedVoice,
   cfg: TranscribeParams["cfg"],
   route: { agentId: string; sessionKey: string },
@@ -228,7 +229,7 @@ export async function transcribeVoice(
   lifetime: AbortSignal,
   transcribe: VoiceTranscriber = transcribeWithSdk,
 ) {
-  if (transcriptionInFlight) return;
+  if (transcribingAccounts.has(accountId)) return;
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(TRANSCRIPTION_TIMEOUT_MS)]);
   signal.throwIfAborted();
   const dir = await mkdtemp(join(tmpdir(), `${channel}-voice-`));
@@ -236,7 +237,7 @@ export async function transcribeVoice(
     const filePath = join(dir, `voice.${audio.format}`);
     await writeFile(filePath, audio.bytes, { mode: 0o600, flag: "wx", signal });
     signal.throwIfAborted();
-    const result = await runBoundedTranscription({
+    const result = await runBoundedTranscription(accountId, {
       capability: "audio", cfg, filePath, mime: FORMATS[audio.format].mime, agentId: route.agentId,
       scopeContext: { channel, chatType, sessionKey: route.sessionKey },
     }, signal, transcribe);
