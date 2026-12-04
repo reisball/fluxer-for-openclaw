@@ -362,7 +362,14 @@ test("the transcription deadline produces one failure rather than dispatching a 
   await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
 });
 
-test("unsettled transcription survives an account restart without blocking another bot", { timeout: 5000 }, async () => {
+test("unsettled transcription survives an account restart without blocking another bot", { timeout: 5000 }, async (t) => {
+  // Named-account community sessions use the SDK routing helper.
+  try {
+    import.meta.resolve("openclaw/plugin-sdk/routing");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND" || process.env.OPENCLAW_SDK_ROOT) throw error;
+    return t.skip("Requires an installed OpenClaw peer SDK");
+  }
   const first = pipeline({ namedAccount: "first" });
   const restarted = pipeline({ namedAccount: "first" });
   const other = pipeline({ namedAccount: "other" });
