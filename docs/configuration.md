@@ -1,4 +1,4 @@
-# Fluxer configuration
+# Plugin Reference
 
 For installation and a first reply, follow [Connect your first Fluxer bot](setup.md). The settings below belong in `channels.fluxer-for-openclaw` for the default bot, or in its `accounts.<id>` entry for a named bot. OpenClaw `bindings` and `commands` go at the top level, not in the channel settings.
 
