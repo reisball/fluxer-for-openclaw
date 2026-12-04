@@ -42,7 +42,7 @@ Alternatively, download the plugin archive from [GitHub Releases](https://github
 openclaw plugins install ./reisball-fluxer-for-openclaw-0.3.0.tgz
 ```
 
-Follow the [setup guide](https://github.com/reisball/fluxer-for-openclaw/blob/5690fe38e54151e1d6ce3fe54628d376d28b6546/docs/setup.md) to create the bot, bind your agent, and test the connection. For all channel options and defaults, see the [plugin settings reference](https://github.com/reisball/fluxer-for-openclaw/blob/5690fe38e54151e1d6ce3fe54628d376d28b6546/docs/setup.md#plugin-settings-reference).
+Follow the [setup guide](https://github.com/reisball/fluxer-for-openclaw/blob/92fb9257cb8200111027572ba7a9a03ccf4a881d/docs/setup.md) to create the bot, bind your agent, and test the connection. For all channel options and defaults, see the [plugin settings reference](https://github.com/reisball/fluxer-for-openclaw/blob/92fb9257cb8200111027572ba7a9a03ccf4a881d/docs/configuration.md).
 
 ## Build from source
 
