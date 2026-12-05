@@ -1,4 +1,6 @@
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
+import { jsonResult, readReactionParams } from "openclaw/plugin-sdk/channel-actions";
+import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-plugin-common";
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
@@ -53,7 +55,7 @@ export const plugin = {
     blurb: "Fluxer community messages and opt-in direct messages.",
   },
   capabilities: {
-    chatTypes: ["channel", "direct"], media: true, blockStreaming: false,
+    chatTypes: ["channel", "direct"], media: true, reactions: true, blockStreaming: false,
     // Keep provider audio-file output and let Fluxer validate and normalize it to WAV.
     tts: { voice: {
       synthesisTarget: "audio-file",
@@ -227,7 +229,25 @@ export const plugin = {
     },
   },
   actions: {
-    describeMessageTool: () => ({ actions: ["send"] as const }),
+    describeMessageTool: () => ({ actions: ["send", "react"] as const }),
+    // Ordinary sends still belong to the outbound adapter.
+    supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => action === "react",
+    async handleAction(ctx: ChannelMessageActionContext) {
+      if (ctx.action !== "react") throw new Error("Unsupported Fluxer action");
+      const { params } = ctx;
+      const messageId = params.messageId === undefined ? ctx.toolContext?.currentMessageId : params.messageId;
+      if (!isId(messageId)) throw new Error("A string Fluxer message ID is required");
+      const { emoji, remove } = readReactionParams(params, { removeErrorMessage: "A Fluxer reaction emoji is required" });
+      const { transport, target, assertConnected } = await resolveOutboundTarget({
+        cfg: ctx.cfg, accountId: ctx.accountId, to: params.target ?? params.to ?? params.channelId, signal: ctx.abortSignal,
+      });
+      assertConnected();
+      ctx.assertDirectAdapterHandoff?.();
+      ctx.abortSignal?.throwIfAborted();
+      if (ctx.dryRun) return jsonResult({ dryRun: true });
+      await transport.setOwnReaction(target, messageId, emoji, remove, ctx.abortSignal);
+      return jsonResult({ ok: true, messageId, removed: remove });
+    },
     async prepareSendPayload(input: Parameters<PrepareSend>[0]) {
       assertNoDmReplyMarker(input.payload);
       const prepared = await accountRuns.get(input.ctx.accountId ?? accountId)?.dmReplies?.prepareSendPayload(input);

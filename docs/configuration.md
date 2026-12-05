@@ -159,3 +159,28 @@ Bare IDs work with a single configured origin. If accounts span multiple origins
 | `/think`, `/reasoning`, `/verbose` | Select a session setting. Menus show the current value when known. |
 
 React with the numbered emoji on the current menu (9️⃣/🔟 page when offered). Only the requester can use each menu message, once, within two minutes. Uninitialized sessions, unavailable catalogs or unknown thinking levels may give a text response instead. Reopen after a catalog change or session reset; a reset during application can apply a setting to the new session. If a config reload drops the request, resend the command or reopen the menu.
+
+## React to a community message
+
+Use the OpenClaw `message` tool with `action: "react"`, the community channel as
+`target`, and an `emoji`. Supply the Fluxer `messageId` as a string, or omit it
+to use the trusted current message ID. For example:
+
+```json
+{"action":"react","channel":"fluxer-for-openclaw","target":"123456789","messageId":"987654321","emoji":"👍"}
+```
+
+Add `"remove": true` to remove **only this bot's** matching reaction. Use a
+Unicode emoji (including ZWJ sequences) or a custom emoji as `name:id`,
+`<:name:id>`, or `<a:name:id>`. The normalized emoji must be 1–64 characters.
+The selected account's channel and community filters apply. Delegated actions
+are limited by OpenClaw to the current conversation and account.
+
+Fluxer enforces message history access and permissions, including
+`ADD_REACTIONS` when adding a new emoji to a message. Same-community custom
+emoji do not require `USE_EXTERNAL_EMOJIS` on Fluxer versions with the
+[same-community fix](https://github.com/fluxerapp/fluxer/pull/3649).
+Cross-community custom emoji are not guaranteed. Fluxer's documented limit
+is 30 requests per 10 seconds per channel; a rate limit is reported without
+retrying. This action neither clears others' reactions nor delivers inbound
+reaction events to the agent.
