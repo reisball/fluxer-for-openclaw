@@ -470,6 +470,7 @@ export async function createTransport({
         if (!snowflake(channelId)) return;
         const result = await request(api + Routes.channel(channelId),
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]), token);
+        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
         const channel = record(result.data);
         if (result.status !== 200 || channel?.id !== channelId) return;
         if (channel.type === ChannelType.DM && channel.guild_id == null) return { kind: "direct" };

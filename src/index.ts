@@ -229,13 +229,16 @@ export const plugin = {
     },
   },
   actions: {
-    describeMessageTool: () => ({ actions: ["send", "react"] as const }),
+    describeMessageTool: ({ chatType }: { chatType?: string } = {}) => ({
+      actions: chatType === "direct" ? ["send"] as const : ["send", "react"] as const,
+    }),
     // Ordinary sends still belong to the outbound adapter.
     supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => action === "react",
     async handleAction(ctx: ChannelMessageActionContext) {
       if (ctx.action !== "react") throw new Error("Unsupported Fluxer action");
       const { params } = ctx;
-      const messageId = params.messageId === undefined ? ctx.toolContext?.currentMessageId : params.messageId;
+      const messageId = params.messageId !== undefined ? params.messageId
+        : params.message_id !== undefined ? params.message_id : ctx.toolContext?.currentMessageId;
       if (!isId(messageId)) throw new Error("A string Fluxer message ID is required");
       const { emoji, remove } = readReactionParams(params, { removeErrorMessage: "A Fluxer reaction emoji is required" });
       const { transport, target, assertConnected } = await resolveOutboundTarget({
