@@ -114,6 +114,7 @@ function setup(t: TestContext, overrides: {
       if (init.method === "DELETE") return new Response(null, { status: overrides.deleteStatus ?? 204 });
       return Response.json(overrides.editResult ?? { id: "101", channel_id: "20" }, { status: overrides.editStatus ?? 200 });
     }
+    if (request.startsWith(api + "/v1/channels/20/messages/101/reactions/")) return new Response(null, { status: 204 });
     if (request === api.replace(/\/$/, "") + "/v1/channels/20/typing") return new Response(null, { status: 204 });
     if (request.includes("/attachments/") && overrides.media) return overrides.media(request);
     throw new Error("Unexpected URL (no network fallback)");
@@ -492,6 +493,21 @@ test("reconnect resumes the identified shard and preserves replayed messages", a
   assert.deepEqual(events, ["ready", "fluxer_gateway_disconnected", "ready"]);
 });
 
+
+test("own reaction path limit applies after normalization; stopped transport cannot mutate", async (t) => {
+  const { calls, promise } = setup(t);
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const name = "a".repeat(61);
+  await transport.setOwnReaction("20", "101", "<a:" + name + ":42>", false);
+  assert.equal(calls.at(-1)?.url, origin + "/api/v1/channels/20/messages/101/reactions/" + name + "%3A42/@me");
+  const count = calls.length;
+  await assert.rejects(transport.setOwnReaction("20", "101", name + "a:42", false), /emoji_invalid/);
+  await transport.stop();
+  await assert.rejects(transport.setOwnReaction("20", "101", "👍", true), /transport_stopped/);
+  assert.equal(calls.length, count);
+});
 
 test("explicit outbound community lookup requires a matching accessible Fluxer channel with a valid guild", async (t) => {
   const { calls, promise } = setup(t);

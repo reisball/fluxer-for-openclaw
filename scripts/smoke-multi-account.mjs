@@ -20,17 +20,23 @@ const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "ut
 const nativeModules = {
   "2026.11.12": {
     channels: "channels-DctdWnQ5.mjs", registry: "runtime-Bt3Mq61b.mjs", empty: "registry-empty-DczuQDzf.mjs",
+    discovery: "message-action-discovery-es_cMwMf.mjs", dispatch: "message-action-dispatch-j0BMrvzN.mjs",
+    discover: "d", discoverySteps: "s",
     cron: "delivery-target-COgjGuhy.mjs", agent: "agent-delivery-CV_67IZL.mjs",
     recovery: "delivery-queue-recovery-BiLagsU5.mjs",
   },
   "2026.12.1": {
     channels: "channels-Cg9xp-Sx.mjs", registry: "runtime-Bp-aPyRe.mjs", empty: "registry-empty-BemZ6KCg.mjs",
+    discovery: "message-action-discovery-DGoM_N1-.mjs", dispatch: "message-action-dispatch-CgRtRu6N.mjs",
+    discover: "f", discoverySteps: "c",
     cron: "delivery-target-Cam1y4tG.mjs", agent: "agent-delivery-C2K1ajT3.mjs",
     recovery: "delivery-queue-recovery-CUrX17FB.mjs",
     tools: "openclaw-tools-D9no2XGP.mjs", snapshot: "runtime-snapshot-lCQhBNp0.mjs",
   },
   "2026.12.2": {
     channels: "channels-BSyGTlCN.mjs", registry: "runtime-DLcc1auB.mjs", empty: "registry-empty-BemZ6KCg.mjs",
+    discovery: "message-action-discovery-CAltM1yI.mjs", dispatch: "message-action-dispatch-DIpxWtkz.mjs",
+    discover: "f", discoverySteps: "c",
     cron: "delivery-target-BjOV2545.mjs", agent: "agent-delivery-CYFA8v08.mjs",
     recovery: "delivery-queue-recovery-Cw6EXLIG.mjs",
     tools: "openclaw-tools-DDKT7FNr.mjs", snapshot: "runtime-snapshot-DDWPe61R.mjs",
@@ -86,6 +92,10 @@ const sockets = new Map();
 const registryChecks = [];
 const lookups = [];
 const posts = [];
+const reactions = [];
+let rateLimitChannelLookup = false;
+let reactionStatus = 204;
+let afterLookup;
 const unexpected = [];
 function requireBot(token) {
   const bot = bots.get(token);
@@ -151,6 +161,12 @@ globalThis.fetch = async (url, init) => {
     registryChecks.push(accountId);
     return Response.json({ url: gateway, shards: accountId === "alpha" ? 2 : 1 });
   }
+  if (/^\/api\/v1\/channels\/20\/messages\/(101|102|103)\/reactions\//.test(pathname)) {
+    reactions.push([accountId, pathname, init.method]);
+    assert.equal(init.body, undefined);
+    return reactionStatus === 204 ? new Response(null, { status: 204 }) :
+      Response.json({ detail: "private fixture detail" }, { status: reactionStatus });
+  }
   const route = /^\/api\/v1\/channels\/(20|21|23)(?:\/(messages|typing))?$/.exec(pathname);
   if (!route) {
     unexpected.push(pathname);
@@ -159,6 +175,8 @@ globalThis.fetch = async (url, init) => {
   const [, target, operation] = route;
   if (init.method === "GET" && !operation) {
     lookups.push({ accountId, target });
+    if (rateLimitChannelLookup) return Response.json({}, { status: 429 });
+    afterLookup?.();
     return Response.json({ id: target, guild_id: target === "23" ? "999" : guildId });
   }
   if (init.method === "POST" && operation === "typing") return new Response(null, { status: 204 });
@@ -483,6 +501,65 @@ try {
             ChatType: "channel", SenderId: sender, From: provider + ":channel:20", CommandAuthorized: false },
         });
         assert.equal(owner.senderIsOwner, expected, provider + " owner scope");
+      }
+      {
+        const { [nativeModules.discover]: discover, [nativeModules.discoverySteps]: discoverySteps } = await hostModule(nativeModules.discovery);
+        const { t: dispatch } = await hostModule(nativeModules.dispatch);
+        const discoveredActions = async chatType => (await discover(discoverySteps({
+          channel, cfg, accountId: "beta", chatType,
+        }, { includeActions: true }))).actions;
+        assert.ok((await discoveredActions("channel")).includes("react"));
+        assert.ok(!(await discoveredActions("direct")).includes("react")); // Discovery metadata only.
+        const ctx = { channel, cfg, action: "react", accountId: "beta", requesterAccountId: "beta",
+          toolContext: { currentChannelProvider: channel, currentChannelId: "20", currentMessageId: "101" } };
+        const react = (params, overrides = {}) => dispatch({ ...ctx, ...overrides, params: { target: "20", ...params } });
+        for (const [emoji, raw, remove] of [
+          ["👩🏽‍💻", "👩🏽‍💻", false], ["party:42", "party:42", true],
+          ["<:party:42>", "party:42", false], ["<a:party:42>", "party:42", true],
+        ]) {
+          const result = await react({ emoji, remove, ...(remove ? { messageId: "101" } : {}) });
+          assert.equal(result.details.ok, true);
+          assert.deepEqual(reactions.at(-1), ["beta", "/api/v1/channels/20/messages/101/reactions/" +
+            encodeURIComponent(raw) + "/@me", remove ? "DELETE" : "PUT"]);
+        }
+        for (const [field, id] of [["message_id", "102"], ["messageId", "103"]]) {
+          const result = await react({ emoji: "✅", [field]: id });
+          assert.equal(result.details.ok, true);
+          assert.deepEqual(reactions.at(-1), ["beta", "/api/v1/channels/20/messages/" + id +
+            "/reactions/" + encodeURIComponent("✅") + "/@me", "PUT"]);
+        }
+        const count = reactions.length;
+        for (const field of ["message_id", "messageId"]) {
+          await assert.rejects(react({ emoji: "✅", [field]: "" }), /string Fluxer message ID/);
+        }
+        const beforeLookup = lookups.length;
+        rateLimitChannelLookup = true;
+        try { await assert.rejects(react({ emoji: "✅" }), { message: "fluxer_rate_limited" }); }
+        finally { rateLimitChannelLookup = false; }
+        assert.equal(lookups.length, beforeLookup + 1);
+        assert.equal(reactions.length, count, "Invalid IDs and rate-limited lookups must not mutate");
+        await assert.rejects(react({ target: "21", emoji: "✅" }), /exact current conversation and account/);
+        await assert.rejects(react({ emoji: "✅" }, { requesterAccountId: "alpha" }), /exact current conversation and account/);
+        await assert.rejects(react({ emoji: "✅" }, { requesterAccountId: "missing", accountId: "missing" }));
+        const restricted = { channels: { [channel]: { accounts: { beta: { ...beta, channelId: "21" } } } } };
+        await assert.rejects(react({ emoji: "✅" }, { cfg: restricted }), /outside configured channel/);
+        await assert.rejects(react({ target: "23", emoji: "✅" },
+          { toolContext: { ...ctx.toolContext, currentChannelId: "23" } }), /allowed community/);
+        for (const emoji of ["", "not emoji", "x".repeat(63) + ":42"]) await assert.rejects(react({ emoji }));
+        await assert.rejects(react({ emoji: "✅", messageId: 101 }), /string Fluxer message ID/);
+        const abort = new AbortController();
+        afterLookup = () => abort.abort();
+        try { await assert.rejects(react({ emoji: "✅" }, { abortSignal: abort.signal })); }
+        finally { afterLookup = undefined; }
+        assert.equal(reactions.length, count, "Denied or retired requests must not mutate");
+        for (const [status, message] of [[200, "fluxer_reaction_unconfirmed"], [403, "fluxer_reaction_unconfirmed"],
+          [429, "fluxer_rate_limited"]]) {
+          reactionStatus = status;
+          const before = reactions.length;
+          await assert.rejects(react({ emoji: "✅" }), { message });
+          assert.equal(reactions.length, before + 1, "No automatic retry");
+        }
+        reactionStatus = 204;
       }
       await checkNativeStop(hostModule);
       await checkNativeDelivery(hostModule);

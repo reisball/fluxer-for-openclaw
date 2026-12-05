@@ -58,6 +58,7 @@ export interface Transport {
   resolveOutboundChannel(channelId: string): Promise<{ kind: "direct" } | { kind: "community"; guildId: string } | undefined>;
   isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
+  setOwnReaction(channelId: string, messageId: string, emoji: string, remove: boolean, signal?: AbortSignal): Promise<void>;
   editText(channelId: string, messageId: string, text: string): Promise<void>;
   deleteMessage(channelId: string, messageId: string): Promise<void>;
   sendAttachments(channelId: string, attachments: readonly OutboundAttachment[], caption?: string,
@@ -469,6 +470,7 @@ export async function createTransport({
         if (!snowflake(channelId)) return;
         const result = await request(api + Routes.channel(channelId),
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]), token);
+        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
         const channel = record(result.data);
         if (result.status !== 200 || channel?.id !== channelId) return;
         if (channel.type === ChannelType.DM && channel.guild_id == null) return { kind: "direct" };
@@ -495,6 +497,22 @@ export async function createTransport({
           content: text,
           flags: (linkPreview ? 0 : MessageFlags.SuppressEmbeds) | (options?.silent ? MessageFlags.SuppressNotifications : 0),
         }, options?.signal));
+      },
+      async setOwnReaction(channelId, messageId, emoji, remove, signal) {
+        requireActive();
+        if (!reactionSnowflake(channelId) || !reactionSnowflake(messageId)) throw new TransportError("fluxer_message_target_invalid");
+        const raw = emoji.replace(/^<a?:(\w+:[0-9]+)>$/, "$1");
+        const custom = /^(\w+):([0-9]+)$/.exec(raw);
+        if (!raw || [...raw].length > 64 || !(custom ? reactionSnowflake(custom[2]) :
+            unicodeReactionEmoji.test(raw) || unicodeReactionEmoji.test(raw + "\uFE0F") || unqualifiedKeycap.test(raw))) {
+          throw new TransportError("fluxer_reaction_emoji_invalid");
+        }
+        // The SDK route encodes the whole emoji segment, including a custom emoji's colon.
+        const result = await request(api + Routes.channelMessageReactionMe(channelId, messageId, raw),
+          AbortSignal.any([lifetime.signal, AbortSignal.timeout(3_000), ...(signal ? [signal] : [])]),
+          token, remove ? "DELETE" : "PUT");
+        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+        if (result.status !== 204) throw new TransportError("fluxer_reaction_unconfirmed");
       },
       async editText(channelId, messageId, text) {
         const envelope = messageEnvelope(channelId);
