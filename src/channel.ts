@@ -60,7 +60,7 @@ function normalizedOrigin(origin: unknown) {
   return typeof origin === "string" ? URL.parse(origin)?.origin : undefined;
 }
 
-function accountCommandScope(cfg: RoutingConfig, account: Account) {
+export function accountCommandScope(cfg: RoutingConfig, account: Account) {
   type AccountOrigin = { enabled?: boolean; origin?: unknown };
   const root = cfg.channels?.[channel] as (AccountOrigin & { accounts?: Record<string, AccountOrigin> }) | undefined;
   const configured = account.named ? root?.accounts?.[account.accountId] : root;
@@ -550,7 +550,7 @@ async function resolveInboundRoute(
 ): Promise<ResolvedAgentRoute | undefined> {
   const { cfg, account } = ctx;
   const route = resolveBaseInboundRoute(ctx, peer, message);
-  if ((account.agentId !== undefined && route.agentId !== account.agentId) || !route.matchedBy?.startsWith("binding.")) {
+  if (!acceptsAgentBinding(account, route)) {
     log("warn", "agent_binding_missing_or_mismatched");
     return;
   }
@@ -558,6 +558,21 @@ async function resolveInboundRoute(
     sessionKey: await accountConversationSessionKey(cfg, account, route.agentId, peer.id),
   } : route;
   return scopeDirectRoute(cfg, account, route, peer);
+}
+
+// A fallback agent only makes an unbound lookup deterministic; it never
+// grants delivery. Use the same binding and scoping rules as inbound dispatch.
+export async function boundDirectRoute(cfg: RoutingConfig, account: Account, senderId: string, defaultAgentId?: string) {
+  const { resolveAgentRoute } = await import("openclaw/plugin-sdk/routing");
+  const peer = { kind: "direct" as const, id: senderId };
+  const route = resolveAgentRoute({ cfg, channel, accountId: account.accountId, peer,
+    defaultAgentId: defaultAgentId ?? account.agentId ?? "main" });
+  if (!acceptsAgentBinding(account, route)) return;
+  return scopeDirectRoute(cfg, account, route, peer);
+}
+
+function acceptsAgentBinding(account: Account, route: ResolvedAgentRoute) {
+  return route.matchedBy?.startsWith("binding.") && (account.agentId === undefined || account.agentId === route.agentId);
 }
 
 export async function scopeDirectRoute(cfg: RoutingConfig, account: Account, route: ResolvedAgentRoute, peer: RoutePeer) {

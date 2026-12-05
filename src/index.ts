@@ -1,12 +1,11 @@
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
-import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 import { buildChannelProgressDraftLine, createChannelDeliveryAccumulator, createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.ts";
 import { createBotLoopGuard } from "./bot-loop.ts";
-import { assertNoDmReplyMarker, createDmReplyAuthority, dmReplyDeniedMessage, type PrepareSend } from "./dm-reply-authority.ts";
+import { assertNoDmReplyMarker, createDmReplyAuthority, dmSendDenied, type PrepareSend } from "./dm-reply-authority.ts";
 import { establishedDms } from "./established-dms.ts";
 import { createTransport } from "./transport.ts";
 import type { FluxerMessage, Transport } from "./transport.ts";
@@ -15,7 +14,7 @@ import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import {
   acceptsChannel, acceptsCommunity, accountConversationSessionKey, accountId, configurationError, createLogger,
-  createInboundQueue, scopeDirectRoute, isId, listAccountIds, loadFluxerStopDetector, normalizeTarget, resolveChannelAccount, textChunkLimit, type Account,
+  createInboundQueue, boundDirectRoute, isId, listAccountIds, loadFluxerStopDetector, normalizeTarget, resolveChannelAccount, textChunkLimit, type Account,
 } from "./channel.ts";
 
 // The public SDK formatter can include sensitive argument-derived details.
@@ -88,26 +87,13 @@ export const plugin = {
       if (!id || !account.enabled) return null;
       const run = accountRuns.get(account.accountId);
       const replies = run?.account.origin === account.origin && run?.account.token === account.token ? run?.dmReplies : undefined;
-      const direct = replies?.findActiveConversation(id, ctx.agentId);
-      const senderId = !direct && replies?.participant(id);
+      const senderId = replies?.participant(id);
       if (senderId) {
-        const { resolveAgentRoute } = await import("openclaw/plugin-sdk/routing");
-        const peer = { kind: "direct" as const, id: senderId };
-        const route = resolveAgentRoute({ cfg: ctx.cfg, channel, accountId: account.accountId, peer });
-        if (route.agentId !== ctx.agentId || !route.matchedBy?.startsWith("binding.")) return null;
-        const scoped = await scopeDirectRoute(ctx.cfg, account, route, peer);
+        const route = await boundDirectRoute(ctx.cfg, account, senderId, ctx.agentId);
+        if (!route || route.agentId !== ctx.agentId) return null;
         return {
-          sessionKey: scoped.sessionKey, baseSessionKey: scoped.sessionKey, peer, chatType: "direct" as const,
-          from: `${targetPrefix}${senderId}`, to: `${targetPrefix}${id}`,
-        };
-      }
-      if (direct) {
-        // Use the admitted turn's scoped key as-is. The exact-recipient flag
-        // lets Core substitute a binding-scoped key that can omit the account.
-        return {
-          sessionKey: direct.sessionKey, baseSessionKey: direct.sessionKey,
-          peer: { kind: "direct" as const, id: direct.senderId }, chatType: "direct" as const,
-          from: `${targetPrefix}${direct.senderId}`, to: `${targetPrefix}${id}`,
+          sessionKey: route.sessionKey, baseSessionKey: route.sessionKey, peer: { kind: "direct" as const, id: senderId },
+          chatType: "direct" as const, from: `${targetPrefix}${senderId}`, to: `${targetPrefix}${id}`,
         };
       }
       if (!acceptsChannel(account, id)) return null;
@@ -332,6 +318,7 @@ async function resolveOutboundTarget(ctx: any) {
   const account = resolveChannelAccount(ctx.cfg, ctx.accountId);
   const target = normalizeTarget(ctx.to);
   if (!account.enabled || configurationError(account) || !target) {
+    assertNoDmReplyMarker(ctx.payload);
     throw new Error("Fluxer target outside configured channel");
   }
   if (ctx.replyToId != null && !isId(ctx.replyToId)) throw new Error("Invalid Fluxer reply ID");
@@ -352,7 +339,7 @@ async function resolveOutboundTarget(ctx: any) {
   ctx.signal?.throwIfAborted();
   async function checkDirectParticipant() {
     if (!await transport!.isDirectConversation(target, dm!.senderId, ctx.signal)) {
-      throw new Error("Fluxer target is not the admitted one-to-one direct conversation");
+      throw dmSendDenied();
     }
   }
   if (dm) {
@@ -361,7 +348,7 @@ async function resolveOutboundTarget(ctx: any) {
   } else {
     const destination = await transport!.resolveOutboundChannel(target);
     if (destination?.kind === "direct") {
-      throw new PlatformMessageNotDispatchedError(dmReplyDeniedMessage, { retryable: false });
+      throw dmSendDenied();
     }
     if (destination?.kind !== "community" || !acceptsCommunity(account, destination.guildId)) {
       throw new Error("Fluxer target is not an accessible allowed community channel");

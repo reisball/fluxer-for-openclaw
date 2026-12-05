@@ -300,9 +300,9 @@ async function checkDm(input) {
       { agentId: "another-fixture" }, { agentId: undefined },
       { sessionKey: "agent:fixture:main" }, { sessionKey: undefined },
     ]) {
-      assert.equal(await plugin.actions.prepareSendPayload({
+      await assert.rejects(plugin.actions.prepareSendPayload({
         ctx: { ...observed[0], ...contextChange }, to: send.target, payload: { text: "Fixture" },
-      }), undefined, "DM proof minting requires the admitted agent and session");
+      }), { retryable: false }, "DM proof minting requires the admitted agent and session");
     }
 
     count = posts.length;
@@ -420,7 +420,20 @@ try {
   await waitFor(() => done);
   assert.equal(posts.at(-1).fields.content, "Automatic DM reply");
   let count = posts.length;
-  await assert.rejects(outsideTurn());
+  await outsideTurn({ message: "Same-session follow-up" });
+  assert.deepEqual(postsSince(count), [["alpha", "22", "Same-session follow-up", undefined]]);
+  count = posts.length;
+  const source = observed[0];
+  const denial = { name: "PlatformMessageNotDispatchedError", retryable: false };
+  for (const fields of [
+    { toolContext: { ...source.toolContext, currentChatType: "channel" } },
+    { toolContext: { ...source.toolContext, currentChannelProvider: "another" } },
+    { toolContext: { ...source.toolContext, currentChannelId: "23" } },
+    { toolContext: undefined }, { requesterAccountId: "beta" }, { requesterSenderId: "41" },
+    { sessionKey: "agent:fixture:main" }, { agentId: "other" },
+  ]) await assert.rejects(plugin.actions.prepareSendPayload({
+    ctx: { ...source, ...fields }, to: channel + ":22", payload: { text: "Fixture" },
+  }), denial);
   const later = { cfg, accountId: "alpha", to: channel + ":22", text: "Later proactive DM" };
   const laterRoute = await plugin.messaging.resolveOutboundSessionRoute({ ...later, agentId: "fixture", target: later.to });
   assert.equal(laterRoute?.sessionKey, "agent:fixture:" + channel + ":alpha:direct:40");
@@ -428,16 +441,26 @@ try {
     params: { channel, target: later.to, message: later.text } });
   assert.deepEqual(postsSince(count), [["alpha", "22", "Later proactive DM", undefined]]);
   count = posts.length;
+  const prepared = await plugin.actions.prepareSendPayload({ ctx: source, to: later.to, payload: { text: later.text } });
+  assert.ok(prepared);
+  for (const changed of [ { bindings: [], agents: { list: [{ id: "fixture" }, { id: "other" }] } },
+    { channels: { [channel]: { accounts: { alpha: { ...alpha, agentId: "other" } } } } } ]) {
+    const current = { ...cfg, ...changed };
+    assert.equal(await plugin.messaging.resolveOutboundSessionRoute({ ...later, cfg: current, agentId: "fixture", target: later.to }), null);
+    setRuntimeConfigSnapshot(current);
+    try { await assert.rejects(plugin.outbound.sendPayload({ ...later, payload: prepared }), denial); }
+    finally { setRuntimeConfigSnapshot(cfg); }
+  }
   for (const dmPolicy of ["allowlist", "pairing", "disabled"]) {
     const revoked = structuredClone(cfg);
     Object.assign(revoked.channels[channel].accounts.alpha, { allowFrom: [], dmPolicy });
     try {
-      await assert.rejects(plugin.outbound.sendText({ ...later, onPlatformSendDispatch() { setRuntimeConfigSnapshot(revoked); } }));
+      await assert.rejects(plugin.outbound.sendPayload({ ...later, payload: prepared, onPlatformSendDispatch() { setRuntimeConfigSnapshot(revoked); } }));
     } finally { setRuntimeConfigSnapshot(cfg); }
   }
   const exact = dmChannel;
   try {
-    await assert.rejects(plugin.outbound.sendText({ ...later, onPlatformSendDispatch() {
+    await assert.rejects(plugin.outbound.sendPayload({ ...later, payload: prepared, onPlatformSendDispatch() {
       dmChannel = { ...exact, recipients: [{ id: "41" }] };
     } }));
   } finally { dmChannel = exact; }
@@ -464,7 +487,8 @@ try {
 
   const restarted = start("alpha");
   await waitFor(() => restarted.connected());
-  await plugin.outbound.sendText(later);
+  await runMessageAction({ cfg, action: "send", defaultAccountId: "alpha",
+    params: { channel, target: later.to, message: later.text } });
   assert.deepEqual(postsSince(count), [["alpha", "22", later.text, undefined]]);
   count = posts.length;
   restarted.abort.abort();

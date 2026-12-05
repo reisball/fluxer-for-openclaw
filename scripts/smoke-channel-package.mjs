@@ -1642,7 +1642,7 @@ for (const [accountId, dmPolicy] of [
 
     if (dmPolicy === "allowlist") {
       // Allow the target past the local channel filter, then prove that
-      // a known type-1 DM without participant metadata still fails closed.
+      // an unprepared adapter call to a known DM fails before platform lookup.
       const explicitConfig = { ...dmConfig, channels: {
         [channel]: named ? { accounts: { [accountId]: {
           ...dmConfig.channels[channel].accounts[accountId], channelId: undefined,
@@ -1650,8 +1650,8 @@ for (const [accountId, dmPolicy] of [
       } };
       await assert.rejects(plugin.outbound.sendText({
         cfg: explicitConfig, accountId, to: dmAddress, text: "Not an explicit DM",
-      }), /not the admitted one-to-one direct conversation/);
-      assert.deepEqual(dmRequests.map(request => request.kind), [...trafficKinds, "lookup"]);
+      }), { name: "PlatformMessageNotDispatchedError", retryable: false });
+      assert.deepEqual(dmRequests.map(request => request.kind), trafficKinds);
     }
     assert.equal(posts.length, beforeCommunityPosts, "DM replies must not use the configured community channel");
     if (dmPolicy === "allowlist") {
