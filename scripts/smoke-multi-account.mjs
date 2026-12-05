@@ -19,17 +19,21 @@ const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "ut
 // Update these with the fixture versions; plugin code uses only public SDK imports.
 const nativeModules = {
   "2026.11.12": {
+    runner: "agent-runner-utils-BZQEQOYI.mjs",
     channels: "channels-DctdWnQ5.mjs", registry: "runtime-Bt3Mq61b.mjs", empty: "registry-empty-DczuQDzf.mjs",
     cron: "delivery-target-COgjGuhy.mjs", agent: "agent-delivery-CV_67IZL.mjs",
     recovery: "delivery-queue-recovery-BiLagsU5.mjs",
+    tools: "openclaw-tools-CWxeo_zi.mjs", snapshot: "runtime-snapshot-CSQmxrt3.mjs",
   },
   "2026.12.1": {
+    runner: "agent-runner-utils-Bul36HgK.mjs",
     channels: "channels-Cg9xp-Sx.mjs", registry: "runtime-Bp-aPyRe.mjs", empty: "registry-empty-BemZ6KCg.mjs",
     cron: "delivery-target-Cam1y4tG.mjs", agent: "agent-delivery-C2K1ajT3.mjs",
     recovery: "delivery-queue-recovery-CUrX17FB.mjs",
     tools: "openclaw-tools-D9no2XGP.mjs", snapshot: "runtime-snapshot-lCQhBNp0.mjs",
   },
   "2026.12.2": {
+    runner: "agent-runner-utils-DgRqLS7i.mjs",
     channels: "channels-BSyGTlCN.mjs", registry: "runtime-DLcc1auB.mjs", empty: "registry-empty-BemZ6KCg.mjs",
     cron: "delivery-target-BjOV2545.mjs", agent: "agent-delivery-CYFA8v08.mjs",
     recovery: "delivery-queue-recovery-Cw6EXLIG.mjs",
@@ -201,6 +205,7 @@ const expected = new Map([
   ["111", { accountId: "beta", agentId: "fixture", target: "20" }],
 ]);
 const dispatched = new Map();
+let communitySource;
 const bindingMatches = [];
 const failures = [];
 const channelRuntime = {
@@ -217,6 +222,7 @@ const channelRuntime = {
     buildContext: buildChannelInboundEventContext,
     async dispatch(params) {
       const id = params.ctxPayload.MessageSid;
+      if (id === "110") communitySource = params.ctxPayload;
       try {
         assert.ok(expected.has(id), `Unexpected inbound dispatch for message ${id}`);
         const { accountId, agentId, target } = expected.get(id);
@@ -503,6 +509,47 @@ try {
             await message.execute("fixture-message-" + label, { ...params, ...selected, message: content });
             assert.deepEqual([posts.at(-1).accountId, posts.at(-1).target, posts.at(-1).fields.content],
               ["beta", "20", content]);
+          }
+          const { t: buildEmbeddedRunContext } = await hostModule(nativeModules.runner);
+          const first = { value: false };
+          const source = buildEmbeddedRunContext({
+            run: { config: cfg }, sessionCtx: communitySource,
+            replyRoute: { originatingReplyToMode: "first" }, hasRepliedRef: first,
+          });
+          assert.deepEqual([source.chatType, source.currentChannelId, source.currentMessageId],
+            ["channel", channel + ":20", "110"]);
+          const match = (target, changes = {}) => plugin.threading.matchesToolContextTarget({
+            target, toolContext: { ...source, currentChatType: source.chatType, ...changes },
+          });
+          assert.ok(match("20") && match(channel + ":20") && match(channel + ":20", { currentChannelId: "20" }));
+          for (const [target, changes] of [
+            ["21", {}], ["other:20", {}], ["invalid", { currentChannelId: "invalid" }],
+            ["20", { currentChannelProvider: "other" }], ["20", { currentChatType: undefined }],
+            ["20", { currentMessagingTarget: channel + ":21" }],
+          ]) assert.equal(match(target, changes), false);
+          const sourceTool = createOpenClawTools({
+            config: cfg, disablePluginTools: true, workspaceDir: stateDir,
+            agentChannel: source.currentChannelProvider, agentAccountId: source.agentAccountId,
+            currentChannelId: source.currentChannelId, currentChatType: source.chatType,
+            currentMessageId: source.currentMessageId, replyToMode: source.replyToMode,
+            hasRepliedRef: source.hasRepliedRef,
+          }).find(tool => tool.name === "message");
+          for (const [label, opts, reply] of [
+            ["top", { topLevel: true }, undefined],
+            ["first", { media: wav, asVoice: true }, "110"],
+            ["next", {}, undefined],
+          ]) {
+            const content = "Native community " + label;
+            const beforeSend = posts.length;
+            await sourceTool.execute("fixture-thread-" + label, { action: "send", channel, target: "20", message: content, ...opts });
+            const [sent, caption] = posts.slice(beforeSend);
+            if (opts.asVoice) {
+              assert.equal(sent.fields.flags, 8192);
+              assert.deepEqual(sent.bytes, audio);
+              assert.equal(caption.fields.content, content);
+              assert.equal(caption.fields.message_reference, undefined);
+            } else assert.equal(sent.fields.content, content);
+            assert.equal(sent.fields.message_reference?.message_id, reply, label);
           }
           const beforeUnknown = posts.length;
           await assert.rejects(message.execute("fixture-message-unknown", {

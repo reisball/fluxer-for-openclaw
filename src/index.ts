@@ -1,5 +1,5 @@
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
-import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
+import { defineChannelPluginEntry, type ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 import { buildChannelProgressDraftLine, createChannelDeliveryAccumulator, createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
@@ -75,6 +75,14 @@ export const plugin = {
       accountId: account.accountId, enabled: account.enabled, configured: !configurationError(account),
     }),
   },
+  threading: {
+    matchesToolContextTarget({ target, toolContext }) {
+      if (toolContext.currentChannelProvider !== channel || toolContext.currentChatType !== "channel") return false;
+      const id = normalizeTarget(target);
+      return id !== undefined && id === normalizeTarget(toolContext.currentChannelId) &&
+        (toolContext.currentMessagingTarget == null || id === normalizeTarget(toolContext.currentMessagingTarget));
+    },
+  } satisfies NonNullable<ChannelPlugin["threading"]>,
   messaging: {
     normalizeTarget,
     targetResolver: { looksLikeId: (to: string) => !!normalizeTarget(to), hint: `${targetPrefix}<channel-id>` },
