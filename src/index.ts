@@ -29,7 +29,10 @@ function statusToolPresentation(name: string) {
 }
 
 function parseMessageMutation({ action, params, toolContext }: ChannelMessageActionContext) {
-  if (action === "sticker") return { kind: "sticker" as const, ids: requireStickerIds(params.stickerId) };
+  if (action === "sticker") {
+    if (params.message != null && params.message !== "") throw new Error("Fluxer sticker sends do not support accompanying text");
+    return { kind: "sticker" as const, ids: requireStickerIds(params.stickerId) };
+  }
   if (action !== "react") throw new Error("Unsupported Fluxer action");
   const messageId = params.messageId !== undefined ? params.messageId
     : params.message_id !== undefined ? params.message_id : toolContext?.currentMessageId;

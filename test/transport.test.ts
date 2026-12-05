@@ -346,6 +346,26 @@ test("contains reaction callback errors without leaking them or interrupting lat
   assert.equal(messages.length, 1);
 });
 
+test("sends stickers as single-use JSON with unchanged mention controls", async (t) => {
+  const { calls, promise } = setup(t);
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  assert.equal(await transport.sendStickers("20", ["70", "71"]), "101");
+
+  const posts = calls.filter(({ init }) => init.method === "POST");
+  assert.equal(posts.length, 1);
+  const [{ url, init }] = posts;
+  assert.ok(init.body instanceof ReadableStream);
+  assert.equal((init as RequestInit & { duplex?: string }).duplex, "half");
+  const request = new Request(url, init);
+  assert.equal(request.headers.get("content-type"), "application/json");
+  assert.deepEqual(await request.json(), {
+    allowed_mentions: { parse: [], replied_user: false }, sticker_ids: ["70", "71"],
+  });
+  assert.equal(request.bodyUsed, true);
+});
+
 test("sends unpinged native reply and plain messages; typing uses the scoped route", async (t) => {
   const { calls, promise } = setup(t);
   await nextTurn();

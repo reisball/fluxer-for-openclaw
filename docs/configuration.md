@@ -189,7 +189,8 @@ reaction events to the agent.
 
 Use the native `message` tool with `action: "sticker"` and one to three
 existing sticker IDs from the target community. Keep IDs as decimal strings,
-not numbers. All stickers are posted together, in the supplied order.
+not numbers. All stickers are posted together, in the supplied order. Omit the optional
+message text: this action sends stickers only.
 
 ```json
 {"action":"sticker","channel":"fluxer-for-openclaw","target":"123456789","stickerId":["987654321"]}

@@ -272,6 +272,7 @@ function validatedDiscovery(value: unknown, origin: string) {
 async function request(url: string, signal: AbortSignal, token?: string, method = "GET", body?: object) {
   try {
     const upload = body instanceof FormDataEncoder ? body : undefined;
+    const stream = upload ? ReadableStream.from(upload.encode()) : body instanceof ReadableStream ? body : undefined;
     const response = await fetch(url, {
       method, signal, redirect: "error",
       headers: {
@@ -280,9 +281,8 @@ async function request(url: string, signal: AbortSignal, token?: string, method 
         ...upload?.headers,
         ...(body && !upload ? { "Content-Type": "application/json" } : {}),
       },
-      // Native fetch may replay FormData on 421. A stream has no reusable
-      // source, while the encoder still supplies the exact multipart length.
-      ...(upload ? { body: ReadableStream.from(upload.encode()), duplex: "half" as const }
+      // A stream has no reusable source for native fetch to replay on HTTP 421.
+      ...(stream ? { body: stream, duplex: "half" as const }
         : body ? { body: JSON.stringify(body) } : {}),
     });
     if (response.ok) {
@@ -504,9 +504,9 @@ export async function createTransport({
         }, options?.signal));
       },
       async sendStickers(channelId, ids, signal) {
-        return confirmedId(await post(Routes.channelMessages(channelId), 10_000, {
-          ...messageEnvelope(channelId), sticker_ids: ids,
-        }, signal));
+        const payload = { ...messageEnvelope(channelId), sticker_ids: ids };
+        const body = ReadableStream.from([Buffer.from(JSON.stringify(payload))]);
+        return confirmedId(await post(Routes.channelMessages(channelId), 10_000, body, signal));
       },
       async setOwnReaction(channelId, messageId, emoji, remove, signal) {
         requireActive();

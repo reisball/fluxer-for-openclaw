@@ -184,9 +184,9 @@ globalThis.fetch = async (url, init) => {
   if (init.method === "POST" && operation === "typing") return new Response(null, { status: 204 });
   assert.equal(init.method, "POST");
   assert.equal(operation, "messages");
-  const form = init.body instanceof FormData ? init.body : init.body instanceof ReadableStream
+  const form = init.body instanceof FormData ? init.body : init.body instanceof ReadableStream && headers.get("content-type")?.startsWith("multipart/")
     ? await new Response(init.body, { headers }).formData() : undefined;
-  const fields = JSON.parse(form ? form.get("payload_json") : init.body);
+  const fields = JSON.parse(form ? form.get("payload_json") : init.body instanceof ReadableStream ? await new Response(init.body).text() : init.body);
   const file = form?.get("files[0]");
   posts.push({ accountId, target, fields, bytes: file ? Buffer.from(await file.arrayBuffer()) : undefined });
   if (fields.sticker_ids && stickerStatus !== 200) return Response.json({ detail: "private" }, { status: stickerStatus });
@@ -536,6 +536,7 @@ try {
             fields: { allowed_mentions: { parse: [], replied_user: false }, sticker_ids: ids } });
         }
         const beforeStickers = posts.length;
+        await assert.rejects(sendStickers(["1"], { params: { target: "20", stickerId: ["1"], message: "caption" } }), /sticker.*text/i);
         for (const ids of [[], ["1", "2", "3", "4"], "1", [1], ["01"], [" 1"], ["9223372036854775808"]]) {
           await assert.rejects(sendStickers(ids), /sticker ID/);
         }
