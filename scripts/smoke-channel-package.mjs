@@ -138,7 +138,8 @@ const available = new Map([
 ]);
 const inboundVoice = attachment("40", "recording.wav", "audio/wav", audio);
 available.set(inboundVoice.url, [audio, inboundVoice]);
-const voiceTranscript = "<@40> <@&41> @everyone " + "fixture transcript ".repeat(120).trim();
+const firstFinalChunk = "F".repeat(3900);
+const voiceTranscript = "<@40> <@&41> @everyone " + "fixture transcript ".repeat(240).trim();
 const voiceTurns = new Map();
 const fiftyImages = Array.from({ length: 50 }, (_, i) =>
   attachment(String(i + 60), "photo-" + i + ".png", "image/png", png));
@@ -372,8 +373,7 @@ const started = plugin.gateway.startAccount({
   getStatus: () => status, setStatus: (s) => { status = s; },
   channelRuntime: {
     routing: { resolveAgentRoute },
-    text: { chunkText: (text, limit) => text === "Normal final reply" ? ["Normal final", "reply"] :
-      text === "Caption followed by continuation" ? ["Caption", "Continuation"] : text === voiceTranscript ? chunkText(text, limit) : [text] },
+    text: { chunkText },
     inbound: {
       buildContext(args) {
         if (["15", "17", "21", "22", "23", "24", "25", "27"].includes(args.messageId)) {
@@ -408,7 +408,7 @@ const started = plugin.gateway.startAccount({
           return dispatchChannelInboundTurn({
             ...params,
             dispatchReplyFromConfig: async ({ dispatcher }) => {
-              const queuedFinal = dispatcher.sendFinalReply({ text: "Normal final reply" });
+              const queuedFinal = dispatcher.sendFinalReply({ text: firstFinalChunk + "\nreply" });
               return { queuedFinal, counts: dispatcher.getQueuedCounts() };
             },
           });
@@ -443,7 +443,7 @@ const started = plugin.gateway.startAccount({
             } },
             dispatchReplyFromConfig: async ({ dispatcher }) => {
               const queuedFinal = dispatcher.sendFinalReply({
-                mediaUrl, text: id === "90" ? "Caption followed by continuation" : "DO-NOT-ECHO caption",
+                mediaUrl, text: id === "90" ? "C".repeat(3900) + "\nContinuation" : "DO-NOT-ECHO caption",
               });
               return { queuedFinal, counts: dispatcher.getQueuedCounts() };
             },
@@ -537,7 +537,7 @@ try {
   assert.equal(JSON.parse(posts[1]).content, "Automatic reply");
   assert.equal(JSON.parse(posts[1]).message_reference, undefined);
   assert.equal(JSON.parse(posts[2]).content, "Ordinary reply");
-  assert.equal(JSON.parse(posts[2]).flags, 4);
+  assert.equal(JSON.parse(posts[2]).flags, 0);
 
   const explicit = {
     cfg, to: "fluxer-for-openclaw:20", replyToId: "10",
@@ -562,7 +562,7 @@ try {
   assert.equal(Buffer.from(fields.attachments[0].waveform, "base64")[0], 255);
   assert.deepEqual(Buffer.from(await posts[3].get("files[0]").arrayBuffer()), audio);
   assert.equal(JSON.parse(posts[4]).content, "Explicit caption");
-  assert.equal(JSON.parse(posts[4]).flags, 4);
+  assert.equal(JSON.parse(posts[4]).flags, 0);
 
   await assert.rejects(plugin.outbound.sendPayload({ ...explicit, mediaAccess: { localRoots: [voiceDir] } }),
     /fluxer_voice_media_load_rejected/);
@@ -588,7 +588,7 @@ try {
   assert.match(card.content, /^⏳ Working · 00:00\n\n/);
   assert.match(card.content, /🔎 ⏳ Web Search/);
   assert.doesNotMatch(card.content, /private search arguments|Checking sources|Running:|⏱️|OpenClaw/);
-  assert.equal(JSON.parse(posts[7]).content, "Normal final");
+  assert.equal(JSON.parse(posts[7]).content, firstFinalChunk);
   assert.equal(JSON.parse(posts[8]).content, "reply");
   const summary = JSON.parse(posts[9]);
   assert.equal(summary.message_reference.message_id, "108");
@@ -608,7 +608,7 @@ try {
   assert.deepEqual(detailed.allowed_mentions, { parse: [], replied_user: false });
   assert.match(detailed.content, /🔎 ⏳ Web Search · Checking sources/);
   assert.doesNotMatch(detailed.content, /private search arguments/);
-  assert.equal(JSON.parse(posts[11]).content, "Normal final");
+  assert.equal(JSON.parse(posts[11]).content, firstFinalChunk);
   assert.equal(JSON.parse(posts[12]).content, "reply");
   assert.match(edits[0].content, /^reply\n\n⏱️ [0-9:]+ · 8 calls$/);
   assert.deepEqual(edits[0].allowed_mentions, { parse: [], replied_user: false });
@@ -1158,7 +1158,7 @@ try {
   assert.ok(transcriptPosts.length > 1, "The fixture transcript must exercise native chunking");
   assert.deepEqual(transcriptPosts.map(post => post.content.slice(label.length)).join(" "), voiceTranscript);
   for (const post of transcriptPosts) {
-    assert.ok(post.content.startsWith(label) && post.content.length <= 1900);
+    assert.ok(post.content.startsWith(label) && post.content.length <= 3900);
     assert.deepEqual(post.allowed_mentions, { parse: [], replied_user: false });
     assert.equal(Object.hasOwn(post, "message_reference"), false);
   }
@@ -1224,6 +1224,9 @@ const quoteExpected = (ctx, enabled) => {
   assert.ok(ctx.ReplyToBody.length <= 2000);
   assert.doesNotMatch(ctx.ReplyToBody, /<\|im_start\|>|<<<END_EXTERNAL_UNTRUSTED_CONTENT/);
 };
+// Fill every non-final line to the Fluxer limit so the SDK emits one post per line.
+const replyFixtureText = (...lines) => lines.map((line, i) =>
+  i === lines.length - 1 ? line : line.padEnd(3900, "x")).join("\n");
 for (const [mode, accountId] of [
   [undefined, "default"], ["off", "default"], ["first", "default"], ["all", "default"], ["first", "card-bot"],
 ]) {
@@ -1248,7 +1251,7 @@ for (const [mode, accountId] of [
     getStatus: () => status, setStatus: s => { status = s; },
     channelRuntime: {
       routing: { resolveAgentRoute },
-      text: { chunkText: text => text.split("|") },
+      text: { chunkText },
       inbound: {
         buildContext: buildChannelInboundEventContext,
         async dispatch(params) {
@@ -1269,15 +1272,15 @@ for (const [mode, accountId] of [
               await dispatchChannelInboundTurn({
                 ...params,
                 dispatchReplyFromConfig: async ({ dispatcher }) => {
-                  dispatcher.sendBlockReply({ text: "one|two" });
+                  dispatcher.sendBlockReply({ text: replyFixtureText("one", "two") });
                   const queuedFinal = dispatcher.sendFinalReply({ text: "three" });
                   return { queuedFinal, counts: dispatcher.getQueuedCounts() };
                 },
               });
             } else if (id === "302" || id === "303") {
               const payload = id === "302"
-                ? { mediaUrl: autoZip, text: "caption|continuation" }
-                : { audioAsVoice: true, mediaUrl: autoWav, text: "caption|continuation" };
+                ? { mediaUrl: autoZip, text: replyFixtureText("caption", "continuation") }
+                : { audioAsVoice: true, mediaUrl: autoWav, text: replyFixtureText("caption", "continuation") };
               receipts.push(await params.delivery.deliver(payload, { kind: "block" }));
               await params.delivery.deliver({ text: "later" }, { kind: "final" });
             } else if (id === "319") {
@@ -1287,11 +1290,11 @@ for (const [mode, accountId] of [
               } finally {
                 failPlain = false;
               }
-              receipts.push(await params.delivery.deliver({ text: "successful|continuation" }, { kind: "final" }));
+              receipts.push(await params.delivery.deliver({ text: replyFixtureText("successful", "continuation") }, { kind: "final" }));
             } else if (id === "320" || id === "321") {
               const payload = id === "320"
-                ? { mediaUrl: autoZip, text: "caption|continuation|failed caption" }
-                : { audioAsVoice: true, mediaUrl: autoWav, text: "continuation|failed caption" };
+                ? { mediaUrl: autoZip, text: replyFixtureText("caption", "continuation", "failed caption") }
+                : { audioAsVoice: true, mediaUrl: autoWav, text: replyFixtureText("continuation", "failed caption") };
               failPlain = "failed caption";
               try {
                 await assert.rejects(params.delivery.deliver(payload, { kind: "final" }), error => {

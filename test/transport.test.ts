@@ -57,6 +57,7 @@ function setup(t: TestContext, overrides: {
   apiClient?: string;
   registeredGateway?: string;
   gatewayStatus?: number;
+  linkPreview?: boolean;
   sendStatus?: number;
   editStatus?: number;
   deleteStatus?: number;
@@ -127,6 +128,7 @@ function setup(t: TestContext, overrides: {
       const id = String(storedBytes.push(bytes));
       return { id, path: "/mock/inbound/" + id, size: bytes.length, contentType };
     }),
+    linkPreview: overrides.linkPreview,
     origin: startupOrigin, token, signal: controller.signal,
     onMessage: (message) => messages.push(message),
     onReaction: overrides.onReaction,
@@ -353,19 +355,33 @@ test("sends unpinged native reply and plain messages; typing uses the scoped rou
   await transport.typing("20");
   assert.deepEqual(calls.slice(2).map(({ url, init }) => [url, init.method, init.body && JSON.parse(String(init.body))]), [
     [origin + "/api/v1/channels/20/messages", "POST", {
-      content: "@everyone <@99>", flags: 4, allowed_mentions: { parse: [], replied_user: false },
+      content: "@everyone <@99>", flags: 0, allowed_mentions: { parse: [], replied_user: false },
       message_reference: { channel_id: "20", message_id: "10" },
     }],
     [origin + "/api/v1/channels/20/messages", "POST", {
-      content: "plain", flags: 4, allowed_mentions: { parse: [], replied_user: false },
+      content: "plain", flags: 0, allowed_mentions: { parse: [], replied_user: false },
     }],
     [origin + "/api/v1/channels/20/typing", "POST", undefined],
   ]);
   await assert.rejects(transport.send("20?other", "text"), /target_invalid/);
   await assert.rejects(transport.send("20", "text", "invalid"), /target_invalid/);
-  await assert.rejects(transport.send("20", "a".repeat(2001)), /text_invalid/);
+  await assert.rejects(transport.send("20", "a".repeat(3901)), /text_invalid/);
   assert.equal(calls.length, 5);
 });
+
+for (const linkPreview of [true, false]) {
+  test(`text link previews ${linkPreview} preserve silent sends and reply references`, async (t) => {
+    const { calls, promise } = setup(t, { linkPreview });
+    await nextTurn();
+    Socket.sockets[0].ready();
+    const transport = await promise;
+    await transport.send("20", "https://example.com", "10", { silent: true });
+    const body = JSON.parse(String(calls.at(-1)!.init.body));
+    assert.equal(body.flags, linkPreview ? 4096 : 4100);
+    assert.deepEqual(body.allowed_mentions, { parse: [], replied_user: false });
+    assert.equal(body.message_reference.message_id, "10");
+  });
+}
 
 test("rejects a non-origin bootstrap before I/O", async (t) => {
   const { calls, promise } = setup(t, { origin: origin + "/api" });
@@ -1095,7 +1111,7 @@ test("native PATCH edits just the confirmed bot message with no mentions or repl
   });
   const count = calls.length;
   await assert.rejects(transport.editText("20", "../101", "Updated"), /target_invalid/);
-  await assert.rejects(transport.editText("20", id, "x".repeat(2001)), /text_invalid/);
+  await assert.rejects(transport.editText("20", id, "x".repeat(3901)), /text_invalid/);
   assert.equal(calls.length, count);
 });
 

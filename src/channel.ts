@@ -1,3 +1,4 @@
+import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
 import type { ResolvedAgentRoute, RoutePeer } from "openclaw/plugin-sdk/routing";
 import type { resolveStableChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { messageTextLimit, type FluxerMessage, type FluxerReaction, type Transport } from "./transport.ts";
@@ -257,7 +258,7 @@ export async function dispatchFluxerMenuSelection(
 }
 
 export { accountId };
-export const textChunkLimit = 1900;
+export const textChunkLimit = messageTextLimit;
 const levels = ["debug", "info", "warn", "error"] as const;
 const maxPending = 32;
 const recentLimit = 2048;
@@ -303,6 +304,7 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
     captionedFinalText: raw?.captionedFinalText === undefined ? false : raw.captionedFinalText,
     showVoiceTranscript: raw?.showVoiceTranscript === true,
     voiceTranscriptReply: raw?.voiceTranscriptReply === true,
+    linkPreview: raw?.linkPreview === undefined ? true : raw.linkPreview,
     statusCard: raw?.statusCard === undefined ? "off" : raw.statusCard,
     statusCardReply: raw?.statusCardReply === undefined ? false : raw.statusCardReply,
     statusCardSummary: raw?.statusCardSummary === undefined ? true : raw.statusCardSummary,
@@ -361,6 +363,7 @@ export function configurationError(account: Account) {
       (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId))) {
     return "agentId must name the intended OpenClaw agent";
   }
+  if (typeof account.linkPreview !== "boolean") return "linkPreview must be a boolean";
   if (!statusCardModes.includes(account.statusCard) || typeof account.statusCardSummary !== "boolean" ||
       typeof account.statusCardRecap !== "boolean" || typeof account.statusCardReply !== "boolean") {
     return "invalid status card mode, reply, summary or recap";
@@ -525,7 +528,7 @@ async function resolveReferencedText(message: FluxerMessage, account: Account, b
   // otherwise unadmitted bots' text; our own bot's posts are also in scope.
   if (referencedText.authorIsBot && referencedAuthorId !== botId && !account.botAllowFrom.includes(referencedAuthorId)) return;
   const { truncateSanitizedExternalContent } = await import("openclaw/plugin-sdk/security-runtime");
-  const { text } = truncateSanitizedExternalContent(referencedText.content.trim(), messageTextLimit);
+  const { text } = truncateSanitizedExternalContent(referencedText.content.trim(), 2_000);
   if (text.trim()) return { id: referenceId, body: text };
 }
 
@@ -1037,7 +1040,7 @@ async function dispatchInboundTurn(
             };
             const sendPlainText = async (text: string) => {
               let firstId: string | undefined;
-              for (const chunk of runtime.text.chunkText(text, textChunkLimit)) {
+              for (const chunk of chunkFluxerMarkdown(text)) {
                 if (abortSignal.aborted && !track) return;
                 abortSignal.throwIfAborted();
                 const replyToId = replyPlan ? replyPlan.peek() : postReplyToId;
@@ -1069,7 +1072,7 @@ async function dispatchInboundTurn(
                   } : undefined,
                   media: () => voiceMediaOptions(cfg), mediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds,
                   signal: abortSignal,
-                  textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
+                  textChunks: chunkFluxerMarkdown,
                   afterSend,
                 });
               } else if (sources.length) {
@@ -1078,7 +1081,7 @@ async function dispatchInboundTurn(
                     transport, target: message.channelId, sources, text: payload.text, replyToId: postReplyToId, continuationReplyToId,
                     settings: account.outboundAttachmentSettings,
                     loadMediaOptions: () => attachmentMediaOptions(cfg), signal: abortSignal,
-                    textChunks: (text) => runtime.text.chunkText(text, textChunkLimit),
+                    textChunks: chunkFluxerMarkdown,
                     afterSend,
                   });
                 } catch (error) {

@@ -1,3 +1,4 @@
+import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
@@ -159,6 +160,7 @@ export const plugin = {
         if (ctx.abortSignal.aborted) return;
         transport = await createTransport({
           origin: ctx.account.origin, token: ctx.account.token, signal: ctx.abortSignal,
+          linkPreview: ctx.account.linkPreview,
           inboundAttachmentLimits: ctx.account.inboundAttachmentLimits,
           includeReplyContext: ctx.account.includeReplyContext, saveMediaStream,
           onReady: () => {
@@ -236,6 +238,7 @@ export const plugin = {
   outbound: {
     deliveryMode: "direct",
     textChunkLimit,
+    chunker: chunkFluxerMarkdown,
     async sendText(ctx: any) {
       return sendOutboundText(ctx, await resolveOutboundTarget(ctx));
     },
@@ -255,11 +258,10 @@ export const plugin = {
       }
       const { transport, target, outboundAttachmentSettings, voiceMediaLoadTimeoutSeconds, assertConnected, beforeSend } = outbound;
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, transport.signal]) : transport.signal;
-      const { chunkText } = await import("openclaw/plugin-sdk/reply-chunking");
       const result = (messageId: string) => ({ channel, messageId, chatId: target });
       const send = {
         transport, target, replyToId: ctx.replyToId ?? undefined, signal, silent: ctx.silent,
-        textChunks: (text: string) => chunkText(text, textChunkLimit),
+        textChunks: chunkFluxerMarkdown,
         beforeSend,
         assertSendAuthorized: () => { ctx.assertDirectAdapterHandoff?.(); assertConnected(); },
         afterSend: (id: string) => ctx.onDeliveryResult?.(result(id)),
@@ -275,7 +277,7 @@ export const plugin = {
 };
 
 async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof resolveOutboundTarget>>) {
-  const { transport, target, assertConnected, beforeSend, dm } = outbound;
+  const { transport, target, assertConnected, beforeSend } = outbound;
   const replyToId = ctx.replyToId ?? undefined;
   const send = async (text: string, replyId?: string) => {
     await beforeSend?.();
@@ -285,13 +287,12 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
     const messageId = await transport.send(target, text, replyId, { signal: ctx.signal, silent: ctx.silent });
     return { channel, messageId, chatId: target };
   };
-  if (!dm || ctx.text.length <= textChunkLimit) return send(ctx.text, replyToId);
+  if (ctx.text.length <= textChunkLimit) return send(ctx.text, replyToId);
 
   // The host delegates the whole payload when channelData carries DM authority.
   // Keep the native text budget and receipt semantics when splitting it here.
-  const { chunkText } = await import("openclaw/plugin-sdk/reply-chunking");
   const delivery = createChannelDeliveryAccumulator({ kind: "text" });
-  const chunks = chunkText(ctx.text, textChunkLimit);
+  const chunks = chunkFluxerMarkdown(ctx.text);
   let last: Awaited<ReturnType<typeof send>> | undefined;
   try {
     for (const [index, chunk] of chunks.entries()) {

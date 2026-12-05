@@ -84,7 +84,7 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
   const text = "This is the final visible reply.";
   const spoken = "This narration is different from the visible reply.";
   const response = text + "\n[[tts:text]]" + spoken + "[[/tts:text]]";
-  const longText = "a".repeat(1900) + "b";
+  const longText = "a".repeat(3900) + "b";
   const longResponse = longText + response.slice(text.length);
   for (const [index, scenario] of [
     { name: "enabled", caption: true, response },
@@ -199,7 +199,7 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
       }]);
       assert.equal(voiceAttempts, shouldSpeak && !scenario.voiceDisabled ? 1 : 0);
       if (scenario.appendSummary) {
-        const chunks = chunkText(longText, 1900);
+        const chunks = chunkText(longText, 3900);
         assert.equal(chunks.length, 2);
         // Keep the post, receipt and status-card checks independent for diagnosis.
         await scenarioTest.test("both post and receipt parts retain the inbound reference", () => {

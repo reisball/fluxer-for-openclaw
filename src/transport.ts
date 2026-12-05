@@ -48,7 +48,7 @@ export interface FluxerReaction {
   emoji: string;
 }
 
-export const messageTextLimit = 2_000;
+export const messageTextLimit = 3_900;
 
 export interface SendOptions { signal?: AbortSignal; silent?: boolean }
 
@@ -74,6 +74,7 @@ export interface Transport {
 interface TransportOptions {
   saveMediaStream: MediaStreamWriter;
   inboundAttachmentLimits?: AttachmentLimits;
+  linkPreview?: boolean;
   includeReplyContext?: boolean;
   origin: string;
   token: string;
@@ -295,7 +296,7 @@ async function request(url: string, signal: AbortSignal, token?: string, method 
 }
 
 export async function createTransport({
-  origin, token, signal, onMessage, onReaction, onReady, onError, inboundAttachmentLimits, includeReplyContext, saveMediaStream,
+  origin, token, signal, onMessage, onReaction, onReady, onError, inboundAttachmentLimits, linkPreview = true, includeReplyContext, saveMediaStream,
 }: TransportOptions): Promise<Transport> {
   const bootstrap = endpoint(origin, "https:");
   if (!bootstrap || !/^https:\/\/[^/]+\/?$/i.test(origin)) {
@@ -492,7 +493,7 @@ export async function createTransport({
         return confirmedId(await post(Routes.channelMessages(channelId), 10_000, {
           ...envelope,
           content: text,
-          flags: MessageFlags.SuppressEmbeds | (options?.silent ? MessageFlags.SuppressNotifications : 0),
+          flags: (linkPreview ? 0 : MessageFlags.SuppressEmbeds) | (options?.silent ? MessageFlags.SuppressNotifications : 0),
         }, options?.signal));
       },
       async editText(channelId, messageId, text) {

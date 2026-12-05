@@ -495,6 +495,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
   };
   const hooks = registerHooks({
     resolve(specifier, context, next) {
+      if (specifier === "openclaw/plugin-sdk/reply-chunking") return { url: new URL("./fixtures/reply-chunking.mjs", import.meta.url).href, shortCircuit: true };
       if (!Object.hasOwn(fixtures, specifier)) return next(specifier, context);
       return { url: "data:text/javascript," + encodeURIComponent(fixtures[specifier]), shortCircuit: true };
     },
@@ -527,7 +528,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
       const fits = scenario === "append exact limit";
       const overflows = scenario === "append overflow";
       const summaryLineLength = "⏱️ 00:00 · 1 call".length;
-      const last = fits || overflows ? "x".repeat(2000 - 2 - summaryLineLength + Number(overflows)) :
+      const last = fits || overflows ? "x".repeat(3900 - 2 - summaryLineLength + Number(overflows)) :
         voice ? "caption" : " last ";
       const final = { delivered: 0, failedBeforeSend: 0, failedAfterSend: 0 };
       const controller = new AbortController();
@@ -587,7 +588,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
           routing: { resolveAgentRoute: () => ({
             agentId: account.agentId, sessionKey: "fixture", matchedBy: "binding.peer",
           }) },
-          text: { chunkText: (text: string) => text.split("|") },
+          text: { chunkText: (text: string) => [text] },
           inbound: {
             buildContext: (facts: unknown) => facts,
             async dispatch({ replyOptions, delivery }: any) {
@@ -627,7 +628,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
                 await deliver("final", { text: "first final" });
                 await deliver("final", voice ? {
                   text: scenario === "append voice with caption" ? last : undefined, mediaUrl: wavUrl, audioAsVoice: true,
-                } : { text: scenario === "failed final" ? last : "first chunk|" + last });
+                } : { text: scenario === "failed final" ? last : "a".repeat(3900) + last });
                 await deliver("final", { text: "trailing notice", fixtureNotice: true });
               }
               if (scenario === "dispatch throws") throw new Error("fixture dispatch failure");
@@ -655,7 +656,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
         assert.match(edits[0].text.slice(last.length), /^\n\n⏱️ [0-9:]+ · 1 call$/);
         assert.equal(edits[0].text.slice(0, last.length), last);
         assert.equal(actions.indexOf("edit final"), actions.indexOf("delete card") + 1);
-        if (fits) assert.equal(edits[0].text.length, 2000);
+        if (fits) assert.equal(edits[0].text.length, 3900);
       }
       const recapOnly = ["append and recap", "append ambiguous edit"].includes(scenario);
       const appendFallback = voice || overflows || scenario === "append mismatched receipt";

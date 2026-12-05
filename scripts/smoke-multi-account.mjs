@@ -55,7 +55,7 @@ const origin = "https://multi.fluxer.invalid";
 const gateway = "wss://multi.fluxer.invalid/ws";
 const guildId = "30";
 const alpha = { enabled: true, origin, guildIds: [guildId, "31"], token: "fixture-alpha-token" };
-const beta = { enabled: true, origin, guildId, token: "fixture-beta-token", agentId: "fixture", requireMention: true,
+const beta = { enabled: true, linkPreview: false, origin, guildId, token: "fixture-beta-token", agentId: "fixture", requireMention: true,
   channelAllowFrom: { "20": ["40"] }, replyToMode: "off", voiceMediaLoadTimeoutSeconds: 46,
 };
 const cfg = {
@@ -426,6 +426,8 @@ try {
   assert.deepEqual(posts.map(({ accountId, target, fields }) => [accountId, target, fields.content]).sort(),
     [...expected].map(([id, { accountId, target }]) => [accountId, target, "Automatic " + id]).sort());
 
+  assert.equal(posts.find(post => post.fields.content === "Automatic 111").fields.flags, 4);
+  assert.equal(posts.find(post => post.fields.content === "Automatic 110").fields.flags, 0);
   assert.equal(posts.find(post => post.fields.content === "Automatic 111").fields.message_reference, undefined);
   assert.equal(posts.find(post => post.fields.content === "Automatic 110").fields.message_reference.message_id, "110");
 
@@ -454,6 +456,7 @@ try {
   }
   await plugin.outbound.sendPayload(explicitVoice);
   const [text, media, voice] = posts.slice(-3);
+  assert.equal(text.fields.flags, 4);
   assert.deepEqual([text.accountId, text.target, text.fields.content], ["beta", "20", "Explicit beta text"]);
   assert.deepEqual([media.accountId, media.target, media.fields.content], ["alpha", "20", "Explicit alpha file"]);
   assert.deepEqual(media.bytes, await readFile(doc));

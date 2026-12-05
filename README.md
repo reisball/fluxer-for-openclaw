@@ -25,7 +25,7 @@ Then follow [Setup](https://github.com/reisball/fluxer-for-openclaw/blob/ca3a620
 ### Compatibility
 
 - **OpenClaw:** `2026.11.12` or later.
-- **Tested OpenClaw versions:** `2026.11.12`, `2026.12.1`, and `2026.12.2` in CI. Direct messages were also tested live on `2026.12.2`.
+- **Tested OpenClaw versions:** `2026.11.12`, `2026.12.1`, and `2026.12.2` in CI.
 - **Node.js:** `24.16.0` or later in the 24.x series, or `26.1.0` and later.
 
 ### Install from an archive

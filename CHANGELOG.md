@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.1 — 2026-12-05
+
+### Changed
+
+- Fluxer can now show link previews in ordinary outgoing bot text by default. To keep the 0.3.0 behavior, set `linkPreview: false` for each bot that should suppress previews.
+
+- Text replies now use up to 3,900 characters per message. Tables that fit stay intact; oversized tables are reformatted before splitting.
+
+### Fixed
+
+- Static and animated Fluxer community emoji are no longer cut in two at a message boundary.
+
 ## 0.3.0 — 2026-12-04
 
 ### Added
