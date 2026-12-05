@@ -41,6 +41,24 @@ A channel binding takes precedence over a community or account binding. Use raw 
 
 Named bots keep community sessions separate even with the same agent, channel ID or `session.groupScope: "main"`. For the flat bot, scheduled sends and `openclaw agent --deliver` use the matching binding's session scope when identifiable; without a known community, inbound community-specific bindings may select a different history. For Gateway lifecycle operations, specify the account ID if several named bots are configured; a sole named bot with no flat bot is selected automatically.
 
+## Trace a missing reply
+
+Add `"diagnostics": { "flags": ["fluxer.delivery"] }` at the **top level** of the
+OpenClaw configuration (append to existing flags). Follow the Gateway log with
+`openclaw logs --follow`. The trace is off by default. Keep the bot’s
+`logLevel` at `info` to see dispatch start and confirmed delivery; `warn`
+keeps partial, pending and missing receipts and voice-stage warnings; `error`
+keeps only terminal failures. Gateway log filtering also applies.
+
+Match `dispatch_started` to the delivery outcome by its random `correlation`;
+`elapsedMs` measures time since turn preparation. `delivery_confirmed` requires
+a confirmed Fluxer post and an SDK settled delivery, not merely a queued reply.
+`delivery_partial` means a post was confirmed but part of the turn failed;
+`delivery_receipt_missing` means delivery could not be verified, not that it
+is safe to resend. Trace records omit message content and platform identifiers.
+Remove the flag to stop tracing. Connection health and ordinary lifecycle logs
+do not require the flag; check `openclaw channels status` for current health.
+
 ## Limit community access and mentions
 
 Without filters, anyone who can post in a community channel the bot can read and route can reach the bound agent and its tools. Keep the bot private, or restrict a public bot to trusted communities. Filters narrow routing; they do not grant Fluxer permissions. Use exact numeric IDs as strings, not names or wildcards.

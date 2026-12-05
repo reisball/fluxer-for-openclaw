@@ -158,7 +158,7 @@ async function prepareVoice(
 }
 
 export async function deliverVoicePayload({
-  transport, target, payload, replyToId, continuationReplyToId, standaloneFinalText, onVoicePreparationFailure, media,
+  transport, target, payload, replyToId, continuationReplyToId, standaloneFinalText, onVoicePreparationFailure, onStageFailure, media,
   mediaLoadTimeoutSeconds = defaultMediaLoadTimeoutSeconds, signal, silent, textChunks, beforeSend, assertSendAuthorized, afterSend,
 }: {
   transport: Transport;
@@ -167,6 +167,7 @@ export async function deliverVoicePayload({
   replyToId?: string;
   continuationReplyToId?: () => string | undefined;
   standaloneFinalText?: boolean;
+  onStageFailure?: (event: "voice_preparation_failed" | "voice_upload_failed") => void;
   onVoicePreparationFailure?: (text: string) => Promise<string>;
   media: VoiceMedia;
   mediaLoadTimeoutSeconds?: number;
@@ -182,6 +183,7 @@ export async function deliverVoicePayload({
     audio = await prepareVoice(transport, payload, media, mediaLoadTimeoutSeconds, signal);
   } catch (error) {
     signal.throwIfAborted();
+    onStageFailure?.("voice_preparation_failed");
     if (!onVoicePreparationFailure || !payload.text?.trim()) throw error;
     // Only failures inside voice preparation are safe to fall back from.
     // Once sendVoice is entered, Fluxer may already have accepted the post.
@@ -196,7 +198,13 @@ export async function deliverVoicePayload({
   await prepare();
   signal.throwIfAborted();
   assertSendAuthorized?.();
-  const voiceId = await transport.sendVoice(target, audio.bytes, audio.metadata, replyToId, { signal, silent });
+  let voiceId: string;
+  try {
+    voiceId = await transport.sendVoice(target, audio.bytes, audio.metadata, replyToId, { signal, silent });
+  } catch (error) {
+    if (!signal.aborted) onStageFailure?.("voice_upload_failed");
+    throw error;
+  }
   await afterSend?.(voiceId, replyToId);
   for (const chunk of chunks) {
     await prepare();
