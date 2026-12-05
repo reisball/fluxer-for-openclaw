@@ -94,6 +94,8 @@ const lookups = [];
 const posts = [];
 const reactions = [];
 let rateLimitChannelLookup = false;
+let stickerStatus = 200;
+const sticker = { id: "9223372036854775807", name: "/stop", animated: true };
 let reactionStatus = 204;
 let afterLookup;
 const unexpected = [];
@@ -187,6 +189,7 @@ globalThis.fetch = async (url, init) => {
   const fields = JSON.parse(form ? form.get("payload_json") : init.body);
   const file = form?.get("files[0]");
   posts.push({ accountId, target, fields, bytes: file ? Buffer.from(await file.arrayBuffer()) : undefined });
+  if (fields.sticker_ids && stickerStatus !== 200) return Response.json({ detail: "private" }, { status: stickerStatus });
   return Response.json({ id: String(1000 + posts.length), channel_id: target });
 };
 globalThis.fetch.mock = {};
@@ -244,6 +247,12 @@ const channelRuntime = {
         assert.deepEqual(params.route, { agentId, sessionKey });
         assert.equal(params.ctxPayload.SessionKey, sessionKey);
         assert.equal(params.ctxPayload.OriginatingTo, channel + ":" + target);
+        if (id === "101" || id === "103") {
+          const data = params.ctxPayload;
+          assert.equal(data.BodyForAgent, id === "101" ? "[sticker]" : "Hello");
+          assert.deepEqual(data.ChannelStructuredContext.find(entry => entry.type === "stickers").payload, [sticker]);
+          assert.ok(!JSON.stringify([data.Body, data.RawBody, data.CommandBody]).includes(sticker.name));
+        }
         const turn = await dispatchChannelInboundTurn({
           ...params,
           dispatchReplyFromConfig: async ({ dispatcher }) => {
@@ -413,10 +422,10 @@ const runningBeta = start("beta");
 try {
   await waitFor(() => sockets.has("alpha") && sockets.has("beta"), "Both accounts must independently identify before READY");
   sockets.get("alpha").ready();
-  sockets.get("alpha").message("101", "20");
+  sockets.get("alpha").message("101", "20", { content: "", mentions: [], stickers: [sticker] });
   sockets.get("alpha").message("109", "29"); // Route lookup fails only for this buffered item.
-  sockets.get("alpha").message("103", "20");
-  sockets.get("alpha").message("101", "20"); // Replayed dispatch.
+  sockets.get("alpha").message("103", "20", { stickers: [{ ...sticker, url: "ignored" }] });
+  sockets.get("alpha").message("101", "20", { content: "", mentions: [], stickers: [sticker] }); // Replayed dispatch.
   await waitFor(() => sockets.has("alpha:1"), "Second alpha shard must identify");
   assert.ok(!runningAlpha.status.connected);
   sockets.get("alpha:1").ready();
@@ -434,6 +443,8 @@ try {
   betaSocket.message("107", "20", { guild_id: "999" });
   betaSocket.message("108", "20", { author: { id: "41" } }); // Beta's sender filter.
   alphaSocket.message("110", "20", { guild_id: "31", author: { id: "41" } }); // Alpha's second community and no sender filter.
+  betaSocket.message("112", "20", { content: "", mentions: [], stickers: [sticker] }); // Beta requires a mention.
+  betaSocket.message("113", "20", { author: { id: "41" }, stickers: [sticker] }); // Sender not allowed.
   betaSocket.message("111", "20");
   await waitFor(() => dispatched.size === expected.size, "Expected account-specific automatic replies");
   assert.deepEqual(posts.filter(p => p.accountId === "alpha").map(p => p.fields.content).slice(0, 2),
@@ -513,6 +524,34 @@ try {
         const ctx = { channel, cfg, action: "react", accountId: "beta", requesterAccountId: "beta",
           toolContext: { currentChannelProvider: channel, currentChannelId: "20", currentMessageId: "101" } };
         const react = (params, overrides = {}) => dispatch({ ...ctx, ...overrides, params: { target: "20", ...params } });
+        assert.ok((await discoveredActions("channel")).includes("sticker"));
+        const sendStickers = (stickerId, overrides = {}) => dispatch({ ...ctx, action: "sticker",
+          params: { target: "20", stickerId }, ...overrides });
+        for (const ids of [[sticker.id], ["2", sticker.id, "1"]]) {
+          const before = posts.length;
+          const result = await sendStickers(ids);
+          assert.equal(result.details.messageId, String(1000 + before + 1));
+          assert.equal(posts.length, before + 1);
+          assert.deepEqual(posts.at(-1), { accountId: "beta", target: "20", bytes: undefined,
+            fields: { allowed_mentions: { parse: [], replied_user: false }, sticker_ids: ids } });
+        }
+        const beforeStickers = posts.length;
+        for (const ids of [[], ["1", "2", "3", "4"], "1", [1], ["01"], [" 1"], ["9223372036854775808"]]) {
+          await assert.rejects(sendStickers(ids), /sticker ID/);
+        }
+        await assert.rejects(sendStickers(["1"], { accountId: "unknown" }));
+        const channelRestricted = { channels: { [channel]: { accounts: { beta: { ...beta, channelId: "21" } } } } };
+        await assert.rejects(sendStickers(["1"], { cfg: channelRestricted }), /outside configured channel/);
+        await assert.rejects(sendStickers(["1"], { params: { target: "23", stickerId: ["1"] },
+          toolContext: { ...ctx.toolContext, currentChannelId: "23" } }), /allowed community/);
+        assert.equal(posts.length, beforeStickers);
+        for (const [status, message] of [[403, "fluxer_send_unconfirmed"], [429, "fluxer_rate_limited"]]) {
+          const before = posts.length;
+          stickerStatus = status;
+          try { await assert.rejects(sendStickers(["1"]), { message }); }
+          finally { stickerStatus = 200; }
+          assert.equal(posts.length, before + 1, "Failed sticker POST must not retry");
+        }
         for (const [emoji, raw, remove] of [
           ["👩🏽‍💻", "👩🏽‍💻", false], ["party:42", "party:42", true],
           ["<:party:42>", "party:42", false], ["<a:party:42>", "party:42", true],
@@ -581,6 +620,10 @@ try {
             assert.deepEqual([posts.at(-1).accountId, posts.at(-1).target, posts.at(-1).fields.content],
               ["beta", "20", content]);
           }
+          const beforeToolSticker = posts.length;
+          await message.execute("fixture-sticker", { channel, action: "sticker", target: channel + ":20", stickerId: [sticker.id] });
+          assert.equal(posts.length, beforeToolSticker + 1);
+          assert.deepEqual([posts.at(-1).accountId, posts.at(-1).fields.sticker_ids], ["beta", [sticker.id]]);
           const beforeUnknown = posts.length;
           await assert.rejects(message.execute("fixture-message-unknown", {
             ...params, accountId: "unknown", message: "Must not send",
@@ -619,4 +662,4 @@ try {
   runningBeta.abort.abort();
   await Promise.allSettled([runningAlpha.task, runningBeta.task]);
 }
-console.log("OpenClaw " + version + " packaged named-account routing, isolated bot transport and outbound text/media/voice smoke passed (mock Fluxer)");
+console.log("OpenClaw " + version + " packaged named-account routing, isolated bot transport and outbound text/media/voice and community sticker smoke passed (mock Fluxer)");

@@ -1,3 +1,4 @@
+import { requireStickerIds } from "./stickers.ts";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
 import { jsonResult, readReactionParams } from "openclaw/plugin-sdk/channel-actions";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-plugin-common";
@@ -25,6 +26,16 @@ function statusToolPresentation(name: string) {
   if (!/^[a-zA-Z0-9_.:-]{1,128}$/.test(name)) return;
   const line = buildChannelProgressDraftLine({ event: "item", itemKind: "tool", name }, { toolIcons: true });
   if (line) return { label: line.label, icon: line.icon };
+}
+
+function parseMessageMutation({ action, params, toolContext }: ChannelMessageActionContext) {
+  if (action === "sticker") return { kind: "sticker" as const, ids: requireStickerIds(params.stickerId) };
+  if (action !== "react") throw new Error("Unsupported Fluxer action");
+  const messageId = params.messageId !== undefined ? params.messageId
+    : params.message_id !== undefined ? params.message_id : toolContext?.currentMessageId;
+  if (!isId(messageId)) throw new Error("A string Fluxer message ID is required");
+  return { kind: "react" as const, messageId,
+    ...readReactionParams(params, { removeErrorMessage: "A Fluxer reaction emoji is required" }) };
 }
 
 type AccountRun = {
@@ -230,17 +241,13 @@ export const plugin = {
   },
   actions: {
     describeMessageTool: ({ chatType }: { chatType?: string } = {}) => ({
-      actions: chatType === "direct" ? ["send"] as const : ["send", "react"] as const,
+      actions: chatType === "direct" ? ["send"] as const : ["send", "react", "sticker"] as const,
     }),
     // Ordinary sends still belong to the outbound adapter.
-    supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => action === "react",
+    supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => action === "react" || action === "sticker",
     async handleAction(ctx: ChannelMessageActionContext) {
-      if (ctx.action !== "react") throw new Error("Unsupported Fluxer action");
       const { params } = ctx;
-      const messageId = params.messageId !== undefined ? params.messageId
-        : params.message_id !== undefined ? params.message_id : ctx.toolContext?.currentMessageId;
-      if (!isId(messageId)) throw new Error("A string Fluxer message ID is required");
-      const { emoji, remove } = readReactionParams(params, { removeErrorMessage: "A Fluxer reaction emoji is required" });
+      const mutation = parseMessageMutation(ctx);
       const { transport, target, assertConnected } = await resolveOutboundTarget({
         cfg: ctx.cfg, accountId: ctx.accountId, to: params.target ?? params.to ?? params.channelId, signal: ctx.abortSignal,
       });
@@ -248,6 +255,11 @@ export const plugin = {
       ctx.assertDirectAdapterHandoff?.();
       ctx.abortSignal?.throwIfAborted();
       if (ctx.dryRun) return jsonResult({ dryRun: true });
+      if (mutation.kind === "sticker") {
+        const messageId = await transport.sendStickers(target, mutation.ids, ctx.abortSignal);
+        return jsonResult({ ok: true, messageId, channelId: target });
+      }
+      const { messageId, emoji, remove } = mutation;
       await transport.setOwnReaction(target, messageId, emoji, remove, ctx.abortSignal);
       return jsonResult({ ok: true, messageId, removed: remove });
     },

@@ -1,3 +1,4 @@
+import { inboundStickers } from "./stickers.ts";
 import { randomBytes } from "node:crypto";
 import {
   ChannelType,
@@ -31,6 +32,7 @@ export interface FluxerMessage {
   senderIsBot: boolean;
   text: string;
   mentionedIds: string[];
+  stickers?: ReturnType<typeof inboundStickers>;
   referencedAuthorId?: string;
   referencedText?: { content: string; authorIsBot: boolean };
   referenceId?: string;
@@ -58,6 +60,7 @@ export interface Transport {
   resolveOutboundChannel(channelId: string): Promise<{ kind: "direct" } | { kind: "community"; guildId: string } | undefined>;
   isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
+  sendStickers(channelId: string, ids: string[], signal?: AbortSignal): Promise<string>;
   setOwnReaction(channelId: string, messageId: string, emoji: string, remove: boolean, signal?: AbortSignal): Promise<void>;
   editText(channelId: string, messageId: string, text: string): Promise<void>;
   deleteMessage(channelId: string, messageId: string): Promise<void>;
@@ -202,6 +205,7 @@ function normalizeMessage(
     }
   }
 
+  const stickers = direct ? [] : inboundStickers(data.stickers);
   const senderName = typeof author.name === "string"
     ? author.name.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, 128).replace(/[\uD800-\uDBFF]$/, "")
     : "";
@@ -219,6 +223,7 @@ function normalizeMessage(
   return {
     id: data.id, ...(direct ? { scope: "direct" } : { guildId }), channelId: data.channel_id,
     senderId: author.id, ...(senderName ? { senderName } : {}), senderIsBot: author.bot,
+    ...(stickers.length ? { stickers } : {}),
     text: data.content, mentionedIds: [...mentionedIds],
     ...(referenceId === undefined ? {} : { referenceId }),
     ...(referencedAuthorId === undefined ? {} : { referencedAuthorId }),
@@ -497,6 +502,11 @@ export async function createTransport({
           content: text,
           flags: (linkPreview ? 0 : MessageFlags.SuppressEmbeds) | (options?.silent ? MessageFlags.SuppressNotifications : 0),
         }, options?.signal));
+      },
+      async sendStickers(channelId, ids, signal) {
+        return confirmedId(await post(Routes.channelMessages(channelId), 10_000, {
+          ...messageEnvelope(channelId), sticker_ids: ids,
+        }, signal));
       },
       async setOwnReaction(channelId, messageId, emoji, remove, signal) {
         requireActive();
