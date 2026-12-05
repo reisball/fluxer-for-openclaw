@@ -98,6 +98,7 @@ Replies stay in the inbound DM. During that turn, `message` can send text or att
 
 | Setting | Behavior |
 | --- | --- |
+| `linkPreview` | Omit or set to `true` to let Fluxer generate previews for links in ordinary outgoing text. Set to `false` to suppress previews without removing the links. |
 | `replyToMode` | Unset: link automatic text chunks and initial attachment/voice posts, but not media caption continuations. `off`: no links. `first`: link only the first successfully sent automatic post each turn. `all`: link every automatic post, including continuations. |
 | `includeReplyContext` | False by default. Pass validated same-channel quoted text supplied by Fluxer as untrusted context. No fetch or quoted attachments. Quotes from unlisted bots are omitted except the connected bot itself. Sender filters check the triggering sender, not the quoted author; ineligible text does not change reply or mention detection. |
 | `statusCard` | `off` (default), `plain`, `icons` or `detailed`. Show temporary elapsed time and tool activity; detailed mode adds progress when available. |

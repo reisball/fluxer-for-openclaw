@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Fluxer can now show link previews in ordinary outgoing bot text by default. To keep the 0.3.0 behavior, set `linkPreview: false` for each bot that should suppress previews.
+
 ## 0.3.0 — 2026-12-04
 
 ### Added

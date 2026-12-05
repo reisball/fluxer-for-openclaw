@@ -160,6 +160,7 @@ export const plugin = {
         if (ctx.abortSignal.aborted) return;
         transport = await createTransport({
           origin: ctx.account.origin, token: ctx.account.token, signal: ctx.abortSignal,
+          linkPreview: ctx.account.linkPreview,
           inboundAttachmentLimits: ctx.account.inboundAttachmentLimits,
           includeReplyContext: ctx.account.includeReplyContext, saveMediaStream,
           onReady: () => {

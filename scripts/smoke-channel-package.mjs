@@ -537,7 +537,7 @@ try {
   assert.equal(JSON.parse(posts[1]).content, "Automatic reply");
   assert.equal(JSON.parse(posts[1]).message_reference, undefined);
   assert.equal(JSON.parse(posts[2]).content, "Ordinary reply");
-  assert.equal(JSON.parse(posts[2]).flags, 4);
+  assert.equal(JSON.parse(posts[2]).flags, 0);
 
   const explicit = {
     cfg, to: "fluxer-for-openclaw:20", replyToId: "10",
@@ -562,7 +562,7 @@ try {
   assert.equal(Buffer.from(fields.attachments[0].waveform, "base64")[0], 255);
   assert.deepEqual(Buffer.from(await posts[3].get("files[0]").arrayBuffer()), audio);
   assert.equal(JSON.parse(posts[4]).content, "Explicit caption");
-  assert.equal(JSON.parse(posts[4]).flags, 4);
+  assert.equal(JSON.parse(posts[4]).flags, 0);
 
   await assert.rejects(plugin.outbound.sendPayload({ ...explicit, mediaAccess: { localRoots: [voiceDir] } }),
     /fluxer_voice_media_load_rejected/);

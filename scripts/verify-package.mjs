@@ -64,6 +64,10 @@ try {
   assert.deepEqual(cfg.schema.properties.replyToMode, {
     type: "string", enum: ["off", "first", "all"],
   });
+  assert.deepEqual(legacyFields.linkPreview, { type: "boolean", default: true });
+  for (const key of ["linkPreview", "accounts.*.linkPreview"]) {
+    assert.ok(cfg.uiHints[key].label && cfg.uiHints[key].help);
+  }
   assert.deepEqual(cfg.schema.properties.includeReplyContext, { type: "boolean", default: false });
   assert.ok(cfg.uiHints.replyToMode.help && cfg.uiHints.includeReplyContext.help);
   assert.deepEqual(legacyFields.voiceMediaLoadTimeoutSeconds, {
