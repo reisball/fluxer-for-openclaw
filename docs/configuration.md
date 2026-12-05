@@ -184,3 +184,24 @@ Cross-community custom emoji are not guaranteed. Fluxer's documented limit
 is 30 requests per 10 seconds per channel; a rate limit is reported without
 retrying. This action neither clears others' reactions nor delivers inbound
 reaction events to the agent.
+
+## Send and receive community stickers
+
+Use the native `message` tool with `action: "sticker"` and one to three
+existing sticker IDs from the target community. Keep IDs as decimal strings,
+not numbers. All stickers are posted together, in the supplied order. Omit the optional
+message text: this action sends stickers only.
+
+```json
+{"action":"sticker","channel":"fluxer-for-openclaw","target":"123456789","stickerId":["987654321"]}
+```
+
+The usual account, channel and community restrictions apply; Fluxer decides
+whether the bot may post and use each sticker. Stickers from another community
+may require global expressions and the external-sticker permission; do not
+assume they are available. The action does not upload files or create stickers.
+
+Incoming community stickers supply untrusted structured metadata (ID, name
+and animated flag when present), not commands or downloaded images. A
+sticker-only message appears as `[sticker]` if the normal sender and mention
+rules admit it; stickers alongside text leave that text unchanged.

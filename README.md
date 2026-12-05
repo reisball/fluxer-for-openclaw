@@ -9,6 +9,7 @@ Use Fluxer as a native OpenClaw channel. Route community channels to different a
 - **Multiple bots and agents.** Run several Fluxer bots on one OpenClaw Gateway. Assign an agent to a whole community or an individual channel, and enable one-to-one DMs per bot.
 - **Voice messages and attachments.** Transcribe incoming voice notes, send spoken replies, and share images, documents, and other files in either direction.
 - **Per-bot access controls.** Choose which communities, channels, and senders each bot responds to. Require a mention in busy channels, and use pairing or an allowlist for DMs.
+- **Community stickers.** Send up to three existing stickers in one message and receive sticker metadata without downloading images. See [community stickers](docs/configuration.md#send-and-receive-community-stickers).
 - **Native OpenClaw commands.** Start fresh with `/new`, check the session with `/status`, or interrupt a running turn with `/stop`. In community channels, use numbered reaction menus to choose a model or change session settings.
 - **Linked replies and live status.** Follow conversations with reply links and typing indicators. Optionally show tool activity on a temporary live card and include a short summary with the final reply.
 

@@ -432,7 +432,7 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
   if (requireMention && !mention && !reply) return;
   const body = message.text.replaceAll(`<@${botId}>`, "").replaceAll(`<@!${botId}>`, "").trim();
   const inbound = message.inboundAttachments;
-  return body || inbound?.attachments.length || inbound?.failures.size || inbound?.limitViolation || message.voiceMessage
+  return body || message.stickers?.length || inbound?.attachments.length || inbound?.failures.size || inbound?.limitViolation || message.voiceMessage
     ? { body, mention, reply, requireMention } : undefined;
 }
 
@@ -906,9 +906,9 @@ async function dispatchInboundTurn(
         }
       }
     }
-    if (abortSignal.aborted || (!transcript && !trigger.body && media.length === 0)) return;
+    if (abortSignal.aborted || (!transcript && !trigger.body && media.length === 0 && !message.stickers?.length)) return;
     const body = transcript ? `[Fluxer voice message; untrusted transcript]\n${transcript}` : trigger.body ||
-      (media.some(item => item.kind !== "image") ? "[file attached]" : "[image attached]");
+      (media.some(item => item.kind !== "image") ? "[file attached]" : media.length ? "[image attached]" : "[sticker]");
     const quote = await resolveReferencedText(message, account, transport.botId);
     if (abortSignal.aborted) return;
     const ctxPayload = await runtime.inbound.buildContext({
@@ -932,7 +932,12 @@ async function dispatchInboundTurn(
         } : {}),
         ...(suppress ? { CommandInterpretationSuppressed: true } : {}),
       },
-      ...(quote ? { supplemental: { quote } } : {}),
+      ...(quote || message.stickers?.length ? { supplemental: {
+        ...(quote ? { quote } : {}),
+        ...(message.stickers?.length ? { channelStructuredContext: [{
+          label: "Fluxer stickers (untrusted metadata)", source: channel, type: "stickers", payload: message.stickers,
+        }] } : {}),
+      } } : {}),
       ...(media.length ? { media } : {}),
       access: {
         // Ordinary human text retains native command detection and authorization.

@@ -1,3 +1,4 @@
+import { inboundStickers } from "./stickers.ts";
 import { randomBytes } from "node:crypto";
 import {
   ChannelType,
@@ -31,6 +32,7 @@ export interface FluxerMessage {
   senderIsBot: boolean;
   text: string;
   mentionedIds: string[];
+  stickers?: ReturnType<typeof inboundStickers>;
   referencedAuthorId?: string;
   referencedText?: { content: string; authorIsBot: boolean };
   referenceId?: string;
@@ -58,6 +60,7 @@ export interface Transport {
   resolveOutboundChannel(channelId: string): Promise<{ kind: "direct" } | { kind: "community"; guildId: string } | undefined>;
   isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
+  sendStickers(channelId: string, ids: string[], signal?: AbortSignal): Promise<string>;
   setOwnReaction(channelId: string, messageId: string, emoji: string, remove: boolean, signal?: AbortSignal): Promise<void>;
   editText(channelId: string, messageId: string, text: string): Promise<void>;
   deleteMessage(channelId: string, messageId: string): Promise<void>;
@@ -202,6 +205,7 @@ function normalizeMessage(
     }
   }
 
+  const stickers = direct ? [] : inboundStickers(data.stickers);
   const senderName = typeof author.name === "string"
     ? author.name.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, 128).replace(/[\uD800-\uDBFF]$/, "")
     : "";
@@ -219,6 +223,7 @@ function normalizeMessage(
   return {
     id: data.id, ...(direct ? { scope: "direct" } : { guildId }), channelId: data.channel_id,
     senderId: author.id, ...(senderName ? { senderName } : {}), senderIsBot: author.bot,
+    ...(stickers.length ? { stickers } : {}),
     text: data.content, mentionedIds: [...mentionedIds],
     ...(referenceId === undefined ? {} : { referenceId }),
     ...(referencedAuthorId === undefined ? {} : { referencedAuthorId }),
@@ -267,6 +272,7 @@ function validatedDiscovery(value: unknown, origin: string) {
 async function request(url: string, signal: AbortSignal, token?: string, method = "GET", body?: object) {
   try {
     const upload = body instanceof FormDataEncoder ? body : undefined;
+    const stream = upload ? ReadableStream.from(upload.encode()) : body instanceof ReadableStream ? body : undefined;
     const response = await fetch(url, {
       method, signal, redirect: "error",
       headers: {
@@ -275,9 +281,8 @@ async function request(url: string, signal: AbortSignal, token?: string, method 
         ...upload?.headers,
         ...(body && !upload ? { "Content-Type": "application/json" } : {}),
       },
-      // Native fetch may replay FormData on 421. A stream has no reusable
-      // source, while the encoder still supplies the exact multipart length.
-      ...(upload ? { body: ReadableStream.from(upload.encode()), duplex: "half" as const }
+      // A stream has no reusable source for native fetch to replay on HTTP 421.
+      ...(stream ? { body: stream, duplex: "half" as const }
         : body ? { body: JSON.stringify(body) } : {}),
     });
     if (response.ok) {
@@ -497,6 +502,11 @@ export async function createTransport({
           content: text,
           flags: (linkPreview ? 0 : MessageFlags.SuppressEmbeds) | (options?.silent ? MessageFlags.SuppressNotifications : 0),
         }, options?.signal));
+      },
+      async sendStickers(channelId, ids, signal) {
+        const payload = { ...messageEnvelope(channelId), sticker_ids: ids };
+        const body = ReadableStream.from([Buffer.from(JSON.stringify(payload))]);
+        return confirmedId(await post(Routes.channelMessages(channelId), 10_000, body, signal));
       },
       async setOwnReaction(channelId, messageId, emoji, remove, signal) {
         requireActive();
