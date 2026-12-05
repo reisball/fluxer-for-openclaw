@@ -557,6 +557,10 @@ async function resolveInboundRoute(
   if (peer.kind !== "direct") return account.named ? { ...route,
     sessionKey: await accountConversationSessionKey(cfg, account, route.agentId, peer.id),
   } : route;
+  return scopeDirectRoute(cfg, account, route, peer);
+}
+
+export async function scopeDirectRoute(cfg: RoutingConfig, account: Account, route: ResolvedAgentRoute, peer: RoutePeer) {
   if (!account.named && route.sessionKey !== route.mainSessionKey) return route;
   // Core scopes a direct main route to the account and peer when minting a
   // native message capability. Use that same key from admission onward. Named

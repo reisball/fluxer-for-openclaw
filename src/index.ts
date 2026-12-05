@@ -7,6 +7,7 @@ import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-ru
 import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.ts";
 import { createBotLoopGuard } from "./bot-loop.ts";
 import { assertNoDmReplyMarker, createDmReplyAuthority, dmReplyDeniedMessage, type PrepareSend } from "./dm-reply-authority.ts";
+import { establishedDms } from "./established-dms.ts";
 import { createTransport } from "./transport.ts";
 import type { FluxerMessage, Transport } from "./transport.ts";
 import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
@@ -14,7 +15,7 @@ import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import {
   acceptsChannel, acceptsCommunity, accountConversationSessionKey, accountId, configurationError, createLogger,
-  createInboundQueue, isId, listAccountIds, loadFluxerStopDetector, normalizeTarget, resolveChannelAccount, textChunkLimit, type Account,
+  createInboundQueue, scopeDirectRoute, isId, listAccountIds, loadFluxerStopDetector, normalizeTarget, resolveChannelAccount, textChunkLimit, type Account,
 } from "./channel.ts";
 
 // The public SDK formatter can include sensitive argument-derived details.
@@ -85,7 +86,21 @@ export const plugin = {
       const account = resolveChannelAccount(ctx.cfg, ctx.accountId);
       const id = normalizeTarget(ctx.target);
       if (!id || !account.enabled) return null;
-      const direct = accountRuns.get(account.accountId)?.dmReplies?.findActiveConversation(id, ctx.agentId);
+      const run = accountRuns.get(account.accountId);
+      const replies = run?.account.origin === account.origin && run?.account.token === account.token ? run?.dmReplies : undefined;
+      const direct = replies?.findActiveConversation(id, ctx.agentId);
+      const senderId = !direct && replies?.participant(id);
+      if (senderId) {
+        const { resolveAgentRoute } = await import("openclaw/plugin-sdk/routing");
+        const peer = { kind: "direct" as const, id: senderId };
+        const route = resolveAgentRoute({ cfg: ctx.cfg, channel, accountId: account.accountId, peer });
+        if (route.agentId !== ctx.agentId || !route.matchedBy?.startsWith("binding.")) return null;
+        const scoped = await scopeDirectRoute(ctx.cfg, account, route, peer);
+        return {
+          sessionKey: scoped.sessionKey, baseSessionKey: scoped.sessionKey, peer, chatType: "direct" as const,
+          from: `${targetPrefix}${senderId}`, to: `${targetPrefix}${id}`,
+        };
+      }
       if (direct) {
         // Use the admitted turn's scoped key as-is. The exact-recipient flag
         // lets Core substitute a binding-scoped key that can omit the account.
@@ -192,7 +207,8 @@ export const plugin = {
         const run = transport;
         menus = createFluxerReactionMenus(ctx, run, log);
         const dmReplies = createDmReplyAuthority(ctx.account, run.signal,
-          sdk.inbound.ingress?.resolveStable.bind(sdk.inbound.ingress));
+          sdk.inbound.ingress?.resolveStable.bind(sdk.inbound.ingress), establishedDms(ctx.account, run.botId),
+          () => log("warn", "established_dm_state_write_failed"));
         state.dmReplies = dmReplies;
         enqueue = createInboundQueue(ctx, run, log, isStop, allowBot, statusToolPresentation, {
           ...menus, onAdmittedDmDispatch: dmReplies.beginTurn, readConfig: getRuntimeConfigSnapshot,
@@ -334,11 +350,14 @@ async function resolveOutboundTarget(ctx: any) {
   };
   assertConnected();
   ctx.signal?.throwIfAborted();
-  if (dm) {
-    await dm.checkPolicy();
-    if (!await transport!.isDirectConversation(target, dm.senderId, ctx.signal)) {
+  async function checkDirectParticipant() {
+    if (!await transport!.isDirectConversation(target, dm!.senderId, ctx.signal)) {
       throw new Error("Fluxer target is not the admitted one-to-one direct conversation");
     }
+  }
+  if (dm) {
+    await dm.checkPolicy();
+    await checkDirectParticipant();
   } else {
     const destination = await transport!.resolveOutboundChannel(target);
     if (destination?.kind === "direct") {
@@ -354,6 +373,7 @@ async function resolveOutboundTarget(ctx: any) {
     voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds,
     beforeSend: dm ? async () => {
       await ctx.onPlatformSendDispatch?.();
+      if (dm.established) await checkDirectParticipant();
       await dm.checkPolicy();
     } : ctx.onPlatformSendDispatch,
     assertConnected: () => { assertConnected(); dm?.assertCurrent(); },

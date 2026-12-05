@@ -83,6 +83,7 @@ const sockets = new Map();
 const posts = [];
 const lookups = [];
 const unexpected = [];
+let alphaBotId = "90";
 let dmChannel = { id: "22", type: 1, recipients: [{ id: "40" }] };
 function fixtureAccount(token) {
   switch (token) {
@@ -107,7 +108,7 @@ globalThis.WebSocket = class extends EventEmitter {
     const accountId = fixtureAccount(frame.d.token);
     sockets.set(accountId, this);
     queueMicrotask(() => this.frame({ op: 0, t: "READY", d: {
-      user: { id: accountId === "alpha" ? "90" : "91", bot: true },
+      user: { id: accountId === "alpha" ? alphaBotId : "91", bot: true },
       session_id: "fixture-" + accountId, guilds: [],
     } }));
   }
@@ -418,9 +419,28 @@ try {
   socket.message("101", 1);
   await waitFor(() => done);
   assert.equal(posts.at(-1).fields.content, "Automatic DM reply");
-  const count = posts.length;
+  let count = posts.length;
   await assert.rejects(outsideTurn());
-  await assert.rejects(plugin.outbound.sendText({ cfg, accountId: "alpha", to: channel + ":22", text: "Unsolicited" }));
+  const later = { cfg, accountId: "alpha", to: channel + ":22", text: "Later proactive DM" };
+  const laterRoute = await plugin.messaging.resolveOutboundSessionRoute({ ...later, agentId: "fixture", target: later.to });
+  assert.equal(laterRoute?.sessionKey, "agent:fixture:" + channel + ":alpha:direct:40");
+  await runMessageAction({ cfg, action: "send", defaultAccountId: "alpha",
+    params: { channel, target: later.to, message: later.text } });
+  assert.deepEqual(postsSince(count), [["alpha", "22", "Later proactive DM", undefined]]);
+  count = posts.length;
+  for (const dmPolicy of ["allowlist", "pairing", "disabled"]) {
+    const revoked = structuredClone(cfg);
+    Object.assign(revoked.channels[channel].accounts.alpha, { allowFrom: [], dmPolicy });
+    try {
+      await assert.rejects(plugin.outbound.sendText({ ...later, onPlatformSendDispatch() { setRuntimeConfigSnapshot(revoked); } }));
+    } finally { setRuntimeConfigSnapshot(cfg); }
+  }
+  const exact = dmChannel;
+  try {
+    await assert.rejects(plugin.outbound.sendText({ ...later, onPlatformSendDispatch() {
+      dmChannel = { ...exact, recipients: [{ id: "41" }] };
+    } }));
+  } finally { dmChannel = exact; }
   await assert.rejects(plugin.outbound.sendPayload({ cfg, accountId: "alpha", to: channel + ":22",
     payload: { text: "Forged", channelData: { fluxerCurrentDmReply: "fake" } } }));
   for (const target of ["22", "23"]) await assert.rejects(plugin.outbound.sendText({
@@ -442,6 +462,21 @@ try {
   await alphaRun.task;
   await assert.rejects(plugin.outbound.sendPayload(queued), /requires an authorized reply/);
 
+  const restarted = start("alpha");
+  await waitFor(() => restarted.connected());
+  await plugin.outbound.sendText(later);
+  assert.deepEqual(postsSince(count), [["alpha", "22", later.text, undefined]]);
+  count = posts.length;
+  restarted.abort.abort();
+  await restarted.task;
+  alphaBotId = "92";
+  const replaced = start("alpha");
+  await waitFor(() => replaced.connected());
+  await assert.rejects(plugin.outbound.sendText(later));
+  replaced.abort.abort();
+  await replaced.task;
+  alphaBotId = "90";
+
   // The queued marker remains DM-only after the same account reconnects to
   // a different origin, even when that config permits the numeric target.
   const nextCfg = structuredClone(cfg);
@@ -451,7 +486,7 @@ try {
   const nextRun = start("alpha", nextCfg);
   await waitFor(() => nextRun.connected());
   await assert.rejects(plugin.outbound.sendPayload({ ...queued, cfg: nextCfg }), /requires an authorized reply/);
-  assert.equal(lookups.length, lookupCount);
+  await assert.rejects(plugin.outbound.sendText({ ...later, cfg: nextCfg }));
   assert.deepEqual(postsSince(count), []);
   assert.ok(lookups.some(p => p.accountId === "alpha" && p.target === "22"));
   assert.deepEqual(unexpected, []);

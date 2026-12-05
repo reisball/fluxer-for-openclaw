@@ -1642,7 +1642,7 @@ for (const [accountId, dmPolicy] of [
 
     if (dmPolicy === "allowlist") {
       // Allow the target past the local channel filter, then prove that
-      // explicit outbound still rejects a confirmed DM after the channel lookup.
+      // a known type-1 DM without participant metadata still fails closed.
       const explicitConfig = { ...dmConfig, channels: {
         [channel]: named ? { accounts: { [accountId]: {
           ...dmConfig.channels[channel].accounts[accountId], channelId: undefined,
@@ -1650,11 +1650,7 @@ for (const [accountId, dmPolicy] of [
       } };
       await assert.rejects(plugin.outbound.sendText({
         cfg: explicitConfig, accountId, to: dmAddress, text: "Not an explicit DM",
-      }), {
-        name: "PlatformMessageNotDispatchedError",
-        message: "Fluxer DM send requires an authorized reply to the current direct conversation",
-        retryable: false,
-      });
+      }), /not the admitted one-to-one direct conversation/);
       assert.deepEqual(dmRequests.map(request => request.kind), [...trafficKinds, "lookup"]);
     }
     assert.equal(posts.length, beforeCommunityPosts, "DM replies must not use the configured community channel");

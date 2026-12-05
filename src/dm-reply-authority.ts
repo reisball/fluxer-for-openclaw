@@ -7,6 +7,8 @@ import type { resolveStableChannelMessageIngress } from "openclaw/plugin-sdk/cha
 import { configurationError, isId, normalizeTarget, resolveChannelAccount, type Account } from "./channel.ts";
 import { channel } from "./identity.ts";
 
+import type { establishedDms } from "./established-dms.ts";
+
 type ResolveIngress = typeof resolveStableChannelMessageIngress;
 export type PrepareSend = NonNullable<ChannelMessageActionAdapter["prepareSendPayload"]>;
 type Config = Parameters<ResolveIngress>[0]["cfg"];
@@ -32,7 +34,8 @@ export function assertNoDmReplyMarker(payload?: ReplyPayload) {
 
 // Account-run-local authority. The opaque capability survives host payload clones
 // and local outbound queue serialization, but has no authority after a restart.
-export function createDmReplyAuthority(account: Account, signal: AbortSignal, resolveIngress?: ResolveIngress) {
+export function createDmReplyAuthority(account: Account, signal: AbortSignal, resolveIngress: ResolveIngress | undefined,
+  established: ReturnType<typeof establishedDms>, onStoreFailure: () => void) {
   const active = new Map<string, Turn>();
   const proofs = new Map<string, Proof>();
 
@@ -40,6 +43,7 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
   function beginTurn(turn: Turn) {
     if (signal.aborted || !resolveIngress) return;
     active.set(turn.anchor, turn);
+    try { established.remember(turn.target, turn.senderId); } catch { onStoreFailure(); }
     return () => {
       if (active.get(turn.anchor) === turn) active.delete(turn.anchor);
     };
@@ -52,6 +56,8 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
         ctx.requesterAccountId !== account.accountId || source?.currentChannelProvider !== channel ||
         source.currentChatType !== "direct" || !isId(anchor)) return;
     const turn = active.get(anchor);
+    if (!turn && normalizeTarget(source.currentChannelId) === normalizeTarget(to) &&
+        established.participant(normalizeTarget(to) ?? "")) throw denied();
     if (!turn || !resolveIngress || ctx.requesterSenderId !== turn.requesterId ||
         ctx.agentId !== turn.agentId || ctx.sessionKey !== turn.sessionKey ||
         normalizeTarget(to) !== turn.target || normalizeTarget(source.currentChannelId) !== turn.target ||
@@ -67,14 +73,21 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
 
   function resolveSend(config: Config, target: string, replyToId: string | null | undefined, payload?: ReplyPayload) {
     const key = payload?.channelData?.[proofKey];
-    if (typeof key !== "string" || !resolveIngress) return;
+    if (!resolveIngress) return;
     const resolve = resolveIngress;
-    const proof = proofs.get(key);
-    if (!proof) return;
-    const { turn } = proof;
+    const marked = !!payload?.channelData && Object.hasOwn(payload.channelData, proofKey);
+    const proof = typeof key === "string" ? proofs.get(key) : undefined;
+    if (marked && !proof) throw denied();
+    // Do not downgrade an active DM's rejected reply intent to a later send.
+    const activeTarget = () => [...active.values()].some(turn => turn.target === target);
+    if (!proof && activeTarget()) throw denied();
+    const turn = proof?.turn;
+    const senderId = turn?.senderId ?? established.participant(target);
+    if (!senderId) return;
     function assertProof() {
-      if (signal.aborted || proofs.get(key) !== proof || performance.now() >= proof.expiresAt ||
-          target !== turn.target || (replyToId ?? undefined) !== proof.replyToId) throw denied();
+      if (signal.aborted || (proof && (proofs.get(key as string) !== proof || performance.now() >= proof.expiresAt ||
+          target !== proof.turn.target || (replyToId ?? undefined) !== proof.replyToId)) ||
+          (!proof && activeTarget())) throw denied();
     }
     assertProof();
     const readConfig = () => getRuntimeConfigSnapshot() ?? config;
@@ -84,10 +97,11 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
       if (!checked || checked !== readConfig()) throw denied();
     }
     return {
-      senderId: turn.senderId, assertCurrent,
+      senderId, established: !proof, assertCurrent,
       async checkPolicy() {
         checked = undefined;
         assertProof();
+        if (!proof && established.participant(target) !== senderId) throw denied();
         const cfg = readConfig();
         const current = resolveChannelAccount(cfg, account.accountId);
         if (!current.enabled || configurationError(current) || current.dmPolicy === "disabled" ||
@@ -95,12 +109,12 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
         const result = await resolve({
           cfg, channelId: channel, accountId: account.accountId,
           dmPolicy: current.dmPolicy, allowFrom: current.allowFrom, useDefaultPairingStore: true,
-          subject: { stableId: turn.senderId },
+          subject: { stableId: senderId },
           conversation: { kind: "direct", id: target },
-          contextBinding: {
+          contextBinding: turn ? {
             agentId: turn.agentId, sessionKey: turn.sessionKey, messageId: turn.anchor,
             nativeChannelId: target, inboundEventKind: "user_request",
-          },
+          } : undefined,
         });
         if (result.ingress.admission !== "dispatch") throw denied();
         checked = cfg;
@@ -113,5 +127,5 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     if (signal.aborted) return;
     return [...active.values()].find(turn => turn.target === target && turn.agentId === agentId);
   }
-  return { beginTurn, findActiveConversation, prepareSendPayload, resolveSend };
+  return { beginTurn, participant: established.participant, findActiveConversation, prepareSendPayload, resolveSend };
 }

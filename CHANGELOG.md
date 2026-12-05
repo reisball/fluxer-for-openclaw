@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Send proactive messages to an established one-to-one DM. The same bot must previously have received an admitted message from the participant, and current DM policy must still allow delivery.
+
 ## 0.3.1 — 2026-12-05
 
 ### Changed
