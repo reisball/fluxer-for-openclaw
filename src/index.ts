@@ -4,13 +4,13 @@ import { jsonResult, readReactionParams } from "openclaw/plugin-sdk/channel-acti
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-plugin-common";
 import { isDiagnosticFlagEnabled } from "openclaw/plugin-sdk/diagnostic-flags";
 import { defineChannelPluginEntry, type ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
-import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 import { buildChannelProgressDraftLine, createChannelDeliveryAccumulator, createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.ts";
 import { createBotLoopGuard } from "./bot-loop.ts";
-import { assertNoDmReplyMarker, createDmReplyAuthority, dmReplyDeniedMessage, type PrepareSend } from "./dm-reply-authority.ts";
+import { assertNoDmReplyMarker, createDmReplyAuthority, dmSendDenied, type PrepareSend } from "./dm-reply-authority.ts";
+import { establishedDms } from "./established-dms.ts";
 import { createTransport } from "./transport.ts";
 import type { FluxerMessage, Transport } from "./transport.ts";
 import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
@@ -18,7 +18,7 @@ import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import {
   acceptsChannel, acceptsCommunity, accountConversationSessionKey, accountId, configurationError, createLogger,
-  createInboundQueue, isId, listAccountIds, loadFluxerStopDetector, normalizeTarget, resolveChannelAccount, textChunkLimit, type Account,
+  createInboundQueue, boundDirectRoute, isId, listAccountIds, loadFluxerStopDetector, normalizeTarget, resolveChannelAccount, textChunkLimit, type Account,
 } from "./channel.ts";
 
 // The public SDK formatter can include sensitive argument-derived details.
@@ -110,14 +110,15 @@ export const plugin = {
       const account = resolveChannelAccount(ctx.cfg, ctx.accountId);
       const id = normalizeTarget(ctx.target);
       if (!id || !account.enabled) return null;
-      const direct = accountRuns.get(account.accountId)?.dmReplies?.findActiveConversation(id, ctx.agentId);
-      if (direct) {
-        // Use the admitted turn's scoped key as-is. The exact-recipient flag
-        // lets Core substitute a binding-scoped key that can omit the account.
+      const run = accountRuns.get(account.accountId);
+      const replies = run?.account.origin === account.origin && run?.account.token === account.token ? run?.dmReplies : undefined;
+      const senderId = replies?.participant(id);
+      if (senderId) {
+        const route = await boundDirectRoute(ctx.cfg, account, senderId, ctx.agentId);
+        if (!route || route.agentId !== ctx.agentId) return null;
         return {
-          sessionKey: direct.sessionKey, baseSessionKey: direct.sessionKey,
-          peer: { kind: "direct" as const, id: direct.senderId }, chatType: "direct" as const,
-          from: `${targetPrefix}${direct.senderId}`, to: `${targetPrefix}${id}`,
+          sessionKey: route.sessionKey, baseSessionKey: route.sessionKey, peer: { kind: "direct" as const, id: senderId },
+          chatType: "direct" as const, from: `${targetPrefix}${senderId}`, to: `${targetPrefix}${id}`,
         };
       }
       if (!acceptsChannel(account, id)) return null;
@@ -222,7 +223,8 @@ export const plugin = {
         const run = transport;
         menus = createFluxerReactionMenus(ctx, run, log);
         const dmReplies = createDmReplyAuthority(ctx.account, run.signal,
-          sdk.inbound.ingress?.resolveStable.bind(sdk.inbound.ingress));
+          sdk.inbound.ingress?.resolveStable.bind(sdk.inbound.ingress), establishedDms(ctx.account, run.botId),
+          () => log("warn", "established_dm_state_write_failed"));
         state.dmReplies = dmReplies;
         enqueue = createInboundQueue({ ...ctx, isDiagnosticFlagEnabled }, run, log, isStop, allowBot, statusToolPresentation, {
           ...menus, onAdmittedDmDispatch: dmReplies.beginTurn, readConfig: getRuntimeConfigSnapshot,
@@ -368,6 +370,7 @@ async function resolveOutboundTarget(ctx: any) {
   const account = resolveChannelAccount(ctx.cfg, ctx.accountId);
   const target = normalizeTarget(ctx.to);
   if (!account.enabled || configurationError(account) || !target) {
+    assertNoDmReplyMarker(ctx.payload);
     throw new Error("Fluxer target outside configured channel");
   }
   if (ctx.replyToId != null && !isId(ctx.replyToId)) throw new Error("Invalid Fluxer reply ID");
@@ -386,15 +389,18 @@ async function resolveOutboundTarget(ctx: any) {
   };
   assertConnected();
   ctx.signal?.throwIfAborted();
+  async function checkDirectParticipant() {
+    if (!await transport!.isDirectConversation(target, dm!.senderId, ctx.signal)) {
+      throw dmSendDenied();
+    }
+  }
   if (dm) {
     await dm.checkPolicy();
-    if (!await transport!.isDirectConversation(target, dm.senderId, ctx.signal)) {
-      throw new Error("Fluxer target is not the admitted one-to-one direct conversation");
-    }
+    await checkDirectParticipant();
   } else {
     const destination = await transport!.resolveOutboundChannel(target);
     if (destination?.kind === "direct") {
-      throw new PlatformMessageNotDispatchedError(dmReplyDeniedMessage, { retryable: false });
+      throw dmSendDenied();
     }
     if (destination?.kind !== "community" || !acceptsCommunity(account, destination.guildId)) {
       throw new Error("Fluxer target is not an accessible allowed community channel");
@@ -406,6 +412,7 @@ async function resolveOutboundTarget(ctx: any) {
     voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds,
     beforeSend: dm ? async () => {
       await ctx.onPlatformSendDispatch?.();
+      if (dm.established) await checkDirectParticipant();
       await dm.checkPolicy();
     } : ctx.onPlatformSendDispatch,
     assertConnected: () => { assertConnected(); dm?.assertCurrent(); },

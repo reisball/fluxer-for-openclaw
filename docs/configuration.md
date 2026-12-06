@@ -110,7 +110,14 @@ For unknown senders (pairing/open), omit `peer` for an account-wide binding; thi
 
 Named bots isolate DM history by account and peer. The flat bot honors OpenClaw's effective DM scope except `main` (including implicit main): those DMs use the native account-and-peer session with configured identity links, not the shared main transcript. Existing history is not copied.
 
-Replies stay in the inbound DM. During that turn, `message` can send text or attachments through the same bot; for a linked reply use the triggering ID as `replyTo`. This authority does not persist across turns or restarts. Group, unsolicited, queued restart-safe and [deferred DM sends](https://github.com/reisball/fluxer-for-openclaw/issues/82) are not supported.
+Replies stay in the inbound DM. During that turn, `message` can send text or attachments through the same bot; for a linked reply use the triggering ID as `replyTo`.
+
+After an admitted user has sent the bot a one-to-one DM, native outbound delivery can also send proactive messages to that **existing DM channel ID**, including after a restart. Select the same Fluxer account and use `fluxer-for-openclaw:<dm-channel-id>` (not the user's ID). The plugin remembers only the participant ID under the instance, bot identity, account and conversation. It checks current DM policy (including pairing approval) and verifies the participant with Fluxer before sending. A session, allowlist entry or pairing approval alone does not establish a conversation; existing users must send a DM after upgrading before later delivery is available. The bot never creates a DM or sends to a group DM. OpenClaw's own restrictions on who can invoke outbound delivery still apply.
+
+A message-tool send must come from the participant's own Fluxer DM, on the same account, agent and scoped session. Host-native message actions without a tool or requester context can also deliver. Delivery paths that skip action preparation (including forced or persistence-only sends) do not expose enough origin information to authorize a DM. While an inbound turn is active in the DM, only its authorized reply can be prepared. An overlapping proactive send can be rejected between parts; already delivered parts are not recalled. A current matching inbound agent binding is required for delivery and transcript routing.
+
+**Retention and removal.** The state file is `<stateDir>/fluxer-for-openclaw/established-dms-v1/<scope-hash>/<dm-channel-id>.json`. Its name and contents expose the native conversation and user IDs in plaintext, not message content or credentials. Keep this directory and its backups private to the gateway user (directories 0700, files 0600). Records have no expiry. Revocation prevents delivery but does not erase the record: reauthorizing the participant can restore delivery without a new inbound DM. To forget a conversation, stop the account, remove its file from the relevant instance/account/bot scope, and restart. Remove the scope directory to forget all conversations for that bot. A subsequent admitted inbound DM establishes the record again.
+
 
 ## Choose reply links, quoted text and status cards
 

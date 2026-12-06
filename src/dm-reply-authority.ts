@@ -4,8 +4,11 @@ import { copyReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload";
 import type { ChannelMessageActionAdapter } from "openclaw/plugin-sdk/channel-contract";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { resolveStableChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
-import { configurationError, isId, normalizeTarget, resolveChannelAccount, type Account } from "./channel.ts";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import { accountCommandScope, boundDirectRoute, configurationError, isId, normalizeTarget, resolveChannelAccount, type Account } from "./channel.ts";
 import { channel } from "./identity.ts";
+
+import type { establishedDms } from "./established-dms.ts";
 
 type ResolveIngress = typeof resolveStableChannelMessageIngress;
 export type PrepareSend = NonNullable<ChannelMessageActionAdapter["prepareSendPayload"]>;
@@ -18,21 +21,27 @@ type Turn = {
   agentId: string;
   sessionKey: string;
 };
-type Proof = { turn: Turn; replyToId?: string; expiresAt: number };
+type Proof = Pick<Turn, "target" | "senderId" | "agentId" | "sessionKey"> & {
+  turn?: Turn;
+  requesterId?: string;
+  replyToId?: string;
+  expiresAt: number;
+};
 const proofKey = "fluxerCurrentDmReply";
 const proofLifetimeMs = 15 * 60_000;
 const maxProofs = 256;
-export const dmReplyDeniedMessage = "Fluxer DM send requires an authorized reply to the current direct conversation";
-const denied = () => new Error(dmReplyDeniedMessage);
+const dmReplyDeniedMessage = "Fluxer DM send requires an authorized reply to the current direct conversation";
+export const dmSendDenied = () => new PlatformMessageNotDispatchedError(dmReplyDeniedMessage, { retryable: false });
 
 // A reserved marker is a DM intent, even if its value is unusable.
 export function assertNoDmReplyMarker(payload?: ReplyPayload) {
-  if (payload?.channelData && Object.hasOwn(payload.channelData, proofKey)) throw denied();
+  if (payload?.channelData && Object.hasOwn(payload.channelData, proofKey)) throw dmSendDenied();
 }
 
 // Account-run-local authority. The opaque capability survives host payload clones
 // and local outbound queue serialization, but has no authority after a restart.
-export function createDmReplyAuthority(account: Account, signal: AbortSignal, resolveIngress?: ResolveIngress) {
+export function createDmReplyAuthority(account: Account, signal: AbortSignal, resolveIngress: ResolveIngress | undefined,
+  established: ReturnType<typeof establishedDms>, onStoreFailure: () => void) {
   const active = new Map<string, Turn>();
   const proofs = new Map<string, Proof>();
 
@@ -40,78 +49,114 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
   function beginTurn(turn: Turn) {
     if (signal.aborted || !resolveIngress) return;
     active.set(turn.anchor, turn);
+    try { established.remember(turn.target, turn.senderId); } catch { onStoreFailure(); }
     return () => {
       if (active.get(turn.anchor) === turn) active.delete(turn.anchor);
     };
   }
 
-  const prepareSendPayload: PrepareSend = ({ ctx, to, payload, replyToId, threadId }) => {
+  const activeFor = (target: string) => [...active.values()].find(turn => turn.target === target);
+  const prepareSendPayload: PrepareSend = async ({ ctx, to, payload, replyToId, threadId }) => {
+    const target = normalizeTarget(to);
+    if (!target) return;
+    const ongoing = activeFor(target);
+    const senderId = ongoing?.senderId ?? established.participant(target);
+    if (!senderId) return;
+    if (signal.aborted || !resolveIngress || ctx.channel !== channel || ctx.accountId !== account.accountId ||
+        threadId != null) throw dmSendDenied();
+    // Bind to the snapshot used to plan the transcript. The send path
+    // independently re-resolves this route against the current snapshot.
+    const cfg = ctx.cfg;
+    const current = resolveChannelAccount(cfg, account.accountId);
+    const route = await boundDirectRoute(cfg, current, senderId, ctx.agentId ?? undefined);
+    if (!route || (ctx.agentId != null && ctx.agentId !== route.agentId)) throw dmSendDenied();
+
     const source = ctx.toolContext;
     const anchor = source?.currentMessageId;
-    if (signal.aborted || ctx.channel !== channel || ctx.accountId !== account.accountId ||
-        ctx.requesterAccountId !== account.accountId || source?.currentChannelProvider !== channel ||
-        source.currentChatType !== "direct" || !isId(anchor)) return;
-    const turn = active.get(anchor);
-    if (!turn || !resolveIngress || ctx.requesterSenderId !== turn.requesterId ||
-        ctx.agentId !== turn.agentId || ctx.sessionKey !== turn.sessionKey ||
-        normalizeTarget(to) !== turn.target || normalizeTarget(source.currentChannelId) !== turn.target ||
-        (source.currentMessagingTarget != null && normalizeTarget(source.currentMessagingTarget) !== turn.target) ||
-        (replyToId != null && replyToId !== turn.anchor) || threadId != null) return;
+    const turn = isId(anchor) ? active.get(anchor) : undefined;
+    // The host sets deliveryRetryOwner for message-tool calls, even when no
+    // threading context is available. Neither model params nor an adapter's
+    // destination session identify the originating conversation.
+    if (source || ctx.deliveryRetryOwner || ctx.sessionKey != null || ctx.sessionId != null ||
+        ctx.requesterAccountId != null || ctx.requesterSenderId != null) {
+      const scope = accountCommandScope(cfg, current);
+      if (!scope || !source || source.currentChannelProvider !== channel || source.currentChatType !== "direct" ||
+          normalizeTarget(source.currentChannelId) !== target ||
+          (source.currentMessagingTarget != null && normalizeTarget(source.currentMessagingTarget) !== target) ||
+          ctx.requesterAccountId !== account.accountId || ctx.sessionKey !== route.sessionKey || ctx.agentId !== route.agentId ||
+          ctx.requesterSenderId !== (scope === "qualified" ? account.accountId + ":" + senderId : senderId) ||
+          (ongoing && !turn) || (turn && (turn.target !== target || turn.agentId !== route.agentId ||
+            turn.sessionKey !== route.sessionKey || turn.requesterId !== ctx.requesterSenderId)) ||
+          (replyToId != null && (!isId(anchor) || replyToId !== anchor))) throw dmSendDenied();
+    } else if (ongoing) throw dmSendDenied();
+
     const now = performance.now();
     for (const [key, proof] of proofs) if (now >= proof.expiresAt) proofs.delete(key);
     if (proofs.size >= maxProofs) proofs.delete(proofs.keys().next().value!);
     const key = randomBytes(32).toString("base64url");
-    proofs.set(key, { turn, replyToId: replyToId ?? undefined, expiresAt: now + proofLifetimeMs });
+    proofs.set(key, { turn, target, senderId, agentId: route.agentId, sessionKey: route.sessionKey,
+      requesterId: ctx.requesterSenderId ?? undefined, replyToId: replyToId ?? undefined, expiresAt: now + proofLifetimeMs });
     return copyReplyPayloadMetadata(payload, { ...payload, channelData: { ...payload.channelData, [proofKey]: key } });
   };
 
   function resolveSend(config: Config, target: string, replyToId: string | null | undefined, payload?: ReplyPayload) {
     const key = payload?.channelData?.[proofKey];
-    if (typeof key !== "string" || !resolveIngress) return;
+    if (!resolveIngress) return;
     const resolve = resolveIngress;
-    const proof = proofs.get(key);
-    if (!proof) return;
-    const { turn } = proof;
-    function assertProof() {
-      if (signal.aborted || proofs.get(key) !== proof || performance.now() >= proof.expiresAt ||
-          target !== turn.target || (replyToId ?? undefined) !== proof.replyToId) throw denied();
+    const marked = !!payload?.channelData && Object.hasOwn(payload.channelData, proofKey);
+    const proof = typeof key === "string" ? proofs.get(key) : undefined;
+    if (marked && !proof) throw dmSendDenied();
+    if (!proof) {
+      // Core can skip action preparation for forced/persistent sends. This
+      // adapter has no trusted origin in that case: never promote a bare call.
+      if (activeFor(target) || established.participant(target)) throw dmSendDenied();
+      return;
     }
+    const { turn, senderId } = proof;
+    const assertProof = () => {
+      if (signal.aborted || proofs.get(key as string) !== proof || performance.now() >= proof.expiresAt ||
+          target !== proof.target || (replyToId ?? undefined) !== proof.replyToId ||
+          (!turn && activeFor(target))) throw dmSendDenied();
+    };
     assertProof();
     const readConfig = () => getRuntimeConfigSnapshot() ?? config;
     let checked: Config | undefined;
     function assertCurrent() {
       assertProof();
-      if (!checked || checked !== readConfig()) throw denied();
+      if (!checked || checked !== readConfig()) throw dmSendDenied();
     }
     return {
-      senderId: turn.senderId, assertCurrent,
+      senderId, established: !turn, assertCurrent,
       async checkPolicy() {
         checked = undefined;
         assertProof();
+        if (!turn && established.participant(target) !== senderId) throw dmSendDenied();
         const cfg = readConfig();
         const current = resolveChannelAccount(cfg, account.accountId);
         if (!current.enabled || configurationError(current) || current.dmPolicy === "disabled" ||
-            current.origin !== account.origin || current.token !== account.token) throw denied();
+            current.origin !== account.origin || current.token !== account.token) throw dmSendDenied();
+        if (proof.requesterId != null) {
+          const scope = accountCommandScope(cfg, current);
+          if (!scope || proof.requesterId !== (scope === "qualified" ? account.accountId + ":" + senderId : senderId)) throw dmSendDenied();
+        }
+        const route = await boundDirectRoute(cfg, current, senderId, proof.agentId);
+        if (!route || route.agentId !== proof.agentId || route.sessionKey !== proof.sessionKey) throw dmSendDenied();
         const result = await resolve({
           cfg, channelId: channel, accountId: account.accountId,
           dmPolicy: current.dmPolicy, allowFrom: current.allowFrom, useDefaultPairingStore: true,
-          subject: { stableId: turn.senderId },
+          subject: { stableId: senderId },
           conversation: { kind: "direct", id: target },
-          contextBinding: {
+          contextBinding: turn ? {
             agentId: turn.agentId, sessionKey: turn.sessionKey, messageId: turn.anchor,
             nativeChannelId: target, inboundEventKind: "user_request",
-          },
+          } : undefined,
         });
-        if (result.ingress.admission !== "dispatch") throw denied();
+        if (result.ingress.admission !== "dispatch") throw dmSendDenied();
         checked = cfg;
         assertCurrent();
       },
     };
   }
-  // Transcript routing is advisory, never authorization to send.
-  function findActiveConversation(target: string, agentId: string) {
-    if (signal.aborted) return;
-    return [...active.values()].find(turn => turn.target === target && turn.agentId === agentId);
-  }
-  return { beginTurn, findActiveConversation, prepareSendPayload, resolveSend };
+  return { beginTurn, participant: (target: string) => activeFor(target)?.senderId ?? established.participant(target),
+    prepareSendPayload, resolveSend };
 }
