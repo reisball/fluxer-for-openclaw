@@ -457,4 +457,15 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true) {
 
 export default defineChannelPluginEntry({
   id: channel, name: displayName, description: "Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.", plugin,
+  registerFull(api) {
+    api.on("reply_payload_sending", async (event, ctx) => {
+      if (event.kind !== "final" || event.channel !== channel || ctx.channelId !== channel ||
+          !ctx.accountId || !event.sessionKey || event.sessionKey !== ctx.sessionKey) return;
+      const target = normalizeTarget(ctx.conversationId);
+      if (!target) return;
+      const payload = await accountRuns.get(ctx.accountId)?.dmReplies?.prepareFinal(
+        getRuntimeConfigSnapshot() ?? api.config, target, event.sessionKey, event.payload);
+      if (payload) return { payload };
+    });
+  },
 });

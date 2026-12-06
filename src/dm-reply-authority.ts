@@ -1,3 +1,4 @@
+import { buildAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { randomBytes } from "node:crypto";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { copyReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload";
@@ -24,6 +25,7 @@ type Turn = {
 };
 type Proof = Pick<Turn, "target" | "senderId" | "agentId" | "sessionKey"> & {
   turn?: Turn;
+  final?: true;
   requesterId?: string;
   replyToId?: string;
   expiresAt: number;
@@ -93,14 +95,38 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
           (replyToId != null && (!isId(anchor) || replyToId !== anchor))) throw dmSendDenied();
     } else if (ongoing) throw dmSendDenied();
 
+    return attachProof(payload, { turn, target, senderId, agentId: route.agentId, sessionKey: route.sessionKey,
+      requesterId: ctx.requesterSenderId ?? undefined, replyToId: replyToId ?? undefined });
+  };
+
+  function attachProof(payload: ReplyPayload, proof: Omit<Proof, "expiresAt">) {
     const now = performance.now();
     for (const [key, proof] of proofs) if (now >= proof.expiresAt) proofs.delete(key);
     if (proofs.size >= maxProofs) proofs.delete(proofs.keys().next().value!);
     const key = randomBytes(32).toString("base64url");
-    proofs.set(key, { turn, target, senderId, agentId: route.agentId, sessionKey: route.sessionKey,
-      requesterId: ctx.requesterSenderId ?? undefined, replyToId: replyToId ?? undefined, expiresAt: now + proofLifetimeMs });
+    proofs.set(key, { ...proof, expiresAt: now + proofLifetimeMs });
     return copyReplyPayloadMetadata(payload, { ...payload, channelData: { ...payload.channelData, [proofKey]: key } });
-  };
+  }
+
+  // Only called by the native final-reply producer hook. Adapter sessionKey
+  // can instead describe the destination transcript and is never authority.
+  async function prepareFinal(cfg: Config, target: string, sessionKey: string, payload: ReplyPayload) {
+    const senderId = established.participant(target);
+    if (!resolveIngress || signal.aborted || !senderId || activeFor(target) || payload.replyToId ||
+        (payload.channelData && Object.hasOwn(payload.channelData, proofKey))) return;
+    const current = resolveChannelAccount(cfg, account.accountId);
+    const route = await boundDirectRoute(cfg, current, senderId);
+    if (!route || route.sessionKey !== sessionKey) return;
+    // Shared or identity-linked keys do not uniquely identify this account and person.
+    if (!isExactFinalSession(cfg, senderId, route.agentId, sessionKey)) return;
+    return attachProof(payload, { final: true, target, senderId, agentId: route.agentId, sessionKey });
+  }
+
+  function isExactFinalSession(cfg: Config, senderId: string, agentId: string, sessionKey: string) {
+    if (Object.keys(cfg.session?.identityLinks ?? {}).some(alias => alias.trim() === senderId)) return false;
+    return sessionKey === buildAgentSessionKey({ agentId, accountId: account.accountId, channel,
+      peer: { kind: "direct", id: senderId }, dmScope: "per-account-channel-peer" });
+  }
 
   function resolveSend(config: Config, target: string, replyToId: string | null | undefined, payload?: ReplyPayload) {
     const key = payload?.channelData?.[proofKey];
@@ -139,6 +165,7 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
         if (!current.enabled || configurationError(current) || current.dmPolicy === "disabled" ||
             (turn?.senderIsBot && !current.botAllowFrom.includes(senderId)) ||
             current.origin !== account.origin || current.token !== account.token) throw dmSendDenied();
+        if (proof.final && !isExactFinalSession(cfg, senderId, proof.agentId, proof.sessionKey)) throw dmSendDenied();
         if (proof.requesterId != null) {
           const scope = accountCommandScope(cfg, current);
           if (!scope || proof.requesterId !== (scope === "qualified" ? account.accountId + ":" + senderId : senderId)) throw dmSendDenied();
@@ -162,5 +189,5 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     };
   }
   return { beginTurn, participant: (target: string) => activeFor(target)?.senderId ?? established.participant(target),
-    prepareSendPayload, resolveSend };
+    prepareFinal, prepareSendPayload, resolveSend };
 }

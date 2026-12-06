@@ -39,6 +39,7 @@ const native = {
     outboundSession: "outbound-session-rvmEpG8K.mjs", deliveryPlan: "agent-delivery-CYFA8v08.mjs",
   },
   "2026.12.3": {
+    final: "route-reply-DlNadvrG.mjs", payloadPlan: "payloads-rzetjvc5.mjs", hooks: "hook-runner-global-CGExAEJr.mjs",
     registry: "runtime-BvoNjTSv.mjs", empty: "registry-empty-BemZ6KCg.mjs",
     runner: "message-action-runner-CK945Ko4.mjs", tools: "openclaw-tools-CY8jT349.mjs",
     turn: "message-action-turn-capability-pfTD8FTQ.mjs", mint: "i", revoke: "u",
@@ -46,6 +47,7 @@ const native = {
     outboundSession: "outbound-session-BLz_UsHL.mjs", deliveryPlan: "agent-delivery-jMywYqPH.mjs",
   },
   "2026.12.6-beta.1": {
+    final: "route-reply-cZsJQ70m.mjs", payloadPlan: "payloads-8Y7CVR-w.mjs", hooks: "hook-runner-global-D6V28neE.mjs",
     registry: "runtime-D0gucSw7.mjs", empty: "registry-empty-CyuxTfD4.mjs",
     runner: "message-action-runner-OP1ZiGEd.mjs", tools: "openclaw-tools-X3yU-TBq.mjs",
     turn: "message-action-turn-capability-ClZ_kwjm.mjs", mint: "i", revoke: "u",
@@ -69,7 +71,7 @@ const { resolveStableChannelMessageIngress } = await sdk("channel-ingress-runtim
 const { resolveAgentRoute } = await sdk("routing");
 const { chunkText } = await sdk("reply-runtime");
 const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } = await sdk("runtime-config-snapshot");
-const { plugin } = await import(pathToFileURL(join(staged, "dist/index.js")));
+const { plugin, default: entry } = await import(pathToFileURL(join(staged, "dist/index.js")));
 
 const channel = plugin.id;
 const origin = "https://dm.fluxer.invalid";
@@ -226,6 +228,12 @@ const nativePlugin = {
 
 const registry = createEmptyPluginRegistry();
 registry.channels.push({ pluginId: channel, plugin: nativePlugin, source: join(staged, "dist/index.js") });
+if (native.hooks) {
+  entry.register({ registrationMode: "full", config: cfg, registerChannel() {},
+    on(hookName, handler) { registry.typedHooks.push({ pluginId: channel, hookName, handler }); } });
+  const { o: initializeGlobalHookRunner } = await hostModule(native.hooks);
+  initializeGlobalHookRunner(registry);
+}
 setActivePluginRegistry(registry, "fluxer-dm-fixture");
 setRuntimeConfigSnapshot(cfg);
 const controllers = [];
@@ -454,6 +462,39 @@ try {
   socket.message("101", 1);
   await waitFor(() => done);
   assert.equal(posts.at(-1).fields.content, "Automatic DM reply");
+  if (native.final) {
+    const { routePreparedReply } = await hostModule(native.final);
+    const { createStructuredOutboundPayloadPlan } = await hostModule(native.payloadPlan);
+    const { deliverAgentCommandResult } = await hostModule("delivery.runtime.js");
+    const key = observed[0].sessionKey;
+    const to = channel + ":22";
+    const count = posts.length;
+    async function final(sessionKey, accountId) {
+      const [plan] = createStructuredOutboundPayloadPlan([{ text: "Deferred final" }]);
+      return routePreparedReply({ cfg, agentId: "fixture", sessionKey, replyKind: "final", plan,
+        channel, to, accountId, mirror: false, assertCurrent() {}, beforeDeliver: async () => {} });
+    }
+    for (const [source, account] of [[undefined, "alpha"], ["agent:fixture:main", "alpha"], [key.replace(/:40$/, ":41"), "alpha"], [key, "beta"]]) {
+      assert.equal((await final(source, account)).delivered, false);
+    }
+    // Even an exact destination transcript is not source authority at the adapter.
+    await assert.rejects(plugin.outbound.sendText({ cfg, accountId: "alpha", to, sessionKey: key,
+      text: "No producer" }), { retryable: false });
+    const linked = structuredClone(cfg);
+    linked.session.identityLinks = { "40": [channel + ":41"] };
+    setRuntimeConfigSnapshot(linked);
+    try { assert.equal((await final(key, "alpha")).delivered, false); }
+    finally { setRuntimeConfigSnapshot(cfg); }
+    assert.equal(posts.length, count);
+    const result = await final(key, "alpha");
+    assert.equal(result.delivered, true, result.error);
+    await deliverAgentCommandResult({ cfg, deps: {}, runtime: { log() {}, error() {} },
+      opts: { channel, replyChannel: channel, deliver: true, deliveryTargetMode: "explicit", replyTo: to,
+        accountId: "alpha", sessionKey: key }, outboundSession: { agentId: "fixture", key },
+      result: { meta: {} }, payloads: [{ text: "Explicit final" }], preparedPlugin: nativePlugin });
+    assert.deepEqual(postsSince(count), [["alpha", "22", "Deferred final", undefined],
+      ["alpha", "22", "Explicit final", undefined]]);
+  }
   let count = posts.length;
   await outsideTurn({ message: "Same-session follow-up" });
   assert.deepEqual(postsSince(count), [["alpha", "22", "Same-session follow-up", undefined]]);
