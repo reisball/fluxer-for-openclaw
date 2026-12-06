@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
 import type { ResolvedAgentRoute, RoutePeer } from "openclaw/plugin-sdk/routing";
 import type { resolveStableChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
@@ -394,9 +395,9 @@ export function configurationError(account: Account) {
 }
 
 export function createLogger(ctx: any) {
-  return (level: typeof levels[number], event: string) => {
+  return (level: typeof levels[number], event: string, trace?: { correlation: string; elapsedMs: number }) => {
     if (levels.indexOf(level) < levels.indexOf(ctx.account.logLevel)) return;
-    const line = JSON.stringify({ timestamp: new Date().toISOString(), level, service: channel, accountId: ctx.account.accountId, event });
+    const line = JSON.stringify({ timestamp: new Date().toISOString(), level, service: channel, ...(trace ?? { accountId: ctx.account.accountId }), event });
     ctx.log?.[level]?.(line);
   };
 }
@@ -436,6 +437,9 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
     ? { body, mention, reply, requireMention } : undefined;
 }
 
+// Private to the queue boundary; standalone callers still receive the original error.
+class ReportedQueueDispatchError extends Error {}
+
 export function createQueue<T extends { id: string } = FluxerMessage>(
   signal: AbortSignal,
   consume: (message: T) => Promise<void | "retry">,
@@ -453,8 +457,8 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
         const message = waiting.shift()!;
         try {
           if (await consume(message) === "retry") seen.delete(message.id);
-        } catch {
-          if (!signal.aborted) report("error", "inbound_dispatch_failed");
+        } catch (error) {
+          if (!signal.aborted && !(error instanceof ReportedQueueDispatchError)) report("error", "inbound_dispatch_failed");
         }
       }
     } finally {
@@ -818,6 +822,13 @@ async function shouldHoldFinalVoiceText(ctx: any, route: CommandRoute,
   });
 }
 
+function createTurnTrace(log: ReturnType<typeof createLogger>) {
+  const correlation = randomUUID();
+  const start = performance.now();
+  return (level: typeof levels[number], event: string) =>
+    log(level, event, { correlation, elapsedMs: Math.floor(performance.now() - start) });
+}
+
 async function dispatchInboundTurn(
   ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
   route: CommandRoute, trigger: NonNullable<ReturnType<typeof inboundTrigger>>, transcriber?: VoiceTranscriber,
@@ -837,6 +848,7 @@ async function dispatchInboundTurn(
   const address = `${targetPrefix}${message.channelId}`;
   const { command, sender, suppress, isStop } = commandContext;
   const assertCommandCurrent = command?.assertAuthorizedCurrent ?? sender.assertCurrent;
+  const trace = ctx.isDiagnosticFlagEnabled?.("fluxer.delivery", cfg) ? createTurnTrace(log) : undefined;
   const limitViolation = message.inboundAttachments?.limitViolation;
   if (limitViolation) {
     try {
@@ -848,15 +860,21 @@ async function dispatchInboundTurn(
   }
   let transcript: string | undefined;
   if (message.voiceMessage) {
+    let failure = "voice_input_unavailable";
     try {
       if (cfg.tools?.media?.audio?.enabled !== false && message.voiceMessage.attachment) {
+        failure = "voice_download_failed";
         const audio = await transport.downloadVoice(message);
-        if (audio && !abortSignal.aborted) transcript = await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber);
+        if (audio && !abortSignal.aborted) {
+          failure = "voice_transcription_failed";
+          transcript = await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber);
+        }
       }
     } catch { /* Provider failures can contain paths or secrets. */ }
     if (abortSignal.aborted) return;
     if (!transcript) {
-      log("debug", "inbound_voice_unavailable");
+      if (trace) trace("warn", failure);
+      else log("debug", "inbound_voice_unavailable");
       try {
         await transport.send(message.channelId, "I couldn’t transcribe this voice message. Please try again or send text.", message.id);
       } catch {
@@ -989,10 +1007,13 @@ async function dispatchInboundTurn(
     let confirmedFinalReply: ConfirmedFinalReply | undefined;
     let lastAcceptedFinalReply: ConfirmedFinalReply | undefined;
     let lastSentFinalText: { id: string; text: string } | undefined;
+    let hasConfirmedPost = false;
+    let deliveryError = false;
     let endDispatch: (() => void) | undefined;
     try {
       abortSignal.addEventListener("abort", stopTyping, { once: true });
-      log("debug", "inbound_dispatched");
+      if (trace) trace("info", "dispatch_started");
+      else log("debug", "inbound_dispatched");
       if (abortSignal.aborted) return;
       releaseStoredAttachments(stored);
       endDispatch = lifecycle?.onDispatch?.(route, () => {
@@ -1036,12 +1057,14 @@ async function dispatchInboundTurn(
               return result;
             };
             const recordConfirmed = (messageId: string, replyToId: string | undefined, text?: string) => {
+              if (messageId) hasConfirmedPost = true;
               results.push({ messageId, replyToId });
               if (text) content.push(text);
             };
             const afterSend = (messageId: string, replyToId: string | undefined, text?: string) => {
               replyPlan?.markSent();
               if (track) recordConfirmed(messageId, replyToId, text);
+              else if (messageId) hasConfirmedPost = true;
             };
             const sendPlainText = async (text: string) => {
               let firstId: string | undefined;
@@ -1070,6 +1093,7 @@ async function dispatchInboundTurn(
                   replyToId: postReplyToId,
                   continuationReplyToId,
                   standaloneFinalText,
+                  onStageFailure: trace ? stage => trace("warn", stage) : undefined,
                   onVoicePreparationFailure: standaloneFinalText ? async text => {
                     const id = await sendPlainText(text);
                     if (!id) throw new Error("fluxer_voice_delivery_unconfirmed");
@@ -1140,7 +1164,10 @@ async function dispatchInboundTurn(
               }
             },
           } : {}),
-          onError: () => log("error", "reply_delivery_failed"),
+          onError: () => {
+            if (trace) deliveryError = true; // Report once with the settled outcome.
+            else log("error", "reply_delivery_failed");
+          },
         },
         assertAuthority: () => {
           abortSignal.throwIfAborted();
@@ -1157,13 +1184,29 @@ async function dispatchInboundTurn(
       // The observer qualifies the content; the SDK's completed dispatch result
       // also rejects a later failed, partial, or transport-pending final.
       const receipt = turn?.dispatchResult?.settledReceipt;
+      if (trace) {
+        const counts = Object.values(receipt?.counts ?? {}) as {
+          delivered: number; failedAfterSend: number; failedBeforeSend: number;
+        }[];
+        const delivered = counts.some(count => count.delivered > 0);
+        const failed = deliveryError || counts.some(count => count.failedBeforeSend > 0 || count.failedAfterSend > 0);
+        if (hasConfirmedPost && failed) trace("warn", "delivery_partial");
+        else if (receipt?.hasPendingDelivery) trace("warn", "delivery_pending");
+        else if (failed) trace("error", "delivery_failed");
+        else if (!counts.length || (delivered && !hasConfirmedPost)) trace("warn", "delivery_receipt_missing");
+        else trace("info", delivered ? "delivery_confirmed" : "delivery_not_visible");
+      }
       const final = receipt?.counts?.final;
       if (!receipt?.hasPendingDelivery && final?.delivered > 0 &&
           final.failedBeforeSend === 0 && final.failedAfterSend === 0) {
         confirmedFinalReply = lastAcceptedFinalReply;
       }
     } catch (error) {
-      if (!turnStop?.signal.aborted || error !== abortSignal.reason) throw error;
+      trace?.(abortSignal.aborted ? "info" : "error", abortSignal.aborted ? "dispatch_cancelled" : "dispatch_failed");
+      if (!turnStop?.signal.aborted || error !== abortSignal.reason) {
+        if (trace && lifecycle?.stoppable) throw new ReportedQueueDispatchError();
+        throw error;
+      }
     } finally {
       endDispatch?.();
       abortSignal.removeEventListener("abort", stopTyping);

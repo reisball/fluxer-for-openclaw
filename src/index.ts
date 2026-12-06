@@ -2,6 +2,7 @@ import { requireStickerIds } from "./stickers.ts";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
 import { jsonResult, readReactionParams } from "openclaw/plugin-sdk/channel-actions";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-plugin-common";
+import { isDiagnosticFlagEnabled } from "openclaw/plugin-sdk/diagnostic-flags";
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
@@ -157,6 +158,7 @@ export const plugin = {
         ctx.setStatus({ ...ctx.getStatus(), accountId, connected });
       let transport: Transport | undefined;
       const state: AccountRun = { account: ctx.account, ready: false };
+      let terminalEventReported = false;
       let finish!: (failure: boolean) => void;
       const finished = new Promise<boolean>((resolve) => { finish = resolve; });
       const onAbort = () => finish(false);
@@ -191,11 +193,15 @@ export const plugin = {
               "fluxer_gateway_auth_failed", "fluxer_gateway_identity_invalid"].includes(event)) {
               state.ready = false;
               setConnected(false);
-              log("warn", event);
-              if (event !== "fluxer_gateway_disconnected") finish(true);
+              if (event === "fluxer_gateway_disconnected") log("warn", event);
+              else {
+                terminalEventReported = true;
+                log("error", event);
+                finish(true);
+              }
               return;
             }
-            log("warn", "transport_event_failed");
+            log("warn", event === "fluxer_gateway_error" ? event : "transport_event_failed");
           },
           onReaction: (reaction) => menus?.react(reaction),
           onMessage: (msg) => {
@@ -210,7 +216,7 @@ export const plugin = {
         const dmReplies = createDmReplyAuthority(ctx.account, run.signal,
           sdk.inbound.ingress?.resolveStable.bind(sdk.inbound.ingress));
         state.dmReplies = dmReplies;
-        enqueue = createInboundQueue(ctx, run, log, isStop, allowBot, statusToolPresentation, {
+        enqueue = createInboundQueue({ ...ctx, isDiagnosticFlagEnabled }, run, log, isStop, allowBot, statusToolPresentation, {
           ...menus, onAdmittedDmDispatch: dmReplies.beginTurn, readConfig: getRuntimeConfigSnapshot,
         });
         state.transport = run;
@@ -223,7 +229,7 @@ export const plugin = {
         if (await finished) throw new Error("Fluxer gateway disconnected permanently");
       } catch {
         if (!ctx.abortSignal.aborted) {
-          log("error", transport ? "channel_runtime_failed" : "channel_start_failed");
+          if (!terminalEventReported) log("error", transport ? "channel_runtime_failed" : "channel_start_failed");
           throw new Error("Fluxer connection failed");
         }
       } finally {
