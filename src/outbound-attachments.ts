@@ -122,6 +122,7 @@ export async function deliverAttachmentPayload({
       const { buffer: bytes } = loaded;
       // A one-byte SDK probe at an exhausted total still permits an empty file.
       if (bytes.byteLength > maxBytes) throw limitError(batchLimits, limitingKey);
+      // The loader may classify plain text named scan.png as image/png; only image bytes get generated names.
       const sniffed = await untilAborted(preparation, () => detectMime({ buffer: bytes }));
       const image = sniffed && Object.hasOwn(extensions, sniffed) ? sniffed as ImageType : undefined;
       const filename = image ? `image-${position}.${extensions[image]}` : loaded.fileName ?? `attachment-${position}`;

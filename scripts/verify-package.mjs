@@ -128,6 +128,7 @@ try {
       symlinkSync(resolve("node_modules", dependency), join(deps, dependency), "dir");
     }
     symlinkSync(resolve(process.env.OPENCLAW_SDK_ROOT), join(deps, "openclaw"), "dir");
+    execFileSync(process.execPath, ["scripts/smoke-community-multipart.mjs", staged, join(temp, "multipart-state")], { stdio: "inherit" });
     execFileSync(process.execPath, ["scripts/smoke-channel-package.mjs", staged, join(temp, "state")], { stdio: "inherit" });
     execFileSync(process.execPath, ["scripts/smoke-multi-account.mjs", staged, join(temp, "accounts-state")], { stdio: "inherit" });
     execFileSync(process.execPath, ["scripts/smoke-dm-reply.mjs", staged, join(temp, "dm-state")], { stdio: "inherit" });
