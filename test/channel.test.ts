@@ -826,6 +826,42 @@ test("one-to-one DMs use native admission and the sender's direct route before a
   assert.deepEqual(sent, [["77", "Reply in the DM", dm.id]]);
 });
 
+test("bot DMs require an exact bot ID, SDK admission, confirmed participant and loop budget", async () => {
+  const dm = { ...message, scope: "direct" as const, guildId: undefined, channelId: "77",
+    senderIsBot: true, text: "/stop", mentionedIds: [] };
+  const ctx = { cfg: config, account: { ...account, botAllowFrom: ["33"], dmPolicy: "pairing" },
+    channelRuntime: {
+      routing: { resolveAgentRoute: () => ({ agentId: account.agentId, sessionKey: "fixture", matchedBy: "binding.peer" }) },
+      inbound: {
+        ingress: { resolveStable: async () => ({ ingress: { admission } }) },
+        buildContext: (f: any) => { assert.equal(f.extra.CommandInterpretationSuppressed, true); return f; },
+        dispatch: async () => { dispatched++; },
+      },
+    },
+  };
+  let admission = "pairing-required", participant = false, budget = false, dispatched = 0, checks = 0;
+  const transport = { botId: "44", signal: new AbortController().signal, typing: async () => {},
+    isDirectConversation: async (target: string, sender: string) => {
+      checks++; assert.deepEqual([target, sender], ["77", "33"]); return participant;
+    } } as any;
+  const run = () => dispatchInbound(ctx, transport, dm, () => {}, () => budget);
+  for (const botAllowFrom of [[], ["*"], ["333"]]) {
+    assert.equal(inboundTrigger(dm, { ...account, dmPolicy: "open", allowFrom: ["*"], botAllowFrom }, "44"), undefined);
+  }
+  assert.equal(inboundTrigger(dm, { ...account, dmPolicy: "open", botAllowFrom: ["33"] }, "33"), undefined);
+  await run(); // no pairing challenge or participant lookup
+  assert.equal(checks, 0);
+  admission = "dispatch";
+  await run();
+  assert.equal(checks, 1);
+  participant = true;
+  await run();
+  assert.equal(dispatched, 0);
+  budget = true;
+  await run();
+  assert.equal(dispatched, 1);
+});
+
 function queuedDmFixture() {
   const controller = new AbortController();
   const waitingTurn = Promise.withResolvers<void>();

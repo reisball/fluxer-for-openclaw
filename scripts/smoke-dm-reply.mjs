@@ -112,9 +112,9 @@ globalThis.WebSocket = class extends EventEmitter {
       session_id: "fixture-" + accountId, guilds: [],
     } }));
   }
-  message(id, channelType, sender = "40") {
+  message(id, channelType, sender = "40", bot = false) {
     this.frame({ op: 0, t: "MESSAGE_CREATE", s: Number(id), d: {
-      id, channel_type: channelType, channel_id: "22", author: { id: sender },
+      id, channel_type: channelType, channel_id: "22", author: { id: sender, bot },
       type: 0, content: "Hello in DM", mentions: [],
     } });
   }
@@ -592,5 +592,43 @@ for (const { session, binding, base, expected } of [
     clearRuntimeConfigSnapshot();
     setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-dm-reset");
   }
+}
+// A bot can reply in an admitted turn, but cannot establish a later send.
+const botCfg = structuredClone(cfg);
+botCfg.channels[channel].accounts.beta.botAllowFrom = ["40"];
+setRuntimeConfigSnapshot(botCfg);
+setActivePluginRegistry(registry, "fluxer-bot-dm-fixture");
+done = false;
+const botTarget = { cfg: botCfg, accountId: "beta", to: channel + ":22" };
+let botProof;
+const botRun = start("beta", botCfg, async ({ ctxPayload: p }) => {
+  assert.equal(p.CommandInterpretationSuppressed, true);
+  const toolContext = { ...buildThreadingToolContext({ config: botCfg, sessionCtx: p }), currentChatType: p.ChatType };
+  botProof = await plugin.actions.prepareSendPayload({ ctx: { cfg: botCfg, channel, accountId: "beta",
+    agentId: "fixture", requesterAccountId: "beta", requesterSenderId: p.SenderId, sessionKey: p.SessionKey,
+    toolContext }, to: botTarget.to, payload: { text: "Scoped bot reply" } });
+  assert.ok(botProof);
+  const revoked = structuredClone(botCfg);
+  revoked.channels[channel].accounts.beta.botAllowFrom = [];
+  setRuntimeConfigSnapshot(revoked);
+  try { await assert.rejects(plugin.outbound.sendPayload({ ...botTarget, payload: botProof }), { retryable: false }); }
+  finally { setRuntimeConfigSnapshot(botCfg); }
+  await plugin.outbound.sendPayload({ ...botTarget, payload: botProof });
+});
+try {
+  await waitFor(botRun.connected);
+  const count = posts.length;
+  sockets.get("beta").message("101", 1, "40", true);
+  await waitFor(() => done);
+  assert.deepEqual(postsSince(count), [["beta", "22", "Scoped bot reply", undefined],
+    ["beta", "22", "Automatic DM reply", "101"]]);
+  await assert.rejects(plugin.outbound.sendPayload({ ...botTarget, payload: botProof }), { retryable: false });
+  assert.equal(await plugin.actions.prepareSendPayload({ ctx: { cfg: botCfg, channel, accountId: "beta" },
+    to: botTarget.to, payload: { text: "Not established" } }), undefined);
+} finally {
+  botRun.abort.abort();
+  await botRun.task;
+  clearRuntimeConfigSnapshot();
+  setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-dm-reset");
 }
 console.log("OpenClaw " + version + " native DM tool, scoped transcript routing, and queue/adapter authorization smoke passed (mock Fluxer)");

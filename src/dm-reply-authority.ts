@@ -16,6 +16,7 @@ type Config = Parameters<ResolveIngress>[0]["cfg"];
 type Turn = {
   target: string;
   anchor: string;
+  senderIsBot: boolean;
   senderId: string;
   requesterId: string;
   agentId: string;
@@ -49,7 +50,9 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
   function beginTurn(turn: Turn) {
     if (signal.aborted || !resolveIngress) return;
     active.set(turn.anchor, turn);
-    try { established.remember(turn.target, turn.senderId); } catch { onStoreFailure(); }
+    if (!turn.senderIsBot) {
+      try { established.remember(turn.target, turn.senderId); } catch { onStoreFailure(); }
+    }
     return () => {
       if (active.get(turn.anchor) === turn) active.delete(turn.anchor);
     };
@@ -116,7 +119,7 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     const assertProof = () => {
       if (signal.aborted || proofs.get(key as string) !== proof || performance.now() >= proof.expiresAt ||
           target !== proof.target || (replyToId ?? undefined) !== proof.replyToId ||
-          (!turn && activeFor(target))) throw dmSendDenied();
+          (turn?.senderIsBot && active.get(turn.anchor) !== turn) || (!turn && activeFor(target))) throw dmSendDenied();
     };
     assertProof();
     const readConfig = () => getRuntimeConfigSnapshot() ?? config;
@@ -134,6 +137,7 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
         const cfg = readConfig();
         const current = resolveChannelAccount(cfg, account.accountId);
         if (!current.enabled || configurationError(current) || current.dmPolicy === "disabled" ||
+            (turn?.senderIsBot && !current.botAllowFrom.includes(senderId)) ||
             current.origin !== account.origin || current.token !== account.token) throw dmSendDenied();
         if (proof.requesterId != null) {
           const scope = accountCommandScope(cfg, current);
