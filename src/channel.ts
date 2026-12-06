@@ -44,7 +44,7 @@ export type FluxerMenuRequest = {
 export type FluxerCommandIngress = CommandDeps & {
   onMenu?: (request: FluxerMenuRequest) => Promise<boolean>;
   onAdmittedDmDispatch?: (turn: {
-    target: string; anchor: string; senderId: string; requesterId: string;
+    target: string; anchor: string; senderId: string; senderIsBot: boolean; requesterId: string;
     agentId: string; sessionKey: string;
   }) => (() => void) | undefined;
 };
@@ -421,10 +421,10 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
   const direct = message.scope === "direct";
   if (!isId(botId) || !isId(message.id) || !isId(message.senderId) ||
       !isId(message.channelId) || typeof message.senderIsBot !== "boolean" || message.senderId === botId) return;
+  if (message.senderIsBot && !account.botAllowFrom.includes(message.senderId)) return;
   if (direct) {
-    if (message.guildId !== undefined || message.senderIsBot || account.dmPolicy === "disabled") return;
-  } else if ((message.senderIsBot && !account.botAllowFrom.includes(message.senderId)) ||
-      !acceptsCommunity(account, message.guildId) || !acceptsChannel(account, message.channelId)) return;
+    if (message.guildId !== undefined || account.dmPolicy === "disabled") return;
+  } else if (!acceptsCommunity(account, message.guildId) || !acceptsChannel(account, message.channelId)) return;
   if (!direct && !acceptsCommunitySender(account, message.channelId, message.senderId)) return;
   const mention = message.mentionedIds.includes(botId);
   const reply = isId(message.referenceId) && message.referencedAuthorId === botId;
@@ -615,7 +615,7 @@ async function prepareDirectIngress(
   });
   if (abortSignal.aborted) return;
   if (channelIngress.ingress.admission !== "dispatch") {
-    if (issuePairingChallenge && channelIngress.ingress.admission === "pairing-required") {
+    if (!message.senderIsBot && issuePairingChallenge && channelIngress.ingress.admission === "pairing-required") {
       const { createChannelPairingChallengeIssuer } = await import("openclaw/plugin-sdk/channel-pairing");
       abortSignal.throwIfAborted();
       const issue = createChannelPairingChallengeIssuer({
@@ -631,6 +631,8 @@ async function prepareDirectIngress(
     }
     return;
   }
+  if (message.senderIsBot && (!account.botAllowFrom.includes(message.senderId) ||
+      !await transport.isDirectConversation(message.channelId, message.senderId, abortSignal) || abortSignal.aborted)) return;
   return { route, channelIngress };
 }
 
@@ -809,7 +811,7 @@ async function dispatchPreparedInbound(
     stoppable: !!onDispatch,
     onDispatch(activeRoute, stop) {
       const endDm = direct && commands?.onAdmittedDmDispatch?.({
-        target: message.channelId, anchor: message.id, senderId: message.senderId,
+        target: message.channelId, anchor: message.id, senderId: message.senderId, senderIsBot: message.senderIsBot,
         requesterId: sender.id, agentId: activeRoute.agentId, sessionKey: activeRoute.sessionKey,
       });
       const endActive = onDispatch?.(activeRoute, stop);

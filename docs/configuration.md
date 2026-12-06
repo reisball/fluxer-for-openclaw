@@ -69,7 +69,7 @@ Without filters, anyone who can post in a community channel the bot can read and
 | `channelId`, `channels` | One channel or a map keyed by allowed channel IDs (up to 256); never combine them. An entry can be empty or set `requireMention` for that channel. No channel restriction by default. |
 | `requireMention` | Human messages must mention or reply to the bot if true. Defaults to true with `channelId`, false otherwise. A channel entry overrides the account setting. |
 | `channelAllowFrom` | Map exact channel IDs to allowed inbound sender IDs. Unlisted channels remain unrestricted by this map. Threads and forum posts do not inherit a parent's list. Pair with a channel filter to exclude other channels. |
-| `botAllowFrom`, `botRequireMention` | Other bots are ignored unless listed (default empty; up to 256 distinct IDs). Listed bots must also mention or reply by default. |
+| `botAllowFrom`, `botRequireMention` | Other bots are ignored unless listed (default empty; up to 256 distinct IDs). In community channels, listed bots must also mention or reply by default. |
 | `botLoop` | Per sending bot and channel: `maxEvents` 12 (1–120) per `windowSeconds` 60 (1–600); exceeding the limit starts a `cooldownSeconds` of 60 (1–3,600). |
 
 Example account settings: allow two channels in one community, requiring a mention and restricting senders in the first.
@@ -92,8 +92,10 @@ Set `dmPolicy` and `allowFrom` (default empty) for the bot, **and** add a matchi
 | --- | --- |
 | `disabled` (default) | Nobody via DM. |
 | `allowlist` | Only configured senders. Example: `{"dmPolicy":"allowlist","allowFrom":["234567890123456789"]}`. |
-| `pairing` | New senders get a code in the DM. Run `openclaw pairing approve fluxer-for-openclaw <code>` (add `--account <id>` for a named bot), then have the sender send a new DM. Approvals are account-specific. |
+| `pairing` | New human senders get a code in the DM. Run `openclaw pairing approve fluxer-for-openclaw <code>` (add `--account <id>` for a named bot), then have the sender send a new DM. Approvals are account-specific. |
 | `open` | Anyone Fluxer allows to DM the bot. Requires explicit `"allowFrom": ["*"]`. |
+
+A bot DM must pass **both** the receiving account’s exact `botAllowFrom` list and its current DM policy, even under `open`. For example, with `allowlist`, put the bot ID in both `botAllowFrom` and `allowFrom`. The plugin verifies the sole other participant with Fluxer. Listed bots do not get pairing challenges or command privileges; their messages are subject to the bot loop guard. Replies are limited to the admitted conversation; a bot DM does not establish proactive outbound access. This does not open DMs or override the Fluxer instance’s delivery restrictions.
 
 When leaving open access, **remove the wildcard**; changing only the policy does not restrict access under pairing or allowlist. Before approving a DM-only user, set `commands.ownerAllowFrom` to your intended owner: with no owner configured, the CLI also makes the first approved sender a command owner.
 
@@ -112,7 +114,7 @@ Named bots isolate DM history by account and peer. The flat bot honors OpenClaw'
 
 Replies stay in the inbound DM. During that turn, `message` can send text or attachments through the same bot; for a linked reply use the triggering ID as `replyTo`.
 
-After an admitted user has sent the bot a one-to-one DM, native outbound delivery can also send proactive messages to that **existing DM channel ID**, including after a restart. Select the same Fluxer account and use `fluxer-for-openclaw:<dm-channel-id>` (not the user's ID). The plugin remembers only the participant ID under the instance, bot identity, account and conversation. It checks current DM policy (including pairing approval) and verifies the participant with Fluxer before sending. A session, allowlist entry or pairing approval alone does not establish a conversation; existing users must send a DM after upgrading before later delivery is available. The bot never creates a DM or sends to a group DM. OpenClaw's own restrictions on who can invoke outbound delivery still apply.
+After an admitted human user has sent the bot a one-to-one DM, native outbound delivery can also send proactive messages to that **existing DM channel ID**, including after a restart. Select the same Fluxer account and use `fluxer-for-openclaw:<dm-channel-id>` (not the user's ID). The plugin remembers only the participant ID under the instance, bot identity, account and conversation. It checks current DM policy (including pairing approval) and verifies the participant with Fluxer before sending. A session, allowlist entry or pairing approval alone does not establish a conversation; existing users must send a DM after upgrading before later delivery is available. The bot never creates a DM or sends to a group DM. OpenClaw's own restrictions on who can invoke outbound delivery still apply.
 
 A message-tool send must come from the participant's own Fluxer DM, on the same account, agent and scoped session. Host-native message actions without a tool or requester context can also deliver. Delivery paths that skip action preparation (including forced or persistence-only sends) do not expose enough origin information to authorize a DM. While an inbound turn is active in the DM, only its authorized reply can be prepared. An overlapping proactive send can be rejected between parts; already delivered parts are not recalled. A current matching inbound agent binding is required for delivery and transcript routing.
 
