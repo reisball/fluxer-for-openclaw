@@ -45,6 +45,24 @@ const nativeModules = {
     recovery: "delivery-queue-recovery-Cw6EXLIG.mjs",
     tools: "openclaw-tools-DDKT7FNr.mjs", snapshot: "runtime-snapshot-DDWPe61R.mjs",
   },
+  "2026.12.3": {
+    runner: "agent-runner-utils-Cy9_XeX-.mjs",
+    channels: "channels-Bnt1dHyl.mjs", registry: "runtime-BvoNjTSv.mjs", empty: "registry-empty-BemZ6KCg.mjs",
+    discovery: "message-action-discovery-C4gcrEC4.mjs", dispatch: "message-action-dispatch-DLI8dy26.mjs",
+    discover: "f", discoverySteps: "c",
+    cron: "delivery-target-CFsWzy1Z.mjs", agent: "agent-delivery-jMywYqPH.mjs",
+    recovery: "delivery-queue-recovery-BSc5Bf-9.mjs",
+    tools: "openclaw-tools-CY8jT349.mjs", snapshot: "runtime-snapshot-CnTlGWGr.mjs",
+  },
+  "2026.12.6-beta.1": {
+    runner: "agent-runner-utils-DZnLa2Zi.mjs",
+    channels: "channels-CoHcgCIJ.mjs", registry: "runtime-D0gucSw7.mjs", empty: "registry-empty-CyuxTfD4.mjs",
+    discovery: "message-action-discovery-Cf00ChZH.mjs", dispatch: "message-action-dispatch-8VJjBCLZ.mjs",
+    discover: "f", discoverySteps: "c",
+    cron: "delivery-target-2Xjj1PmK.mjs", agent: "agent-delivery-CnFN9Aq0.mjs",
+    recovery: "delivery-queue-recovery-5zG4cFs-.mjs",
+    tools: "openclaw-tools-X3yU-TBq.mjs", snapshot: "runtime-snapshot-BXXzyZ0a.mjs",
+  },
 }[version];
 const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await sdk("channel-inbound");
 const { resolveAgentRoute } = await sdk("routing");

@@ -23,7 +23,7 @@
     "form-data-encoder": "4.1.0"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.11.12"
+    "openclaw": ">=2026.11.12 || >=2026.12.6-beta.1 <2026.12.6"
   },
   "devDependencies": {
     "esbuild": "0.28.1"
@@ -40,7 +40,7 @@
       "blurb": "Fluxer community messages and opt-in direct messages."
     },
     "compat": {
-      "pluginApi": ">=2026.11.12"
+      "pluginApi": ">=2026.11.12 || >=2026.12.6-beta.1 <2026.12.6"
     },
     "build": {
       "openclawVersion": "2026.11.12"

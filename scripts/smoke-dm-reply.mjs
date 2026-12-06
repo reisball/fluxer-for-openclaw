@@ -38,6 +38,20 @@ const native = {
     route: "agent-runner-utils-DgRqLS7i.mjs", policy: "runtime-policy-session-key-DuRtrvh2.mjs",
     outboundSession: "outbound-session-rvmEpG8K.mjs", deliveryPlan: "agent-delivery-CYFA8v08.mjs",
   },
+  "2026.12.3": {
+    registry: "runtime-BvoNjTSv.mjs", empty: "registry-empty-BemZ6KCg.mjs",
+    runner: "message-action-runner-CK945Ko4.mjs", tools: "openclaw-tools-CY8jT349.mjs",
+    turn: "message-action-turn-capability-pfTD8FTQ.mjs", mint: "i", revoke: "u",
+    route: "agent-runner-utils-Cy9_XeX-.mjs", policy: "runtime-policy-session-key-DuRtrvh2.mjs",
+    outboundSession: "outbound-session-BLz_UsHL.mjs", deliveryPlan: "agent-delivery-jMywYqPH.mjs",
+  },
+  "2026.12.6-beta.1": {
+    registry: "runtime-D0gucSw7.mjs", empty: "registry-empty-CyuxTfD4.mjs",
+    runner: "message-action-runner-OP1ZiGEd.mjs", tools: "openclaw-tools-X3yU-TBq.mjs",
+    turn: "message-action-turn-capability-ClZ_kwjm.mjs", mint: "i", revoke: "u",
+    route: "agent-runner-utils-DZnLa2Zi.mjs", policy: "runtime-policy-session-key-rbVx2k7m.mjs",
+    outboundSession: "outbound-session-D9w1pYIU.mjs", deliveryPlan: "agent-delivery-CnFN9Aq0.mjs",
+  },
 }[version];
 assert.ok(native, "Update native smoke bindings for " + version);
 // Only this test fixture imports private exact-version native host entry points.

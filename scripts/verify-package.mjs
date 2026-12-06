@@ -20,7 +20,8 @@ try {
   assert.equal(pkg.private, true);
   assert.equal(pkg.license, "Apache-2.0");
   assert.match(read("LICENSE"), /Apache License[\s\S]+Version 2\.0, January 2004/);
-  assert.equal(pkg.openclaw.compat.pluginApi, ">=2026.11.12");
+  assert.equal(pkg.openclaw.compat.pluginApi, ">=2026.11.12 || >=2026.12.6-beta.1 <2026.12.6");
+  assert.equal(pkg.peerDependencies.openclaw, pkg.openclaw.compat.pluginApi);
   assert.equal(pkg.openclaw.build.openclawVersion, "2026.11.12");
   assert.equal(manifest.id, channelId);
   assert.equal(manifest.name, displayName);

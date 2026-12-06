@@ -23,6 +23,8 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
     "2026.11.12": ["runtime-Bt3Mq61b.mjs", "registry-empty-DczuQDzf.mjs"],
     "2026.12.1": ["runtime-Bp-aPyRe.mjs", "registry-empty-BemZ6KCg.mjs"],
     "2026.12.2": ["runtime-DLcc1auB.mjs", "registry-empty-BemZ6KCg.mjs"],
+    "2026.12.3": ["runtime-BvoNjTSv.mjs", "registry-empty-BemZ6KCg.mjs"],
+    "2026.12.6-beta.1": ["runtime-D0gucSw7.mjs", "registry-empty-CyuxTfD4.mjs"],
   }[version];
   if (!bindings && !process.env.OPENCLAW_SDK_ROOT) return t.skip("Requires a pinned SDK smoke version");
   assert.ok(bindings, "Update native TTS fixture bindings for " + version);
