@@ -18,7 +18,7 @@ process.env.OPENCLAW_CONFIG_PATH = join(stateDir, "openclaw.json");
 process.env.FLUXER_BOT_TOKEN = "fixture-token-not-a-secret";
 const sdkPath = join(staged, "node_modules/openclaw");
 const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8"));
-assert.ok(["2026.11.12", "2026.12.1-beta.3", "2026.12.1", "2026.12.2"].includes(version), "Use a pinned SDK fixture");
+assert.ok(["2026.11.12", "2026.12.1-beta.3", "2026.12.1", "2026.12.2", "2026.12.3", "2026.12.6-beta.1"].includes(version), "Use a pinned SDK fixture");
 const { getMediaDir, encodePngRgba, saveMediaBuffer } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/media-runtime.js")));
 const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-inbound.js")));
 const { resolveStableChannelMessageIngress } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-ingress-runtime.js")));
@@ -333,7 +333,7 @@ assert.equal(entry.id, channel);
 assert.equal(entry.name, "Fluxer for OpenClaw");
 assert.equal(plugin.id, channel);
 assert.deepEqual(plugin.meta, JSON.parse(await readFile(join(staged, "package.json"), "utf8")).openclaw.channel);
-assert.equal(plugin.messaging.targetResolver.hint, "fluxer-for-openclaw:<channel-id>");
+assert.equal(plugin.messaging.targetResolver.hint, "fluxer-for-openclaw:<channel-id> or user:<user-id>");
 assert.equal(plugin.capabilities.media, true);
 assert.deepEqual(plugin.capabilities.tts.voice, {
   synthesisTarget: "audio-file",
@@ -797,7 +797,7 @@ try {
   for (const [id, file, bytes, type, suffix] of [
     ["28", inboundDocx, docxBytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", /\.docx$/],
     // The pinned stable SDK classifies this ZIP by its .jar extension.
-    ["29", mislabeledZip, zipBytes, ...(["2026.12.1", "2026.12.2"].includes(version)
+    ["29", mislabeledZip, zipBytes, ...(["2026.12.1", "2026.12.2", "2026.12.3", "2026.12.6-beta.1"].includes(version)
       ? ["application/java-archive", /\.jar$/] : ["application/zip", /\.zip$/])],
   ]) {
     socket.message(id, { content: "", attachments: [file] });
@@ -1642,7 +1642,7 @@ for (const [accountId, dmPolicy] of [
 
     if (dmPolicy === "allowlist") {
       // Allow the target past the local channel filter, then prove that
-      // explicit outbound still rejects a confirmed DM after the channel lookup.
+      // an unprepared adapter call to a known DM fails before platform lookup.
       const explicitConfig = { ...dmConfig, channels: {
         [channel]: named ? { accounts: { [accountId]: {
           ...dmConfig.channels[channel].accounts[accountId], channelId: undefined,
@@ -1650,12 +1650,8 @@ for (const [accountId, dmPolicy] of [
       } };
       await assert.rejects(plugin.outbound.sendText({
         cfg: explicitConfig, accountId, to: dmAddress, text: "Not an explicit DM",
-      }), {
-        name: "PlatformMessageNotDispatchedError",
-        message: "Fluxer DM send requires an authorized reply to the current direct conversation",
-        retryable: false,
-      });
-      assert.deepEqual(dmRequests.map(request => request.kind), [...trafficKinds, "lookup"]);
+      }), { name: "PlatformMessageNotDispatchedError", retryable: false });
+      assert.deepEqual(dmRequests.map(request => request.kind), trafficKinds);
     }
     assert.equal(posts.length, beforeCommunityPosts, "DM replies must not use the configured community channel");
     if (dmPolicy === "allowlist") {

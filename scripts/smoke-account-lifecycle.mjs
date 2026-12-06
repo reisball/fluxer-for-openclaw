@@ -93,11 +93,13 @@ async function checkAccountLifecycle() {
   };
 
   function start(accountId) {
-    const run = { abort: new AbortController(), status: { accountId } };
+    const run = { abort: new AbortController(), status: { accountId }, logs: [] };
     runs.push(run);
     run.task = plugin.gateway.startAccount({
       cfg, accountId, account: plugin.config.resolveAccount(cfg, accountId),
       abortSignal: run.abort.signal, channelRuntime,
+      log: Object.fromEntries(["info", "warn", "error"].map(level =>
+        [level, line => run.logs.push([level, JSON.parse(line).event])])),
       getStatus: () => run.status, setStatus: status => { run.status = status; },
     });
     run.task.then(() => { run.settled = true; }, () => { run.settled = true; });
@@ -133,6 +135,7 @@ async function checkAccountLifecycle() {
 
     sockets[0].close(1006);
     await waitFor(() => primary.status.connected === false, "Reconnectable close must mark the primary disconnected");
+    assert.ok(primary.logs.some(([level, event]) => level === "warn" && event === "fluxer_gateway_disconnected"));
     await waitFor(() => sockets[2]?.resume, "Primary must try to resume its original session");
     assert.equal(sockets[2].url, allowedGateways[0]);
     assert.deepEqual(sockets[2].resume, { token, session_id: "fixture-primary-session", seq: 1 });
@@ -145,6 +148,11 @@ async function checkAccountLifecycle() {
 
     sockets[2].frame({ op: 0, t: "RESUMED", s: 2, d: null });
     await waitFor(() => primary.status.connected === true, "RESUMED must restore the primary's connected status");
+
+    sockets[2].close(4004);
+    await assert.rejects(primary.task, /Fluxer connection failed/);
+    assert.equal(primary.status.connected, false);
+    assert.deepEqual(primary.logs.filter(([level]) => level === "error"), [["error", "fluxer_gateway_auth_failed"]]);
   } finally {
     for (const run of runs) run.abort.abort();
     try {

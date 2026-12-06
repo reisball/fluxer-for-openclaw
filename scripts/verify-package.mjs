@@ -20,7 +20,8 @@ try {
   assert.equal(pkg.private, true);
   assert.equal(pkg.license, "Apache-2.0");
   assert.match(read("LICENSE"), /Apache License[\s\S]+Version 2\.0, January 2004/);
-  assert.equal(pkg.openclaw.compat.pluginApi, ">=2026.11.12");
+  assert.equal(pkg.openclaw.compat.pluginApi, ">=2026.11.12 || >=2026.12.6-beta.1 <2026.12.6");
+  assert.equal(pkg.peerDependencies.openclaw, pkg.openclaw.compat.pluginApi);
   assert.equal(pkg.openclaw.build.openclawVersion, "2026.11.12");
   assert.equal(manifest.id, channelId);
   assert.equal(manifest.name, displayName);
@@ -44,6 +45,7 @@ try {
   const idList = { type: "array", items: exactId };
   assert.deepEqual(cfg.schema.properties.guildId, exactId);
   assert.deepEqual(cfg.schema.properties.guildIds, idList);
+  assert.deepEqual(cfg.schema.properties.outboundDmRecipients, idList);
   assert.deepEqual(cfg.schema.properties.channelAllowFrom, {
     type: "object", propertyNames: { pattern: exactId.pattern }, additionalProperties: idList,
   });
@@ -128,6 +130,7 @@ try {
       symlinkSync(resolve("node_modules", dependency), join(deps, dependency), "dir");
     }
     symlinkSync(resolve(process.env.OPENCLAW_SDK_ROOT), join(deps, "openclaw"), "dir");
+    execFileSync(process.execPath, ["scripts/smoke-community-multipart.mjs", staged, join(temp, "multipart-state")], { stdio: "inherit" });
     execFileSync(process.execPath, ["scripts/smoke-channel-package.mjs", staged, join(temp, "state")], { stdio: "inherit" });
     execFileSync(process.execPath, ["scripts/smoke-multi-account.mjs", staged, join(temp, "accounts-state")], { stdio: "inherit" });
     execFileSync(process.execPath, ["scripts/smoke-dm-reply.mjs", staged, join(temp, "dm-state")], { stdio: "inherit" });

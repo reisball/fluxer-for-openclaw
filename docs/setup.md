@@ -2,13 +2,16 @@
 
 Start with the [plugin installed](../README.md#getting-started) and an existing OpenClaw agent.
 
-## 1. Invite the bot
+## 1. Create and invite the bot
 
-Create a private bot in Fluxer and invite it to your community. Give it permission to view the test channel and send messages there.
+1. Open [Applications in Fluxer](https://web.fluxer.app/settings/user?tab=applications), or open **Applications** in user settings on your own instance.
+2. Select **Create application**, enter an application name, and select **Create**. Fluxer creates the bot account along with the application.
+3. Under **Secrets & tokens**, copy the **Bot token** to a password manager for the connection step below. The application ID and client secret are not bot tokens. Never share the token or commit it to source control.
+4. Turn off **Public bot** and save the change before inviting the bot to your community. Give it permission to view the test channel and send messages there.
 
 ## 2. Connect it to an agent
 
-Set `FLUXER_BOT_TOKEN` in the Gateway’s protected environment. Merge the following entries into your OpenClaw configuration, preserving existing bindings. Replace `https://fluxer.example` with your instance’s HTTPS origin and both occurrences of `example-agent` with your agent ID.
+Set `FLUXER_BOT_TOKEN` to the saved bot token in the Gateway’s protected environment. Merge the following entries into your OpenClaw configuration, preserving existing bindings. Replace `https://fluxer.example` with your instance’s HTTPS origin and both occurrences of `example-agent` with your agent ID.
 
 ```json
 {

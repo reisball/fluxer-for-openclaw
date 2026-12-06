@@ -63,6 +63,7 @@ function setup(t: TestContext, overrides: {
   deleteStatus?: number;
   editResult?: object;
   hangOnSend?: boolean;
+  onOpenDm?: (url: string, init: RequestInit) => Promise<Response>;
   onSend?: (url: string, init: RequestInit) => Promise<Response>;
   media?: (url: string) => Response;
   saveMediaStream?: MediaStreamWriter;
@@ -85,6 +86,9 @@ function setup(t: TestContext, overrides: {
       return Response.json({ url: overrides.registeredGateway ?? discoveredGateway, shards: 1 }, {
         status: overrides.gatewayStatus ?? 200,
       });
+    }
+    if (request === api.replace(/\/$/, "") + "/v1/users/@me/channels" && overrides.onOpenDm) {
+      return overrides.onOpenDm(request, init);
     }
     if (request === api.replace(/\/$/, "") + "/v1/channels/20") {
       return Response.json({ id: "20", guild_id: "30" });
@@ -114,6 +118,7 @@ function setup(t: TestContext, overrides: {
       if (init.method === "DELETE") return new Response(null, { status: overrides.deleteStatus ?? 204 });
       return Response.json(overrides.editResult ?? { id: "101", channel_id: "20" }, { status: overrides.editStatus ?? 200 });
     }
+    if (request.startsWith(api + "/v1/channels/20/messages/101/reactions/")) return new Response(null, { status: 204 });
     if (request === api.replace(/\/$/, "") + "/v1/channels/20/typing") return new Response(null, { status: 204 });
     if (request.includes("/attachments/") && overrides.media) return overrides.media(request);
     throw new Error("Unexpected URL (no network fallback)");
@@ -345,6 +350,26 @@ test("contains reaction callback errors without leaking them or interrupting lat
   assert.equal(messages.length, 1);
 });
 
+test("sends stickers as single-use JSON with unchanged mention controls", async (t) => {
+  const { calls, promise } = setup(t);
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  assert.equal(await transport.sendStickers("20", ["70", "71"]), "101");
+
+  const posts = calls.filter(({ init }) => init.method === "POST");
+  assert.equal(posts.length, 1);
+  const [{ url, init }] = posts;
+  assert.ok(init.body instanceof ReadableStream);
+  assert.equal((init as RequestInit & { duplex?: string }).duplex, "half");
+  const request = new Request(url, init);
+  assert.equal(request.headers.get("content-type"), "application/json");
+  assert.deepEqual(await request.json(), {
+    allowed_mentions: { parse: [], replied_user: false }, sticker_ids: ["70", "71"],
+  });
+  assert.equal(request.bodyUsed, true);
+});
+
 test("sends unpinged native reply and plain messages; typing uses the scoped route", async (t) => {
   const { calls, promise } = setup(t);
   await nextTurn();
@@ -492,6 +517,21 @@ test("reconnect resumes the identified shard and preserves replayed messages", a
   assert.deepEqual(events, ["ready", "fluxer_gateway_disconnected", "ready"]);
 });
 
+
+test("own reaction path limit applies after normalization; stopped transport cannot mutate", async (t) => {
+  const { calls, promise } = setup(t);
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const name = "a".repeat(61);
+  await transport.setOwnReaction("20", "101", "<a:" + name + ":42>", false);
+  assert.equal(calls.at(-1)?.url, origin + "/api/v1/channels/20/messages/101/reactions/" + name + "%3A42/@me");
+  const count = calls.length;
+  await assert.rejects(transport.setOwnReaction("20", "101", name + "a:42", false), /emoji_invalid/);
+  await transport.stop();
+  await assert.rejects(transport.setOwnReaction("20", "101", "👍", true), /transport_stopped/);
+  assert.equal(calls.length, count);
+});
 
 test("explicit outbound community lookup requires a matching accessible Fluxer channel with a valid guild", async (t) => {
   const { calls, promise } = setup(t);
@@ -1156,4 +1196,76 @@ test("native DELETE targets only the returned message ID, without a body, redire
       assert.equal(calls.filter(({ init }) => init.method === "DELETE").length, 1);
     });
   }
+});
+
+test("bot opens or reuses only the exact one-to-one recipient's channel", async (t) => {
+  const ids = new Map([["601", "501"], ["602", "502"]]);
+  const peers: string[] = [];
+  const { calls, promise } = setup(t, { onOpenDm: async (url, init) => {
+    assert.equal(url, origin + "/api/v1/users/@me/channels");
+    assert.equal(init.method, "POST");
+    assert.equal(init.redirect, "error");
+    assert.equal(new Headers(init.headers).get("authorization"), "Bot " + token);
+    assert.equal(new Headers(init.headers).get("content-type"), "application/json");
+    const payload = await new Response(init.body).json();
+    assert.deepEqual(Object.keys(payload), ["recipient_id"]);
+    peers.push(payload.recipient_id);
+    return Response.json({ id: ids.get(payload.recipient_id), type: 1, recipients: [{ id: payload.recipient_id }] });
+  } });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  for (const id of ["601", "602", "601"]) assert.equal(await transport.openDirectConversation(id), ids.get(id));
+  assert.deepEqual(peers, ["601", "602", "601"]);
+  const count = calls.length;
+  for (const bad of ["99", "0601", "0", "9223372036854775808", "@alice", ""]) {
+    await assert.rejects(transport.openDirectConversation(bad), /fluxer_dm_recipient_invalid/);
+  }
+  await assert.rejects(transport.openDirectConversation("601", AbortSignal.abort()), /fluxer_request_aborted/);
+  await transport.stop();
+  await assert.rejects(transport.openDirectConversation("601"), /fluxer_transport_stopped/);
+  assert.equal(calls.length, count);
+});
+
+test("opening a DM rejects provider failures and malformed or misrouted channels without fallback", async (t) => {
+  const valid = { id: "501", type: 1, recipients: [{ id: "601" }] };
+  let reply: Response;
+  const { calls, promise } = setup(t, { onOpenDm: async () => reply });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  for (const patch of [{ id: 501 }, { id: "0501" }, { id: "9223372036854775808" }, { type: 3 }, { type: "1" },
+    { guild_id: "702" }, { recipients: undefined }, { recipients: [] }, { recipients: [{ id: "602" }] },
+    { recipients: [{ id: 601 }] }, { recipients: [{ id: "99" }] }, { recipients: [{ id: "601" }, { id: "99" }] }]) {
+    const count = calls.length;
+    reply = Response.json({ ...valid, ...patch });
+    await assert.rejects(transport.openDirectConversation("601"), /fluxer_dm_open_unconfirmed/);
+    assert.equal(calls.length, count + 1);
+  }
+  for (const status of [201, 403, 429, 500]) {
+    const count = calls.length;
+    reply = Response.json(valid, { status });
+    await assert.rejects(transport.openDirectConversation("601"), status === 429 ? /rate_limited/ : /dm_open_unconfirmed/);
+    assert.equal(calls.length, count + 1);
+  }
+});
+
+test("HTTP 421 cannot replay a DM open or its single-attempt first message on the wire", async (t) => {
+  const requests: string[] = [];
+  const server = createServer(async (req, res) => {
+    for await (const _chunk of req) { /* consume before rejection */ }
+    requests.push(req.url!);
+    res.writeHead(421).end();
+  });
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  const proxy = (url: string, init: RequestInit) => originalFetch("http://127.0.0.1:" + port + new URL(url).pathname, init);
+  const { promise } = setup(t, { onOpenDm: proxy, onSend: proxy });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  await assert.rejects(transport.openDirectConversation("601"), /dm_open_unconfirmed/);
+  await assert.rejects(transport.send("20", "First", undefined, { singleAttempt: true }), /send_unconfirmed/);
+  assert.deepEqual(requests, ["/api/v1/users/@me/channels", "/api/v1/channels/20/messages"]);
 });

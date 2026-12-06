@@ -1,3 +1,4 @@
+import { inboundStickers } from "./stickers.ts";
 import { randomBytes } from "node:crypto";
 import {
   ChannelType,
@@ -31,6 +32,7 @@ export interface FluxerMessage {
   senderIsBot: boolean;
   text: string;
   mentionedIds: string[];
+  stickers?: ReturnType<typeof inboundStickers>;
   referencedAuthorId?: string;
   referencedText?: { content: string; authorIsBot: boolean };
   referenceId?: string;
@@ -50,14 +52,17 @@ export interface FluxerReaction {
 
 export const messageTextLimit = 3_900;
 
-export interface SendOptions { signal?: AbortSignal; silent?: boolean }
+export interface SendOptions { signal?: AbortSignal; silent?: boolean; singleAttempt?: boolean }
 
 export interface Transport {
   readonly signal: AbortSignal;
   botId: string;
   resolveOutboundChannel(channelId: string): Promise<{ kind: "direct" } | { kind: "community"; guildId: string } | undefined>;
+  openDirectConversation(recipientId: string, signal?: AbortSignal): Promise<string>;
   isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
+  sendStickers(channelId: string, ids: string[], signal?: AbortSignal): Promise<string>;
+  setOwnReaction(channelId: string, messageId: string, emoji: string, remove: boolean, signal?: AbortSignal): Promise<void>;
   editText(channelId: string, messageId: string, text: string): Promise<void>;
   deleteMessage(channelId: string, messageId: string): Promise<void>;
   sendAttachments(channelId: string, attachments: readonly OutboundAttachment[], caption?: string,
@@ -94,6 +99,21 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+
+const maxProviderId = "9223372036854775807";
+const directId = (value: unknown): value is string =>
+  snowflake(value) && value[0] !== "0" && (value.length < maxProviderId.length ||
+    (value.length === maxProviderId.length && value <= maxProviderId));
+
+function matchesDirectPeer(channel: Record<string, unknown>, peer: string) {
+  return channel.type === ChannelType.DM && channel.guild_id == null &&
+    Array.isArray(channel.recipients) && channel.recipients.length === 1 &&
+    record(channel.recipients[0])?.id === peer;
+}
+
+function oneShotJson(payload: object) {
+  return ReadableStream.from([Buffer.from(JSON.stringify(payload))]);
+}
 
 // Both batch producers in the gateway cap individual frames at 512 entries.
 const reactionBatchLimit = 512;
@@ -201,6 +221,7 @@ function normalizeMessage(
     }
   }
 
+  const stickers = direct ? [] : inboundStickers(data.stickers);
   const senderName = typeof author.name === "string"
     ? author.name.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, 128).replace(/[\uD800-\uDBFF]$/, "")
     : "";
@@ -218,6 +239,7 @@ function normalizeMessage(
   return {
     id: data.id, ...(direct ? { scope: "direct" } : { guildId }), channelId: data.channel_id,
     senderId: author.id, ...(senderName ? { senderName } : {}), senderIsBot: author.bot,
+    ...(stickers.length ? { stickers } : {}),
     text: data.content, mentionedIds: [...mentionedIds],
     ...(referenceId === undefined ? {} : { referenceId }),
     ...(referencedAuthorId === undefined ? {} : { referencedAuthorId }),
@@ -266,6 +288,7 @@ function validatedDiscovery(value: unknown, origin: string) {
 async function request(url: string, signal: AbortSignal, token?: string, method = "GET", body?: object) {
   try {
     const upload = body instanceof FormDataEncoder ? body : undefined;
+    const stream = upload ? ReadableStream.from(upload.encode()) : body instanceof ReadableStream ? body : undefined;
     const response = await fetch(url, {
       method, signal, redirect: "error",
       headers: {
@@ -274,9 +297,8 @@ async function request(url: string, signal: AbortSignal, token?: string, method 
         ...upload?.headers,
         ...(body && !upload ? { "Content-Type": "application/json" } : {}),
       },
-      // Native fetch may replay FormData on 421. A stream has no reusable
-      // source, while the encoder still supplies the exact multipart length.
-      ...(upload ? { body: ReadableStream.from(upload.encode()), duplex: "half" as const }
+      // A stream has no reusable source for native fetch to replay on HTTP 421.
+      ...(stream ? { body: stream, duplex: "half" as const }
         : body ? { body: JSON.stringify(body) } : {}),
     });
     if (response.ok) {
@@ -469,6 +491,7 @@ export async function createTransport({
         if (!snowflake(channelId)) return;
         const result = await request(api + Routes.channel(channelId),
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]), token);
+        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
         const channel = record(result.data);
         if (result.status !== 200 || channel?.id !== channelId) return;
         if (channel.type === ChannelType.DM && channel.guild_id == null) return { kind: "direct" };
@@ -476,25 +499,57 @@ export async function createTransport({
           return { kind: "community", guildId: channel.guild_id };
         }
       },
+      async openDirectConversation(recipientId, signal) {
+        requireActive();
+        if (!directId(recipientId) || recipientId === id) throw new TransportError("fluxer_dm_recipient_invalid");
+        if (signal?.aborted) throw new TransportError("fluxer_request_aborted");
+        const result = await post(Routes.userMeChannels(), 5_000, oneShotJson({ recipient_id: recipientId }), signal);
+        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+        const channel = record(result.data);
+        if (result.status !== 200 || !channel || !directId(channel.id) || !matchesDirectPeer(channel, recipientId)) {
+          throw new TransportError("fluxer_dm_open_unconfirmed");
+        }
+        return channel.id;
+      },
       async isDirectConversation(channelId, senderId, signal) {
         requireActive();
         if (!snowflake(channelId) || !snowflake(senderId) || senderId === id) return false;
         const result = await request(api + Routes.channel(channelId),
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000), ...(signal ? [signal] : [])]), token);
         const channel = record(result.data);
-        return result.status === 200 && channel?.id === channelId &&
-          channel.type === ChannelType.DM && channel.guild_id == null &&
-          Array.isArray(channel.recipients) && channel.recipients.length === 1 &&
-          record(channel.recipients[0])?.id === senderId;
+        return result.status === 200 && channel?.id === channelId && matchesDirectPeer(channel, senderId);
       },
       async send(channelId, text, replyToId, options) {
         const envelope = messageEnvelope(channelId, replyToId);
         validateText(text);
-        return confirmedId(await post(Routes.channelMessages(channelId), 10_000, {
+        const payload = {
           ...envelope,
           content: text,
           flags: (linkPreview ? 0 : MessageFlags.SuppressEmbeds) | (options?.silent ? MessageFlags.SuppressNotifications : 0),
-        }, options?.signal));
+        };
+        return confirmedId(await post(Routes.channelMessages(channelId), 10_000,
+          options?.singleAttempt ? oneShotJson(payload) : payload, options?.signal));
+      },
+      async sendStickers(channelId, ids, signal) {
+        const payload = { ...messageEnvelope(channelId), sticker_ids: ids };
+        const body = oneShotJson(payload);
+        return confirmedId(await post(Routes.channelMessages(channelId), 10_000, body, signal));
+      },
+      async setOwnReaction(channelId, messageId, emoji, remove, signal) {
+        requireActive();
+        if (!reactionSnowflake(channelId) || !reactionSnowflake(messageId)) throw new TransportError("fluxer_message_target_invalid");
+        const raw = emoji.replace(/^<a?:(\w+:[0-9]+)>$/, "$1");
+        const custom = /^(\w+):([0-9]+)$/.exec(raw);
+        if (!raw || [...raw].length > 64 || !(custom ? reactionSnowflake(custom[2]) :
+            unicodeReactionEmoji.test(raw) || unicodeReactionEmoji.test(raw + "\uFE0F") || unqualifiedKeycap.test(raw))) {
+          throw new TransportError("fluxer_reaction_emoji_invalid");
+        }
+        // The SDK route encodes the whole emoji segment, including a custom emoji's colon.
+        const result = await request(api + Routes.channelMessageReactionMe(channelId, messageId, raw),
+          AbortSignal.any([lifetime.signal, AbortSignal.timeout(3_000), ...(signal ? [signal] : [])]),
+          token, remove ? "DELETE" : "PUT");
+        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+        if (result.status !== 204) throw new TransportError("fluxer_reaction_unconfirmed");
       },
       async editText(channelId, messageId, text) {
         const envelope = messageEnvelope(channelId);

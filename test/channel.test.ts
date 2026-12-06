@@ -44,6 +44,19 @@ test("configuration rejects unsafe origins, missing tokens and nonnumeric target
   assert.equal(normalizeTarget("matrix:22"), undefined);
 });
 
+test("outbound recipient grants accept exact user IDs only and are account-local", () => {
+  const root = { ...config.channels[channel], outboundDmRecipients: ["22"],
+    accounts: { lab: { enabled: true, origin: "https://fluxer.example", token: "lab" } } };
+  const cfg = { channels: { [channel]: root } };
+  assert.deepEqual(resolveAccount(cfg).outboundDmRecipients, ["22"]);
+  assert.deepEqual(resolveAccount(cfg, {}, "lab").outboundDmRecipients, []);
+  for (const bad of [null, "*", ["*"], ["user:22"], ["name"], [22]]) {
+    assert.match(configurationError({ ...account, outboundDmRecipients: bad as string[] })!, /outboundDmRecipients/);
+  }
+  for (const target of ["user:22", channel + ":user:22"]) assert.equal(normalizeTarget(target), "user:22");
+  for (const target of ["user:022", "user:*", "user:Alice", "user:", "user:user:22"]) assert.equal(normalizeTarget(target), undefined);
+});
+
 test("optional community, channel and sender filters are independent and combine by intersection", () => {
   const plain = { ...message, text: "Hello", mentionedIds: [] };
   const withoutFilters = { ...account, guildId: undefined, channelId: undefined, requireMention: false };
@@ -826,6 +839,42 @@ test("one-to-one DMs use native admission and the sender's direct route before a
   assert.deepEqual(sent, [["77", "Reply in the DM", dm.id]]);
 });
 
+test("bot DMs require an exact bot ID, SDK admission, confirmed participant and loop budget", async () => {
+  const dm = { ...message, scope: "direct" as const, guildId: undefined, channelId: "77",
+    senderIsBot: true, text: "/stop", mentionedIds: [] };
+  const ctx = { cfg: config, account: { ...account, botAllowFrom: ["33"], dmPolicy: "pairing" },
+    channelRuntime: {
+      routing: { resolveAgentRoute: () => ({ agentId: account.agentId, sessionKey: "fixture", matchedBy: "binding.peer" }) },
+      inbound: {
+        ingress: { resolveStable: async () => ({ ingress: { admission } }) },
+        buildContext: (f: any) => { assert.equal(f.extra.CommandInterpretationSuppressed, true); return f; },
+        dispatch: async () => { dispatched++; },
+      },
+    },
+  };
+  let admission = "pairing-required", participant = false, budget = false, dispatched = 0, checks = 0;
+  const transport = { botId: "44", signal: new AbortController().signal, typing: async () => {},
+    isDirectConversation: async (target: string, sender: string) => {
+      checks++; assert.deepEqual([target, sender], ["77", "33"]); return participant;
+    } } as any;
+  const run = () => dispatchInbound(ctx, transport, dm, () => {}, () => budget);
+  for (const botAllowFrom of [[], ["*"], ["333"]]) {
+    assert.equal(inboundTrigger(dm, { ...account, dmPolicy: "open", allowFrom: ["*"], botAllowFrom }, "44"), undefined);
+  }
+  assert.equal(inboundTrigger(dm, { ...account, dmPolicy: "open", botAllowFrom: ["33"] }, "33"), undefined);
+  await run(); // no pairing challenge or participant lookup
+  assert.equal(checks, 0);
+  admission = "dispatch";
+  await run();
+  assert.equal(checks, 1);
+  participant = true;
+  await run();
+  assert.equal(dispatched, 0);
+  budget = true;
+  await run();
+  assert.equal(dispatched, 1);
+});
+
 function queuedDmFixture() {
   const controller = new AbortController();
   const waitingTurn = Promise.withResolvers<void>();
@@ -924,5 +973,82 @@ test("an admitted DM rejected by a full dispatch queue can replay once capacity 
   } finally {
     f.controller.abort();
     f.waitingTurn.resolve();
+  }
+});
+
+test("community delivery traces require opt-in and confirmed posts, and respect account filtering", async t => {
+  mockDeliverySdk(t);
+  // Use the real gate when the peer SDK is installed; ordinary unit CI omits it.
+  const gate = await import("openclaw/plugin-sdk/diagnostic-flags").then(sdk =>
+    (flag: string, cfg: typeof config) => sdk.isDiagnosticFlagEnabled(flag, cfg, {}),
+    () => (flag: string, cfg: any) => cfg.diagnostics.flags.includes(flag));
+  const chunkHook = registerHooks({ resolve(specifier, context, next) {
+    return specifier === "openclaw/plugin-sdk/reply-chunking"
+      ? { url: new URL("./fixtures/reply-chunking.mjs", import.meta.url).href, shortCircuit: true }
+      : next(specifier, context);
+  } });
+  t.after(() => chunkHook.deregister());
+  const correlationIds = new Set<string>();
+  for (const [mode, enabled, level, expected] of [
+    ["success", false, "debug", []],
+    ["success", true, "info", ["dispatch_started", "delivery_confirmed"]],
+    ["success", true, "warn", []],
+    ["partial", true, "warn", ["delivery_partial"]],
+    ["failed", true, "error", ["delivery_failed"]],
+    ["missing", true, "info", ["dispatch_started", "delivery_receipt_missing"]],
+    ["unconfirmed", true, "info", ["dispatch_started", "delivery_receipt_missing"]],
+    ["pending", true, "warn", ["delivery_pending"]],
+    ["unseen", true, "info", ["dispatch_started", "delivery_not_visible"]],
+    ["voice", true, "warn", ["voice_download_failed"]],
+  ] as const) {
+    const lines: string[] = [];
+    const secret = "PRIVATE-CONTENT-DO-NOT-LOG";
+    let posts = 0;
+    const transport = { signal: new AbortController().signal, botId: "44", typing: async () => {},
+      downloadVoice: async () => { throw new Error(secret); },
+      send: async () => {
+        if (mode === "failed" || (mode === "partial" && posts)) throw new Error(secret);
+        posts++;
+        return "987654321";
+      },
+    };
+    const cfg = { ...config, diagnostics: { flags: enabled ? ["fluxer.delivery"] : [] } };
+    const ctx = {
+      account: { ...account, logLevel: level }, cfg,
+      isDiagnosticFlagEnabled: gate,
+      log: Object.fromEntries(["debug", "info", "warn", "error"].map(l => [l, (line: string) => lines.push(line)])),
+      channelRuntime: {
+        routing: { resolveAgentRoute: () => ({ agentId: account.agentId, sessionKey: secret, matchedBy: "binding.peer" }) },
+        inbound: { buildContext: (facts: unknown) => facts, dispatch: async ({ delivery }: any) => {
+          const final = { delivered: 0, failedBeforeSend: 0, failedAfterSend: 0 };
+          if (mode === "unconfirmed") final.delivered++;
+          else try {
+            const result = await delivery.deliver({ text: mode === "unseen" ? "" : mode === "partial" ? "x".repeat(3900) + secret : secret });
+            if (result?.messageIds?.length) final.delivered++;
+          } catch (error: any) {
+            delivery.onError(error);
+            if (error.deliveryResult?.messageIds?.length) final.failedAfterSend++;
+            else final.failedBeforeSend++;
+          }
+          return { dispatchResult: { queuedFinal: true, settledReceipt: mode === "missing" ? undefined :
+            { hasPendingDelivery: mode === "pending", counts: { final } } } };
+        } },
+      },
+    };
+    await dispatchInbound(ctx, transport as any, { ...message, text: "<@44> " + secret,
+      ...(mode === "voice" ? { voiceMessage: { attachment: {} } } : {}) } as FluxerMessage, createLogger(ctx));
+    assert.ok(lines.every(line => !line.includes(secret) && !line.includes("987654321")));
+    const traces = lines.map(line => JSON.parse(line)).filter(row => row.correlation);
+    assert.deepEqual(traces.map(row => row.event), expected, mode);
+    if (!traces.length) continue;
+    const id = traces[0].correlation;
+    assert.match(id, /^[\da-f-]{36}$/);
+    assert.equal(correlationIds.has(id), false);
+    correlationIds.add(id);
+    for (const row of traces) {
+      assert.deepEqual(Object.keys(row).sort(), ["correlation", "elapsedMs", "event", "level", "service", "timestamp"]);
+      assert.equal(row.correlation, id);
+      assert.ok(Number.isInteger(row.elapsedMs) && row.elapsedMs >= traces[0].elapsedMs);
+    }
   }
 });

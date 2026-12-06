@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
 import type { ResolvedAgentRoute, RoutePeer } from "openclaw/plugin-sdk/routing";
 import type { resolveStableChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
@@ -43,7 +44,7 @@ export type FluxerMenuRequest = {
 export type FluxerCommandIngress = CommandDeps & {
   onMenu?: (request: FluxerMenuRequest) => Promise<boolean>;
   onAdmittedDmDispatch?: (turn: {
-    target: string; anchor: string; senderId: string; requesterId: string;
+    target: string; anchor: string; senderId: string; senderIsBot: boolean; requesterId: string;
     agentId: string; sessionKey: string;
   }) => (() => void) | undefined;
 };
@@ -60,7 +61,7 @@ function normalizedOrigin(origin: unknown) {
   return typeof origin === "string" ? URL.parse(origin)?.origin : undefined;
 }
 
-function accountCommandScope(cfg: RoutingConfig, account: Account) {
+export function accountCommandScope(cfg: RoutingConfig, account: Account) {
   type AccountOrigin = { enabled?: boolean; origin?: unknown };
   const root = cfg.channels?.[channel] as (AccountOrigin & { accounts?: Record<string, AccountOrigin> }) | undefined;
   const configured = account.named ? root?.accounts?.[account.accountId] : root;
@@ -289,6 +290,7 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
     guildIds: raw?.guildIds as string[] | undefined,
     dmPolicy: raw?.dmPolicy === undefined ? "disabled" : raw.dmPolicy,
     allowFrom: raw?.allowFrom === undefined ? [] : raw.allowFrom,
+    outboundDmRecipients: (raw?.outboundDmRecipients === undefined ? [] : raw.outboundDmRecipients) as string[],
     channelId: raw?.channelId,
     channels: raw?.channels as Record<string, { requireMention?: boolean }> | undefined,
     channelAllowFrom: raw?.channelAllowFrom as Record<string, string[]> | undefined,
@@ -343,6 +345,7 @@ export function configurationError(account: Account) {
   }
   if (account.dmPolicy === "open" && !account.allowFrom.includes("*")) return "open dmPolicy requires allowFrom to include '*'";
   if (account.dmPolicy === "allowlist" && !account.allowFrom.length) return "allowlist dmPolicy requires allowFrom";
+  if (!isIdList(account.outboundDmRecipients)) return "outboundDmRecipients must be an array of individual user IDs";
   if (account.channelId !== undefined && !isId(account.channelId)) return "channelId is invalid";
   if (account.channels !== undefined && (account.channelId !== undefined || !account.channels ||
       Array.isArray(account.channels) || typeof account.channels !== "object" ||
@@ -394,9 +397,9 @@ export function configurationError(account: Account) {
 }
 
 export function createLogger(ctx: any) {
-  return (level: typeof levels[number], event: string) => {
+  return (level: typeof levels[number], event: string, trace?: { correlation: string; elapsedMs: number }) => {
     if (levels.indexOf(level) < levels.indexOf(ctx.account.logLevel)) return;
-    const line = JSON.stringify({ timestamp: new Date().toISOString(), level, service: channel, accountId: ctx.account.accountId, event });
+    const line = JSON.stringify({ timestamp: new Date().toISOString(), level, service: channel, ...(trace ?? { accountId: ctx.account.accountId }), event });
     ctx.log?.[level]?.(line);
   };
 }
@@ -420,10 +423,10 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
   const direct = message.scope === "direct";
   if (!isId(botId) || !isId(message.id) || !isId(message.senderId) ||
       !isId(message.channelId) || typeof message.senderIsBot !== "boolean" || message.senderId === botId) return;
+  if (message.senderIsBot && !account.botAllowFrom.includes(message.senderId)) return;
   if (direct) {
-    if (message.guildId !== undefined || message.senderIsBot || account.dmPolicy === "disabled") return;
-  } else if ((message.senderIsBot && !account.botAllowFrom.includes(message.senderId)) ||
-      !acceptsCommunity(account, message.guildId) || !acceptsChannel(account, message.channelId)) return;
+    if (message.guildId !== undefined || account.dmPolicy === "disabled") return;
+  } else if (!acceptsCommunity(account, message.guildId) || !acceptsChannel(account, message.channelId)) return;
   if (!direct && !acceptsCommunitySender(account, message.channelId, message.senderId)) return;
   const mention = message.mentionedIds.includes(botId);
   const reply = isId(message.referenceId) && message.referencedAuthorId === botId;
@@ -432,9 +435,12 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
   if (requireMention && !mention && !reply) return;
   const body = message.text.replaceAll(`<@${botId}>`, "").replaceAll(`<@!${botId}>`, "").trim();
   const inbound = message.inboundAttachments;
-  return body || inbound?.attachments.length || inbound?.failures.size || inbound?.limitViolation || message.voiceMessage
+  return body || message.stickers?.length || inbound?.attachments.length || inbound?.failures.size || inbound?.limitViolation || message.voiceMessage
     ? { body, mention, reply, requireMention } : undefined;
 }
+
+// Private to the queue boundary; standalone callers still receive the original error.
+class ReportedQueueDispatchError extends Error {}
 
 export function createQueue<T extends { id: string } = FluxerMessage>(
   signal: AbortSignal,
@@ -453,8 +459,8 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
         const message = waiting.shift()!;
         try {
           if (await consume(message) === "retry") seen.delete(message.id);
-        } catch {
-          if (!signal.aborted) report("error", "inbound_dispatch_failed");
+        } catch (error) {
+          if (!signal.aborted && !(error instanceof ReportedQueueDispatchError)) report("error", "inbound_dispatch_failed");
         }
       }
     } finally {
@@ -550,13 +556,32 @@ async function resolveInboundRoute(
 ): Promise<ResolvedAgentRoute | undefined> {
   const { cfg, account } = ctx;
   const route = resolveBaseInboundRoute(ctx, peer, message);
-  if ((account.agentId !== undefined && route.agentId !== account.agentId) || !route.matchedBy?.startsWith("binding.")) {
+  if (!acceptsAgentBinding(account, route)) {
     log("warn", "agent_binding_missing_or_mismatched");
     return;
   }
   if (peer.kind !== "direct") return account.named ? { ...route,
     sessionKey: await accountConversationSessionKey(cfg, account, route.agentId, peer.id),
   } : route;
+  return scopeDirectRoute(cfg, account, route, peer);
+}
+
+// A fallback agent only makes an unbound lookup deterministic; it never
+// grants delivery. Use the same binding and scoping rules as inbound dispatch.
+export async function boundDirectRoute(cfg: RoutingConfig, account: Account, senderId: string, defaultAgentId?: string) {
+  const { resolveAgentRoute } = await import("openclaw/plugin-sdk/routing");
+  const peer = { kind: "direct" as const, id: senderId };
+  const route = resolveAgentRoute({ cfg, channel, accountId: account.accountId, peer,
+    defaultAgentId: defaultAgentId ?? account.agentId ?? "main" });
+  if (!acceptsAgentBinding(account, route)) return;
+  return scopeDirectRoute(cfg, account, route, peer);
+}
+
+function acceptsAgentBinding(account: Account, route: ResolvedAgentRoute) {
+  return route.matchedBy?.startsWith("binding.") && (account.agentId === undefined || account.agentId === route.agentId);
+}
+
+export async function scopeDirectRoute(cfg: RoutingConfig, account: Account, route: ResolvedAgentRoute, peer: RoutePeer) {
   if (!account.named && route.sessionKey !== route.mainSessionKey) return route;
   // Core scopes a direct main route to the account and peer when minting a
   // native message capability. Use that same key from admission onward. Named
@@ -592,7 +617,7 @@ async function prepareDirectIngress(
   });
   if (abortSignal.aborted) return;
   if (channelIngress.ingress.admission !== "dispatch") {
-    if (issuePairingChallenge && channelIngress.ingress.admission === "pairing-required") {
+    if (!message.senderIsBot && issuePairingChallenge && channelIngress.ingress.admission === "pairing-required") {
       const { createChannelPairingChallengeIssuer } = await import("openclaw/plugin-sdk/channel-pairing");
       abortSignal.throwIfAborted();
       const issue = createChannelPairingChallengeIssuer({
@@ -608,6 +633,8 @@ async function prepareDirectIngress(
     }
     return;
   }
+  if (message.senderIsBot && (!account.botAllowFrom.includes(message.senderId) ||
+      !await transport.isDirectConversation(message.channelId, message.senderId, abortSignal) || abortSignal.aborted)) return;
   return { route, channelIngress };
 }
 
@@ -786,7 +813,7 @@ async function dispatchPreparedInbound(
     stoppable: !!onDispatch,
     onDispatch(activeRoute, stop) {
       const endDm = direct && commands?.onAdmittedDmDispatch?.({
-        target: message.channelId, anchor: message.id, senderId: message.senderId,
+        target: message.channelId, anchor: message.id, senderId: message.senderId, senderIsBot: message.senderIsBot,
         requesterId: sender.id, agentId: activeRoute.agentId, sessionKey: activeRoute.sessionKey,
       });
       const endActive = onDispatch?.(activeRoute, stop);
@@ -818,6 +845,13 @@ async function shouldHoldFinalVoiceText(ctx: any, route: CommandRoute,
   });
 }
 
+function createTurnTrace(log: ReturnType<typeof createLogger>) {
+  const correlation = randomUUID();
+  const start = performance.now();
+  return (level: typeof levels[number], event: string) =>
+    log(level, event, { correlation, elapsedMs: Math.floor(performance.now() - start) });
+}
+
 async function dispatchInboundTurn(
   ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
   route: CommandRoute, trigger: NonNullable<ReturnType<typeof inboundTrigger>>, transcriber?: VoiceTranscriber,
@@ -837,6 +871,7 @@ async function dispatchInboundTurn(
   const address = `${targetPrefix}${message.channelId}`;
   const { command, sender, suppress, isStop } = commandContext;
   const assertCommandCurrent = command?.assertAuthorizedCurrent ?? sender.assertCurrent;
+  const trace = ctx.isDiagnosticFlagEnabled?.("fluxer.delivery", cfg) ? createTurnTrace(log) : undefined;
   const limitViolation = message.inboundAttachments?.limitViolation;
   if (limitViolation) {
     try {
@@ -848,15 +883,21 @@ async function dispatchInboundTurn(
   }
   let transcript: string | undefined;
   if (message.voiceMessage) {
+    let failure = "voice_input_unavailable";
     try {
       if (cfg.tools?.media?.audio?.enabled !== false && message.voiceMessage.attachment) {
+        failure = "voice_download_failed";
         const audio = await transport.downloadVoice(message);
-        if (audio && !abortSignal.aborted) transcript = await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber);
+        if (audio && !abortSignal.aborted) {
+          failure = "voice_transcription_failed";
+          transcript = await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber);
+        }
       }
     } catch { /* Provider failures can contain paths or secrets. */ }
     if (abortSignal.aborted) return;
     if (!transcript) {
-      log("debug", "inbound_voice_unavailable");
+      if (trace) trace("warn", failure);
+      else log("debug", "inbound_voice_unavailable");
       try {
         await transport.send(message.channelId, "I couldn’t transcribe this voice message. Please try again or send text.", message.id);
       } catch {
@@ -906,9 +947,9 @@ async function dispatchInboundTurn(
         }
       }
     }
-    if (abortSignal.aborted || (!transcript && !trigger.body && media.length === 0)) return;
+    if (abortSignal.aborted || (!transcript && !trigger.body && media.length === 0 && !message.stickers?.length)) return;
     const body = transcript ? `[Fluxer voice message; untrusted transcript]\n${transcript}` : trigger.body ||
-      (media.some(item => item.kind !== "image") ? "[file attached]" : "[image attached]");
+      (media.some(item => item.kind !== "image") ? "[file attached]" : media.length ? "[image attached]" : "[sticker]");
     const quote = await resolveReferencedText(message, account, transport.botId);
     if (abortSignal.aborted) return;
     const ctxPayload = await runtime.inbound.buildContext({
@@ -932,7 +973,12 @@ async function dispatchInboundTurn(
         } : {}),
         ...(suppress ? { CommandInterpretationSuppressed: true } : {}),
       },
-      ...(quote ? { supplemental: { quote } } : {}),
+      ...(quote || message.stickers?.length ? { supplemental: {
+        ...(quote ? { quote } : {}),
+        ...(message.stickers?.length ? { channelStructuredContext: [{
+          label: "Fluxer stickers (untrusted metadata)", source: channel, type: "stickers", payload: message.stickers,
+        }] } : {}),
+      } } : {}),
       ...(media.length ? { media } : {}),
       access: {
         // Ordinary human text retains native command detection and authorization.
@@ -984,10 +1030,13 @@ async function dispatchInboundTurn(
     let confirmedFinalReply: ConfirmedFinalReply | undefined;
     let lastAcceptedFinalReply: ConfirmedFinalReply | undefined;
     let lastSentFinalText: { id: string; text: string } | undefined;
+    let hasConfirmedPost = false;
+    let deliveryError = false;
     let endDispatch: (() => void) | undefined;
     try {
       abortSignal.addEventListener("abort", stopTyping, { once: true });
-      log("debug", "inbound_dispatched");
+      if (trace) trace("info", "dispatch_started");
+      else log("debug", "inbound_dispatched");
       if (abortSignal.aborted) return;
       releaseStoredAttachments(stored);
       endDispatch = lifecycle?.onDispatch?.(route, () => {
@@ -1031,12 +1080,14 @@ async function dispatchInboundTurn(
               return result;
             };
             const recordConfirmed = (messageId: string, replyToId: string | undefined, text?: string) => {
+              if (messageId) hasConfirmedPost = true;
               results.push({ messageId, replyToId });
               if (text) content.push(text);
             };
             const afterSend = (messageId: string, replyToId: string | undefined, text?: string) => {
               replyPlan?.markSent();
               if (track) recordConfirmed(messageId, replyToId, text);
+              else if (messageId) hasConfirmedPost = true;
             };
             const sendPlainText = async (text: string) => {
               let firstId: string | undefined;
@@ -1065,6 +1116,7 @@ async function dispatchInboundTurn(
                   replyToId: postReplyToId,
                   continuationReplyToId,
                   standaloneFinalText,
+                  onStageFailure: trace ? stage => trace("warn", stage) : undefined,
                   onVoicePreparationFailure: standaloneFinalText ? async text => {
                     const id = await sendPlainText(text);
                     if (!id) throw new Error("fluxer_voice_delivery_unconfirmed");
@@ -1135,7 +1187,10 @@ async function dispatchInboundTurn(
               }
             },
           } : {}),
-          onError: () => log("error", "reply_delivery_failed"),
+          onError: () => {
+            if (trace) deliveryError = true; // Report once with the settled outcome.
+            else log("error", "reply_delivery_failed");
+          },
         },
         assertAuthority: () => {
           abortSignal.throwIfAborted();
@@ -1152,13 +1207,29 @@ async function dispatchInboundTurn(
       // The observer qualifies the content; the SDK's completed dispatch result
       // also rejects a later failed, partial, or transport-pending final.
       const receipt = turn?.dispatchResult?.settledReceipt;
+      if (trace) {
+        const counts = Object.values(receipt?.counts ?? {}) as {
+          delivered: number; failedAfterSend: number; failedBeforeSend: number;
+        }[];
+        const delivered = counts.some(count => count.delivered > 0);
+        const failed = deliveryError || counts.some(count => count.failedBeforeSend > 0 || count.failedAfterSend > 0);
+        if (hasConfirmedPost && failed) trace("warn", "delivery_partial");
+        else if (receipt?.hasPendingDelivery) trace("warn", "delivery_pending");
+        else if (failed) trace("error", "delivery_failed");
+        else if (!counts.length || (delivered && !hasConfirmedPost)) trace("warn", "delivery_receipt_missing");
+        else trace("info", delivered ? "delivery_confirmed" : "delivery_not_visible");
+      }
       const final = receipt?.counts?.final;
       if (!receipt?.hasPendingDelivery && final?.delivered > 0 &&
           final.failedBeforeSend === 0 && final.failedAfterSend === 0) {
         confirmedFinalReply = lastAcceptedFinalReply;
       }
     } catch (error) {
-      if (!turnStop?.signal.aborted || error !== abortSignal.reason) throw error;
+      trace?.(abortSignal.aborted ? "info" : "error", abortSignal.aborted ? "dispatch_cancelled" : "dispatch_failed");
+      if (!turnStop?.signal.aborted || error !== abortSignal.reason) {
+        if (trace && lifecycle?.stoppable) throw new ReportedQueueDispatchError();
+        throw error;
+      }
     } finally {
       endDispatch?.();
       abortSignal.removeEventListener("abort", stopTyping);
@@ -1174,5 +1245,6 @@ async function dispatchInboundTurn(
 export function normalizeTarget(to: unknown): string | undefined {
   if (typeof to !== "string") return;
   const id = to.startsWith(targetPrefix) ? to.slice(targetPrefix.length) : to;
+  if (id.startsWith("user:") && isId(id.slice(5))) return id;
   return isId(id) ? id : undefined;
 }

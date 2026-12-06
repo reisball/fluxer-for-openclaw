@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sdk: ["2026.11.12", "2026.12.1", "2026.12.2"]
+        sdk: ["2026.11.12", "2026.12.1", "2026.12.2", "2026.12.3", "2026.12.6-beta.1"]
     env:
       OPENCLAW_SDK_VERSION: ${{ matrix.sdk }}
     steps:
@@ -44,6 +44,6 @@ jobs:
           sdk_root="$RUNNER_TEMP/fluxer-sdk/node_modules/openclaw"
           ln -s "$sdk_root" node_modules/openclaw
           node --input-type=module -e 'import.meta.resolve("openclaw/plugin-sdk/channel-secret-basic-runtime")'
-          OPENCLAW_SDK_ROOT="$sdk_root" node --test test/markdown-chunks.test.ts test/secret-contract.test.ts test/command-ingress.test.ts test/inbound-voice.test.ts test/voice-normalization.test.ts test/automatic-tts.test.ts test/native-final-tts.test.ts test/outbound-voice.test.ts
+          OPENCLAW_SDK_ROOT="$sdk_root" node --test test/established-dms.test.ts test/markdown-chunks.test.ts test/secret-contract.test.ts test/command-ingress.test.ts test/inbound-voice.test.ts test/voice-normalization.test.ts test/automatic-tts.test.ts test/native-final-tts.test.ts test/outbound-voice.test.ts
       - run: npm run build
       - run: OPENCLAW_SDK_ROOT="$RUNNER_TEMP/fluxer-sdk/node_modules/openclaw" npm run verify:package

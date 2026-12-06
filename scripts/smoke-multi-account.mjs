@@ -19,21 +19,49 @@ const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "ut
 // Update these with the fixture versions; plugin code uses only public SDK imports.
 const nativeModules = {
   "2026.11.12": {
+    runner: "agent-runner-utils-BZQEQOYI.mjs",
     channels: "channels-DctdWnQ5.mjs", registry: "runtime-Bt3Mq61b.mjs", empty: "registry-empty-DczuQDzf.mjs",
+    discovery: "message-action-discovery-es_cMwMf.mjs", dispatch: "message-action-dispatch-j0BMrvzN.mjs",
+    discover: "d", discoverySteps: "s",
     cron: "delivery-target-COgjGuhy.mjs", agent: "agent-delivery-CV_67IZL.mjs",
     recovery: "delivery-queue-recovery-BiLagsU5.mjs",
+    tools: "openclaw-tools-CWxeo_zi.mjs", snapshot: "runtime-snapshot-CSQmxrt3.mjs",
   },
   "2026.12.1": {
+    runner: "agent-runner-utils-Bul36HgK.mjs",
     channels: "channels-Cg9xp-Sx.mjs", registry: "runtime-Bp-aPyRe.mjs", empty: "registry-empty-BemZ6KCg.mjs",
+    discovery: "message-action-discovery-DGoM_N1-.mjs", dispatch: "message-action-dispatch-CgRtRu6N.mjs",
+    discover: "f", discoverySteps: "c",
     cron: "delivery-target-Cam1y4tG.mjs", agent: "agent-delivery-C2K1ajT3.mjs",
     recovery: "delivery-queue-recovery-CUrX17FB.mjs",
     tools: "openclaw-tools-D9no2XGP.mjs", snapshot: "runtime-snapshot-lCQhBNp0.mjs",
   },
   "2026.12.2": {
+    runner: "agent-runner-utils-DgRqLS7i.mjs",
     channels: "channels-BSyGTlCN.mjs", registry: "runtime-DLcc1auB.mjs", empty: "registry-empty-BemZ6KCg.mjs",
+    discovery: "message-action-discovery-CAltM1yI.mjs", dispatch: "message-action-dispatch-DIpxWtkz.mjs",
+    discover: "f", discoverySteps: "c",
     cron: "delivery-target-BjOV2545.mjs", agent: "agent-delivery-CYFA8v08.mjs",
     recovery: "delivery-queue-recovery-Cw6EXLIG.mjs",
     tools: "openclaw-tools-DDKT7FNr.mjs", snapshot: "runtime-snapshot-DDWPe61R.mjs",
+  },
+  "2026.12.3": {
+    runner: "agent-runner-utils-Cy9_XeX-.mjs",
+    channels: "channels-Bnt1dHyl.mjs", registry: "runtime-BvoNjTSv.mjs", empty: "registry-empty-BemZ6KCg.mjs",
+    discovery: "message-action-discovery-C4gcrEC4.mjs", dispatch: "message-action-dispatch-DLI8dy26.mjs",
+    discover: "f", discoverySteps: "c",
+    cron: "delivery-target-CFsWzy1Z.mjs", agent: "agent-delivery-jMywYqPH.mjs",
+    recovery: "delivery-queue-recovery-BSc5Bf-9.mjs",
+    tools: "openclaw-tools-CY8jT349.mjs", snapshot: "runtime-snapshot-CnTlGWGr.mjs",
+  },
+  "2026.12.6-beta.1": {
+    runner: "agent-runner-utils-DZnLa2Zi.mjs",
+    channels: "channels-CoHcgCIJ.mjs", registry: "runtime-D0gucSw7.mjs", empty: "registry-empty-CyuxTfD4.mjs",
+    discovery: "message-action-discovery-Cf00ChZH.mjs", dispatch: "message-action-dispatch-8VJjBCLZ.mjs",
+    discover: "f", discoverySteps: "c",
+    cron: "delivery-target-2Xjj1PmK.mjs", agent: "agent-delivery-CnFN9Aq0.mjs",
+    recovery: "delivery-queue-recovery-5zG4cFs-.mjs",
+    tools: "openclaw-tools-X3yU-TBq.mjs", snapshot: "runtime-snapshot-BXXzyZ0a.mjs",
   },
 }[version];
 const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await sdk("channel-inbound");
@@ -86,6 +114,12 @@ const sockets = new Map();
 const registryChecks = [];
 const lookups = [];
 const posts = [];
+const reactions = [];
+let rateLimitChannelLookup = false;
+let stickerStatus = 200;
+const sticker = { id: "9223372036854775807", name: "/stop", animated: true };
+let reactionStatus = 204;
+let afterLookup;
 const unexpected = [];
 function requireBot(token) {
   const bot = bots.get(token);
@@ -151,6 +185,12 @@ globalThis.fetch = async (url, init) => {
     registryChecks.push(accountId);
     return Response.json({ url: gateway, shards: accountId === "alpha" ? 2 : 1 });
   }
+  if (/^\/api\/v1\/channels\/20\/messages\/(101|102|103)\/reactions\//.test(pathname)) {
+    reactions.push([accountId, pathname, init.method]);
+    assert.equal(init.body, undefined);
+    return reactionStatus === 204 ? new Response(null, { status: 204 }) :
+      Response.json({ detail: "private fixture detail" }, { status: reactionStatus });
+  }
   const route = /^\/api\/v1\/channels\/(20|21|23)(?:\/(messages|typing))?$/.exec(pathname);
   if (!route) {
     unexpected.push(pathname);
@@ -159,16 +199,19 @@ globalThis.fetch = async (url, init) => {
   const [, target, operation] = route;
   if (init.method === "GET" && !operation) {
     lookups.push({ accountId, target });
+    if (rateLimitChannelLookup) return Response.json({}, { status: 429 });
+    afterLookup?.();
     return Response.json({ id: target, guild_id: target === "23" ? "999" : guildId });
   }
   if (init.method === "POST" && operation === "typing") return new Response(null, { status: 204 });
   assert.equal(init.method, "POST");
   assert.equal(operation, "messages");
-  const form = init.body instanceof FormData ? init.body : init.body instanceof ReadableStream
+  const form = init.body instanceof FormData ? init.body : init.body instanceof ReadableStream && headers.get("content-type")?.startsWith("multipart/")
     ? await new Response(init.body, { headers }).formData() : undefined;
-  const fields = JSON.parse(form ? form.get("payload_json") : init.body);
+  const fields = JSON.parse(form ? form.get("payload_json") : init.body instanceof ReadableStream ? await new Response(init.body).text() : init.body);
   const file = form?.get("files[0]");
   posts.push({ accountId, target, fields, bytes: file ? Buffer.from(await file.arrayBuffer()) : undefined });
+  if (fields.sticker_ids && stickerStatus !== 200) return Response.json({ detail: "private" }, { status: stickerStatus });
   return Response.json({ id: String(1000 + posts.length), channel_id: target });
 };
 globalThis.fetch.mock = {};
@@ -201,6 +244,7 @@ const expected = new Map([
   ["111", { accountId: "beta", agentId: "fixture", target: "20" }],
 ]);
 const dispatched = new Map();
+let communitySource;
 const bindingMatches = [];
 const failures = [];
 const channelRuntime = {
@@ -217,6 +261,7 @@ const channelRuntime = {
     buildContext: buildChannelInboundEventContext,
     async dispatch(params) {
       const id = params.ctxPayload.MessageSid;
+      if (id === "110") communitySource = params.ctxPayload;
       try {
         assert.ok(expected.has(id), `Unexpected inbound dispatch for message ${id}`);
         const { accountId, agentId, target } = expected.get(id);
@@ -226,6 +271,12 @@ const channelRuntime = {
         assert.deepEqual(params.route, { agentId, sessionKey });
         assert.equal(params.ctxPayload.SessionKey, sessionKey);
         assert.equal(params.ctxPayload.OriginatingTo, channel + ":" + target);
+        if (id === "101" || id === "103") {
+          const data = params.ctxPayload;
+          assert.equal(data.BodyForAgent, id === "101" ? "[sticker]" : "Hello");
+          assert.deepEqual(data.ChannelStructuredContext.find(entry => entry.type === "stickers").payload, [sticker]);
+          assert.ok(!JSON.stringify([data.Body, data.RawBody, data.CommandBody]).includes(sticker.name));
+        }
         const turn = await dispatchChannelInboundTurn({
           ...params,
           dispatchReplyFromConfig: async ({ dispatcher }) => {
@@ -395,10 +446,10 @@ const runningBeta = start("beta");
 try {
   await waitFor(() => sockets.has("alpha") && sockets.has("beta"), "Both accounts must independently identify before READY");
   sockets.get("alpha").ready();
-  sockets.get("alpha").message("101", "20");
+  sockets.get("alpha").message("101", "20", { content: "", mentions: [], stickers: [sticker] });
   sockets.get("alpha").message("109", "29"); // Route lookup fails only for this buffered item.
-  sockets.get("alpha").message("103", "20");
-  sockets.get("alpha").message("101", "20"); // Replayed dispatch.
+  sockets.get("alpha").message("103", "20", { stickers: [{ ...sticker, url: "ignored" }] });
+  sockets.get("alpha").message("101", "20", { content: "", mentions: [], stickers: [sticker] }); // Replayed dispatch.
   await waitFor(() => sockets.has("alpha:1"), "Second alpha shard must identify");
   assert.ok(!runningAlpha.status.connected);
   sockets.get("alpha:1").ready();
@@ -416,6 +467,8 @@ try {
   betaSocket.message("107", "20", { guild_id: "999" });
   betaSocket.message("108", "20", { author: { id: "41" } }); // Beta's sender filter.
   alphaSocket.message("110", "20", { guild_id: "31", author: { id: "41" } }); // Alpha's second community and no sender filter.
+  betaSocket.message("112", "20", { content: "", mentions: [], stickers: [sticker] }); // Beta requires a mention.
+  betaSocket.message("113", "20", { author: { id: "41" }, stickers: [sticker] }); // Sender not allowed.
   betaSocket.message("111", "20");
   await waitFor(() => dispatched.size === expected.size, "Expected account-specific automatic replies");
   assert.deepEqual(posts.filter(p => p.accountId === "alpha").map(p => p.fields.content).slice(0, 2),
@@ -484,6 +537,94 @@ try {
         });
         assert.equal(owner.senderIsOwner, expected, provider + " owner scope");
       }
+      {
+        const { [nativeModules.discover]: discover, [nativeModules.discoverySteps]: discoverySteps } = await hostModule(nativeModules.discovery);
+        const { t: dispatch } = await hostModule(nativeModules.dispatch);
+        const discoveredActions = async chatType => (await discover(discoverySteps({
+          channel, cfg, accountId: "beta", chatType,
+        }, { includeActions: true }))).actions;
+        assert.ok((await discoveredActions("channel")).includes("react"));
+        assert.ok(!(await discoveredActions("direct")).includes("react")); // Discovery metadata only.
+        const ctx = { channel, cfg, action: "react", accountId: "beta", requesterAccountId: "beta",
+          toolContext: { currentChannelProvider: channel, currentChannelId: "20", currentMessageId: "101" } };
+        const react = (params, overrides = {}) => dispatch({ ...ctx, ...overrides, params: { target: "20", ...params } });
+        assert.ok((await discoveredActions("channel")).includes("sticker"));
+        const sendStickers = (stickerId, overrides = {}) => dispatch({ ...ctx, action: "sticker",
+          params: { target: "20", stickerId }, ...overrides });
+        for (const ids of [[sticker.id], ["2", sticker.id, "1"]]) {
+          const before = posts.length;
+          const result = await sendStickers(ids);
+          assert.equal(result.details.messageId, String(1000 + before + 1));
+          assert.equal(posts.length, before + 1);
+          assert.deepEqual(posts.at(-1), { accountId: "beta", target: "20", bytes: undefined,
+            fields: { allowed_mentions: { parse: [], replied_user: false }, sticker_ids: ids } });
+        }
+        const beforeStickers = posts.length;
+        await assert.rejects(sendStickers(["1"], { params: { target: "20", stickerId: ["1"], message: "caption" } }), /sticker.*text/i);
+        for (const ids of [[], ["1", "2", "3", "4"], "1", [1], ["01"], [" 1"], ["9223372036854775808"]]) {
+          await assert.rejects(sendStickers(ids), /sticker ID/);
+        }
+        await assert.rejects(sendStickers(["1"], { accountId: "unknown" }));
+        const channelRestricted = { channels: { [channel]: { accounts: { beta: { ...beta, channelId: "21" } } } } };
+        await assert.rejects(sendStickers(["1"], { cfg: channelRestricted }), /outside configured channel/);
+        await assert.rejects(sendStickers(["1"], { params: { target: "23", stickerId: ["1"] },
+          toolContext: { ...ctx.toolContext, currentChannelId: "23" } }), /allowed community/);
+        assert.equal(posts.length, beforeStickers);
+        for (const [status, message] of [[403, "fluxer_send_unconfirmed"], [429, "fluxer_rate_limited"]]) {
+          const before = posts.length;
+          stickerStatus = status;
+          try { await assert.rejects(sendStickers(["1"]), { message }); }
+          finally { stickerStatus = 200; }
+          assert.equal(posts.length, before + 1, "Failed sticker POST must not retry");
+        }
+        for (const [emoji, raw, remove] of [
+          ["👩🏽‍💻", "👩🏽‍💻", false], ["party:42", "party:42", true],
+          ["<:party:42>", "party:42", false], ["<a:party:42>", "party:42", true],
+        ]) {
+          const result = await react({ emoji, remove, ...(remove ? { messageId: "101" } : {}) });
+          assert.equal(result.details.ok, true);
+          assert.deepEqual(reactions.at(-1), ["beta", "/api/v1/channels/20/messages/101/reactions/" +
+            encodeURIComponent(raw) + "/@me", remove ? "DELETE" : "PUT"]);
+        }
+        for (const [field, id] of [["message_id", "102"], ["messageId", "103"]]) {
+          const result = await react({ emoji: "✅", [field]: id });
+          assert.equal(result.details.ok, true);
+          assert.deepEqual(reactions.at(-1), ["beta", "/api/v1/channels/20/messages/" + id +
+            "/reactions/" + encodeURIComponent("✅") + "/@me", "PUT"]);
+        }
+        const count = reactions.length;
+        for (const field of ["message_id", "messageId"]) {
+          await assert.rejects(react({ emoji: "✅", [field]: "" }), /string Fluxer message ID/);
+        }
+        const beforeLookup = lookups.length;
+        rateLimitChannelLookup = true;
+        try { await assert.rejects(react({ emoji: "✅" }), { message: "fluxer_rate_limited" }); }
+        finally { rateLimitChannelLookup = false; }
+        assert.equal(lookups.length, beforeLookup + 1);
+        assert.equal(reactions.length, count, "Invalid IDs and rate-limited lookups must not mutate");
+        await assert.rejects(react({ target: "21", emoji: "✅" }), /exact current conversation and account/);
+        await assert.rejects(react({ emoji: "✅" }, { requesterAccountId: "alpha" }), /exact current conversation and account/);
+        await assert.rejects(react({ emoji: "✅" }, { requesterAccountId: "missing", accountId: "missing" }));
+        const restricted = { channels: { [channel]: { accounts: { beta: { ...beta, channelId: "21" } } } } };
+        await assert.rejects(react({ emoji: "✅" }, { cfg: restricted }), /outside configured channel/);
+        await assert.rejects(react({ target: "23", emoji: "✅" },
+          { toolContext: { ...ctx.toolContext, currentChannelId: "23" } }), /allowed community/);
+        for (const emoji of ["", "not emoji", "x".repeat(63) + ":42"]) await assert.rejects(react({ emoji }));
+        await assert.rejects(react({ emoji: "✅", messageId: 101 }), /string Fluxer message ID/);
+        const abort = new AbortController();
+        afterLookup = () => abort.abort();
+        try { await assert.rejects(react({ emoji: "✅" }, { abortSignal: abort.signal })); }
+        finally { afterLookup = undefined; }
+        assert.equal(reactions.length, count, "Denied or retired requests must not mutate");
+        for (const [status, message] of [[200, "fluxer_reaction_unconfirmed"], [403, "fluxer_reaction_unconfirmed"],
+          [429, "fluxer_rate_limited"]]) {
+          reactionStatus = status;
+          const before = reactions.length;
+          await assert.rejects(react({ emoji: "✅" }), { message });
+          assert.equal(reactions.length, before + 1, "No automatic retry");
+        }
+        reactionStatus = 204;
+      }
       await checkNativeStop(hostModule);
       await checkNativeDelivery(hostModule);
       if (nativeModules.tools) {
@@ -503,6 +644,51 @@ try {
             await message.execute("fixture-message-" + label, { ...params, ...selected, message: content });
             assert.deepEqual([posts.at(-1).accountId, posts.at(-1).target, posts.at(-1).fields.content],
               ["beta", "20", content]);
+          }
+          const beforeToolSticker = posts.length;
+          await message.execute("fixture-sticker", { channel, action: "sticker", target: channel + ":20", stickerId: [sticker.id] });
+          assert.equal(posts.length, beforeToolSticker + 1);
+          assert.deepEqual([posts.at(-1).accountId, posts.at(-1).fields.sticker_ids], ["beta", [sticker.id]]);
+          const { t: buildEmbeddedRunContext } = await hostModule(nativeModules.runner);
+          const first = { value: false };
+          const source = buildEmbeddedRunContext({
+            run: { config: cfg }, sessionCtx: communitySource,
+            replyRoute: { originatingReplyToMode: "first" }, hasRepliedRef: first,
+          });
+          assert.deepEqual([source.chatType, source.currentChannelId, source.currentMessageId],
+            ["channel", channel + ":20", "110"]);
+          const match = (target, changes = {}) => plugin.threading.matchesToolContextTarget({
+            target, toolContext: { ...source, currentChatType: source.chatType, ...changes },
+          });
+          assert.ok(match("20") && match(channel + ":20") && match(channel + ":20", { currentChannelId: "20" }));
+          for (const [target, changes] of [
+            ["21", {}], ["other:20", {}], ["invalid", { currentChannelId: "invalid" }],
+            ["20", { currentChannelProvider: "other" }], ["20", { currentChatType: undefined }],
+            ["20", { currentMessagingTarget: channel + ":21" }],
+          ]) assert.equal(match(target, changes), false);
+          const sourceTool = createOpenClawTools({
+            config: cfg, disablePluginTools: true, workspaceDir: stateDir,
+            agentChannel: source.currentChannelProvider, agentAccountId: source.agentAccountId,
+            currentChannelId: source.currentChannelId, currentChatType: source.chatType,
+            currentMessageId: source.currentMessageId, replyToMode: source.replyToMode,
+            hasRepliedRef: source.hasRepliedRef,
+          }).find(tool => tool.name === "message");
+          for (const [label, opts, reply] of [
+            ["top", { topLevel: true }, undefined],
+            ["first", { media: wav, asVoice: true }, "110"],
+            ["next", {}, undefined],
+          ]) {
+            const content = "Native community " + label;
+            const beforeSend = posts.length;
+            await sourceTool.execute("fixture-thread-" + label, { action: "send", channel, target: "20", message: content, ...opts });
+            const [sent, caption] = posts.slice(beforeSend);
+            if (opts.asVoice) {
+              assert.equal(sent.fields.flags, 8192);
+              assert.deepEqual(sent.bytes, audio);
+              assert.equal(caption.fields.content, content);
+              assert.equal(caption.fields.message_reference, undefined);
+            } else assert.equal(sent.fields.content, content);
+            assert.equal(sent.fields.message_reference?.message_id, reply, label);
           }
           const beforeUnknown = posts.length;
           await assert.rejects(message.execute("fixture-message-unknown", {
@@ -542,4 +728,4 @@ try {
   runningBeta.abort.abort();
   await Promise.allSettled([runningAlpha.task, runningBeta.task]);
 }
-console.log("OpenClaw " + version + " packaged named-account routing, isolated bot transport and outbound text/media/voice smoke passed (mock Fluxer)");
+console.log("OpenClaw " + version + " packaged named-account routing, isolated bot transport and outbound text/media/voice and community sticker smoke passed (mock Fluxer)");

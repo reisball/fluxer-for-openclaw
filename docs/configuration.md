@@ -41,6 +41,24 @@ A channel binding takes precedence over a community or account binding. Use raw 
 
 Named bots keep community sessions separate even with the same agent, channel ID or `session.groupScope: "main"`. For the flat bot, scheduled sends and `openclaw agent --deliver` use the matching binding's session scope when identifiable; without a known community, inbound community-specific bindings may select a different history. For Gateway lifecycle operations, specify the account ID if several named bots are configured; a sole named bot with no flat bot is selected automatically.
 
+## Trace a missing reply
+
+Add `"diagnostics": { "flags": ["fluxer.delivery"] }` at the **top level** of the
+OpenClaw configuration (append to existing flags). Follow the Gateway log with
+`openclaw logs --follow`. The trace is off by default. Keep the bot’s
+`logLevel` at `info` to see dispatch start and confirmed delivery; `warn`
+keeps partial, pending and missing receipts and voice-stage warnings; `error`
+keeps only terminal failures. Gateway log filtering also applies.
+
+Match `dispatch_started` to the delivery outcome by its random `correlation`;
+`elapsedMs` measures time since turn preparation. `delivery_confirmed` requires
+a confirmed Fluxer post and an SDK settled delivery, not merely a queued reply.
+`delivery_partial` means a post was confirmed but part of the turn failed;
+`delivery_receipt_missing` means delivery could not be verified, not that it
+is safe to resend. Trace records omit message content and platform identifiers.
+Remove the flag to stop tracing. Connection health and ordinary lifecycle logs
+do not require the flag; check `openclaw channels status` for current health.
+
 ## Limit community access and mentions
 
 Without filters, anyone who can post in a community channel the bot can read and route can reach the bound agent and its tools. Keep the bot private, or restrict a public bot to trusted communities. Filters narrow routing; they do not grant Fluxer permissions. Use exact numeric IDs as strings, not names or wildcards.
@@ -51,7 +69,7 @@ Without filters, anyone who can post in a community channel the bot can read and
 | `channelId`, `channels` | One channel or a map keyed by allowed channel IDs (up to 256); never combine them. An entry can be empty or set `requireMention` for that channel. No channel restriction by default. |
 | `requireMention` | Human messages must mention or reply to the bot if true. Defaults to true with `channelId`, false otherwise. A channel entry overrides the account setting. |
 | `channelAllowFrom` | Map exact channel IDs to allowed inbound sender IDs. Unlisted channels remain unrestricted by this map. Threads and forum posts do not inherit a parent's list. Pair with a channel filter to exclude other channels. |
-| `botAllowFrom`, `botRequireMention` | Other bots are ignored unless listed (default empty; up to 256 distinct IDs). Listed bots must also mention or reply by default. |
+| `botAllowFrom`, `botRequireMention` | Other bots are ignored unless listed (default empty; up to 256 distinct IDs). In community channels, listed bots must also mention or reply by default. |
 | `botLoop` | Per sending bot and channel: `maxEvents` 12 (1–120) per `windowSeconds` 60 (1–600); exceeding the limit starts a `cooldownSeconds` of 60 (1–3,600). |
 
 Example account settings: allow two channels in one community, requiring a mention and restricting senders in the first.
@@ -74,8 +92,10 @@ Set `dmPolicy` and `allowFrom` (default empty) for the bot, **and** add a matchi
 | --- | --- |
 | `disabled` (default) | Nobody via DM. |
 | `allowlist` | Only configured senders. Example: `{"dmPolicy":"allowlist","allowFrom":["234567890123456789"]}`. |
-| `pairing` | New senders get a code in the DM. Run `openclaw pairing approve fluxer-for-openclaw <code>` (add `--account <id>` for a named bot), then have the sender send a new DM. Approvals are account-specific. |
+| `pairing` | New human senders get a code in the DM. Run `openclaw pairing approve fluxer-for-openclaw <code>` (add `--account <id>` for a named bot), then have the sender send a new DM. Approvals are account-specific. |
 | `open` | Anyone Fluxer allows to DM the bot. Requires explicit `"allowFrom": ["*"]`. |
+
+A bot DM must pass **both** the receiving account’s exact `botAllowFrom` list and its current DM policy, even under `open`. For example, with `allowlist`, put the bot ID in both `botAllowFrom` and `allowFrom`. The plugin verifies the sole other participant with Fluxer. Listed bots do not get pairing challenges or command privileges; their messages are subject to the bot loop guard. Replies are limited to the admitted conversation; a bot DM does not establish proactive outbound access. This does not open DMs or override the Fluxer instance’s delivery restrictions.
 
 When leaving open access, **remove the wildcard**; changing only the policy does not restrict access under pairing or allowlist. Before approving a DM-only user, set `commands.ownerAllowFrom` to your intended owner: with no owner configured, the CLI also makes the first approved sender a command owner.
 
@@ -92,7 +112,29 @@ For unknown senders (pairing/open), omit `peer` for an account-wide binding; thi
 
 Named bots isolate DM history by account and peer. The flat bot honors OpenClaw's effective DM scope except `main` (including implicit main): those DMs use the native account-and-peer session with configured identity links, not the shared main transcript. Existing history is not copied.
 
-Replies stay in the inbound DM. During that turn, `message` can send text or attachments through the same bot; for a linked reply use the triggering ID as `replyTo`. This authority does not persist across turns or restarts. Group, unsolicited, queued restart-safe and [deferred DM sends](https://github.com/reisball/fluxer-for-openclaw/issues/82) are not supported.
+Replies stay in the inbound DM. During that turn, `message` can send text or attachments through the same bot; for a linked reply use the triggering ID as `replyTo`.
+
+After an admitted human user has sent the bot a one-to-one DM, native outbound delivery can also send proactive messages to that **existing DM channel ID**, including after a restart. Select the same Fluxer account and use `fluxer-for-openclaw:<dm-channel-id>` (not the user's ID). The plugin remembers only the participant ID under the instance, bot identity, account and conversation. It checks current DM policy (including pairing approval) and verifies the participant with Fluxer before sending. A session, allowlist entry or pairing approval alone does not establish a conversation; existing users must send a DM after upgrading before later delivery is available. A channel-ID send never creates a DM or sends to a group DM. OpenClaw's own restrictions on who can invoke outbound delivery still apply.
+
+A message-tool send to an established DM **by channel ID** must come from the participant's own Fluxer DM, on the same account, agent and scoped session. Host-native message actions without a tool or requester context can also deliver. Delivery paths that skip action preparation (including forced or persistence-only sends) do not expose enough origin information to authorize a DM. While an inbound turn is active in the DM, only its authorized reply can be prepared. An overlapping proactive send can be rejected between parts; already delivered parts are not recalled. A current matching inbound agent binding is required for delivery and transcript routing.
+
+**Retention and removal.** The state file is `<stateDir>/fluxer-for-openclaw/established-dms-v1/<scope-hash>/<dm-channel-id>.json`. Its name and contents expose the native conversation and user IDs in plaintext, not message content or credentials. Keep this directory and its backups private to the gateway user (directories 0700, files 0600). Records have no expiry. Revocation prevents delivery but does not erase the record: reauthorizing the participant can restore delivery without a new inbound DM. To forget a conversation, stop the account, remove its file from the relevant instance/account/bot scope, and restart. Remove the scope directory to forget all conversations for that bot. A subsequent admitted inbound DM establishes the record again.
+
+
+## Start a DM by user ID
+
+On the **sending account**, set `"outboundDmRecipients": ["234567890123456789"]`. For a named bot, set this under `channels.fluxer-for-openclaw.accounts.<account-id>`; for the default bot, use the channel root. Then use the native `message` tool with:
+
+```json
+{ "action": "send", "channel": "fluxer-for-openclaw", "accountId": "lab",
+  "target": "user:234567890123456789", "message": "Hello!" }
+```
+
+Use the **user ID**, not a channel ID, display name or wildcard. Only IDs explicitly listed on the selected account can be contacted this way; inbound DM access (even open access), pairing, command grants and community membership do not qualify. This grant allows initiation without a prior inbound message, under the host's normal outbound action and cross-context rules. Use no thread or reply reference when initiating. A bare numeric target still means a channel, never a user. Removing an ID revokes this user-target permission, not independently authorized replies.
+
+Fluxer opens or reuses the one-to-one channel as that bot. The plugin checks the sole peer and sends only to that verified channel. Fluxer privacy, blocking and instance policy still apply: a provider receipt is not evidence that the peer saw the message. Do not retry an unconfirmed post without checking the conversation.
+
+**For a receiving OpenClaw bot to reply**, it needs a matching direct/account binding and must admit the initiating bot's **user ID** under both its own `botAllowFrom` and its DM policy (for example `"dmPolicy":"allowlist","allowFrom":["<initiator-id>"],"botAllowFrom":["<initiator-id>"]`). It does **not** need an outbound recipient grant to reply in the admitted turn. To dispatch the return message on the initiating bot, configure reciprocal inbound admission and binding there; to initiate independently in the opposite direction, also configure an outbound grant there. Bot loop limits still apply. Human recipients do not need plugin configuration.
 
 ## Choose reply links, quoted text and status cards
 
@@ -159,3 +201,49 @@ Bare IDs work with a single configured origin. If accounts span multiple origins
 | `/think`, `/reasoning`, `/verbose` | Select a session setting. Menus show the current value when known. |
 
 React with the numbered emoji on the current menu (9️⃣/🔟 page when offered). Only the requester can use each menu message, once, within two minutes. Uninitialized sessions, unavailable catalogs or unknown thinking levels may give a text response instead. Reopen after a catalog change or session reset; a reset during application can apply a setting to the new session. If a config reload drops the request, resend the command or reopen the menu.
+
+## React to a community message
+
+Use the OpenClaw `message` tool with `action: "react"`, the community channel as
+`target`, and an `emoji`. Supply the Fluxer `messageId` as a string, or omit it
+to use the trusted current message ID. For example:
+
+```json
+{"action":"react","channel":"fluxer-for-openclaw","target":"123456789","messageId":"987654321","emoji":"👍"}
+```
+
+Add `"remove": true` to remove **only this bot's** matching reaction. Use a
+Unicode emoji (including ZWJ sequences) or a custom emoji as `name:id`,
+`<:name:id>`, or `<a:name:id>`. The normalized emoji must be 1–64 characters.
+The selected account's channel and community filters apply. Delegated actions
+are limited by OpenClaw to the current conversation and account.
+
+Fluxer enforces message history access and permissions, including
+`ADD_REACTIONS` when adding a new emoji to a message. Same-community custom
+emoji do not require `USE_EXTERNAL_EMOJIS` on Fluxer versions with the
+[same-community fix](https://github.com/fluxerapp/fluxer/pull/3649).
+Cross-community custom emoji are not guaranteed. Fluxer's documented limit
+is 30 requests per 10 seconds per channel; a rate limit is reported without
+retrying. This action neither clears others' reactions nor delivers inbound
+reaction events to the agent.
+
+## Send and receive community stickers
+
+Use the native `message` tool with `action: "sticker"` and one to three
+existing sticker IDs from the target community. Keep IDs as decimal strings,
+not numbers. All stickers are posted together, in the supplied order. Omit the optional
+message text: this action sends stickers only.
+
+```json
+{"action":"sticker","channel":"fluxer-for-openclaw","target":"123456789","stickerId":["987654321"]}
+```
+
+The usual account, channel and community restrictions apply; Fluxer decides
+whether the bot may post and use each sticker. Stickers from another community
+may require global expressions and the external-sticker permission; do not
+assume they are available. The action does not upload files or create stickers.
+
+Incoming community stickers supply untrusted structured metadata (ID, name
+and animated flag when present), not commands or downloaded images. A
+sticker-only message appears as `[sticker]` if the normal sender and mention
+rules admit it; stickers alongside text leave that text unchanged.
