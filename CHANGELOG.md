@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Native message-tool sends to the current community channel now inherit the configured reply reference whether the destination is a bare channel ID or a Fluxer-prefixed ID.
+
 ## 0.3.1 — 2026-12-05
 
 ### Changed
