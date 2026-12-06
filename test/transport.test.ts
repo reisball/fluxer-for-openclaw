@@ -63,6 +63,7 @@ function setup(t: TestContext, overrides: {
   deleteStatus?: number;
   editResult?: object;
   hangOnSend?: boolean;
+  onOpenDm?: (url: string, init: RequestInit) => Promise<Response>;
   onSend?: (url: string, init: RequestInit) => Promise<Response>;
   media?: (url: string) => Response;
   saveMediaStream?: MediaStreamWriter;
@@ -85,6 +86,9 @@ function setup(t: TestContext, overrides: {
       return Response.json({ url: overrides.registeredGateway ?? discoveredGateway, shards: 1 }, {
         status: overrides.gatewayStatus ?? 200,
       });
+    }
+    if (request === api.replace(/\/$/, "") + "/v1/users/@me/channels" && overrides.onOpenDm) {
+      return overrides.onOpenDm(request, init);
     }
     if (request === api.replace(/\/$/, "") + "/v1/channels/20") {
       return Response.json({ id: "20", guild_id: "30" });
@@ -1192,4 +1196,76 @@ test("native DELETE targets only the returned message ID, without a body, redire
       assert.equal(calls.filter(({ init }) => init.method === "DELETE").length, 1);
     });
   }
+});
+
+test("bot opens or reuses only the exact one-to-one recipient's channel", async (t) => {
+  const ids = new Map([["601", "501"], ["602", "502"]]);
+  const peers: string[] = [];
+  const { calls, promise } = setup(t, { onOpenDm: async (url, init) => {
+    assert.equal(url, origin + "/api/v1/users/@me/channels");
+    assert.equal(init.method, "POST");
+    assert.equal(init.redirect, "error");
+    assert.equal(new Headers(init.headers).get("authorization"), "Bot " + token);
+    assert.equal(new Headers(init.headers).get("content-type"), "application/json");
+    const payload = await new Response(init.body).json();
+    assert.deepEqual(Object.keys(payload), ["recipient_id"]);
+    peers.push(payload.recipient_id);
+    return Response.json({ id: ids.get(payload.recipient_id), type: 1, recipients: [{ id: payload.recipient_id }] });
+  } });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  for (const id of ["601", "602", "601"]) assert.equal(await transport.openDirectConversation(id), ids.get(id));
+  assert.deepEqual(peers, ["601", "602", "601"]);
+  const count = calls.length;
+  for (const bad of ["99", "0601", "0", "9223372036854775808", "@alice", ""]) {
+    await assert.rejects(transport.openDirectConversation(bad), /fluxer_dm_recipient_invalid/);
+  }
+  await assert.rejects(transport.openDirectConversation("601", AbortSignal.abort()), /fluxer_request_aborted/);
+  await transport.stop();
+  await assert.rejects(transport.openDirectConversation("601"), /fluxer_transport_stopped/);
+  assert.equal(calls.length, count);
+});
+
+test("opening a DM rejects provider failures and malformed or misrouted channels without fallback", async (t) => {
+  const valid = { id: "501", type: 1, recipients: [{ id: "601" }] };
+  let reply: Response;
+  const { calls, promise } = setup(t, { onOpenDm: async () => reply });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  for (const patch of [{ id: 501 }, { id: "0501" }, { id: "9223372036854775808" }, { type: 3 }, { type: "1" },
+    { guild_id: "702" }, { recipients: undefined }, { recipients: [] }, { recipients: [{ id: "602" }] },
+    { recipients: [{ id: 601 }] }, { recipients: [{ id: "99" }] }, { recipients: [{ id: "601" }, { id: "99" }] }]) {
+    const count = calls.length;
+    reply = Response.json({ ...valid, ...patch });
+    await assert.rejects(transport.openDirectConversation("601"), /fluxer_dm_open_unconfirmed/);
+    assert.equal(calls.length, count + 1);
+  }
+  for (const status of [201, 403, 429, 500]) {
+    const count = calls.length;
+    reply = Response.json(valid, { status });
+    await assert.rejects(transport.openDirectConversation("601"), status === 429 ? /rate_limited/ : /dm_open_unconfirmed/);
+    assert.equal(calls.length, count + 1);
+  }
+});
+
+test("HTTP 421 cannot replay a DM open or its single-attempt first message on the wire", async (t) => {
+  const requests: string[] = [];
+  const server = createServer(async (req, res) => {
+    for await (const _chunk of req) { /* consume before rejection */ }
+    requests.push(req.url!);
+    res.writeHead(421).end();
+  });
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  const proxy = (url: string, init: RequestInit) => originalFetch("http://127.0.0.1:" + port + new URL(url).pathname, init);
+  const { promise } = setup(t, { onOpenDm: proxy, onSend: proxy });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  await assert.rejects(transport.openDirectConversation("601"), /dm_open_unconfirmed/);
+  await assert.rejects(transport.send("20", "First", undefined, { singleAttempt: true }), /send_unconfirmed/);
+  assert.deepEqual(requests, ["/api/v1/users/@me/channels", "/api/v1/channels/20/messages"]);
 });

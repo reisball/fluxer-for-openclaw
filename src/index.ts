@@ -1,3 +1,5 @@
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { requireStickerIds } from "./stickers.ts";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
 import { jsonResult, readReactionParams } from "openclaw/plugin-sdk/channel-actions";
@@ -102,7 +104,8 @@ export const plugin = {
   } satisfies NonNullable<ChannelPlugin["threading"]>,
   messaging: {
     normalizeTarget,
-    targetResolver: { looksLikeId: (to: string) => !!normalizeTarget(to), hint: `${targetPrefix}<channel-id>` },
+    targetResolver: { looksLikeId: (to: string) => !!normalizeTarget(to), hint: `${targetPrefix}<channel-id> or user:<user-id>` },
+    inferTargetChatType: ({ to }: { to: string }) => normalizeTarget(to)?.startsWith("user:") ? "direct" as const : undefined,
     async resolveOutboundSessionRoute(ctx: {
       cfg: Parameters<typeof accountConversationSessionKey>[0]; accountId?: string | null;
       agentId: string; target: string;
@@ -112,7 +115,9 @@ export const plugin = {
       if (!id || !account.enabled) return null;
       const run = accountRuns.get(account.accountId);
       const replies = run?.account.origin === account.origin && run?.account.token === account.token ? run?.dmReplies : undefined;
-      const senderId = replies?.participant(id);
+      const user = id.startsWith("user:") ? id.slice(5) : undefined;
+      if (user && !account.outboundDmRecipients.includes(user)) return null;
+      const senderId = user ?? replies?.participant(id);
       if (senderId) {
         const route = await boundDirectRoute(ctx.cfg, account, senderId, ctx.agentId);
         if (!route || route.agentId !== ctx.agentId) return null;
@@ -181,9 +186,7 @@ export const plugin = {
       accountRuns.set(accountId, state);
       log("info", "channel_starting");
       try {
-        const [isStop, { getRuntimeConfigSnapshot }] = await Promise.all([
-          loadFluxerStopDetector(), import("openclaw/plugin-sdk/runtime-config-snapshot"),
-        ]);
+        const isStop = await loadFluxerStopDetector();
         if (ctx.abortSignal.aborted) return;
         transport = await createTransport({
           origin: ctx.account.origin, token: ctx.account.token, signal: ctx.abortSignal,
@@ -269,7 +272,7 @@ export const plugin = {
       const mutation = parseMessageMutation(ctx);
       const { transport, target, assertConnected } = await resolveOutboundTarget({
         cfg: ctx.cfg, accountId: ctx.accountId, to: params.target ?? params.to ?? params.channelId, signal: ctx.abortSignal,
-      });
+      }, false);
       assertConnected();
       ctx.assertDirectAdapterHandoff?.();
       ctx.abortSignal?.throwIfAborted();
@@ -366,7 +369,7 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
   return { ...last, ...("receipt" in accepted ? { receipt: accepted.receipt } : {}) };
 }
 
-async function resolveOutboundTarget(ctx: any) {
+async function resolveOutboundTarget(ctx: any, allowInitiation = true) {
   const account = resolveChannelAccount(ctx.cfg, ctx.accountId);
   const target = normalizeTarget(ctx.to);
   if (!account.enabled || configurationError(account) || !target) {
@@ -376,6 +379,39 @@ async function resolveOutboundTarget(ctx: any) {
   if (ctx.replyToId != null && !isId(ctx.replyToId)) throw new Error("Invalid Fluxer reply ID");
   const live = accountRuns.get(account.accountId);
   const transport = live?.transport;
+  if (target.startsWith("user:")) {
+    assertNoDmReplyMarker(ctx.payload);
+    const recipient = target.slice(5);
+    const denied = () => new PlatformMessageNotDispatchedError("Fluxer DM initiation is not authorized for this account and recipient", { retryable: false });
+    if (!allowInitiation || !account.outboundDmRecipients.includes(recipient) ||
+        ctx.replyToId != null || ctx.threadId != null) throw denied();
+    const assertConnected = () => {
+      const current = resolveChannelAccount(getRuntimeConfigSnapshot() ?? ctx.cfg, account.accountId);
+      if (!live || accountRuns.get(account.accountId) !== live || !live.ready || !transport || transport.signal.aborted ||
+          recipient === transport.botId || !current.enabled || configurationError(current) ||
+          current.origin !== live.account.origin || current.token !== live.account.token ||
+          account.origin !== live.account.origin || account.token !== live.account.token ||
+          !current.outboundDmRecipients.includes(recipient)) throw denied();
+      ctx.signal?.throwIfAborted();
+    };
+    assertConnected();
+    // Opening the conversation is itself a provider write.
+    ctx.assertDirectAdapterHandoff?.();
+    const channelId = await transport!.openDirectConversation(recipient, ctx.signal);
+    // Multipart uploads already stream once. Opt all text posts, including media
+    // caption continuations, into the same no-replay transport behavior.
+    const singleAttempt: Transport = { ...transport!, send: (id, text, replyTo, options) =>
+      transport!.send(id, text, replyTo, { ...options, singleAttempt: true }) };
+    return {
+      transport: singleAttempt, target: channelId, outboundAttachmentSettings: account.outboundAttachmentSettings,
+      voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds, assertConnected,
+      beforeSend: async () => {
+        await ctx.onPlatformSendDispatch?.();
+        assertConnected();
+        if (!await transport!.isDirectConversation(channelId, recipient, ctx.signal)) throw denied();
+      },
+    };
+  }
   const dm = live?.dmReplies?.resolveSend(ctx.cfg, target, ctx.replyToId, ctx.payload);
   if (!dm) {
     assertNoDmReplyMarker(ctx.payload);

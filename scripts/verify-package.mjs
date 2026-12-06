@@ -44,6 +44,7 @@ try {
   const idList = { type: "array", items: exactId };
   assert.deepEqual(cfg.schema.properties.guildId, exactId);
   assert.deepEqual(cfg.schema.properties.guildIds, idList);
+  assert.deepEqual(cfg.schema.properties.outboundDmRecipients, idList);
   assert.deepEqual(cfg.schema.properties.channelAllowFrom, {
     type: "object", propertyNames: { pattern: exactId.pattern }, additionalProperties: idList,
   });
