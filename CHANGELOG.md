@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Initiate a one-to-one DM with `user:<id>` when the selected bot explicitly lists that user in `outboundDmRecipients`.
+
 - Native message-tool sends to the current community channel now inherit the configured reply reference whether the destination is a bare channel ID or a Fluxer-prefixed ID.
 - Send proactive messages to an established one-to-one DM. The same bot must previously have received an admitted message from the participant, and current DM policy must still allow delivery.
 

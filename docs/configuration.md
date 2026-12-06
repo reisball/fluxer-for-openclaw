@@ -114,12 +114,27 @@ Named bots isolate DM history by account and peer. The flat bot honors OpenClaw'
 
 Replies stay in the inbound DM. During that turn, `message` can send text or attachments through the same bot; for a linked reply use the triggering ID as `replyTo`.
 
-After an admitted human user has sent the bot a one-to-one DM, native outbound delivery can also send proactive messages to that **existing DM channel ID**, including after a restart. Select the same Fluxer account and use `fluxer-for-openclaw:<dm-channel-id>` (not the user's ID). The plugin remembers only the participant ID under the instance, bot identity, account and conversation. It checks current DM policy (including pairing approval) and verifies the participant with Fluxer before sending. A session, allowlist entry or pairing approval alone does not establish a conversation; existing users must send a DM after upgrading before later delivery is available. The bot never creates a DM or sends to a group DM. OpenClaw's own restrictions on who can invoke outbound delivery still apply.
+After an admitted human user has sent the bot a one-to-one DM, native outbound delivery can also send proactive messages to that **existing DM channel ID**, including after a restart. Select the same Fluxer account and use `fluxer-for-openclaw:<dm-channel-id>` (not the user's ID). The plugin remembers only the participant ID under the instance, bot identity, account and conversation. It checks current DM policy (including pairing approval) and verifies the participant with Fluxer before sending. A session, allowlist entry or pairing approval alone does not establish a conversation; existing users must send a DM after upgrading before later delivery is available. A channel-ID send never creates a DM or sends to a group DM. OpenClaw's own restrictions on who can invoke outbound delivery still apply.
 
-A message-tool send must come from the participant's own Fluxer DM, on the same account, agent and scoped session. Host-native message actions without a tool or requester context can also deliver. Delivery paths that skip action preparation (including forced or persistence-only sends) do not expose enough origin information to authorize a DM. While an inbound turn is active in the DM, only its authorized reply can be prepared. An overlapping proactive send can be rejected between parts; already delivered parts are not recalled. A current matching inbound agent binding is required for delivery and transcript routing.
+A message-tool send to an established DM **by channel ID** must come from the participant's own Fluxer DM, on the same account, agent and scoped session. Host-native message actions without a tool or requester context can also deliver. Delivery paths that skip action preparation (including forced or persistence-only sends) do not expose enough origin information to authorize a DM. While an inbound turn is active in the DM, only its authorized reply can be prepared. An overlapping proactive send can be rejected between parts; already delivered parts are not recalled. A current matching inbound agent binding is required for delivery and transcript routing.
 
 **Retention and removal.** The state file is `<stateDir>/fluxer-for-openclaw/established-dms-v1/<scope-hash>/<dm-channel-id>.json`. Its name and contents expose the native conversation and user IDs in plaintext, not message content or credentials. Keep this directory and its backups private to the gateway user (directories 0700, files 0600). Records have no expiry. Revocation prevents delivery but does not erase the record: reauthorizing the participant can restore delivery without a new inbound DM. To forget a conversation, stop the account, remove its file from the relevant instance/account/bot scope, and restart. Remove the scope directory to forget all conversations for that bot. A subsequent admitted inbound DM establishes the record again.
 
+
+## Start a DM by user ID
+
+On the **sending account**, set `"outboundDmRecipients": ["234567890123456789"]`. For a named bot, set this under `channels.fluxer-for-openclaw.accounts.<account-id>`; for the default bot, use the channel root. Then use the native `message` tool with:
+
+```json
+{ "action": "send", "channel": "fluxer-for-openclaw", "accountId": "lab",
+  "target": "user:234567890123456789", "message": "Hello!" }
+```
+
+Use the **user ID**, not a channel ID, display name or wildcard. Only IDs explicitly listed on the selected account can be contacted this way; inbound DM access (even open access), pairing, command grants and community membership do not qualify. This grant allows initiation without a prior inbound message, under the host's normal outbound action and cross-context rules. Use no thread or reply reference when initiating. A bare numeric target still means a channel, never a user. Removing an ID revokes this user-target permission, not independently authorized replies.
+
+Fluxer opens or reuses the one-to-one channel as that bot. The plugin checks the sole peer and sends only to that verified channel. Fluxer privacy, blocking and instance policy still apply: a provider receipt is not evidence that the peer saw the message. Do not retry an unconfirmed post without checking the conversation.
+
+**For a receiving OpenClaw bot to reply**, it needs a matching direct/account binding and must admit the initiating bot's **user ID** under both its own `botAllowFrom` and its DM policy (for example `"dmPolicy":"allowlist","allowFrom":["<initiator-id>"],"botAllowFrom":["<initiator-id>"]`). It does **not** need an outbound recipient grant to reply in the admitted turn. To dispatch the return message on the initiating bot, configure reciprocal inbound admission and binding there; to initiate independently in the opposite direction, also configure an outbound grant there. Bot loop limits still apply. Human recipients do not need plugin configuration.
 
 ## Choose reply links, quoted text and status cards
 

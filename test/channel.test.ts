@@ -44,6 +44,19 @@ test("configuration rejects unsafe origins, missing tokens and nonnumeric target
   assert.equal(normalizeTarget("matrix:22"), undefined);
 });
 
+test("outbound recipient grants accept exact user IDs only and are account-local", () => {
+  const root = { ...config.channels[channel], outboundDmRecipients: ["22"],
+    accounts: { lab: { enabled: true, origin: "https://fluxer.example", token: "lab" } } };
+  const cfg = { channels: { [channel]: root } };
+  assert.deepEqual(resolveAccount(cfg).outboundDmRecipients, ["22"]);
+  assert.deepEqual(resolveAccount(cfg, {}, "lab").outboundDmRecipients, []);
+  for (const bad of [null, "*", ["*"], ["user:22"], ["name"], [22]]) {
+    assert.match(configurationError({ ...account, outboundDmRecipients: bad as string[] })!, /outboundDmRecipients/);
+  }
+  for (const target of ["user:22", channel + ":user:22"]) assert.equal(normalizeTarget(target), "user:22");
+  for (const target of ["user:022", "user:*", "user:Alice", "user:", "user:user:22"]) assert.equal(normalizeTarget(target), undefined);
+});
+
 test("optional community, channel and sender filters are independent and combine by intersection", () => {
   const plain = { ...message, text: "Hello", mentionedIds: [] };
   const withoutFilters = { ...account, guildId: undefined, channelId: undefined, requireMention: false };

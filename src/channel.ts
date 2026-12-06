@@ -290,6 +290,7 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
     guildIds: raw?.guildIds as string[] | undefined,
     dmPolicy: raw?.dmPolicy === undefined ? "disabled" : raw.dmPolicy,
     allowFrom: raw?.allowFrom === undefined ? [] : raw.allowFrom,
+    outboundDmRecipients: (raw?.outboundDmRecipients === undefined ? [] : raw.outboundDmRecipients) as string[],
     channelId: raw?.channelId,
     channels: raw?.channels as Record<string, { requireMention?: boolean }> | undefined,
     channelAllowFrom: raw?.channelAllowFrom as Record<string, string[]> | undefined,
@@ -344,6 +345,7 @@ export function configurationError(account: Account) {
   }
   if (account.dmPolicy === "open" && !account.allowFrom.includes("*")) return "open dmPolicy requires allowFrom to include '*'";
   if (account.dmPolicy === "allowlist" && !account.allowFrom.length) return "allowlist dmPolicy requires allowFrom";
+  if (!isIdList(account.outboundDmRecipients)) return "outboundDmRecipients must be an array of individual user IDs";
   if (account.channelId !== undefined && !isId(account.channelId)) return "channelId is invalid";
   if (account.channels !== undefined && (account.channelId !== undefined || !account.channels ||
       Array.isArray(account.channels) || typeof account.channels !== "object" ||
@@ -1243,5 +1245,6 @@ async function dispatchInboundTurn(
 export function normalizeTarget(to: unknown): string | undefined {
   if (typeof to !== "string") return;
   const id = to.startsWith(targetPrefix) ? to.slice(targetPrefix.length) : to;
+  if (id.startsWith("user:") && isId(id.slice(5))) return id;
   return isId(id) ? id : undefined;
 }

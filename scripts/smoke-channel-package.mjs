@@ -333,7 +333,7 @@ assert.equal(entry.id, channel);
 assert.equal(entry.name, "Fluxer for OpenClaw");
 assert.equal(plugin.id, channel);
 assert.deepEqual(plugin.meta, JSON.parse(await readFile(join(staged, "package.json"), "utf8")).openclaw.channel);
-assert.equal(plugin.messaging.targetResolver.hint, "fluxer-for-openclaw:<channel-id>");
+assert.equal(plugin.messaging.targetResolver.hint, "fluxer-for-openclaw:<channel-id> or user:<user-id>");
 assert.equal(plugin.capabilities.media, true);
 assert.deepEqual(plugin.capabilities.tts.voice, {
   synthesisTarget: "audio-file",
