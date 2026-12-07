@@ -23,7 +23,7 @@ npm run build
 npm run verify:package
 ```
 
-CI also runs the packaged adapter against OpenClaw 2026.11.12 and
-2026.12.1 with mocked Fluxer I/O. To run that smoke test locally, install
+CI also runs the packaged adapter against every OpenClaw version in the
+[SDK test matrix](.github/workflows/verify.yml) with mocked Fluxer I/O. To run that smoke test locally, install
 FFmpeg (including `ffprobe`), set `OPENCLAW_SDK_ROOT` to an installed
-`openclaw` package directory for either version, and run `npm run verify:package`.
+`openclaw` package directory for one of the listed versions, and run `npm run verify:package`.

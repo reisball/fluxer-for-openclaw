@@ -11,7 +11,7 @@ Start with the [plugin installed](../README.md#getting-started) and an existing 
 
 ## 2. Connect it to an agent
 
-Set `FLUXER_BOT_TOKEN` to the saved bot token in the Gateway’s protected environment. Merge the following entries into your OpenClaw configuration, preserving existing bindings. Replace `https://fluxer.example` with your instance’s HTTPS origin and both occurrences of `example-agent` with your agent ID.
+Set `FLUXER_BOT_TOKEN` to the saved bot token in the Gateway’s protected environment. Merge the following entries into your OpenClaw configuration, preserving existing bindings. For Fluxer Cloud, use `https://fluxer.app` as shown below. For self-hosted Fluxer, use your instance’s HTTPS origin; the public API and WebSocket endpoints must share its host and port. Replace both occurrences of `example-agent` with your agent ID.
 
 ```json
 {
@@ -19,7 +19,7 @@ Set `FLUXER_BOT_TOKEN` to the saved bot token in the Gateway’s protected envir
   "channels": {
     "fluxer-for-openclaw": {
       "enabled": true,
-      "origin": "https://fluxer.example",
+      "origin": "https://fluxer.app",
       "agentId": "example-agent"
     }
   },

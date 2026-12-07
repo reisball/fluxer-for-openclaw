@@ -6,8 +6,8 @@ For installation and a first reply, follow [Connect your first Fluxer bot](setup
 
 | Setting | How to use it |
 | --- | --- |
-| `enabled` | Set to `true` for each active bot. Leave the root setting unset to run named bots only; root `false` disables **every** bot. |
-| `origin` | Required: Fluxer HTTPS origin, without credentials, path, query, or fragment. Invite each bot separately to every intended community. |
+| `enabled` | Set to `true` for each active bot. For named bots only, omit both root `enabled` and root `origin` so `default` is not listed; root `false` disables **every** bot. |
+| `origin` | Use `https://fluxer.app` for Fluxer Cloud. For self-hosted Fluxer, use the HTTPS origin shared by the public API and WebSocket endpoints (same host and port). Do not include credentials, a path, query, or fragment. Invite each bot separately to every intended community. |
 | `agentId` | Required for the flat account; optional for a named account. When set, the agent selected by the binding must match. |
 | `accounts` | Map named account IDs to complete bot configurations. Settings and credentials are not inherited. Use 1–64 lowercase letters, digits, underscores or hyphens, starting with a letter or digit. The names `default`, `constructor` and `prototype` are reserved. |
 | `token` | Required for named bots: token string or native SecretRef (`source`, `provider`, `id`; sources: `env`, `file`, `exec`, `store`). Use a distinct token for each bot on the same origin. Only the flat account uses the protected Gateway variable `FLUXER_BOT_TOKEN`. |
@@ -110,7 +110,7 @@ Append a direct binding for each known sender, for example:
 
 For unknown senders (pairing/open), omit `peer` for an account-wide binding; this also routes community messages without a more specific binding. A community-only binding does not match DMs.
 
-Named bots isolate DM history by account and peer. The flat bot honors OpenClaw's effective DM scope except `main` (including implicit main): those DMs use the native account-and-peer session with configured identity links, not the shared main transcript. Existing history is not copied.
+Named bots keep DM history separate by bot account. Within one account, peers have separate histories unless `session.identityLinks` maps their IDs to the same identity; linked peers share a history. The flat bot honors OpenClaw's effective DM scope except `main` (including implicit main): those DMs use the native account-and-peer session with configured identity links, not the shared main transcript. Existing history is not copied.
 
 Replies stay in the inbound DM. During that turn, `message` can send text or attachments through the same bot; for a linked reply use the triggering ID as `replyTo`.
 
@@ -170,7 +170,7 @@ Keep the per-file limit at or below the total, **including omitted defaults**. L
 
 An over-limit inbound message gets a notice instead of reaching the agent. If only one file is unreadable, usable files and the caption can still reach the agent.
 
-Outbound upload time is the base timeout plus total bytes × 8 ÷ assumed bits/s. Lower the assumed rate for a slower connection; it does not throttle uploads. If delivery is unconfirmed after an upload starts, check the destination before retrying.
+The outbound upload timeout is the base timeout plus total bytes × 8 ÷ assumed bits/s, capped at 2,147,483,647 milliseconds (about 24.9 days). Lower the assumed rate for a slower connection; it does not throttle uploads. If delivery is unconfirmed after an upload starts, check the destination before retrying.
 
 ## Use voice notes and transcripts
 
