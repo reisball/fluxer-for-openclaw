@@ -6,7 +6,7 @@ import type { ChannelMessageActionAdapter } from "openclaw/plugin-sdk/channel-co
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { resolveStableChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
-import { accountCommandScope, boundDirectRoute, configurationError, isId, normalizeTarget, resolveChannelAccount, type Account } from "./channel.ts";
+import { accountCommandScope, boundDirectRoute, configurationError, isId, listAccountIds, normalizeTarget, resolveChannelAccount, type Account } from "./channel.ts";
 import { channel } from "./identity.ts";
 
 import type { establishedDms } from "./established-dms.ts";
@@ -124,8 +124,12 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
 
   function isExactFinalSession(cfg: Config, senderId: string, agentId: string, sessionKey: string) {
     if (Object.keys(cfg.session?.identityLinks ?? {}).some(alias => alias.trim() === senderId)) return false;
-    return sessionKey === buildAgentSessionKey({ agentId, accountId: account.accountId, channel,
-      peer: { kind: "direct", id: senderId }, dmScope: "per-account-channel-peer" });
+    const rawPeer = { agentId, accountId: account.accountId, channel, peer: { kind: "direct" as const, id: senderId } };
+    if (sessionKey === buildAgentSessionKey({ ...rawPeer, dmScope: "per-account-channel-peer" })) return true;
+    // The bound inbound route may omit the account segment for the unnamed bot.
+    // Accept that exact raw participant key only while no other Fluxer account is configured.
+    return !account.named && listAccountIds(cfg).length === 1 &&
+      sessionKey === buildAgentSessionKey({ ...rawPeer, dmScope: "per-channel-peer" });
   }
 
   function resolveSend(config: Config, target: string, replyToId: string | null | undefined, payload?: ReplyPayload) {

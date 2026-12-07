@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A background result can return to an established 1:1 DM when a single unnamed bot uses a bound `per-channel-peer` session.
+
 - Initiate a one-to-one DM with `user:<id>` when the selected bot explicitly lists that user in `outboundDmRecipients`.
 
 - Native message-tool sends to the current community channel now inherit the configured reply reference whether the destination is a bare channel ID or a Fluxer-prefixed ID.

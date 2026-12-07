@@ -446,6 +446,14 @@ async function checkDm(input) {
   }
 }
 
+async function routeFinal(cfg, sessionKey, accountId) {
+  const { routePreparedReply } = await hostModule(native.final);
+  const { createStructuredOutboundPayloadPlan } = await hostModule(native.payloadPlan);
+  const [plan] = createStructuredOutboundPayloadPlan([{ text: "Deferred final" }]);
+  return routePreparedReply({ cfg, agentId: "fixture", sessionKey, replyKind: "final", plan,
+    channel, to: channel + ":22", accountId, mirror: false, assertCurrent() {}, beforeDeliver: async () => {} });
+}
+
 const alphaRun = start("alpha");
 const betaRun = start("beta");
 async function waitFor(predicate) {
@@ -463,17 +471,11 @@ try {
   await waitFor(() => done);
   assert.equal(posts.at(-1).fields.content, "Automatic DM reply");
   if (native.final) {
-    const { routePreparedReply } = await hostModule(native.final);
-    const { createStructuredOutboundPayloadPlan } = await hostModule(native.payloadPlan);
     const { deliverAgentCommandResult } = await hostModule("delivery.runtime.js");
     const key = observed[0].sessionKey;
     const to = channel + ":22";
     const count = posts.length;
-    async function final(sessionKey, accountId) {
-      const [plan] = createStructuredOutboundPayloadPlan([{ text: "Deferred final" }]);
-      return routePreparedReply({ cfg, agentId: "fixture", sessionKey, replyKind: "final", plan,
-        channel, to, accountId, mirror: false, assertCurrent() {}, beforeDeliver: async () => {} });
-    }
+    const final = (key, account) => routeFinal(cfg, key, account);
     for (const [source, account] of [[undefined, "alpha"], ["agent:fixture:main", "alpha"], [key.replace(/:40$/, ":41"), "alpha"], [key, "beta"]]) {
       assert.equal((await final(source, account)).delivered, false);
     }
@@ -621,6 +623,7 @@ for (const { session, binding, base, expected } of [
   done = false;
   setActivePluginRegistry(registry, "fluxer-flat-dm-fixture");
   setRuntimeConfigSnapshot(legacyCfg);
+  let inboundKey;
   const run = start("default", legacyCfg, async ({ ctxPayload: p, route }) => {
     const nativeRoute = resolveAgentRoute({
       cfg: legacyCfg, channel, accountId: "default", peer: { kind: "direct", id: "40" },
@@ -630,6 +633,7 @@ for (const { session, binding, base, expected } of [
     assert.equal(policyKey, expected);
     assert.equal(p.SessionKey, policyKey, "admitted DM context and native capability must share a session");
     assert.equal(route.sessionKey, policyKey);
+    inboundKey = p.SessionKey;
     const runId = "fixture-flat-dm-run", sessionId = "session-fixture-flat-dm";
     const toolContext = { ...buildThreadingToolContext({ config: legacyCfg, sessionCtx: p }), currentChatType: p.ChatType };
     const capability = mint({
@@ -661,6 +665,25 @@ for (const { session, binding, base, expected } of [
     sockets.get("default").message("101", 1);
     await waitFor(() => done);
     assert.equal(posts.at(-1).fields.content, "Automatic DM reply");
+    if (native.final && binding?.dmScope === "per-channel-peer") {
+      // A separate exec-completion turn: no active turn, message tool or quoted anchor.
+      const count = posts.length;
+      const final = key => routeFinal(legacyCfg, key, "default");
+      for (const source of [undefined, "agent:fixture:main", inboundKey.replace(/:40$/, ":41")]) {
+        assert.equal((await final(source)).delivered, false);
+      }
+      const ambiguous = structuredClone(legacyCfg);
+      ambiguous.channels[channel].accounts = { beta };
+      setRuntimeConfigSnapshot(ambiguous);
+      try { assert.equal((await final(inboundKey)).delivered, false); }
+      finally { setRuntimeConfigSnapshot(legacyCfg); }
+      assert.equal(posts.length, count);
+      const result = await final(inboundKey);
+      assert.equal(result.delivered, true, result.error);
+      assert.deepEqual(postsSince(count), [["default", "22", "Deferred final", undefined]]);
+    } else if (native.final && session.dmScope === "per-peer") {
+      assert.equal((await routeFinal(legacyCfg, inboundKey, "default")).delivered, false);
+    }
     assert.deepEqual(unexpected, []);
   } finally {
     run.abort.abort();
