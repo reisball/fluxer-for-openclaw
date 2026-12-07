@@ -2,6 +2,8 @@
 
 Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.
 
+> **Unofficial plugin.** I maintain this plugin as a personal project. I’m not affiliated with either Fluxer or OpenClaw. An official integration may come along someday, but in the meantime, you’re welcome to use mine.
+
 [Release notes](https://github.com/reisball/fluxer-for-openclaw/blob/main/CHANGELOG.md) · [Setup](https://github.com/reisball/fluxer-for-openclaw/blob/3e14db0/docs/setup.md) · [Plugin Configuration](https://github.com/reisball/fluxer-for-openclaw/blob/3e14db0/docs/configuration.md)
 
 ## Features
