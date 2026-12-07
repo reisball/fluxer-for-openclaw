@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sdk: ["2026.11.12", "2026.12.1", "2026.12.2", "2026.12.3", "2026.12.6-beta.1"]
+        sdk: ["2026.11.12", "2026.12.1", "2026.12.2", "2026.12.3", "2026.12.4", "2026.12.6-beta.1"]
     env:
       OPENCLAW_SDK_VERSION: ${{ matrix.sdk }}
     steps:
