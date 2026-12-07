@@ -1,13 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 — Unreleased
 
-- A background result can return to an established 1:1 DM when a single unnamed bot uses a bound `per-channel-peer` session.
+### Added
 
-- Initiate a one-to-one DM with `user:<id>` when the selected bot explicitly lists that user in `outboundDmRecipients`.
+- Add or remove the bot’s own Unicode or custom emoji reactions in community channels.
+- Send up to three community stickers in one message and receive sticker metadata, including on sticker-only messages.
+- Start a one-to-one DM with `user:<id>` when the selected bot lists that recipient in `outboundDmRecipients`. Incoming bot DMs require an exact `botAllowFrom` match as well as admission under the receiving bot’s DM policy.
+- Deliver later results to an established human DM when the originating session, bot and participant still match and current policy permits delivery.
+- Enable `fluxer.delivery` to trace delivery outcomes in the Gateway log without logging message contents. Diagnostics are off by default.
+- Follow the setup guide to create a Fluxer bot token and configure it in OpenClaw.
 
-- Native message-tool sends to the current community channel now inherit the configured reply reference whether the destination is a bare channel ID or a Fluxer-prefixed ID.
-- Send proactive messages to an established one-to-one DM. The same bot must previously have received an admitted message from the participant, and current DM policy must still allow delivery.
+### Fixed
+
+- Community sends now keep the configured reply reference whether the destination uses a numeric channel ID or its Fluxer-prefixed form, including for voice replies.
+- Deferred final replies recognize a single unnamed bot’s bound `per-channel-peer` DM session. Ambiguous multi-account sessions remain ineligible.
+
+### Compatibility
+
+- Extend SDK coverage beyond OpenClaw 2026.12.2 to 2026.12.3, 2026.12.4 and 2026.12.6-beta.1; admit later prereleases in the same 2026.12.6 line. Keep the plugin API minimum at 2026.11.12.
+- Package tests cover multipart filenames, MIME types and unchanged attachment bytes on both automatic replies and explicit sends.
 
 ## 0.3.1 — 2026-12-05
 
