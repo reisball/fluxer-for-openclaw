@@ -4,14 +4,14 @@ Use Fluxer as a native OpenClaw channel. Route community channels to different a
 
 > **Unofficial plugin.** I maintain this plugin as a personal project. I’m not affiliated with either Fluxer or OpenClaw. An official integration may come along someday, but in the meantime, you’re welcome to use mine.
 
-[Release notes](https://github.com/reisball/fluxer-for-openclaw/blob/main/CHANGELOG.md) · [Setup](https://github.com/reisball/fluxer-for-openclaw/blob/3e14db0/docs/setup.md) · [Plugin Configuration](https://github.com/reisball/fluxer-for-openclaw/blob/3e14db0/docs/configuration.md)
+[Release notes](https://github.com/reisball/fluxer-for-openclaw/blob/main/CHANGELOG.md) · [Setup](https://github.com/reisball/fluxer-for-openclaw/blob/bee6c1fcd63c312cbae17c1f0e8314cc067ef4f7/docs/setup.md) · [Plugin Configuration](https://github.com/reisball/fluxer-for-openclaw/blob/bee6c1fcd63c312cbae17c1f0e8314cc067ef4f7/docs/configuration.md)
 
 ## Features
 
 - **Multiple bots and agents.** Run several Fluxer bots on one OpenClaw Gateway. Assign an agent to a whole community or an individual channel, and enable one-to-one DMs per bot.
 - **Voice messages and attachments.** Transcribe incoming voice notes, send spoken replies, and share images, documents, and other files in either direction.
 - **Per-bot access controls.** Choose which communities, channels, and senders each bot responds to. Require a mention in busy channels, and use pairing or an allowlist for DMs.
-- **Community stickers.** Send up to three existing stickers in one message and receive sticker metadata without downloading images. See [community stickers](https://github.com/reisball/fluxer-for-openclaw/blob/3e14db0/docs/configuration.md#send-and-receive-community-stickers).
+- **Community stickers.** Send up to three existing stickers in one message and receive sticker metadata without downloading images. See [community stickers](https://github.com/reisball/fluxer-for-openclaw/blob/bee6c1fcd63c312cbae17c1f0e8314cc067ef4f7/docs/configuration.md#send-and-receive-community-stickers).
 - **Native OpenClaw commands.** Start fresh with `/new`, check the session with `/status`, or interrupt a running turn with `/stop`. In community channels, use numbered reaction menus to choose a model or change session settings.
 - **Linked replies and live status.** Follow conversations with reply links and typing indicators. Optionally show tool activity on a temporary live card and include a short summary with the final reply.
 
@@ -23,7 +23,7 @@ Install the plugin from [ClawHub](https://clawhub.ai/reisball/plugins/fluxer-for
 openclaw plugins install clawhub:@reisball/fluxer-for-openclaw
 ```
 
-Then follow [Setup](https://github.com/reisball/fluxer-for-openclaw/blob/3e14db0/docs/setup.md) to connect your first Fluxer bot and get a reply. To add more bots or change who they respond to, see [Plugin Configuration](https://github.com/reisball/fluxer-for-openclaw/blob/3e14db0/docs/configuration.md).
+Then follow [Setup](https://github.com/reisball/fluxer-for-openclaw/blob/bee6c1fcd63c312cbae17c1f0e8314cc067ef4f7/docs/setup.md) to connect your first Fluxer bot and get a reply. To add more bots or change who they respond to, see [Plugin Configuration](https://github.com/reisball/fluxer-for-openclaw/blob/bee6c1fcd63c312cbae17c1f0e8314cc067ef4f7/docs/configuration.md).
 
 ### Compatibility
 
