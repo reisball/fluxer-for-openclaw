@@ -46,6 +46,14 @@ const native = {
     route: "agent-runner-utils-Cy9_XeX-.mjs", policy: "runtime-policy-session-key-DuRtrvh2.mjs",
     outboundSession: "outbound-session-BLz_UsHL.mjs", deliveryPlan: "agent-delivery-jMywYqPH.mjs",
   },
+  "2026.12.4": {
+    final: "route-reply-BWaJ1AeV.mjs", payloadPlan: "payloads-rzetjvc5.mjs", hooks: "hook-runner-global-rFHICnva.mjs",
+    registry: "runtime-BCCj-bjv.mjs", empty: "registry-empty-BemZ6KCg.mjs",
+    runner: "message-action-runner-Dih8W9Lv.mjs", tools: "openclaw-tools-DOUdqPyG.mjs",
+    turn: "message-action-turn-capability-CVOIeHoR.mjs", mint: "i", revoke: "u",
+    route: "agent-runner-utils-BXgyRKJx.mjs", policy: "runtime-policy-session-key-I5QYU68F.mjs",
+    outboundSession: "outbound-session-Bs31PmCb.mjs", deliveryPlan: "agent-delivery-Dugzgdtc.mjs",
+  },
   "2026.12.6-beta.1": {
     final: "route-reply-cZsJQ70m.mjs", payloadPlan: "payloads-8Y7CVR-w.mjs", hooks: "hook-runner-global-D6V28neE.mjs",
     registry: "runtime-D0gucSw7.mjs", empty: "registry-empty-CyuxTfD4.mjs",

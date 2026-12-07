@@ -54,6 +54,15 @@ const nativeModules = {
     recovery: "delivery-queue-recovery-BSc5Bf-9.mjs",
     tools: "openclaw-tools-CY8jT349.mjs", snapshot: "runtime-snapshot-CnTlGWGr.mjs",
   },
+  "2026.12.4": {
+    runner: "agent-runner-utils-BXgyRKJx.mjs",
+    channels: "channels-CjbVGPZd.mjs", registry: "runtime-BCCj-bjv.mjs", empty: "registry-empty-BemZ6KCg.mjs",
+    discovery: "message-action-discovery-BvWTckHG.mjs", dispatch: "message-action-dispatch-CsM36JXL.mjs",
+    discover: "f", discoverySteps: "c",
+    cron: "delivery-target-BrEfd253.mjs", agent: "agent-delivery-Dugzgdtc.mjs",
+    recovery: "delivery-queue-recovery-B1xsm1iv.mjs",
+    tools: "openclaw-tools-DOUdqPyG.mjs", snapshot: "runtime-snapshot-Ixw19Xw2.mjs",
+  },
   "2026.12.6-beta.1": {
     runner: "agent-runner-utils-DZnLa2Zi.mjs",
     channels: "channels-CoHcgCIJ.mjs", registry: "runtime-D0gucSw7.mjs", empty: "registry-empty-CyuxTfD4.mjs",
