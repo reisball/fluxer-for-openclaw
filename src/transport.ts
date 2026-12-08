@@ -310,7 +310,7 @@ async function request(url: string, signal: AbortSignal, token?: string, method 
     // the irrelevant response body races with cancellation.
     if (upload) await response.body?.cancel().catch(() => {});
     else await response.body?.cancel();
-    return { status: response.status, data: undefined };
+    return { status: response.status, data: undefined, retryAfter: response.headers.get("Retry-After") };
   } catch {
     if (signal.aborted) throw new TransportError("fluxer_request_aborted");
     throw new TransportError("fluxer_request_failed");
@@ -517,6 +517,15 @@ export async function createTransport({
         const result = await request(api + Routes.channel(channelId),
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000), ...(signal ? [signal] : [])]), token);
         const channel = record(result.data);
+        if (result.status === 429 || (result.status >= 500 && result.status < 600)) {
+          // The read failed before dispatch; this is not evidence of a wrong peer.
+          const { PlatformMessageNotDispatchedError } = await import("openclaw/plugin-sdk/error-runtime");
+          const { parseRetryAfterHeaderSeconds } = await import("openclaw/plugin-sdk/retry-runtime");
+          const seconds = parseRetryAfterHeaderSeconds(result.retryAfter);
+          throw Object.assign(new PlatformMessageNotDispatchedError(
+            `Fluxer DM participant verification unavailable (HTTP ${result.status})`, { retryable: true, cause: undefined },
+          ), { status: result.status, retryAfterMs: seconds === undefined ? undefined : seconds * 1000 });
+        }
         return result.status === 200 && channel?.id === channelId && matchesDirectPeer(channel, senderId);
       },
       async send(channelId, text, replyToId, options) {
