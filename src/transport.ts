@@ -18,7 +18,7 @@ import type { AttachmentLimits } from "./attachment-limits.ts";
 import { downloadVoice, normalizeVoiceAttachment } from "./inbound-voice.ts";
 import type { DownloadedVoice, VoiceAttachment, VoiceEndpoints } from "./inbound-voice.ts";
 import { voiceLimitsFromDiscovery, type VoiceLimits } from "./outbound-voice.ts";
-import { attachmentUploadTimeoutMs, type OutboundAttachmentTiming } from "./attachment-limits.ts";
+import { attachmentUploadTimeoutMs, mediaTransferTimeoutMs, type OutboundAttachmentTiming } from "./attachment-limits.ts";
 import { OutboundAttachmentError } from "./outbound-attachment-error.ts";
 import type { OutboundAttachment } from "./outbound-attachments.ts";
 
@@ -71,8 +71,8 @@ export interface Transport {
   sendVoice(channelId: string, bytes: Buffer, metadata: { duration: number; waveform: string },
     replyToId?: string, options?: SendOptions): Promise<string>;
   typing(channelId: string): Promise<void>;
-  storeAttachments(message: FluxerMessage): ReturnType<typeof storeAttachments>;
-  downloadVoice(message: FluxerMessage): Promise<DownloadedVoice | undefined>;
+  storeAttachments(message: FluxerMessage, signal?: AbortSignal): ReturnType<typeof storeAttachments>;
+  downloadVoice(message: FluxerMessage, signal?: AbortSignal): Promise<DownloadedVoice | undefined>;
   stop(): Promise<void>;
 }
 
@@ -646,7 +646,7 @@ export async function createTransport({
         }));
         form.set("files[0]", new Blob([bytes], { type: "audio/wav" }), filename);
         const upload = new FormDataEncoder(form, "fluxer-" + randomBytes(18).toString("hex"));
-        const result = await post(Routes.channelMessages(channelId), 10_000, upload, options?.signal);
+        const result = await post(Routes.channelMessages(channelId), mediaTransferTimeoutMs(bytes.byteLength), upload, options?.signal);
         if (result.status === 403) throw new TransportError("fluxer_voice_permission_denied");
         if (result.status === 413) throw new TransportError("fluxer_voice_size_exceeded");
         return confirmedId(result);
@@ -658,16 +658,16 @@ export async function createTransport({
         if (result.status === 429) throw new TransportError("fluxer_rate_limited");
         if (result.status < 200 || result.status >= 300) throw new TransportError("fluxer_typing_unconfirmed");
       },
-      storeAttachments(message) {
+      storeAttachments(message, signal) {
         return storeAttachments(
           message.inboundAttachments?.attachments ?? [], voiceEndpoints.mediaOrigins,
-          message.channelId, lifetime.signal, saveMediaStream, inboundAttachmentLimits,
+          message.channelId, signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal, saveMediaStream, inboundAttachmentLimits,
         );
       },
-      async downloadVoice(message) {
+      async downloadVoice(message, signal) {
         if (message.voiceMessage?.attachment) {
           return downloadVoice(message.voiceMessage.attachment, voiceEndpoints,
-            { channelId: message.channelId, messageId: message.id }, token, lifetime.signal);
+            { channelId: message.channelId, messageId: message.id }, token, signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal);
         }
       },
       async stop() { stopNow(); },

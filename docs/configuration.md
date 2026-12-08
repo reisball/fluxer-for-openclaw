@@ -170,11 +170,17 @@ Keep the per-file limit at or below the total, **including omitted defaults**. L
 
 An over-limit inbound message gets a notice instead of reaching the agent. If only one file is unreadable, usable files and the caption can still reach the agent.
 
+Each admitted inbound attachment has an absolute deadline: 10 seconds plus the declared bytes at 2 Mbit/s, rounded up to milliseconds (210 seconds for 50 MB). Progress does not restart this clock. A separate 10-second idle timer covers the wait for headers and the first body byte, then each wait for more bytes. After one timeout, the next eligible file gets a fresh attempt. After two timeouts in one message, remaining files are skipped; usable files and the caption can still reach the agent.
+
+These limits do not make downloads concurrent: a progressing transfer can still delay other conversations on the same account. Two completely stalled downloads consume about 20 seconds of network wait, not counting local processing or delivery of the failure notice. The absolute deadline cancels HTTP and prevents a late storage commit; it is not a hard deadline for local filesystem calls. An authorized `/stop` in the same conversation cancels the active turn during media preparation without dispatching it. Stopping the account cancels the batch. For direct messages with media, admission is checked again immediately before agent handoff, after any attachment notice or transcript send. A stop releases the turn and its staged files without waiting for an outstanding SDK pairing read; a late result cannot restart the turn.
+
 The outbound upload timeout is the base timeout plus total bytes × 8 ÷ assumed bits/s, capped at 2,147,483,647 milliseconds (about 24.9 days). Lower the assumed rate for a slower connection; it does not throttle uploads. If delivery is unconfirmed after an upload starts, check the destination before retrying.
 
 ## Use voice notes and transcripts
 
 Incoming native WAV/M4A recordings use OpenClaw's configured audio transcription. To send a native note, use `message` with audio `media` and `asVoice: true`. Compatible 16-bit PCM WAV passes through; other supported WAV, Ogg/Opus, WebM/Opus, MP3 and AAC (raw AAC or M4A) need Gateway `ffmpeg` and `ffprobe` for conversion. Raw PCM and video are not voice-note inputs. Source and converted WAV must fit Fluxer's byte limit and final WAV its duration limit. Preparation failure prevents upload; ordinary files are not converted. Fluxer may display [0:00 until playback](https://github.com/reisball/fluxer-for-openclaw/issues/62).
+
+A native voice upload gets 10 seconds plus the final WAV size at 2 Mbit/s, rounded up to milliseconds (at most 51.944 seconds for 10 MiB). This is separate from source preparation and ordinary outbound attachment settings; an unconfirmed POST is not retried automatically.
 
 | Setting | Behavior |
 | --- | --- |
@@ -196,7 +202,7 @@ Bare IDs work with a single configured origin. If accounts span multiple origins
 | Command | What to do |
 | --- | --- |
 | `/status` | Show current session status without opening a menu. |
-| `/stop` | Interrupt this conversation's active dispatch, not other work in a shared session or a future turn. Recognized stop phrases (e.g. `stop`, `/stop.`) follow the same command, mention and DM access rules. |
+| `/stop` | Interrupt this conversation's active media preparation or dispatch, not other work in a shared session or a future turn. Recognized stop phrases (e.g. `stop`, `/stop.`) follow the same command, mention and DM access rules. |
 | `/model` | Choose a provider, then a model; check route, billing and sign-in information before selecting. |
 | `/think`, `/reasoning`, `/verbose` | Select a session setting. Menus show the current value when known. |
 

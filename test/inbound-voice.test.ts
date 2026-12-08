@@ -311,7 +311,7 @@ test("an admitted unavailable or disabled voice sends one linked failure, with n
       p.log, undefined, transcription);
     assert.deepEqual(p.dispatched, []);
     assert.deepEqual(p.contexts, []);
-    assert.deepEqual(p.sent, [["22", "I couldn’t transcribe this voice message. Please try again or send text.", "101"]]);
+    assert.deepEqual(p.sent, [["22", "I couldn’t transcribe this voice message. Please try again or send text.", "101", { signal: p.transport.signal }]]);
     assert.deepEqual(p.logs, ["inbound_voice_unavailable"]);
     assert.deepEqual(p.calls, scenario === "invalid" || scenario === "disabled" ? [] : ["download"]);
     if (scratch) await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });

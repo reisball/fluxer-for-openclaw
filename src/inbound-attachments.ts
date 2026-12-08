@@ -2,14 +2,17 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, unlinkSync } from
 import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
 import { isSafeAttachmentFilename } from "./attachment-filename.ts";
 
-import { defaultAttachmentLimits, DEFAULT_ATTACHMENT_FILE_BYTES, MAX_WIRE_ATTACHMENTS, MAX_ATTACHMENT_TRANSFER_BYTES, type AttachmentLimits } from "./attachment-limits.ts";
+import { mediaTransferTimeoutMs, defaultAttachmentLimits, DEFAULT_ATTACHMENT_FILE_BYTES, MAX_WIRE_ATTACHMENTS, MAX_ATTACHMENT_TRANSFER_BYTES, type AttachmentLimits } from "./attachment-limits.ts";
 export { DEFAULT_ATTACHMENT_FILE_BYTES } from "./attachment-limits.ts";
 
 // Match the native detector's previous buffer-path sniff window; the stream
 // writer uses only 16 KiB. Retain at most this prefix of one generic file.
 const MIME_SNIFF_BYTES = 1024 * 1024;
+// Limit time without network progress independently of the size-scaled deadline.
+// One timed-out attachment still leaves its next sibling a fresh attempt.
+const DOWNLOAD_IDLE_MS = 10_000;
+const MAX_BATCH_TIMEOUTS = 2;
 const STREAM_SNIFF_BYTES = 16 * 1024;
-const DOWNLOAD_TIMEOUT_MS = 10_000;
 const SNOWFLAKE = /^[1-9][0-9]{0,19}$/;
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
 type ImageType = typeof IMAGE_TYPES[number];
@@ -199,19 +202,30 @@ export async function storeAttachments(
   saveMediaStream: MediaStreamWriter,
   limits = defaultAttachmentLimits,
 ): Promise<{ stored: StoredAttachment[]; failures: Set<AttachmentFailure> }> {
-  // One shared deadline including response headers, streamed bodies and storage.
-  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
   let remaining = limits.maxTotalBytes;
   const stored: StoredAttachment[] = [];
   const failures = new Set<AttachmentFailure>();
   let explained = 0;
+  let timeouts = 0;
   for (const attachment of attachments.slice(0, limits.maxCount)) {
     const { id, fileName, size, contentType, url, expiresAt, kind } = attachment;
     const imageType = kind === "image" ? attachment.contentType : undefined;
-    if (signal.aborted || remaining === 0) break;
+    if (lifetime.aborted || remaining === 0 || timeouts >= MAX_BATCH_TIMEOUTS) break;
     if (size > remaining || size < 1 || size > limits.maxFileBytes || !Number.isSafeInteger(size) ||
         (expiresAt !== undefined && expiresAt <= Date.now()) ||
         !isSafeAttachmentFilename(fileName) || !publicMediaUrl(url, origins, channelId, id, fileName)) continue;
+    const deadline = AbortSignal.timeout(mediaTransferTimeoutMs(size));
+    const idle = new AbortController();
+    const signal = AbortSignal.any([lifetime, deadline, idle.signal]);
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    function waitForProgress() {
+      idleTimer ??= setTimeout(() => idle.abort(), DOWNLOAD_IDLE_MS);
+    }
+    function stopIdleTimer() {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
+    waitForProgress(); // Includes waiting for headers and the first body byte.
     try {
       const response = await fetch(url, { signal, redirect: "error", credentials: "omit",
         headers: { Accept: imageType ?? "*/*", "Accept-Encoding": "identity" } });
@@ -246,8 +260,11 @@ export async function storeAttachments(
           let offset = 0;
           while (true) {
             signal.throwIfAborted();
+            waitForProgress();
             const { done, value } = await reader.read();
             signal.throwIfAborted();
+            if (!done && !value.byteLength) continue;
+            stopIdleTimer(); // Local MIME detection and writer backpressure are not network stalls.
             if (done) break;
             // Rejected responses still consume the shared transfer budget.
             remaining = Math.max(0, remaining - value.byteLength);
@@ -305,6 +322,10 @@ export async function storeAttachments(
         void reader.cancel().catch(() => {});
       }
     } catch { /* Failed, timed-out or redirected downloads are unavailable. */ }
+    finally {
+      stopIdleTimer();
+      if (idle.signal.aborted || deadline.aborted) timeouts++;
+    }
   }
   if (!lifetime.aborted) {
     if (stored.length + explained < attachments.length) failures.add("unreadable");

@@ -1,3 +1,4 @@
+import { transferClock } from "./fixtures/transfer-clock.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { storeAttachments, DEFAULT_ATTACHMENT_FILE_BYTES, normalizeAttachments } from "../src/inbound-attachments.ts";
@@ -92,7 +93,7 @@ test("downloads genuine PNG, JPEG and WebP in order, without credentials or redi
     kind: "image", fileName: item.filename, contentType: item.content_type, bytes: fixtures[i],
   })));
   assert.equal(fetch.mock.callCount(), 3);
-  assert.equal(fetch.mock.calls[0].arguments[1].signal, fetch.mock.calls[2].arguments[1].signal);
+  assert.notEqual(fetch.mock.calls[0].arguments[1].signal, fetch.mock.calls[2].arguments[1].signal);
 });
 
 test("bad MIME, bytes, size, redirects and unavailable responses are never returned as media", async t => {
@@ -133,21 +134,115 @@ test("oversized streams are rejected and cancelled", async t => {
   assert.equal(cancelled, true);
 });
 
-test("one ten-second deadline covers headers and body; lifetime abort prevents subsequent I/O", async t => {
-  const budget = new AbortController();
-  const timeout = t.mock.method(AbortSignal, "timeout", (_ms: number) => budget.signal);
-  const fetch = t.mock.method(globalThis, "fetch", async (_url: string, { signal }: RequestInit) =>
+test("a 4 MB inbound file streams at 2 Mbit/s for 16 seconds", async t => {
+  const clock = transferClock(t);
+  // Pad a RIFF/WebP with an unknown chunk so this transfer test runs
+  // without the optional SDK MIME detector used for large generic files.
+  const bytes = Buffer.alloc(4_000_000);
+  webp.copy(bytes);
+  bytes.writeUInt32LE(bytes.length - 8, 4);
+  bytes.write("JUNK", webp.length);
+  bytes.writeUInt32LE(bytes.length - webp.length - 8, webp.length + 4);
+  let offset = 0;
+  t.mock.method(globalThis, "fetch", async (_url: string, { signal }: RequestInit) =>
     new Response(new ReadableStream({
-      start(controller) { signal!.addEventListener("abort", () => controller.error(signal!.reason), { once: true }); },
+      pull(controller) {
+        clock.tick(1_000);
+        signal!.throwIfAborted();
+        controller.enqueue(bytes.subarray(offset, offset + 250_000));
+        offset += 250_000;
+        if (offset === bytes.length) controller.close();
+      },
+    }), { headers: { "Content-Type": "image/webp" } }));
+  const files = await run([wire("31", "slow.webp", bytes.length, "image/webp")]);
+  assert.deepEqual(files.map(file => file.bytes.length), [4_000_000]);
+});
+
+test("three sequential eight-second attachment bodies finish in 24 seconds", async t => {
+  const clock = transferClock(t);
+  const items = [wire("31"), wire("32"), wire("33")];
+  t.mock.method(globalThis, "fetch", async (_url: string, { signal }: RequestInit) =>
+    new Response(new ReadableStream({
+      pull(controller) {
+        clock.tick(8_000);
+        signal!.throwIfAborted();
+        controller.enqueue(png);
+        controller.close();
+      },
     }), { headers: { "Content-Type": "image/png" } }));
-  const pending = run([wire(), wire("32")]);
-  budget.abort();
-  assert.deepEqual(await pending, []);
-  assert.deepEqual(timeout.mock.calls[0].arguments, [10_000]);
-  assert.equal(fetch.mock.callCount(), 1);
+  assert.deepEqual((await run(items)).map(file => file.bytes), items.map(() => png));
+});
+
+test("body progress cannot extend the absolute size-scaled deadline", async t => {
+  const clock = transferClock(t);
+  let offset = 0;
+  let observed: AbortSignal | undefined;
+  t.mock.method(globalThis, "fetch", async (_url: string, { signal }: RequestInit) => {
+    observed = signal!;
+    return new Response(new ReadableStream({
+      pull(controller) {
+        clock.tick(4_000);
+        signal!.throwIfAborted();
+        controller.enqueue(png.subarray(offset, ++offset));
+        if (offset === png.length) controller.close();
+      },
+    }, { highWaterMark: 0 }), { headers: { "Content-Type": "image/png" } });
+  });
+  assert.deepEqual(await run([wire()]), []);
+  assert.equal(offset, 2);
+  assert.equal(observed?.aborted, true);
+});
+
+test("a stalled body times out without consuming its sibling's deadline", async t => {
+  const clock = transferClock(t);
+  const started = Promise.withResolvers<void>();
+  let first: AbortSignal;
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (_url: string, { signal }: RequestInit) => {
+    if (++calls === 2) return new Response(png, { headers: { "Content-Type": "image/png" } });
+    first = signal!;
+    return new Response(new ReadableStream({
+      start(controller) { signal!.addEventListener("abort", () => controller.error(signal!.reason), { once: true }); },
+      pull() { started.resolve(); },
+    }));
+  });
+  const pending = run([wire("31", "slow.bin", 50_000_000, "application/octet-stream"), wire("32")]);
+  await started.promise;
+  clock.tick(9_999); // No bytes: do not wait for the full 210-second size budget.
+  assert.equal(first!.aborted, false);
+  clock.tick(1);
+  assert.equal(first!.aborted, true);
+  assert.deepEqual((await pending).map(file => file.bytes), [png]);
+});
+
+test("two timed-out header waits stop the batch before another fetch", async t => {
+  const clock = transferClock(t);
+  const started = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (_url: string, { signal }: RequestInit) => {
+    started[calls++]?.resolve();
+    return new Promise<Response>((_, reject) => {
+      signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+    });
+  });
+  const items = ["31", "32", "33"].map(id => wire(id, "large.bin", 50_000_000, "application/octet-stream"));
+  const pending = storeAttachments(normalizeFiles(items, origin, channelId), [origin], channelId,
+    new AbortController().signal, async () => { throw new Error("unexpected writer"); });
+  for (const attempt of started) {
+    await attempt.promise;
+    clock.tick(10_000);
+  }
+  assert.deepEqual(await pending, { stored: [], failures: new Set(["unreadable"]) });
+  assert.equal(calls, 2);
+});
+
+test("lifetime cancellation during headers prevents subsequent attachment I/O", async t => {
   const lifetime = new AbortController();
-  lifetime.abort();
-  assert.deepEqual(await run([wire()], lifetime.signal), []);
+  const fetch = t.mock.method(globalThis, "fetch", async (_url: string, { signal }: RequestInit) => {
+    lifetime.abort();
+    signal!.throwIfAborted();
+  });
+  assert.deepEqual(await run([wire(), wire("32")], lifetime.signal), []);
   assert.equal(fetch.mock.callCount(), 1);
 });
 

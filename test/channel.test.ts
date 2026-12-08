@@ -9,6 +9,7 @@ import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { acceptsChannel, configurationError, createInboundQueue, createLogger, createQueue, dispatchInbound, inboundTrigger, listAccountIds, normalizeTarget, resolveAccount, resolveChannelAccount } from "../src/channel.ts";
 import type { FluxerMessage } from "../src/transport.ts";
 import { channel } from "../src/identity.ts";
+import { transferClock } from "./fixtures/transfer-clock.ts";
 import { nativeWav } from "./fixtures/voice.ts";
 
 const config = { channels: { "fluxer-for-openclaw": { enabled: true, origin: "https://fluxer.example", guildId: "11", channelId: "22", agentId: "example-agent" } } };
@@ -914,7 +915,7 @@ function queuedDmFixture(onDispatch?: (id: string) => void) {
     send: async () => { effects.push("send"); return "999"; },
   } as any;
   const enqueue = createInboundQueue(ctx, transport, (_level, event) => { events.push(event); }, () => false);
-  return { controller, waitingTurn, dispatched, checked, effects, events, dm, enqueue, revoke: () => { approved = false; } };
+  return { controller, transport, waitingTurn, dispatched, checked, effects, events, dm, enqueue, revoke: () => { approved = false; } };
 }
 
 test("same-account DM passes admission but dispatch waits for a slow community turn", async t => {
@@ -978,6 +979,41 @@ test("queued DM rechecks pairing after revocation, before media, without a new c
     f.waitingTurn.resolve();
   }
 });
+
+for (const revoked of [false, true]) {
+  test(`stalled DM media yields to a waiting community turn (pairing revoked: ${revoked})`, async t => {
+    const clock = transferClock(t);
+    const f = queuedDmFixture();
+    t.after(() => f.controller.abort());
+    const attempts = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    let fetches = 0;
+    t.mock.method(globalThis, "fetch", async (_url: string, { signal }: RequestInit) => {
+      attempts[fetches++]?.resolve();
+      return new Promise<Response>((_, reject) => {
+        signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+      });
+    });
+    const origin = "https://fluxer.example";
+    const attachments = ["701", "702", "703"].map(id => ({
+      kind: "file" as const, id, fileName: "file.bin", size: 50_000_000, contentType: "application/octet-stream",
+      url: origin + "/attachments/77/" + id + "/file.bin",
+    }));
+    f.transport.storeAttachments = (_message: FluxerMessage, signal: AbortSignal) =>
+      storeAttachments(attachments, [origin], "77", signal, async () => assert.fail("unexpected writer"));
+    f.enqueue({ ...f.dm, inboundAttachments: { attachments, failures: new Set() } });
+    await attempts[0].promise;
+    f.enqueue({ ...message, id: "502" });
+    if (revoked) f.revoke();
+    clock.tick(10_000);
+    await attempts[1].promise;
+    assert.deepEqual(f.dispatched, []);
+    clock.tick(10_000);
+    await setImmediate();
+    assert.equal(fetches, 2);
+    assert.deepEqual(f.dispatched, revoked ? ["502"] : [f.dm.id, "502"]);
+    assert.deepEqual(f.effects, revoked ? [] : ["send", "typing"]);
+  });
+}
 
 test("an admitted DM rejected by a full dispatch queue can replay once capacity returns", async () => {
   const f = queuedDmFixture();
