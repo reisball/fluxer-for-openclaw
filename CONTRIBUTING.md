@@ -28,6 +28,8 @@ CI also runs the packaged adapter against every OpenClaw version in the
 FFmpeg (including `ffprobe`), set `OPENCLAW_SDK_ROOT` to an installed
 `openclaw` package directory for one of the listed versions, and run `npm run verify:package`.
 
+Local unit tests may skip cases that require the optional SDK fixture. In each pinned SDK job, the selected unit tests must all run without skips.
+
 ### Reproducing inbound queue behavior
 
 Run the two local characterization cases with mocked Fluxer I/O and SDK dispatch:
