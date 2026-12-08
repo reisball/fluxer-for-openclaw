@@ -117,6 +117,7 @@ function initiatedChannel(accountId, target) {
 }
 const unexpected = [];
 let alphaBotId = "90";
+let dmLookupFailure;
 let dmChannel = { id: "22", type: 1, recipients: [{ id: "40" }] };
 function fixtureAccount(token) {
   switch (token) {
@@ -186,6 +187,7 @@ globalThis.fetch = async (url, init) => {
   const [, target, operation] = match;
   if (init.method === "GET" && !operation) {
     lookups.push({ accountId, target });
+    if (target === "22" && dmLookupFailure) return dmLookupFailure();
     if (target === "24" && onInitiatedLookup) return Response.json(onInitiatedLookup());
     return Response.json(target === "22" ? dmChannel : initiatedChannel(accountId, target) ?? { id: target, type: target === "23" ? 3 : 0, guild_id: "30" });
   }
@@ -541,14 +543,23 @@ try {
     const revoked = structuredClone(cfg);
     Object.assign(revoked.channels[channel].accounts.alpha, { allowFrom: [], dmPolicy });
     try {
-      await assert.rejects(plugin.outbound.sendPayload({ ...later, payload: prepared, onPlatformSendDispatch() { setRuntimeConfigSnapshot(revoked); } }));
+      await assert.rejects(plugin.outbound.sendPayload({ ...later, payload: prepared, onPlatformSendDispatch() { setRuntimeConfigSnapshot(revoked); } }), denial);
     } finally { setRuntimeConfigSnapshot(cfg); }
+  }
+  for (const [status, seconds] of [[429, "2"], [502, undefined]]) {
+    const before = posts.length;
+    try {
+      await assert.rejects(plugin.outbound.sendPayload({ ...later, payload: prepared, onPlatformSendDispatch() {
+        dmLookupFailure = () => new Response(null, { status, headers: seconds ? { "Retry-After": seconds } : {} });
+      } }), { status, retryable: true, retryAfterMs: seconds ? 2000 : undefined });
+    } finally { dmLookupFailure = undefined; }
+    assert.equal(posts.length, before, "failed participant lookup must not POST a message");
   }
   const exact = dmChannel;
   try {
     await assert.rejects(plugin.outbound.sendPayload({ ...later, payload: prepared, onPlatformSendDispatch() {
       dmChannel = { ...exact, recipients: [{ id: "41" }] };
-    } }));
+    } }), denial);
   } finally { dmChannel = exact; }
   await assert.rejects(plugin.outbound.sendPayload({ cfg, accountId: "alpha", to: channel + ":22",
     payload: { text: "Forged", channelData: { fluxerCurrentDmReply: "fake" } } }));
