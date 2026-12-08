@@ -170,7 +170,9 @@ Keep the per-file limit at or below the total, **including omitted defaults**. L
 
 An over-limit inbound message gets a notice instead of reaching the agent. If only one file is unreadable, usable files and the caption can still reach the agent.
 
-Each admitted inbound attachment has its own absolute deadline for headers, body and storage: 10 seconds plus the declared bytes at 2 Mbit/s, rounded up to milliseconds. A 50 MB file gets 210 seconds; if it stalls, the next eligible file still gets its own budget. Progress does not restart the clock. Count and total-byte limits bound the sum: with defaults, at most 50 fixed allowances plus 200 MB of transfer time (about 21 minutes 40 seconds); at maximum settings, about 41 minutes 40 seconds. Account shutdown cancels the batch.
+Each admitted inbound attachment has an absolute deadline: 10 seconds plus the declared bytes at 2 Mbit/s, rounded up to milliseconds (210 seconds for 50 MB). Progress does not restart this clock. A separate 10-second idle timer covers the wait for headers and the first body byte, then each wait for more bytes. After one timeout, the next eligible file gets a fresh attempt. After two timeouts in one message, remaining files are skipped; usable files and the caption can still reach the agent.
+
+These limits do not make downloads concurrent: a progressing transfer can still delay other conversations on the same account. Two completely stalled downloads consume about 20 seconds of network wait, not counting local processing or delivery of the failure notice. The absolute deadline cancels HTTP and prevents a late storage commit; it is not a hard deadline for local filesystem calls. An authorized `/stop` in the same conversation cancels the active turn during media preparation without dispatching it. Stopping the account cancels the batch. For direct messages, admission is checked again after media preparation, before the caption, transcript or files are handed to the agent.
 
 The outbound upload timeout is the base timeout plus total bytes × 8 ÷ assumed bits/s, capped at 2,147,483,647 milliseconds (about 24.9 days). Lower the assumed rate for a slower connection; it does not throttle uploads. If delivery is unconfirmed after an upload starts, check the destination before retrying.
 
@@ -200,7 +202,7 @@ Bare IDs work with a single configured origin. If accounts span multiple origins
 | Command | What to do |
 | --- | --- |
 | `/status` | Show current session status without opening a menu. |
-| `/stop` | Interrupt this conversation's active dispatch, not other work in a shared session or a future turn. Recognized stop phrases (e.g. `stop`, `/stop.`) follow the same command, mention and DM access rules. |
+| `/stop` | Interrupt this conversation's active media preparation or dispatch, not other work in a shared session or a future turn. Recognized stop phrases (e.g. `stop`, `/stop.`) follow the same command, mention and DM access rules. |
 | `/model` | Choose a provider, then a model; check route, billing and sign-in information before selecting. |
 | `/think`, `/reasoning`, `/verbose` | Select a session setting. Menus show the current value when known. |
 

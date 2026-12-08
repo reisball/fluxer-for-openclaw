@@ -836,3 +836,61 @@ test("plain community text reports confirmed chunks through native delivery rece
     });
   }
 });
+
+for (const kind of ["attachment", "voice"] as const) {
+  test(`/stop during ${kind} preparation releases the queue without dispatching the cancelled turn`, { timeout: 5000 }, async t => {
+    withFixtureToken(t);
+    const { ctx, transport, deps, dispatched } = harness({
+      channels: { [channel]: { enabled: true, guildId: "11", agentId: "example" } },
+    });
+    const started = Promise.withResolvers<AbortSignal | undefined>();
+    const release = Promise.withResolvers<void>();
+    const hold = async (signal?: AbortSignal) => {
+      started.resolve(signal);
+      signal?.addEventListener("abort", release.resolve, { once: true });
+      try { await release.promise; }
+      finally { signal?.removeEventListener("abort", release.resolve); }
+    };
+    transport.storeAttachments = async (_message, signal?: AbortSignal) => {
+      await hold(signal);
+      return { stored: [], failures: new Set() };
+    };
+    transport.downloadVoice = async (_message, signal?: AbortSignal) => {
+      await hold(signal);
+      return undefined;
+    };
+    const replies: unknown[][] = [];
+    transport.send = async (...args) => { replies.push(args.slice(0, 3)); return "9345"; };
+    const errors: string[] = [];
+    const enqueue = createInboundQueue(ctx, transport, (level, event) => {
+      if (level === "error") errors.push(event);
+    }, text => text === "/stop", undefined, undefined, deps);
+    const file = { id: "77", url: "https://fluxer.example/test", size: 1 };
+    const stop = { ...message, id: "102", text: "<@44> /stop" };
+    try {
+      enqueue({ ...message, text: "<@44> media", ...(kind === "voice"
+        ? { voiceMessage: { attachment: { ...file, format: "wav", fileName: "fixture.wav" } } }
+        : { inboundAttachments: { attachments: [{ ...file, kind: "file", fileName: "fixture.txt",
+          contentType: "text/plain" }], failures: new Set<never>() } }) });
+      const signal = await started.promise;
+      assert.ok(signal, "media preparation must receive a turn-scoped signal");
+
+      // Both channels resolve to the same SDK session in this fixture.
+      enqueue({ ...stop, channelId: "23" });
+      enqueue({ ...message, id: "103", channelId: "23", text: "<@44> next" });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(signal.aborted, false);
+      assert.deepEqual(replies, []);
+      assert.deepEqual(dispatched, []);
+
+      enqueue({ ...stop, id: "104" });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(signal.aborted, true);
+      assert.equal(transport.signal.aborted, false);
+      assert.deepEqual(replies, [["22", "Stop requested.", "104"]]);
+      assert.deepEqual(dispatched.map(input => input.ctxPayload.messageId), ["103"]);
+      assert.equal(dispatched[0].replyOptions.abortSignal.aborted, false);
+      assert.deepEqual(errors, []);
+    } finally { release.resolve(); }
+  });
+}

@@ -71,8 +71,8 @@ export interface Transport {
   sendVoice(channelId: string, bytes: Buffer, metadata: { duration: number; waveform: string },
     replyToId?: string, options?: SendOptions): Promise<string>;
   typing(channelId: string): Promise<void>;
-  storeAttachments(message: FluxerMessage): ReturnType<typeof storeAttachments>;
-  downloadVoice(message: FluxerMessage): Promise<DownloadedVoice | undefined>;
+  storeAttachments(message: FluxerMessage, signal?: AbortSignal): ReturnType<typeof storeAttachments>;
+  downloadVoice(message: FluxerMessage, signal?: AbortSignal): Promise<DownloadedVoice | undefined>;
   stop(): Promise<void>;
 }
 
@@ -649,16 +649,16 @@ export async function createTransport({
         if (result.status === 429) throw new TransportError("fluxer_rate_limited");
         if (result.status < 200 || result.status >= 300) throw new TransportError("fluxer_typing_unconfirmed");
       },
-      storeAttachments(message) {
+      storeAttachments(message, signal) {
         return storeAttachments(
           message.inboundAttachments?.attachments ?? [], voiceEndpoints.mediaOrigins,
-          message.channelId, lifetime.signal, saveMediaStream, inboundAttachmentLimits,
+          message.channelId, signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal, saveMediaStream, inboundAttachmentLimits,
         );
       },
-      async downloadVoice(message) {
+      async downloadVoice(message, signal) {
         if (message.voiceMessage?.attachment) {
           return downloadVoice(message.voiceMessage.attachment, voiceEndpoints,
-            { channelId: message.channelId, messageId: message.id }, token, lifetime.signal);
+            { channelId: message.channelId, messageId: message.id }, token, signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal);
         }
       },
       async stop() { stopNow(); },

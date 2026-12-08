@@ -767,7 +767,7 @@ async function dispatchPreparedInbound(
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
   direct?: Awaited<ReturnType<typeof prepareDirectIngress>>,
   commands?: FluxerCommandIngress,
-  onDispatch?: (route: CommandRoute, stop: () => boolean) => () => void,
+  registerStop?: (route: CommandRoute, stop: () => boolean) => () => void,
   isStop?: StopDetector, launchCfg: RoutingConfig = ctx.cfg,
 ) {
   const { account, cfg } = ctx;
@@ -807,19 +807,30 @@ async function dispatchPreparedInbound(
       })) return;
     }
   }
-  await dispatchInboundTurn(ctx, transport, message, log, route, trigger, transcriber, toolPresentation, {
-    sender, command, suppress: !mayInterpretCommand, isStop,
-  }, undefined, undefined, direct?.channelIngress, {
-    stoppable: !!onDispatch,
-    onDispatch(activeRoute, stop) {
-      const endDm = direct && commands?.onAdmittedDmDispatch?.({
-        target: message.channelId, anchor: message.id, senderId: message.senderId, senderIsBot: message.senderIsBot,
-        requesterId: sender.id, agentId: activeRoute.agentId, sessionKey: activeRoute.sessionKey,
-      });
-      const endActive = onDispatch?.(activeRoute, stop);
-      return () => { endDm?.(); endActive?.(); };
-    },
+  const turnStop = registerStop ? new AbortController() : undefined;
+  const unregisterStop = registerStop?.(route, () => {
+    if (!turnStop || turnStop.signal.aborted || abortSignal.aborted) return false;
+    turnStop.abort();
+    return true;
   });
+  try {
+    await dispatchInboundTurn(ctx, transport, message, log, route, trigger, transcriber, toolPresentation, {
+      sender, command, suppress: !mayInterpretCommand, isStop,
+    }, undefined, undefined, direct?.channelIngress, {
+      turnStop,
+      // DM reply authority begins only at handoff, never while preparing media.
+      onDispatch() {
+        const endDm = direct && commands?.onAdmittedDmDispatch?.({
+          target: message.channelId, anchor: message.id, senderId: message.senderId, senderIsBot: message.senderIsBot,
+          requesterId: sender.id, agentId: route.agentId, sessionKey: route.sessionKey,
+        });
+        // Do not acknowledge stops after SDK completion during card cleanup.
+        return () => { unregisterStop?.(); endDm?.(); };
+      },
+    });
+  } finally {
+    unregisterStop?.();
+  }
 }
 
 async function shouldHoldFinalVoiceText(ctx: any, route: CommandRoute,
@@ -861,10 +872,10 @@ async function dispatchInboundTurn(
   }; suppress?: boolean; isStop?: StopDetector },
   expected?: FluxerCommandSession, deps?: CommandDeps,
   channelIngress?: Awaited<ReturnType<typeof resolveStableChannelMessageIngress>>,
-  lifecycle?: { stoppable?: boolean; onDispatch?: (route: CommandRoute, stop: () => boolean) => () => void },
+  lifecycle?: { turnStop?: AbortController; onDispatch?: () => () => void },
 ) {
   const { account, channelRuntime: runtime, cfg } = ctx;
-  const turnStop = lifecycle?.stoppable ? new AbortController() : undefined;
+  const turnStop = lifecycle?.turnStop;
   const abortSignal = turnStop ? AbortSignal.any([transport.signal, turnStop.signal]) : transport.signal;
   const peer = resolveInboundPeer(message);
   const accountId = account.accountId;
@@ -875,31 +886,44 @@ async function dispatchInboundTurn(
   const limitViolation = message.inboundAttachments?.limitViolation;
   if (limitViolation) {
     try {
-      await transport.send(message.channelId, attachmentLimitNotice(limitViolation, account.inboundAttachmentLimits), message.id);
+      await transport.send(message.channelId, attachmentLimitNotice(limitViolation, account.inboundAttachmentLimits), message.id, { signal: abortSignal });
     } catch {
       if (!abortSignal.aborted) log("warn", "inbound_attachment_limit_notice_failed");
     }
     return;
   }
+  // Reloads and pairing-store revocation can happen independently while a
+  // download runs. Never reuse a pre-download DM admission for handoff.
+  const mediaAdmissionCurrent = async () => {
+    if (abortSignal.aborted) return false;
+    assertCommandCurrent();
+    if (peer.kind !== "direct") return true;
+    const refreshed = await prepareDirectIngress(ctx, transport, message, log, { issuePairingChallenge: false });
+    if (!refreshed || abortSignal.aborted || refreshed.route.agentId !== route.agentId ||
+        refreshed.route.sessionKey !== route.sessionKey) return false;
+    assertCommandCurrent();
+    channelIngress = refreshed.channelIngress;
+    return true;
+  };
   let transcript: string | undefined;
   if (message.voiceMessage) {
     let failure = "voice_input_unavailable";
     try {
       if (cfg.tools?.media?.audio?.enabled !== false && message.voiceMessage.attachment) {
         failure = "voice_download_failed";
-        const audio = await transport.downloadVoice(message);
-        if (audio && !abortSignal.aborted) {
+        const audio = await transport.downloadVoice(message, abortSignal);
+        if (audio && await mediaAdmissionCurrent()) {
           failure = "voice_transcription_failed";
           transcript = await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber);
         }
       }
     } catch { /* Provider failures can contain paths or secrets. */ }
-    if (abortSignal.aborted) return;
+    if (!await mediaAdmissionCurrent()) return;
     if (!transcript) {
       if (trace) trace("warn", failure);
       else log("debug", "inbound_voice_unavailable");
       try {
-        await transport.send(message.channelId, "I couldn’t transcribe this voice message. Please try again or send text.", message.id);
+        await transport.send(message.channelId, "I couldn’t transcribe this voice message. Please try again or send text.", message.id, { signal: abortSignal });
       } catch {
         if (!abortSignal.aborted) log("error", "reply_delivery_failed");
       }
@@ -925,7 +949,7 @@ async function dispatchInboundTurn(
       const failures = new Set(inbound.failures);
       let savedImages = 0;
       if (inbound.attachments.length) {
-        const result = await transport.storeAttachments(message);
+        const result = await transport.storeAttachments(message, abortSignal);
         stored = result.stored;
         for (const failure of result.failures) failures.add(failure);
         for (const { path, fileName, contentType, kind } of stored) {
@@ -933,7 +957,7 @@ async function dispatchInboundTurn(
           if (kind === "image") savedImages++;
         }
       }
-      if (abortSignal.aborted) return;
+      if (!await mediaAdmissionCurrent()) return;
       if (savedImages < inbound.attachments.filter(item => item.kind === "image").length) {
         log("debug", "inbound_images_skipped");
       }
@@ -941,7 +965,7 @@ async function dispatchInboundTurn(
         log("debug", "inbound_attachments_skipped");
         // One deterministic notice, not an instruction for the agent to echo.
         try {
-          await transport.send(message.channelId, attachmentFailureNotice(failures), message.id);
+          await transport.send(message.channelId, attachmentFailureNotice(failures), message.id, { signal: abortSignal });
         } catch {
           if (!abortSignal.aborted) log("warn", "inbound_attachment_notice_failed");
         }
@@ -1039,11 +1063,7 @@ async function dispatchInboundTurn(
       else log("debug", "inbound_dispatched");
       if (abortSignal.aborted) return;
       releaseStoredAttachments(stored);
-      endDispatch = lifecycle?.onDispatch?.(route, () => {
-        if (!turnStop || abortSignal.aborted) return false;
-        turnStop.abort();
-        return true;
-      });
+      endDispatch = lifecycle?.onDispatch?.();
       const turn = await runtime.inbound.dispatch({
         // Native authorization must see the same snapshot used to prepare the sender.
         cfg: sender.cfg, channel, accountId, route: { agentId: route.agentId, sessionKey: route.sessionKey }, ctxPayload,
@@ -1227,7 +1247,7 @@ async function dispatchInboundTurn(
     } catch (error) {
       trace?.(abortSignal.aborted ? "info" : "error", abortSignal.aborted ? "dispatch_cancelled" : "dispatch_failed");
       if (!turnStop?.signal.aborted || error !== abortSignal.reason) {
-        if (trace && lifecycle?.stoppable) throw new ReportedQueueDispatchError();
+        if (trace && turnStop) throw new ReportedQueueDispatchError();
         throw error;
       }
     } finally {

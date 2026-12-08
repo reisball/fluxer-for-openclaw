@@ -136,18 +136,25 @@ test("oversized streams are rejected and cancelled", async t => {
 
 test("a 4 MB inbound file streams at 2 Mbit/s for 16 seconds", async t => {
   const clock = transferClock(t);
-  const chunk = Buffer.alloc(250_000, 65);
-  let chunks = 0;
+  // Pad a RIFF/WebP with an unknown chunk so this transfer test runs
+  // without the optional SDK MIME detector used for large generic files.
+  const bytes = Buffer.alloc(4_000_000);
+  webp.copy(bytes);
+  bytes.writeUInt32LE(bytes.length - 8, 4);
+  bytes.write("JUNK", webp.length);
+  bytes.writeUInt32LE(bytes.length - webp.length - 8, webp.length + 4);
+  let offset = 0;
   t.mock.method(globalThis, "fetch", async (_url: string, { signal }: RequestInit) =>
     new Response(new ReadableStream({
       pull(controller) {
         clock.tick(1_000);
         signal!.throwIfAborted();
-        controller.enqueue(chunk);
-        if (++chunks === 16) controller.close();
+        controller.enqueue(bytes.subarray(offset, offset + 250_000));
+        offset += 250_000;
+        if (offset === bytes.length) controller.close();
       },
-    }), { headers: { "Content-Type": "text/plain" } }));
-  const files = await run([wire("31", "slow.txt", 4_000_000, "text/plain")]);
+    }), { headers: { "Content-Type": "image/webp" } }));
+  const files = await run([wire("31", "slow.webp", bytes.length, "image/webp")]);
   assert.deepEqual(files.map(file => file.bytes.length), [4_000_000]);
 });
 
@@ -166,6 +173,26 @@ test("three sequential eight-second attachment bodies finish in 24 seconds", asy
   assert.deepEqual((await run(items)).map(file => file.bytes), items.map(() => png));
 });
 
+test("body progress cannot extend the absolute size-scaled deadline", async t => {
+  const clock = transferClock(t);
+  let offset = 0;
+  let observed: AbortSignal | undefined;
+  t.mock.method(globalThis, "fetch", async (_url: string, { signal }: RequestInit) => {
+    observed = signal!;
+    return new Response(new ReadableStream({
+      pull(controller) {
+        clock.tick(4_000);
+        signal!.throwIfAborted();
+        controller.enqueue(png.subarray(offset, ++offset));
+        if (offset === png.length) controller.close();
+      },
+    }, { highWaterMark: 0 }), { headers: { "Content-Type": "image/png" } });
+  });
+  assert.deepEqual(await run([wire()]), []);
+  assert.equal(offset, 2);
+  assert.equal(observed?.aborted, true);
+});
+
 test("a stalled body times out without consuming its sibling's deadline", async t => {
   const clock = transferClock(t);
   const started = Promise.withResolvers<void>();
@@ -181,11 +208,32 @@ test("a stalled body times out without consuming its sibling's deadline", async 
   });
   const pending = run([wire("31", "slow.bin", 50_000_000, "application/octet-stream"), wire("32")]);
   await started.promise;
-  clock.tick(209_999); // 50 MB at 2 Mbit/s plus fixed overhead.
+  clock.tick(9_999); // No bytes: do not wait for the full 210-second size budget.
   assert.equal(first!.aborted, false);
   clock.tick(1);
   assert.equal(first!.aborted, true);
   assert.deepEqual((await pending).map(file => file.bytes), [png]);
+});
+
+test("two timed-out header waits stop the batch before another fetch", async t => {
+  const clock = transferClock(t);
+  const started = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (_url: string, { signal }: RequestInit) => {
+    started[calls++]?.resolve();
+    return new Promise<Response>((_, reject) => {
+      signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+    });
+  });
+  const items = ["31", "32", "33"].map(id => wire(id, "large.bin", 50_000_000, "application/octet-stream"));
+  const pending = storeAttachments(normalizeFiles(items, origin, channelId), [origin], channelId,
+    new AbortController().signal, async () => { throw new Error("unexpected writer"); });
+  for (const attempt of started) {
+    await attempt.promise;
+    clock.tick(10_000);
+  }
+  assert.deepEqual(await pending, { stored: [], failures: new Set(["unreadable"]) });
+  assert.equal(calls, 2);
 });
 
 test("lifetime cancellation during headers prevents subsequent attachment I/O", async t => {
