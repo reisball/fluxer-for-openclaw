@@ -894,3 +894,81 @@ for (const kind of ["attachment", "voice"] as const) {
     } finally { release.resolve(); }
   });
 }
+
+for (const kind of ["attachment notice", "voice transcript"] as const) {
+  test(`DM handoff checks pairing after an awaited ${kind}`, async () => {
+    const { ctx, transport, deps, dispatched } = harness({
+      channels: { [channel]: { ...cfg.channels[channel], dmPolicy: "pairing", showVoiceTranscript: true } },
+    });
+    let approved = true;
+    Object.assign(ctx.channelRuntime.inbound, { ingress: { resolveStable: async () => ({
+      ingress: { admission: approved ? "dispatch" : "pairing-required" },
+    }) } });
+    Object.assign(ctx.channelRuntime, { text: { chunkText: (s: string) => [s] } });
+    const sending = Promise.withResolvers<string>(), sent = Promise.withResolvers<void>();
+    transport.send = async (_id, text) => { sending.resolve(text); await sent.promise; return "999"; };
+    transport.downloadVoice = async () => ({ format: "wav", bytes: Buffer.from("fixture") });
+    const media = kind === "attachment notice"
+      ? { inboundAttachments: { attachments: [], failures: new Set(["unreadable"] as const) } }
+      : { voiceMessage: { attachment: { id: "77", url: "https://fluxer.example/test",
+        format: "wav" as const, size: 7, fileName: "fixture.wav" } } };
+    const run = dispatchInbound(ctx, transport, { ...message, scope: "direct", guildId: undefined,
+      mentionedIds: [], text: "caption", ...media }, log, undefined,
+      async () => ({ text: "fixture transcript" }), undefined, deps);
+    try {
+      const notice = await sending.promise;
+      if (kind === "voice transcript") assert.equal(notice, "📝 fixture transcript");
+      approved = false;
+    } finally { sent.resolve(); }
+    await run;
+    assert.deepEqual(dispatched, []);
+  });
+}
+
+test("DM stop releases a staged file and the queue before a pending pairing read settles", async t => {
+  withFixtureToken(t);
+  const { mkdtemp, writeFile, rm, readFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { storeAttachments } = await import("../src/inbound-attachments.ts");
+  const dir = await mkdtemp(join(tmpdir(), "fluxer-stop-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "note.txt"), origin = "https://fluxer.example";
+  const file = { id: "77", kind: "file" as const, fileName: "note.txt", size: 1,
+    contentType: "text/plain", url: origin + "/attachments/22/77/note.txt" };
+  t.mock.method(globalThis, "fetch", async () => new Response("a"));
+  const { ctx, transport, deps, dispatched } = harness({
+    channels: { [channel]: { ...cfg.channels[channel], origin: "https://fluxer.example", enabled: true, dmPolicy: "pairing" } },
+  });
+  const held = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  let staged = false;
+  transport.storeAttachments = async (_message, signal) => {
+    const result = await storeAttachments([file], [origin], "22", signal!, async stream => {
+      for await (const _ of stream) { /* consume */ }
+      await writeFile(path, "a");
+      return { id: "77", path, size: 1, contentType: "text/plain" };
+    });
+    staged = true;
+    return result;
+  };
+  Object.assign(ctx.channelRuntime.inbound, { ingress: { resolveStable: async ({ contextBinding }: any) => {
+    if (staged && contextBinding.messageId === message.id) { held.resolve(); await finish.promise; }
+    return { ingress: { admission: "dispatch" } };
+  } } });
+  const replies: string[] = [];
+  transport.send = async (_target, text) => { replies.push(text); return "999"; };
+  const enqueue = createInboundQueue(ctx, transport, log, text => text === "/stop", undefined, undefined, deps);
+  const dm = { ...message, scope: "direct" as const, guildId: undefined, mentionedIds: [] };
+  try {
+    enqueue({ ...dm, text: "caption", inboundAttachments: { attachments: [file], failures: new Set() } });
+    await held.promise;
+    assert.equal(await readFile(path, "utf8"), "a");
+    enqueue({ ...message, id: "103", text: "<@44> next" });
+    enqueue({ ...dm, id: "102", text: "/stop" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(replies, ["Stop requested."]);
+    assert.deepEqual(dispatched.map(x => x.ctxPayload.messageId), ["103"]);
+    await assert.rejects(readFile(path), { code: "ENOENT" });
+  } finally { finish.resolve(); }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(dispatched.map(x => x.ctxPayload.messageId), ["103"]);
+});

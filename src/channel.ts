@@ -1,3 +1,4 @@
+import { untilAborted } from "./abortable-wait.ts";
 import { randomUUID } from "node:crypto";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
 import type { ResolvedAgentRoute, RoutePeer } from "openclaw/plugin-sdk/routing";
@@ -597,10 +598,9 @@ export async function scopeDirectRoute(cfg: RoutingConfig, account: Account, rou
 
 async function prepareDirectIngress(
   ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
-  { issuePairingChallenge = true } = {},
+  { issuePairingChallenge = true, abortSignal = transport.signal } = {},
 ) {
   const { account, channelRuntime: runtime, cfg } = ctx;
-  const abortSignal = transport.signal;
   const accountId = account.accountId;
   const route = await resolveInboundRoute(ctx, resolveInboundPeer(message), message, log);
   if (!route || abortSignal.aborted) return;
@@ -898,7 +898,16 @@ async function dispatchInboundTurn(
     if (abortSignal.aborted) return false;
     assertCommandCurrent();
     if (peer.kind !== "direct") return true;
-    const refreshed = await prepareDirectIngress(ctx, transport, message, log, { issuePairingChallenge: false });
+    // The SDK pairing read has no signal parameter. Stop waiting on it,
+    // and prevent a late result from triggering any further participant I/O.
+    let refreshed: Awaited<ReturnType<typeof prepareDirectIngress>>;
+    try {
+      refreshed = await untilAborted(abortSignal, () => prepareDirectIngress(ctx, transport, message, log,
+        { issuePairingChallenge: false, abortSignal }));
+    } catch (error) {
+      if (abortSignal.aborted) return false;
+      throw error;
+    }
     if (!refreshed || abortSignal.aborted || refreshed.route.agentId !== route.agentId ||
         refreshed.route.sessionKey !== route.sessionKey) return false;
     assertCommandCurrent();
@@ -1046,6 +1055,10 @@ async function dispatchInboundTurn(
     const captionFinal = account.captionedFinalText === true;
     const holdFinalText = captionFinal && !command &&
       await shouldHoldFinalVoiceText({ ...ctx, cfg: sender.cfg }, route, ctxPayload.media);
+    if (abortSignal.aborted) return;
+    // A media notice, transcript send, or SDK context build may have yielded
+    // since the proof used to build ctxPayload. Check before granting reply authority.
+    if (peer.kind === "direct" && (message.voiceMessage || inbound) && !await mediaAdmissionCurrent()) return;
     if (abortSignal.aborted) return;
     assertCommandCurrent();
     const stopTyping = startTyping(transport, message.channelId, log);
