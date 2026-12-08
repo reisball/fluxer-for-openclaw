@@ -1,5 +1,5 @@
-export function nativeWav() {
-  const bytes = Buffer.alloc(44 + 8000 * 2);
+export function nativeWav(seconds = 1) {
+  const bytes = Buffer.alloc(44 + 8000 * 2 * seconds);
   bytes.write("RIFF", 0);
   bytes.writeUInt32LE(bytes.length - 8, 4);
   bytes.write("WAVEfmt ", 8);

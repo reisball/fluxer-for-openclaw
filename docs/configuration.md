@@ -170,11 +170,15 @@ Keep the per-file limit at or below the total, **including omitted defaults**. L
 
 An over-limit inbound message gets a notice instead of reaching the agent. If only one file is unreadable, usable files and the caption can still reach the agent.
 
+Each admitted inbound attachment has its own absolute deadline for headers, body and storage: 10 seconds plus the declared bytes at 2 Mbit/s, rounded up to milliseconds. A 50 MB file gets 210 seconds; if it stalls, the next eligible file still gets its own budget. Progress does not restart the clock. Count and total-byte limits bound the sum: with defaults, at most 50 fixed allowances plus 200 MB of transfer time (about 21 minutes 40 seconds); at maximum settings, about 41 minutes 40 seconds. Account shutdown cancels the batch.
+
 The outbound upload timeout is the base timeout plus total bytes × 8 ÷ assumed bits/s, capped at 2,147,483,647 milliseconds (about 24.9 days). Lower the assumed rate for a slower connection; it does not throttle uploads. If delivery is unconfirmed after an upload starts, check the destination before retrying.
 
 ## Use voice notes and transcripts
 
 Incoming native WAV/M4A recordings use OpenClaw's configured audio transcription. To send a native note, use `message` with audio `media` and `asVoice: true`. Compatible 16-bit PCM WAV passes through; other supported WAV, Ogg/Opus, WebM/Opus, MP3 and AAC (raw AAC or M4A) need Gateway `ffmpeg` and `ffprobe` for conversion. Raw PCM and video are not voice-note inputs. Source and converted WAV must fit Fluxer's byte limit and final WAV its duration limit. Preparation failure prevents upload; ordinary files are not converted. Fluxer may display [0:00 until playback](https://github.com/reisball/fluxer-for-openclaw/issues/62).
+
+A native voice upload gets 10 seconds plus the final WAV size at 2 Mbit/s, rounded up to milliseconds (at most 51.944 seconds for 10 MiB). This is separate from source preparation and ordinary outbound attachment settings; an unconfirmed POST is not retried automatically.
 
 | Setting | Behavior |
 | --- | --- |

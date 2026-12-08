@@ -2,14 +2,13 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, unlinkSync } from
 import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
 import { isSafeAttachmentFilename } from "./attachment-filename.ts";
 
-import { defaultAttachmentLimits, DEFAULT_ATTACHMENT_FILE_BYTES, MAX_WIRE_ATTACHMENTS, MAX_ATTACHMENT_TRANSFER_BYTES, type AttachmentLimits } from "./attachment-limits.ts";
+import { mediaTransferTimeoutMs, defaultAttachmentLimits, DEFAULT_ATTACHMENT_FILE_BYTES, MAX_WIRE_ATTACHMENTS, MAX_ATTACHMENT_TRANSFER_BYTES, type AttachmentLimits } from "./attachment-limits.ts";
 export { DEFAULT_ATTACHMENT_FILE_BYTES } from "./attachment-limits.ts";
 
 // Match the native detector's previous buffer-path sniff window; the stream
 // writer uses only 16 KiB. Retain at most this prefix of one generic file.
 const MIME_SNIFF_BYTES = 1024 * 1024;
 const STREAM_SNIFF_BYTES = 16 * 1024;
-const DOWNLOAD_TIMEOUT_MS = 10_000;
 const SNOWFLAKE = /^[1-9][0-9]{0,19}$/;
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
 type ImageType = typeof IMAGE_TYPES[number];
@@ -199,8 +198,6 @@ export async function storeAttachments(
   saveMediaStream: MediaStreamWriter,
   limits = defaultAttachmentLimits,
 ): Promise<{ stored: StoredAttachment[]; failures: Set<AttachmentFailure> }> {
-  // One shared deadline including response headers, streamed bodies and storage.
-  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
   let remaining = limits.maxTotalBytes;
   const stored: StoredAttachment[] = [];
   const failures = new Set<AttachmentFailure>();
@@ -208,10 +205,11 @@ export async function storeAttachments(
   for (const attachment of attachments.slice(0, limits.maxCount)) {
     const { id, fileName, size, contentType, url, expiresAt, kind } = attachment;
     const imageType = kind === "image" ? attachment.contentType : undefined;
-    if (signal.aborted || remaining === 0) break;
+    if (lifetime.aborted || remaining === 0) break;
     if (size > remaining || size < 1 || size > limits.maxFileBytes || !Number.isSafeInteger(size) ||
         (expiresAt !== undefined && expiresAt <= Date.now()) ||
         !isSafeAttachmentFilename(fileName) || !publicMediaUrl(url, origins, channelId, id, fileName)) continue;
+    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(mediaTransferTimeoutMs(size))]);
     try {
       const response = await fetch(url, { signal, redirect: "error", credentials: "omit",
         headers: { Accept: imageType ?? "*/*", "Accept-Encoding": "identity" } });

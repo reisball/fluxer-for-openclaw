@@ -18,7 +18,7 @@ import type { AttachmentLimits } from "./attachment-limits.ts";
 import { downloadVoice, normalizeVoiceAttachment } from "./inbound-voice.ts";
 import type { DownloadedVoice, VoiceAttachment, VoiceEndpoints } from "./inbound-voice.ts";
 import { voiceLimitsFromDiscovery, type VoiceLimits } from "./outbound-voice.ts";
-import { attachmentUploadTimeoutMs, type OutboundAttachmentTiming } from "./attachment-limits.ts";
+import { attachmentUploadTimeoutMs, mediaTransferTimeoutMs, type OutboundAttachmentTiming } from "./attachment-limits.ts";
 import { OutboundAttachmentError } from "./outbound-attachment-error.ts";
 import type { OutboundAttachment } from "./outbound-attachments.ts";
 
@@ -637,7 +637,7 @@ export async function createTransport({
         }));
         form.set("files[0]", new Blob([bytes], { type: "audio/wav" }), filename);
         const upload = new FormDataEncoder(form, "fluxer-" + randomBytes(18).toString("hex"));
-        const result = await post(Routes.channelMessages(channelId), 10_000, upload, options?.signal);
+        const result = await post(Routes.channelMessages(channelId), mediaTransferTimeoutMs(bytes.byteLength), upload, options?.signal);
         if (result.status === 403) throw new TransportError("fluxer_voice_permission_denied");
         if (result.status === 413) throw new TransportError("fluxer_voice_size_exceeded");
         return confirmedId(result);

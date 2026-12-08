@@ -10,8 +10,9 @@ export const defaultAttachmentLimits: AttachmentLimits = Object.freeze({
   maxCount: MAX_WIRE_ATTACHMENTS, maxFileBytes: DEFAULT_ATTACHMENT_FILE_BYTES, maxTotalBytes: 200_000_000,
 });
 
+const DEFAULT_TRANSFER_BITS_PER_SECOND = 2_000_000;
 const defaultOutboundAttachmentTiming = {
-  preparationTimeoutSeconds: 300, uploadBaseTimeoutSeconds: 30, assumedUploadBitsPerSecond: 2_000_000,
+  preparationTimeoutSeconds: 300, uploadBaseTimeoutSeconds: 30, assumedUploadBitsPerSecond: DEFAULT_TRANSFER_BITS_PER_SECOND,
 };
 export type OutboundAttachmentTiming = Readonly<typeof defaultOutboundAttachmentTiming>;
 export type OutboundAttachmentSettings = AttachmentLimits & OutboundAttachmentTiming;
@@ -48,4 +49,10 @@ function resolveIntegers<T extends AttachmentLimits>(raw: unknown, defaults: T, 
 export function attachmentUploadTimeoutMs(bytes: number, timing = defaultOutboundAttachmentTiming) {
   return Math.min(MAX_TIMER_MS, timing.uploadBaseTimeoutSeconds * 1_000 +
     Math.ceil(bytes * 8_000 / timing.assumedUploadBitsPerSecond));
+}
+
+// Native voice POST and individual inbound files retain ten seconds of fixed
+// overhead, plus transfer time at the ordinary upload default rate.
+export function mediaTransferTimeoutMs(bytes: number) {
+  return 10_000 + Math.ceil(bytes * 8_000 / DEFAULT_TRANSFER_BITS_PER_SECOND);
 }

@@ -1,3 +1,4 @@
+import { transferClock } from "./fixtures/transfer-clock.ts";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { openAsBlob } from "node:fs";
@@ -1070,6 +1071,27 @@ test("gives a 200 MB attachment upload a payload-scaled deadline and aborts once
   assert.equal(posts[0].init.signal?.aborted, true);
 });
 
+test("voice POST completes at 2 Mbit/s beyond ten seconds without retry", async (t) => {
+  const bytes = nativeWav(500); // 8,000,044 bytes, just over 32 s on this link.
+  let sent = 0;
+  const { promise, calls } = setup(t, { onSend: async (_url, init) => {
+    for await (const chunk of init.body as ReadableStream<Uint8Array>) {
+      const elapsed = Math.ceil(sent / 250);
+      sent += chunk.byteLength;
+      t.mock.timers.tick(Math.ceil(sent / 250) - elapsed);
+      init.signal!.throwIfAborted();
+    }
+    return Response.json({ id: "101" });
+  } });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  transferClock(t);
+  assert.equal(await transport.sendVoice("20", bytes, { duration: 500, waveform: "AA==" }), "101");
+  assert.ok(sent > bytes.length);
+  assert.equal(calls.filter(({ init }) => init.method === "POST").length, 1);
+});
+
 test("sends one native multipart voice POST with a scoped, unpinged reply", async (t) => {
   const { calls, promise } = setup(t);
   await nextTurn();
@@ -1124,7 +1146,7 @@ test("voice POST rejection and ambiguous timeout make no fallback or retry", asy
     const transport = await promise;
     const timeout = new AbortController();
     sub.mock.method(AbortSignal, "timeout", (ms: number) => {
-      assert.equal(ms, 10_000);
+      assert.equal(ms, 10_065); // 16,044-byte WAV at 2 Mbit/s + 10 seconds.
       return timeout.signal;
     });
     const pending = transport.sendVoice("20", nativeWav(), { duration: 1, waveform: "AA==" });
@@ -1133,6 +1155,21 @@ test("voice POST rejection and ambiguous timeout make no fallback or retry", asy
     assert.equal(calls.filter(({ init }) => init.method === "POST").length, 1);
   });
 });
+
+for (const source of ["caller", "shutdown"]) {
+  test(`in-flight voice POST stops on ${source} cancellation without retry`, async t => {
+    const { promise, controller, calls } = setup(t, { hangOnSend: true });
+    await nextTurn();
+    Socket.sockets[0].ready();
+    const transport = await promise;
+    const caller = new AbortController();
+    const pending = transport.sendVoice("20", nativeWav(), { duration: 1, waveform: "AA==" }, undefined,
+      { signal: caller.signal });
+    (source === "caller" ? caller : controller).abort();
+    await assert.rejects(pending, { message: "fluxer_request_aborted" });
+    assert.equal(calls.filter(({ init }) => init.method === "POST").length, 1);
+  });
+}
 
 test("native PATCH edits just the confirmed bot message with no mentions or reply retargeting", async (t) => {
   const { calls, promise } = setup(t);
