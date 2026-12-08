@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { registerHooks } from "node:module";
+import { createFluxerReactionMenus } from "../../src/reaction-menu-sdk.ts";
+import { resolveAccount } from "../../src/channel.ts";
+import { getSessionEntryAsync, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+
+const channel = "fluxer-for-openclaw";
+const route = { agentId: "fixture", sessionKey: "agent:fixture:fluxer:channel:20", matchedBy: "binding.guild" };
+const target = { agentId: route.agentId, sessionKey: route.sessionKey, storePath: join(process.cwd(), "sessions.json") };
+const sessionId = "cade630c-9161-4733-8527-896579fa1331";
+if (process.argv[2] === "reopen") {
+  const entry = await getSessionEntryAsync(target);
+  assert.equal(entry?.sessionId, sessionId);
+  assert.equal(entry.providerOverride, "openai");
+  assert.equal(entry.modelOverride, "gpt-4o");
+} else {
+  assert.equal(process.argv[2], "select");
+  await upsertSessionEntry({ ...target, entry: { sessionId, updatedAt: Date.now() } });
+  assert.equal((await getSessionEntryAsync(target))?.modelOverride, undefined);
+  // Supply an offline menu; session reads, model selection and persistence are real SDK operations.
+  const hook = registerHooks({ resolve(specifier, context, next) {
+    if (specifier !== "openclaw/plugin-sdk/models-provider-runtime") return next(specifier, context);
+    const code = `export const buildPreparedModelsProviderData = () => ({
+      providers: ["openai"], byProvider: new Map([["openai", new Set(["gpt-4o"])]]),
+      modelNames: new Map(), modelCatalog: [], resolvedDefault: {provider: "openai", model: "gpt-4o-mini"},
+    });`;
+    return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(code) };
+  } });
+  try {
+    const cfg = {
+      session: { store: target.storePath },
+      commands: { allowFrom: { [channel]: ["30"] } },
+      channels: { [channel]: { enabled: true, origin: "https://example.invalid", guildId: "10", channelId: "20", agentId: "fixture" } },
+    };
+    const posts: string[] = [];
+    const menus = createFluxerReactionMenus({ cfg, account: resolveAccount(cfg), channelRuntime: {
+      routing: { resolveAgentRoute: () => route },
+    } }, { botId: "99", signal: new AbortController().signal,
+      async send(_channel: string, value: string) { posts.push(value); return String(100 + posts.length); },
+    } as any, () => {});
+    assert.equal(await menus.onMenu({ name: "model", route, assertAuthorizedCurrent() {},
+      message: { id: "1", channelId: "20", guildId: "10", senderId: "30", senderIsBot: false, text: "/model", mentionedIds: [] },
+    }), true);
+    assert.match(posts[0], /Choose a provider/);
+    const react = (messageId: string) => menus.react({ messageId, emoji: "1️⃣", channelId: "20", guildId: "10", userId: "30" });
+    await react("101");
+    assert.match(posts[1], /Choose a model from openai/);
+    await react("102");
+    assert.match(posts[2], /Model set to openai\/gpt-4o\./);
+  } finally { hook.deregister(); }
+}

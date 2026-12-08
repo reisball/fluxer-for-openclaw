@@ -1,0 +1,22 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+test("a /model reaction persists the selected model across SDK processes", {
+  skip: !process.env.OPENCLAW_SDK_ROOT && "Requires a pinned OpenClaw SDK",
+}, () => {
+  assert.equal(realpathSync(new URL("../node_modules/openclaw", import.meta.url)), realpathSync(process.env.OPENCLAW_SDK_ROOT!));
+  const home = mkdtempSync(join(tmpdir(), "fluxer-model-"));
+  try {
+    for (const phase of ["select", "reopen"]) {
+      execFileSync(process.execPath, [fileURLToPath(new URL("./fixtures/model-store.ts", import.meta.url)), phase], {
+        cwd: home, env: { HOME: home, TMPDIR: home, OPENCLAW_STATE_DIR: join(home, "state"), PATH: process.env.PATH },
+        stdio: "inherit", timeout: 90000,
+      });
+    }
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
