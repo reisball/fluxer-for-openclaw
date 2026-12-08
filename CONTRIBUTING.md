@@ -30,6 +30,26 @@ FFmpeg (including `ffprobe`), set `OPENCLAW_SDK_ROOT` to an installed
 
 Local unit tests may skip cases that require the optional SDK fixture. In each pinned SDK job, the selected unit tests must all run without skips.
 
+### Model persistence and installed-package checks
+
+The pinned jobs retain the Node 24 SDK matrix and repeat the 2026.12.4 lane on
+Node 26. To reproduce the two integration checks, start with the dependencies
+installed above and set `OPENCLAW_SDK_ROOT` to an installed matrix SDK:
+
+```sh
+ln -s "$OPENCLAW_SDK_ROOT" node_modules/openclaw  # if the peer is not already linked
+node --test test/model-store.test.ts
+npm run build
+node scripts/smoke-installed-package.mjs
+```
+
+The model test supplies a fixed offline menu and simulated Fluxer reactions;
+a fresh SDK process reads back the selected provider and model from a temporary
+session store. The install smoke uses the locally packed plugin and an empty
+profile, then checks the loaded channel registration (not just the manifest).
+The installer may fetch runtime dependencies; it does not fetch a published
+Fluxer plugin or start a gateway.
+
 ### Reproducing inbound queue behavior
 
 Run the two local characterization cases with mocked Fluxer I/O and SDK dispatch:
