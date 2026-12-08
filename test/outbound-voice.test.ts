@@ -36,10 +36,16 @@ test("rejects malformed WAV, unsupported codecs and advertised/protocol limits",
   assert.throws(() => inspectVoiceWav(valid, { ...limits, maxBytes: valid.length }), /duration_exceeded/);
 });
 
-const sdkAvailable = await import("openclaw/plugin-sdk/outbound-media").then(() => true, () => false);
+let sdkAvailable = false;
+try {
+  await import("openclaw/plugin-sdk/outbound-media");
+  sdkAvailable = true;
+} catch (error) {
+  if (process.env.OPENCLAW_SDK_ROOT || (error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND") throw error;
+}
 for (const [end, mediaLoadTimeoutSeconds] of [["cancel", 42], ["timeout", undefined], ["timeout", 42]] as const) {
   test(`voice preparation stops waiting for a stalled host reader on ${end} (budget: ${mediaLoadTimeoutSeconds ?? "default"})`, {
-    skip: !sdkAvailable, timeout: 2_000,
+    skip: !sdkAvailable && "Requires an installed OpenClaw peer SDK", timeout: 2_000,
   }, async (t) => {
     const controller = new AbortController();
     const deadline = new AbortController();
