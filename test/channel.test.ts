@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { storeAttachments } from "../src/inbound-attachments.ts";
 import { registerHooks } from "node:module";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { acceptsChannel, configurationError, createInboundQueue, createLogger, createQueue, dispatchInbound, inboundTrigger, listAccountIds, normalizeTarget, resolveAccount, resolveChannelAccount } from "../src/channel.ts";
 import type { FluxerMessage } from "../src/transport.ts";
 import { channel } from "../src/identity.ts";
@@ -875,7 +875,7 @@ test("bot DMs require an exact bot ID, SDK admission, confirmed participant and 
   assert.equal(dispatched, 1);
 });
 
-function queuedDmFixture() {
+function queuedDmFixture(onDispatch?: (id: string) => void) {
   const controller = new AbortController();
   const waitingTurn = Promise.withResolvers<void>();
   const dispatched: string[] = [];
@@ -901,6 +901,7 @@ function queuedDmFixture() {
         buildContext: (facts: any) => facts,
         dispatch: async ({ ctxPayload }: any) => {
           dispatched.push(ctxPayload.messageId);
+          onDispatch?.(ctxPayload.messageId);
           if (ctxPayload.messageId === message.id) await waitingTurn.promise;
         },
       },
@@ -915,6 +916,37 @@ function queuedDmFixture() {
   const enqueue = createInboundQueue(ctx, transport, (_level, event) => { events.push(event); }, () => false);
   return { controller, waitingTurn, dispatched, checked, effects, events, dm, enqueue, revoke: () => { approved = false; } };
 }
+
+test("same-account DM passes admission but dispatch waits for a slow community turn", async t => {
+  const started = new Map<string, number>();
+  const f = queuedDmFixture(id => started.set(id, performance.now()));
+  try {
+    f.enqueue(message);
+    await setImmediate();
+    assert.deepEqual(f.dispatched, [message.id]);
+
+    const arrived = performance.now();
+    f.enqueue(f.dm);
+    await delay(50); // Simulate work in the held turn, not a latency threshold.
+    assert.deepEqual(f.checked, [f.dm.id]);
+    assert.deepEqual(f.dispatched, [message.id]);
+    assert.deepEqual(f.effects, []);
+
+    const released = performance.now();
+    f.waitingTurn.resolve();
+    await setImmediate();
+    assert.deepEqual(f.dispatched, [message.id, f.dm.id]);
+    assert.deepEqual(f.checked, [f.dm.id, f.dm.id]);
+    assert.deepEqual(f.effects, ["typing"]);
+    assert.deepEqual(f.events.filter(event => event !== "inbound_dispatched"), []);
+    const dmStarted = started.get(f.dm.id)!;
+    assert.ok(dmStarted >= released);
+    t.diagnostic(`DM enqueue to dispatch: ${(dmStarted - arrived).toFixed(1)} ms (${(released - arrived).toFixed(1)} ms before release)`);
+  } finally {
+    f.controller.abort();
+    f.waitingTurn.resolve();
+  }
+});
 
 test("queued DM rechecks pairing after revocation, before media, without a new challenge", async () => {
   const f = queuedDmFixture();
