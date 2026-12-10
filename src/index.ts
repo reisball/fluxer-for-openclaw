@@ -163,9 +163,13 @@ export const plugin = {
       const sdk = ctx.channelRuntime;
       if (!sdk?.inbound?.buildContext || !sdk.inbound.dispatch || !sdk?.routing?.resolveAgentRoute ||
           !sdk?.text?.chunkText ||
-          (ctx.account.dmPolicy !== "disabled" && !sdk.inbound.ingress?.resolveStable) ||
           (ctx.account.dmPolicy === "pairing" && !sdk.pairing?.upsertPairingRequest)) {
         throw new Error("Fluxer: incompatible OpenClaw channel runtime");
+      }
+      const ingress = sdk.inbound.ingress;
+      const resolveStable = typeof ingress?.resolveStable === "function" ? ingress.resolveStable.bind(ingress) : undefined;
+      if (ctx.account.dmPolicy !== "disabled" && !resolveStable) {
+        throw new Error("Fluxer: incompatible OpenClaw channel runtime: DMs require inbound.ingress.resolveStable");
       }
       const log = createLogger(ctx);
       const setConnected = (connected: boolean) =>
@@ -226,7 +230,7 @@ export const plugin = {
         const run = transport;
         menus = createFluxerReactionMenus(ctx, run, log);
         const dmReplies = createDmReplyAuthority(ctx.account, run.signal,
-          sdk.inbound.ingress?.resolveStable.bind(sdk.inbound.ingress), establishedDms(ctx.account, run.botId),
+          resolveStable, establishedDms(ctx.account, run.botId),
           () => log("warn", "established_dm_state_write_failed"));
         state.dmReplies = dmReplies;
         enqueue = createInboundQueue({ ...ctx, isDiagnosticFlagEnabled }, run, log, isStop, allowBot, statusToolPresentation, {

@@ -19,6 +19,7 @@ async function checkAccountLifecycle() {
   const named = site => ({ enabled: true, origin: site, guildId, token });
   const cfg = { channels: { [channel]: { accounts: {
     primary: named(origin),
+    dm: { ...named(origin), dmPolicy: "allowlist", allowFrom: ["42"] },
     duplicate: named("https://LifeCycle.Fluxer.invalid:443/"),
     independent: named(otherOrigin),
   } } } };
@@ -92,12 +93,12 @@ async function checkAccountLifecycle() {
     inbound: { buildContext: notExpected, dispatch: notExpected },
   };
 
-  function start(accountId) {
+  function start(accountId, runtime = channelRuntime) {
     const run = { abort: new AbortController(), status: { accountId }, logs: [] };
     runs.push(run);
     run.task = plugin.gateway.startAccount({
       cfg, accountId, account: plugin.config.resolveAccount(cfg, accountId),
-      abortSignal: run.abort.signal, channelRuntime,
+      abortSignal: run.abort.signal, channelRuntime: runtime,
       log: Object.fromEntries(["info", "warn", "error"].map(level =>
         [level, line => run.logs.push([level, JSON.parse(line).event])])),
       getStatus: () => run.status, setStatus: status => { run.status = status; },
@@ -112,7 +113,12 @@ async function checkAccountLifecycle() {
   }
 
   try {
-    const primary = start("primary");
+    const partialRuntime = { ...channelRuntime, inbound: { ...channelRuntime.inbound, ingress: {} } };
+    const dm = start("dm", partialRuntime);
+    await assert.rejects(dm.task, /incompatible OpenClaw channel runtime.*resolveStable/);
+    assert.deepEqual([requests.length, sockets.length], [0, 0], "DM verification is required before connecting");
+
+    const primary = start("primary", partialRuntime);
     await waitFor(() => sockets[0]?.identify, "Primary must identify");
     assert.equal(sockets[0].url, allowedGateways[0]);
     assert.equal(sockets[0].identify.token, token);

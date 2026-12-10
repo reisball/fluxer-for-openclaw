@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Accounts with DMs disabled can start when the SDK exposes ingress without `resolveStable`. Accounts with DMs enabled still require that method and report its absence before connecting.
+
 ## 0.3.2 — 2026-12-07
 
 ### Added
