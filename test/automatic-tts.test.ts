@@ -1,5 +1,6 @@
+import { fileURLToPath } from "node:url";
+import { nativeFixture } from "./fixtures/sdk-bindings.mjs";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 let ttsRuntime: string | undefined;
@@ -13,21 +14,9 @@ test("the installed SDK selects native voice for supported automatic TTS audio f
   skip: !ttsRuntime && !process.env.OPENCLAW_SDK_ROOT && "Requires an installed OpenClaw peer SDK",
 }, async t => {
   assert.ok(ttsRuntime, "The pinned OpenClaw SDK must be resolvable");
-  const { version } = JSON.parse(await readFile(new URL("../../package.json", ttsRuntime), "utf8"));
-  // Only test setup uses private exact-version registry bindings (as in smoke-dm-reply.mjs).
-  const bindings = {
-    "2026.11.12": ["runtime-Bt3Mq61b.mjs", "registry-empty-DczuQDzf.mjs"],
-    "2026.12.1": ["runtime-Bp-aPyRe.mjs", "registry-empty-BemZ6KCg.mjs"],
-    "2026.12.2": ["runtime-DLcc1auB.mjs", "registry-empty-BemZ6KCg.mjs"],
-    "2026.12.3": ["runtime-BvoNjTSv.mjs", "registry-empty-BemZ6KCg.mjs"],
-    "2026.12.4": ["runtime-BCCj-bjv.mjs", "registry-empty-BemZ6KCg.mjs"],
-    "2026.12.6-beta.1": ["runtime-D0gucSw7.mjs", "registry-empty-CyuxTfD4.mjs"],
-  }[version];
-  if (!bindings && !process.env.OPENCLAW_SDK_ROOT) return t.skip("Requires a pinned SDK smoke version");
-  assert.ok(bindings, "Update native TTS smoke bindings for " + version);
-  const hostModule = (name: string) => import(new URL("../" + name, ttsRuntime).href);
-  const { C: setActivePluginRegistry } = await hostModule(bindings[0]);
-  const { t: createEmptyPluginRegistry } = await hostModule(bindings[1]);
+  const bind = await nativeFixture(fileURLToPath(new URL("../../", ttsRuntime)));
+  const setActivePluginRegistry = await bind("runtime", "setActivePluginRegistry");
+  const createEmptyPluginRegistry = await bind("registry-empty", "createEmptyPluginRegistry");
   const { testApi } = await import("openclaw/plugin-sdk/tts-runtime");
   const { plugin } = await import("../src/index.ts");
   const registry = createEmptyPluginRegistry();

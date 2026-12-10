@@ -24,7 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         node: [24]
-        sdk: ["2026.11.12", "2026.12.1", "2026.12.2", "2026.12.3", "2026.12.4", "2026.12.6-beta.1"]
+        sdk: ["2026.11.12", "2026.12.1", "2026.12.2", "2026.12.3", "2026.12.4", "2026.12.6-beta.1", "2026.12.6", "2026.12.7", "2026.12.9-beta.2"]
         include:
           - node: 26
             sdk: "2026.12.4"
@@ -43,16 +43,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install pinned SDK fixture outside the checkout
         run: npm install --prefix "$RUNNER_TEMP/fluxer-sdk" --ignore-scripts --no-audit --no-fund --no-package-lock --no-save "openclaw@$OPENCLAW_SDK_VERSION"
-      - name: Run unit tests that require the pinned SDK
+      - name: Run the full unit suite with the pinned SDK
         shell: bash
         run: |
           sdk_root="$RUNNER_TEMP/fluxer-sdk/node_modules/openclaw"
           ln -s "$sdk_root" node_modules/openclaw
           node --input-type=module -e 'import.meta.resolve("openclaw/plugin-sdk/channel-secret-basic-runtime")'
-          OPENCLAW_SDK_ROOT="$sdk_root" node --test --test-reporter=tap test/established-dms.test.ts test/markdown-chunks.test.ts test/secret-contract.test.ts test/command-ingress.test.ts test/inbound-voice.test.ts test/voice-normalization.test.ts test/automatic-tts.test.ts test/native-final-tts.test.ts test/outbound-voice.test.ts | tee "$RUNNER_TEMP/pinned-tests.tap"
+          OPENCLAW_SDK_ROOT="$sdk_root" node --test --test-reporter=tap test/*.test.ts | tee "$RUNNER_TEMP/pinned-tests.tap"
           grep -Fxq '# skipped 0' "$RUNNER_TEMP/pinned-tests.tap" || { echo "::error::Expected zero skipped pinned SDK tests"; exit 1; }
-          OPENCLAW_SDK_ROOT="$sdk_root" node --test --test-reporter=tap test/model-store.test.ts | tee "$RUNNER_TEMP/model-store.tap"
-          grep -Fxq '# skipped 0' "$RUNNER_TEMP/model-store.tap"
       - run: npm run build
       - run: OPENCLAW_SDK_ROOT="$RUNNER_TEMP/fluxer-sdk/node_modules/openclaw" npm run verify:package
       - name: Install local tarball and verify native plugin discovery

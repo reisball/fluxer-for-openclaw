@@ -7,6 +7,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { nativeFixture } from "../test/fixtures/sdk-bindings.mjs";
 import { nativeToneWav } from "../test/fixtures/voice.ts";
 
 const [staged, stateDir] = process.argv.slice(2);
@@ -16,64 +17,18 @@ const sdkPath = join(staged, "node_modules/openclaw");
 const hostModule = name => import(pathToFileURL(join(sdkPath, "dist", name)));
 const sdk = name => hostModule("plugin-sdk/" + name + ".js");
 const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8"));
-const native = {
-  "2026.11.12": {
-    registry: "runtime-Bt3Mq61b.mjs", empty: "registry-empty-DczuQDzf.mjs",
-    runner: "message-action-runner-CvbfJ67B.mjs", tools: "openclaw-tools-CWxeo_zi.mjs",
-    turn: "message-action-turn-capability-BVGooYl8.mjs", mint: "r", revoke: "l",
-    route: "agent-runner-utils-BZQEQOYI.mjs", policy: "runtime-policy-session-key-BvTK5gWQ.mjs",
-    outboundSession: "outbound-session-GAjuxExT.mjs", deliveryPlan: "agent-delivery-CV_67IZL.mjs",
-  },
-  "2026.12.1": {
-    registry: "runtime-Bp-aPyRe.mjs", empty: "registry-empty-BemZ6KCg.mjs",
-    runner: "message-action-runner-BGitXzOe.mjs", tools: "openclaw-tools-D9no2XGP.mjs",
-    turn: "message-action-turn-capability-Dw-84tos.mjs", mint: "i", revoke: "u",
-    route: "agent-runner-utils-Bul36HgK.mjs", policy: "runtime-policy-session-key-DuRtrvh2.mjs",
-    outboundSession: "outbound-session-CXmgom1e.mjs", deliveryPlan: "agent-delivery-C2K1ajT3.mjs",
-  },
-  "2026.12.2": {
-    registry: "runtime-DLcc1auB.mjs", empty: "registry-empty-BemZ6KCg.mjs",
-    runner: "message-action-runner-Dkk8tZeZ.mjs", tools: "openclaw-tools-DDKT7FNr.mjs",
-    turn: "message-action-turn-capability-CIh36A2L.mjs", mint: "i", revoke: "u",
-    route: "agent-runner-utils-DgRqLS7i.mjs", policy: "runtime-policy-session-key-DuRtrvh2.mjs",
-    outboundSession: "outbound-session-rvmEpG8K.mjs", deliveryPlan: "agent-delivery-CYFA8v08.mjs",
-  },
-  "2026.12.3": {
-    final: "route-reply-DlNadvrG.mjs", payloadPlan: "payloads-rzetjvc5.mjs", hooks: "hook-runner-global-CGExAEJr.mjs",
-    registry: "runtime-BvoNjTSv.mjs", empty: "registry-empty-BemZ6KCg.mjs",
-    runner: "message-action-runner-CK945Ko4.mjs", tools: "openclaw-tools-CY8jT349.mjs",
-    turn: "message-action-turn-capability-pfTD8FTQ.mjs", mint: "i", revoke: "u",
-    route: "agent-runner-utils-Cy9_XeX-.mjs", policy: "runtime-policy-session-key-DuRtrvh2.mjs",
-    outboundSession: "outbound-session-BLz_UsHL.mjs", deliveryPlan: "agent-delivery-jMywYqPH.mjs",
-  },
-  "2026.12.4": {
-    final: "route-reply-BWaJ1AeV.mjs", payloadPlan: "payloads-rzetjvc5.mjs", hooks: "hook-runner-global-rFHICnva.mjs",
-    registry: "runtime-BCCj-bjv.mjs", empty: "registry-empty-BemZ6KCg.mjs",
-    runner: "message-action-runner-Dih8W9Lv.mjs", tools: "openclaw-tools-DOUdqPyG.mjs",
-    turn: "message-action-turn-capability-CVOIeHoR.mjs", mint: "i", revoke: "u",
-    route: "agent-runner-utils-BXgyRKJx.mjs", policy: "runtime-policy-session-key-I5QYU68F.mjs",
-    outboundSession: "outbound-session-Bs31PmCb.mjs", deliveryPlan: "agent-delivery-Dugzgdtc.mjs",
-  },
-  "2026.12.6-beta.1": {
-    final: "route-reply-cZsJQ70m.mjs", payloadPlan: "payloads-8Y7CVR-w.mjs", hooks: "hook-runner-global-D6V28neE.mjs",
-    registry: "runtime-D0gucSw7.mjs", empty: "registry-empty-CyuxTfD4.mjs",
-    runner: "message-action-runner-OP1ZiGEd.mjs", tools: "openclaw-tools-X3yU-TBq.mjs",
-    turn: "message-action-turn-capability-ClZ_kwjm.mjs", mint: "i", revoke: "u",
-    route: "agent-runner-utils-DZnLa2Zi.mjs", policy: "runtime-policy-session-key-rbVx2k7m.mjs",
-    outboundSession: "outbound-session-D9w1pYIU.mjs", deliveryPlan: "agent-delivery-CnFN9Aq0.mjs",
-  },
-}[version];
-assert.ok(native, "Update native smoke bindings for " + version);
-// Only this test fixture imports private exact-version native host entry points.
-const { C: setActivePluginRegistry } = await hostModule(native.registry);
-const { t: createEmptyPluginRegistry } = await hostModule(native.empty);
-const { n: runMessageAction } = await hostModule(native.runner);
-const { t: createOpenClawTools } = await hostModule(native.tools);
-const { [native.mint]: mint, [native.revoke]: revoke } = await hostModule(native.turn);
-const { a: buildThreadingToolContext } = await hostModule(native.route);
-const { t: resolveRuntimePolicySessionKey } = await hostModule(native.policy);
-const { a: resolveOutboundSessionRoute } = await hostModule(native.outboundSession);
-const { t: resolveAgentDeliveryPlanWithSessionRoute } = await hostModule(native.deliveryPlan);
+const bind = await nativeFixture(sdkPath);
+const finalRouting = !["2026.11.12", "2026.12.1", "2026.12.2"].includes(version);
+const setActivePluginRegistry = await bind("runtime", "setActivePluginRegistry");
+const createEmptyPluginRegistry = await bind("registry-empty", "createEmptyPluginRegistry");
+const runMessageAction = await bind("message-action-runner", "runMessageAction");
+const createOpenClawTools = await bind("openclaw-tools", "createOpenClawTools");
+const mint = await bind("message-action-turn-capability", "mintMessageActionTurnCapability");
+const revoke = await bind("message-action-turn-capability", "revokeMessageActionTurnCapability");
+const buildThreadingToolContext = await bind("agent-runner-utils", "buildThreadingToolContext");
+const resolveRuntimePolicySessionKey = await bind("runtime-policy-session-key", "resolveRuntimePolicySessionKey");
+const resolveOutboundSessionRoute = await bind("outbound-session", "resolveOutboundSessionRoute");
+const resolveAgentDeliveryPlanWithSessionRoute = await bind("agent-delivery", "resolveAgentDeliveryPlanWithSessionRoute");
 const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await sdk("channel-inbound");
 const { resolveStableChannelMessageIngress } = await sdk("channel-ingress-runtime");
 const { resolveAgentRoute } = await sdk("routing");
@@ -238,10 +193,10 @@ const nativePlugin = {
 
 const registry = createEmptyPluginRegistry();
 registry.channels.push({ pluginId: channel, plugin: nativePlugin, source: join(staged, "dist/index.js") });
-if (native.hooks) {
+if (finalRouting) {
   entry.register({ registrationMode: "full", config: cfg, registerChannel() {},
     on(hookName, handler) { registry.typedHooks.push({ pluginId: channel, hookName, handler }); } });
-  const { o: initializeGlobalHookRunner } = await hostModule(native.hooks);
+  const { initializeGlobalHookRunner } = await sdk("hook-runtime");
   initializeGlobalHookRunner(registry);
 }
 setActivePluginRegistry(registry, "fluxer-dm-fixture");
@@ -457,8 +412,8 @@ async function checkDm(input) {
 }
 
 async function routeFinal(cfg, sessionKey, accountId) {
-  const { routePreparedReply } = await hostModule(native.final);
-  const { createStructuredOutboundPayloadPlan } = await hostModule(native.payloadPlan);
+  const routePreparedReply = await bind("route-reply", "routePreparedReply");
+  const { createStructuredOutboundPayloadPlan } = await sdk("channel-outbound");
   const [plan] = createStructuredOutboundPayloadPlan([{ text: "Deferred final" }]);
   return routePreparedReply({ cfg, agentId: "fixture", sessionKey, replyKind: "final", plan,
     channel, to: channel + ":22", accountId, mirror: false, assertCurrent() {}, beforeDeliver: async () => {} });
@@ -480,7 +435,7 @@ try {
   socket.message("101", 1);
   await waitFor(() => done);
   assert.equal(posts.at(-1).fields.content, "Automatic DM reply");
-  if (native.final) {
+  if (finalRouting) {
     const { deliverAgentCommandResult } = await hostModule("delivery.runtime.js");
     const key = observed[0].sessionKey;
     const to = channel + ":22";
@@ -708,7 +663,7 @@ for (const { session, binding, base, expected } of [
     sockets.get("default").message("101", 1);
     await waitFor(() => done);
     assert.equal(posts.at(-1).fields.content, "Automatic DM reply");
-    if (native.final && binding?.dmScope === "per-channel-peer") {
+    if (finalRouting && binding?.dmScope === "per-channel-peer") {
       // A separate exec-completion turn: no active turn, message tool or quoted anchor.
       const count = posts.length;
       const final = key => routeFinal(legacyCfg, key, "default");
@@ -724,7 +679,7 @@ for (const { session, binding, base, expected } of [
       const result = await final(inboundKey);
       assert.equal(result.delivered, true, result.error);
       assert.deepEqual(postsSince(count), [["default", "22", "Deferred final", undefined]]);
-    } else if (native.final && session.dmScope === "per-peer") {
+    } else if (finalRouting && session.dmScope === "per-peer") {
       assert.equal((await routeFinal(legacyCfg, inboundKey, "default")).delivered, false);
     }
     assert.deepEqual(unexpected, []);

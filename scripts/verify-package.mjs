@@ -1,3 +1,4 @@
+import semver from "semver";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
@@ -21,7 +22,14 @@ try {
   assert.equal(pkg.license, "Apache-2.0");
   assert.match(read("LICENSE"), /Apache License[\s\S]+Version 2\.0, January 2004/);
   assert.equal(pkg.openclaw.compat.pluginApi, ">=2026.11.12");
-  assert.equal(pkg.peerDependencies.openclaw, ">=2026.11.12 || >=2026.12.6-beta.1 <2026.12.6");
+  const peer = pkg.peerDependencies.openclaw;
+  for (const version of ["2026.11.12", "2026.12.6-beta.1", "2026.12.6", "2026.12.7",
+    "2026.12.9-beta.2", "2026.12.9-beta.3", "2026.12.9-rc.1", "2026.12.9", "2026.12.10"]) {
+    assert.ok(semver.satisfies(version, peer), `Expected peer range to admit ${version}`);
+  }
+  for (const version of ["2026.11.11", "2026.12.6-beta.0", "2026.12.8-rc.1", "2026.12.9-beta.1", "2026.12.10-beta.1"]) {
+    assert.ok(!semver.satisfies(version, peer), `Expected peer range to exclude ${version}`);
+  }
   assert.equal(pkg.openclaw.build.openclawVersion, "2026.11.12");
   assert.equal(manifest.id, channelId);
   assert.equal(manifest.name, displayName);
