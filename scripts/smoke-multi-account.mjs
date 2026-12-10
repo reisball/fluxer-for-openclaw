@@ -5,6 +5,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { nativeFixture } from "../test/fixtures/sdk-bindings.mjs";
 import { nativeWav } from "../test/fixtures/voice.ts";
 
 const [staged, stateDir] = process.argv.slice(2);
@@ -15,64 +16,7 @@ process.env.FLUXER_BOT_TOKEN = "fixture-flat-token";
 const sdkPath = join(staged, "node_modules/openclaw");
 const sdk = name => import(pathToFileURL(join(sdkPath, "dist/plugin-sdk", name + ".js")));
 const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8"));
-// Test-only private host chunks from the exact npm releases in the CI matrix.
-// Update these with the fixture versions; plugin code uses only public SDK imports.
-const nativeModules = {
-  "2026.11.12": {
-    runner: "agent-runner-utils-BZQEQOYI.mjs",
-    channels: "channels-DctdWnQ5.mjs", registry: "runtime-Bt3Mq61b.mjs", empty: "registry-empty-DczuQDzf.mjs",
-    discovery: "message-action-discovery-es_cMwMf.mjs", dispatch: "message-action-dispatch-j0BMrvzN.mjs",
-    discover: "d", discoverySteps: "s",
-    cron: "delivery-target-COgjGuhy.mjs", agent: "agent-delivery-CV_67IZL.mjs",
-    recovery: "delivery-queue-recovery-BiLagsU5.mjs",
-    tools: "openclaw-tools-CWxeo_zi.mjs", snapshot: "runtime-snapshot-CSQmxrt3.mjs",
-  },
-  "2026.12.1": {
-    runner: "agent-runner-utils-Bul36HgK.mjs",
-    channels: "channels-Cg9xp-Sx.mjs", registry: "runtime-Bp-aPyRe.mjs", empty: "registry-empty-BemZ6KCg.mjs",
-    discovery: "message-action-discovery-DGoM_N1-.mjs", dispatch: "message-action-dispatch-CgRtRu6N.mjs",
-    discover: "f", discoverySteps: "c",
-    cron: "delivery-target-Cam1y4tG.mjs", agent: "agent-delivery-C2K1ajT3.mjs",
-    recovery: "delivery-queue-recovery-CUrX17FB.mjs",
-    tools: "openclaw-tools-D9no2XGP.mjs", snapshot: "runtime-snapshot-lCQhBNp0.mjs",
-  },
-  "2026.12.2": {
-    runner: "agent-runner-utils-DgRqLS7i.mjs",
-    channels: "channels-BSyGTlCN.mjs", registry: "runtime-DLcc1auB.mjs", empty: "registry-empty-BemZ6KCg.mjs",
-    discovery: "message-action-discovery-CAltM1yI.mjs", dispatch: "message-action-dispatch-DIpxWtkz.mjs",
-    discover: "f", discoverySteps: "c",
-    cron: "delivery-target-BjOV2545.mjs", agent: "agent-delivery-CYFA8v08.mjs",
-    recovery: "delivery-queue-recovery-Cw6EXLIG.mjs",
-    tools: "openclaw-tools-DDKT7FNr.mjs", snapshot: "runtime-snapshot-DDWPe61R.mjs",
-  },
-  "2026.12.3": {
-    runner: "agent-runner-utils-Cy9_XeX-.mjs",
-    channels: "channels-Bnt1dHyl.mjs", registry: "runtime-BvoNjTSv.mjs", empty: "registry-empty-BemZ6KCg.mjs",
-    discovery: "message-action-discovery-C4gcrEC4.mjs", dispatch: "message-action-dispatch-DLI8dy26.mjs",
-    discover: "f", discoverySteps: "c",
-    cron: "delivery-target-CFsWzy1Z.mjs", agent: "agent-delivery-jMywYqPH.mjs",
-    recovery: "delivery-queue-recovery-BSc5Bf-9.mjs",
-    tools: "openclaw-tools-CY8jT349.mjs", snapshot: "runtime-snapshot-CnTlGWGr.mjs",
-  },
-  "2026.12.4": {
-    runner: "agent-runner-utils-BXgyRKJx.mjs",
-    channels: "channels-CjbVGPZd.mjs", registry: "runtime-BCCj-bjv.mjs", empty: "registry-empty-BemZ6KCg.mjs",
-    discovery: "message-action-discovery-BvWTckHG.mjs", dispatch: "message-action-dispatch-CsM36JXL.mjs",
-    discover: "f", discoverySteps: "c",
-    cron: "delivery-target-BrEfd253.mjs", agent: "agent-delivery-Dugzgdtc.mjs",
-    recovery: "delivery-queue-recovery-B1xsm1iv.mjs",
-    tools: "openclaw-tools-DOUdqPyG.mjs", snapshot: "runtime-snapshot-Ixw19Xw2.mjs",
-  },
-  "2026.12.6-beta.1": {
-    runner: "agent-runner-utils-DZnLa2Zi.mjs",
-    channels: "channels-CoHcgCIJ.mjs", registry: "runtime-D0gucSw7.mjs", empty: "registry-empty-CyuxTfD4.mjs",
-    discovery: "message-action-discovery-Cf00ChZH.mjs", dispatch: "message-action-dispatch-8VJjBCLZ.mjs",
-    discover: "f", discoverySteps: "c",
-    cron: "delivery-target-2Xjj1PmK.mjs", agent: "agent-delivery-CnFN9Aq0.mjs",
-    recovery: "delivery-queue-recovery-5zG4cFs-.mjs",
-    tools: "openclaw-tools-X3yU-TBq.mjs", snapshot: "runtime-snapshot-BXXzyZ0a.mjs",
-  },
-}[version];
+const bind = await nativeFixture(sdkPath);
 const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await sdk("channel-inbound");
 const { resolveAgentRoute } = await sdk("routing");
 const { chunkText } = await sdk("reply-runtime");
@@ -322,8 +266,8 @@ async function waitFor(predicate, message) {
   assert.ok(predicate(), message + "; dispatched message IDs: " + [...dispatched.keys()].join(", "));
 }
 
-async function checkNativeStop(hostModule) {
-  const { channelsHandlers } = await hostModule(nativeModules.channels);
+async function checkNativeStop() {
+  const channelsHandlers = await bind("channels", "channelsHandlers");
   const namedOnly = { ...cfg, channels: { [channel]: { accounts: { beta } } } };
   for (const [config, expected] of [[namedOnly, "beta"], [legacyCfg, "default"]]) {
     const stopped = [];
@@ -342,10 +286,10 @@ async function checkNativeStop(hostModule) {
   }
 }
 
-async function checkNativeDelivery(hostModule) {
-  const { i: resolveDeliveryTarget } = await hostModule(nativeModules.cron);
-  const { t: resolveAgentDeliveryPlanWithSessionRoute } = await hostModule(nativeModules.agent);
-  const { y: commitConfirmedVisibleMessage } = await hostModule(nativeModules.recovery);
+async function checkNativeDelivery() {
+  const resolveDeliveryTarget = await bind("delivery-target", "resolveDeliveryTarget");
+  const resolveAgentDeliveryPlanWithSessionRoute = await bind("agent-delivery", "resolveAgentDeliveryPlanWithSessionRoute");
+  const commitConfirmedVisibleMessage = await bind("delivery-queue-recovery", "commitConfirmedVisibleMessage");
   const legacyToken = process.env.FLUXER_BOT_TOKEN;
   bots.set(legacyToken, { accountId: "default", botId: "92" });
   const runningLegacy = start("default", legacyCfg);
@@ -525,11 +469,10 @@ try {
   assert.deepEqual([voice.accountId, voice.target, voice.fields.flags], ["beta", "20", 8192]);
   assert.deepEqual(voice.bytes, audio);
 
-  if (nativeModules) {
+  {
     // Exercise native OpenClaw paths in process, without a model turn or Gateway.
-    const hostModule = name => import(pathToFileURL(join(sdkPath, "dist", name)));
-    const { C: setActivePluginRegistry } = await hostModule(nativeModules.registry);
-    const { t: createEmptyPluginRegistry } = await hostModule(nativeModules.empty);
+    const setActivePluginRegistry = await bind("runtime", "setActivePluginRegistry");
+    const createEmptyPluginRegistry = await bind("registry-empty", "createEmptyPluginRegistry");
     const registry = createEmptyPluginRegistry();
     registry.channels.push({ pluginId: channel, plugin, source: join(staged, "dist/index.js") });
     setActivePluginRegistry(registry, "fluxer-fixture");
@@ -547,8 +490,9 @@ try {
         assert.equal(owner.senderIsOwner, expected, provider + " owner scope");
       }
       {
-        const { [nativeModules.discover]: discover, [nativeModules.discoverySteps]: discoverySteps } = await hostModule(nativeModules.discovery);
-        const { t: dispatch } = await hostModule(nativeModules.dispatch);
+        const discover = await bind("message-action-discovery", "runMessageActionDiscoveryAsync");
+        const discoverySteps = await bind("message-action-discovery", "resolveCurrentMessageActionDiscoverySteps");
+        const dispatch = await bind("message-action-dispatch", "dispatchChannelMessageAction");
         const discoveredActions = async chatType => (await discover(discoverySteps({
           channel, cfg, accountId: "beta", chatType,
         }, { includeActions: true }))).actions;
@@ -634,12 +578,11 @@ try {
         }
         reactionStatus = 204;
       }
-      await checkNativeStop(hostModule);
-      await checkNativeDelivery(hostModule);
-      if (nativeModules.tools) {
-        const { t: createOpenClawTools } = await hostModule(nativeModules.tools);
-        const { O: setRuntimeConfigSnapshot, t: clearRuntimeConfigSnapshot } =
-          await hostModule(nativeModules.snapshot);
+      await checkNativeStop();
+      await checkNativeDelivery();
+      {
+        const createOpenClawTools = await bind("openclaw-tools", "createOpenClawTools");
+        const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } = await sdk("runtime-config-snapshot");
         setRuntimeConfigSnapshot(cfg);
         try {
           const message = createOpenClawTools({
@@ -658,7 +601,7 @@ try {
           await message.execute("fixture-sticker", { channel, action: "sticker", target: channel + ":20", stickerId: [sticker.id] });
           assert.equal(posts.length, beforeToolSticker + 1);
           assert.deepEqual([posts.at(-1).accountId, posts.at(-1).fields.sticker_ids], ["beta", [sticker.id]]);
-          const { t: buildEmbeddedRunContext } = await hostModule(nativeModules.runner);
+          const buildEmbeddedRunContext = await bind("agent-runner-utils", "buildEmbeddedRunContext");
           const first = { value: false };
           const source = buildEmbeddedRunContext({
             run: { config: cfg }, sessionCtx: communitySource,

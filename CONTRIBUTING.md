@@ -28,7 +28,11 @@ CI also runs the packaged adapter against every OpenClaw version in the
 FFmpeg (including `ffprobe`), set `OPENCLAW_SDK_ROOT` to an installed
 `openclaw` package directory for one of the listed versions, and run `npm run verify:package`.
 
-Local unit tests may skip cases that require the optional SDK fixture. In each pinned SDK job, the selected unit tests must all run without skips.
+Local unit tests may skip cases that require the optional SDK fixture. In each pinned SDK job, the full unit suite must run without skips.
+
+The packaged smoke tests exercise native host paths even when there is no public plugin SDK equivalent.
+The test-only resolver in `test/fixtures/sdk-bindings.mjs` finds the named host export in the installed
+SDK's bundled chunks; missing or ambiguous bindings fail the lane. The published plugin does not use this resolver.
 
 ### Model persistence and installed-package checks
 

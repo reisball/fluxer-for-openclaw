@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+import { nativeFixture } from "./fixtures/sdk-bindings.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,18 +19,6 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
   timeout: 30_000,
 }, async t => {
   assert.ok(sdkEntry, "The pinned OpenClaw SDK must be resolvable");
-  const { version } = JSON.parse(await readFile(new URL("../../package.json", sdkEntry), "utf8"));
-  // Only test setup uses private exact-version registry bindings (as in smoke-dm-reply.mjs).
-  const bindings = {
-    "2026.11.12": ["runtime-Bt3Mq61b.mjs", "registry-empty-DczuQDzf.mjs"],
-    "2026.12.1": ["runtime-Bp-aPyRe.mjs", "registry-empty-BemZ6KCg.mjs"],
-    "2026.12.2": ["runtime-DLcc1auB.mjs", "registry-empty-BemZ6KCg.mjs"],
-    "2026.12.3": ["runtime-BvoNjTSv.mjs", "registry-empty-BemZ6KCg.mjs"],
-    "2026.12.4": ["runtime-BCCj-bjv.mjs", "registry-empty-BemZ6KCg.mjs"],
-    "2026.12.6-beta.1": ["runtime-D0gucSw7.mjs", "registry-empty-CyuxTfD4.mjs"],
-  }[version];
-  if (!bindings && !process.env.OPENCLAW_SDK_ROOT) return t.skip("Requires a pinned SDK smoke version");
-  assert.ok(bindings, "Update native TTS fixture bindings for " + version);
 
   const stateDir = await mkdtemp(join(tmpdir(), "fluxer-final-tts-"));
   const env = {
@@ -48,9 +38,9 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
   });
   t.mock.method(globalThis, "fetch", async () => assert.fail("This fixture must not call a real provider or Fluxer"));
 
-  const hostModule = (name: string) => import(new URL("../" + name, sdkEntry).href);
-  const { C: setActivePluginRegistry } = await hostModule(bindings[0]);
-  const { t: createEmptyPluginRegistry } = await hostModule(bindings[1]);
+  const bind = await nativeFixture(fileURLToPath(new URL("../../", sdkEntry)));
+  const setActivePluginRegistry = await bind("runtime", "setActivePluginRegistry");
+  const createEmptyPluginRegistry = await bind("registry-empty", "createEmptyPluginRegistry");
   const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import("openclaw/plugin-sdk/channel-inbound");
   const { resolveAgentRoute } = await import("openclaw/plugin-sdk/routing");
   const { isReplyPayloadTtsSupplement } = await import("openclaw/plugin-sdk/reply-payload");
