@@ -2,15 +2,13 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, unlinkSync } from
 import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
 import { isSafeAttachmentFilename } from "./attachment-filename.ts";
 
-import { mediaTransferTimeoutMs, defaultAttachmentLimits, DEFAULT_ATTACHMENT_FILE_BYTES, MAX_WIRE_ATTACHMENTS, MAX_ATTACHMENT_TRANSFER_BYTES, type AttachmentLimits } from "./attachment-limits.ts";
+import { inboundTransferDeadline, defaultAttachmentLimits, DEFAULT_ATTACHMENT_FILE_BYTES, MAX_WIRE_ATTACHMENTS, MAX_ATTACHMENT_TRANSFER_BYTES, type AttachmentLimits } from "./attachment-limits.ts";
 export { DEFAULT_ATTACHMENT_FILE_BYTES } from "./attachment-limits.ts";
 
 // Match the native detector's previous buffer-path sniff window; the stream
 // writer uses only 16 KiB. Retain at most this prefix of one generic file.
 const MIME_SNIFF_BYTES = 1024 * 1024;
-// Limit time without network progress independently of the size-scaled deadline.
 // One timed-out attachment still leaves its next sibling a fresh attempt.
-const DOWNLOAD_IDLE_MS = 10_000;
 const MAX_BATCH_TIMEOUTS = 2;
 const STREAM_SNIFF_BYTES = 16 * 1024;
 const SNOWFLAKE = /^[1-9][0-9]{0,19}$/;
@@ -214,18 +212,8 @@ export async function storeAttachments(
     if (size > remaining || size < 1 || size > limits.maxFileBytes || !Number.isSafeInteger(size) ||
         (expiresAt !== undefined && expiresAt <= Date.now()) ||
         !isSafeAttachmentFilename(fileName) || !publicMediaUrl(url, origins, channelId, id, fileName)) continue;
-    const deadline = AbortSignal.timeout(mediaTransferTimeoutMs(size));
-    const idle = new AbortController();
-    const signal = AbortSignal.any([lifetime, deadline, idle.signal]);
-    let idleTimer: ReturnType<typeof setTimeout> | undefined;
-    function waitForProgress() {
-      idleTimer ??= setTimeout(() => idle.abort(), DOWNLOAD_IDLE_MS);
-    }
-    function stopIdleTimer() {
-      clearTimeout(idleTimer);
-      idleTimer = undefined;
-    }
-    waitForProgress(); // Includes waiting for headers and the first body byte.
+    const deadline = inboundTransferDeadline(size, lifetime);
+    const { signal, waitForProgress, stopIdleTimer } = deadline;
     try {
       const response = await fetch(url, { signal, redirect: "error", credentials: "omit",
         headers: { Accept: imageType ?? "*/*", "Accept-Encoding": "identity" } });
@@ -324,7 +312,7 @@ export async function storeAttachments(
     } catch { /* Failed, timed-out or redirected downloads are unavailable. */ }
     finally {
       stopIdleTimer();
-      if (idle.signal.aborted || deadline.aborted) timeouts++;
+      if (deadline.timedOut) timeouts++;
     }
   }
   if (!lifetime.aborted) {

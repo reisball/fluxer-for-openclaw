@@ -6,6 +6,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { createQueue, dispatchInbound, inboundTrigger, resolveAccount, textChunkLimit } from "../src/channel.ts";
 import { downloadVoice, MAX_VOICE_BYTES, normalizeVoiceAttachment, type VoiceTranscriber } from "../src/inbound-voice.ts";
 import type { FluxerMessage, Transport } from "../src/transport.ts";
+import { transferClock } from "./fixtures/transfer-clock.ts";
 import { mp4SoundContainer, nativeWav } from "./fixtures/voice.ts";
 
 const origin = "https://fluxer.example";
@@ -38,7 +39,7 @@ test("voice normalizes only a bounded attachment on trusted exact paths", () => 
     { url: url + "?ex=00000001&is=00000000&hm=" + "a".repeat(64) },
     { url: url + "?ex=ffffffff&is=00000000&hm=" + "a".repeat(64) + "&uc=dp" },
     { url: undefined, proxy_url: url },
-    { size: MAX_VOICE_BYTES + 1 }, { size: 0 }, { size: 11.5 },
+    { size: undefined }, { size: "1" }, { size: MAX_VOICE_BYTES + 1 }, { size: 0 }, { size: 11.5 },
     { expired: true }, { expires_at: "2020-01-01T00:00:00Z" },
     { filename: "../voice.wav" }, { content_type: "text/html" },
   ]) assert.equal(normalizeVoiceAttachment({ ...raw, ...patch }, endpoints, scope), undefined);
@@ -114,31 +115,56 @@ test("M4A must have a bounded audio-only container, not an MP4 video or just a M
   assert.equal(await get(), undefined);
 });
 
-test("a single download deadline and transport lifetime cover the streamed body", async (t) => {
-  const timeout = new AbortController();
-  const life = new AbortController();
-  t.mock.method(AbortSignal, "timeout", (ms: number) => {
-    assert.equal(ms, 10_000);
-    return timeout.signal;
+for (const scenario of ["baseline", "idle", "absolute", "oversized", "cancelled"] as const) {
+  test(`incoming voice transfer: ${scenario}`, async t => {
+    const clock = transferClock(t);
+    const p = pipeline();
+    const bytes = nativeWav(655); // Just below 10 MiB.
+    const candidate = { ...attachment, size: bytes.length };
+    let offset = 0;
+    let elapsed = 0;
+    let stoppedAt: number | undefined;
+    t.mock.method(globalThis, "fetch", async (_url: string, { signal }: RequestInit) => {
+      signal!.addEventListener("abort", () => { stoppedAt = elapsed; }, { once: true });
+      return new Response(new ReadableStream({
+        pull(controller) {
+          const chunk = bytes.subarray(offset, offset + 250_000);
+          const ms = scenario === "absolute" ? 2_000 : Math.ceil(chunk.length / 250);
+          elapsed += ms;
+          clock.tick(ms);
+          if (scenario === "cancelled" && offset) p.controller.abort();
+          if (scenario === "idle" && offset) {
+            // Empty chunks after the first real chunk must not reset idle.
+            controller.enqueue(new Uint8Array());
+          } else {
+            signal!.throwIfAborted();
+            controller.enqueue(chunk);
+            offset += chunk.length;
+            if (offset === bytes.length) {
+              if (scenario === "oversized") controller.enqueue(Uint8Array.of(0));
+              controller.close();
+            }
+          }
+        },
+      }, { highWaterMark: 0 }), { headers: { "content-type": "audio/wav" } });
+    });
+    p.transport.downloadVoice = (_message, signal) =>
+      downloadVoice(candidate, endpoints, scope, "test-hidden", signal ?? p.controller.signal);
+    const transcribe = t.mock.fn(async () => ({ text: "voice received" }));
+    await dispatchInbound(p.ctx, p.transport, { ...voice, voiceMessage: { attachment: candidate } },
+      p.log, undefined, transcribe);
+    assert.equal(transcribe.mock.callCount(), scenario === "baseline" ? 1 : 0);
+    assert.equal(p.dispatched.length, scenario === "baseline" ? 1 : 0);
+    if (scenario === "baseline") assert.equal(elapsed, Math.ceil(bytes.length / 250));
+    if (scenario === "oversized") {
+      assert.equal(offset, bytes.length);
+      assert.equal(stoppedAt, undefined);
+    }
+    if (scenario === "idle") assert.equal(stoppedAt, 11_000);
+    if (scenario === "absolute") assert.equal(stoppedAt, 52_000); // First tick beyond the size budget.
+    if (scenario === "cancelled") assert.equal(stoppedAt, 2_000);
   });
-  let observed = false;
-  t.mock.method(globalThis, "fetch", async (_url: string, { signal }: RequestInit) => new Response(
-    new ReadableStream({
-      start(controller) {
-        signal!.addEventListener("abort", () => {
-          observed = true;
-          controller.error(new Error("fixture signed URL"));
-        }, { once: true });
-        controller.enqueue(wav.subarray(0, 20));
-        timeout.abort();
-      },
-    }), { headers: { "content-type": "audio/wav" } },
-  ));
-  assert.equal(await downloadVoice(attachment, endpoints, scope, "test-hidden", life.signal), undefined);
-  assert.ok(observed);
-  life.abort();
-  assert.equal(await downloadVoice(attachment, endpoints, scope, "test-hidden", life.signal), undefined);
-});
+}
 
 function pipeline(variant?: { namedAccount?: string; disabled?: boolean; binding?: string; downloadFails?: boolean; mention?: boolean; showVoiceTranscript?: boolean; voiceTranscriptReply?: boolean }) {
   const cfg = {
