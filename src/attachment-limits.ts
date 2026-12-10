@@ -56,3 +56,21 @@ export function attachmentUploadTimeoutMs(bytes: number, timing = defaultOutboun
 export function mediaTransferTimeoutMs(bytes: number) {
   return 10_000 + Math.ceil(bytes * 8_000 / DEFAULT_TRANSFER_BITS_PER_SECOND);
 }
+
+// Start the idle budget before headers. Readers pause it only on real bytes
+// (or EOF), so empty chunks cannot keep a stalled transfer alive.
+export function inboundTransferDeadline(bytes: number, lifetime: AbortSignal) {
+  const absolute = AbortSignal.timeout(mediaTransferTimeoutMs(bytes));
+  const idle = new AbortController();
+  const signal = AbortSignal.any([lifetime, absolute, idle.signal]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function waitForProgress() {
+    timer ??= setTimeout(() => idle.abort(), 10_000);
+  }
+  function stopIdleTimer() {
+    clearTimeout(timer);
+    timer = undefined;
+  }
+  waitForProgress();
+  return { signal, waitForProgress, stopIdleTimer, get timedOut() { return idle.signal.aborted || absolute.aborted; } };
+}

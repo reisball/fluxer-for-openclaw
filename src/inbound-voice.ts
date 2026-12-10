@@ -3,10 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunMediaUnderstandingFileParams, RunMediaUnderstandingFileResult } from "openclaw/plugin-sdk/media-understanding-runtime";
 import { channel } from "./identity.ts";
+import { inboundTransferDeadline } from "./attachment-limits.ts";
 import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
 
 export const MAX_VOICE_BYTES = 10 * 1024 * 1024;
-const DOWNLOAD_TIMEOUT_MS = 10_000;
 const TRANSCRIPTION_TIMEOUT_MS = 60_000;
 const MAX_TRANSCRIPT_CHARS = 16_000;
 const ID = /^[1-9][0-9]{0,19}$/;
@@ -145,7 +145,7 @@ export async function downloadVoice(
   const { id, fileName, size, format, url } = attachment;
   const destination = voiceDestination(url, endpoints, scope, id, fileName);
   if (!destination) return;
-  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
+  const { signal, waitForProgress, stopIdleTimer } = inboundTransferDeadline(size, lifetime);
   try {
     const response = await fetch(destination.url, {
       signal, redirect: "error", credentials: "omit",
@@ -168,6 +168,7 @@ export async function downloadVoice(
       const bytes = Buffer.allocUnsafe(size);
       let offset = 0;
       while (!signal.aborted) {
+        waitForProgress();
         const { done, value } = await reader.read();
         if (done) {
           if (!signal.aborted && offset === size && (format === "wav" ? isNativeWav(bytes) : isNativeM4a(bytes))) {
@@ -175,6 +176,8 @@ export async function downloadVoice(
           }
           return;
         }
+        if (!value.byteLength) continue;
+        stopIdleTimer();
         if (value.byteLength > size - offset) return;
         bytes.set(value, offset);
         offset += value.byteLength;
@@ -183,6 +186,7 @@ export async function downloadVoice(
       void reader.cancel().catch(() => {});
     }
   } catch { /* Don't propagate URLs, redirects, or HTTP error details. */ }
+  finally { stopIdleTimer(); }
 }
 
 type TranscribeParams = RunMediaUnderstandingFileParams & { capability: "audio" };

@@ -180,6 +180,8 @@ The outbound upload timeout is the base timeout plus total bytes × 8 ÷ assumed
 
 Incoming native WAV/M4A recordings use OpenClaw's configured audio transcription. To send a native note, use `message` with audio `media` and `asVoice: true`. Compatible 16-bit PCM WAV passes through; other supported WAV, Ogg/Opus, WebM/Opus, MP3 and AAC (raw AAC or M4A) need Gateway `ffmpeg` and `ffprobe` for conversion. Raw PCM and video are not voice-note inputs. Source and converted WAV must fit Fluxer's byte limit and final WAV its duration limit. Preparation failure prevents upload; ordinary files are not converted. Fluxer may display [0:00 until playback](https://github.com/reisball/fluxer-for-openclaw/issues/62).
 
+Incoming recordings require a declared size of 1 byte to 10 MiB. The download must match that size exactly, even without a Content-Length header. It has 10 seconds plus the declared size at 2 Mbit/s (at most 51.944 seconds), with a separate 10-second limit for the wait through headers to the first byte and each subsequent wait for data. Only a complete, validated recording reaches transcription.
+
 A native voice upload gets 10 seconds plus the final WAV size at 2 Mbit/s, rounded up to milliseconds (at most 51.944 seconds for 10 MiB). This is separate from source preparation and ordinary outbound attachment settings; an unconfirmed POST is not retried automatically.
 
 | Setting | Behavior |
