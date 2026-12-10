@@ -187,7 +187,7 @@ globalThis.fetch = async (url, init) => {
   const [, target, operation] = match;
   if (init.method === "GET" && !operation) {
     lookups.push({ accountId, target });
-    if (target === "22" && dmLookupFailure) return dmLookupFailure();
+    if (target === "22" && dmLookupFailure) return dmLookupFailure(init.signal);
     if (target === "24" && onInitiatedLookup) return Response.json(onInitiatedLookup());
     return Response.json(target === "22" ? dmChannel : initiatedChannel(accountId, target) ?? { id: target, type: target === "23" ? 3 : 0, guild_id: "30" });
   }
@@ -555,6 +555,30 @@ try {
     } finally { dmLookupFailure = undefined; }
     assert.equal(posts.length, before, "failed participant lookup must not POST a message");
   }
+  for (const failure of ["network", "deadline", "caller"]) {
+    const caller = new AbortController();
+    const before = posts.length;
+    try {
+      await assert.rejects(plugin.outbound.sendPayload({ ...later, payload: prepared, signal: caller.signal,
+        onPlatformSendDispatch() {
+          dmLookupFailure = async signal => {
+            if (failure === "network") throw new TypeError("fixture connection lost");
+            if (failure === "caller") caller.abort(new Error("private cancellation reason"));
+            await new Promise((_, reject) => {
+              signal.throwIfAborted();
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            });
+          };
+        } }), { name: "PlatformMessageNotDispatchedError", retryable: failure !== "caller" });
+    } finally { dmLookupFailure = undefined; }
+    assert.equal(posts.length, before, failure + " during participant lookup must not POST a message");
+  }
+  // Retrying the same prepared payload after a transient fault must recheck policy.
+  const revoked = structuredClone(cfg);
+  revoked.channels[channel].accounts.alpha.dmPolicy = "disabled";
+  setRuntimeConfigSnapshot(revoked);
+  try { await assert.rejects(plugin.outbound.sendPayload({ ...later, payload: prepared }), denial); }
+  finally { setRuntimeConfigSnapshot(cfg); }
   const exact = dmChannel;
   try {
     await assert.rejects(plugin.outbound.sendPayload({ ...later, payload: prepared, onPlatformSendDispatch() {
