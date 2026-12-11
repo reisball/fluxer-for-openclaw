@@ -27,8 +27,8 @@ Then follow [Setup](https://github.com/reisball/fluxer-for-openclaw/blob/bee6c1f
 
 ### Compatibility
 
-- **OpenClaw:** stable releases from `2026.11.12`. Two prerelease series are also admitted: `2026.12.6` from `beta.1` and `2026.12.9` from `beta.2`, including later betas and release candidates on those lines only.
-- **Tested OpenClaw versions:** `2026.11.12`, `2026.12.1`, `2026.12.2`, `2026.12.3`, `2026.12.4`, `2026.12.6-beta.1`, `2026.12.6`, `2026.12.7`, and `2026.12.9-beta.2` in the CI matrix.
+- **OpenClaw:** stable releases from `2026.11.12`. Three prerelease series are also admitted: `2026.12.6` from `beta.1`, `2026.12.9` from `beta.2`, and `2026.12.12` from `beta.1`, including later betas and release candidates on those lines only.
+- **Tested OpenClaw versions:** `2026.11.12`, `2026.12.1`, `2026.12.2`, `2026.12.3`, `2026.12.4`, `2026.12.6-beta.1`, `2026.12.6`, `2026.12.7`, `2026.12.9-beta.2`, and `2026.12.12-beta.1` in the CI matrix.
 - **Node.js:** `24.16.0` or later in the 24.x series, or `26.1.0` and later.
 
 ### Install from an archive

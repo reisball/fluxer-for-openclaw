@@ -6,7 +6,7 @@
 - Allow slow, progressing voice transfers and inbound attachment downloads to finish within size-based deadlines. The next attachment gets a fresh attempt after the first timeout; after two timeouts in one message, remaining files are skipped.
 - Incoming voice notes must declare a valid size and match it exactly before transcription. An authorized `/stop` now cancels active media preparation in the same conversation before it reaches the agent.
 - If a stopped or timed-out transcription still occupies its slot, reply to the next voice note with guidance to resend later or use text.
-- Add SDK coverage for OpenClaw 2026.12.6, 2026.12.7 and 2026.12.9-beta.2; allow later prereleases in the same 2026.12.9 line.
+- Add SDK coverage for OpenClaw 2026.12.6, 2026.12.7 2026.12.9-beta.2, and 2026.12.12-beta.1; allow later prereleases in the 2026.12.9 and 2026.12.12 lines.
 - Strengthen packaging and regression tests for SDK imports, model selection persistence, native plugin discovery and per-account inbound queue behavior. Queue scheduling itself is unchanged.
 - Accounts with DMs disabled can start when the SDK exposes ingress without `resolveStable`. Accounts with DMs enabled still require that method and report its absence before connecting.
 

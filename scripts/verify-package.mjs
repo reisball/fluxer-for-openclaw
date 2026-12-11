@@ -24,10 +24,10 @@ try {
   assert.equal(pkg.openclaw.compat.pluginApi, ">=2026.11.12");
   const peer = pkg.peerDependencies.openclaw;
   for (const version of ["2026.11.12", "2026.12.6-beta.1", "2026.12.6", "2026.12.7",
-    "2026.12.9-beta.2", "2026.12.9-beta.3", "2026.12.9-rc.1", "2026.12.9", "2026.12.10"]) {
+    "2026.12.9-beta.2", "2026.12.9-beta.3", "2026.12.9-rc.1", "2026.12.9", "2026.12.10", "2026.12.12-beta.1", "2026.12.12-beta.2", "2026.12.12-rc.1", "2026.12.12"]) {
     assert.ok(semver.satisfies(version, peer), `Expected peer range to admit ${version}`);
   }
-  for (const version of ["2026.11.11", "2026.12.6-beta.0", "2026.12.8-rc.1", "2026.12.9-beta.1", "2026.12.10-beta.1"]) {
+  for (const version of ["2026.11.11", "2026.12.6-beta.0", "2026.12.8-rc.1", "2026.12.9-beta.1", "2026.12.10-beta.1", "2026.12.12-beta.0", "2026.12.13-beta.1"]) {
     assert.ok(!semver.satisfies(version, peer), `Expected peer range to exclude ${version}`);
   }
   assert.equal(pkg.openclaw.build.openclawVersion, "2026.11.12");
