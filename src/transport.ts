@@ -57,7 +57,7 @@ export interface SendOptions { signal?: AbortSignal; silent?: boolean; singleAtt
 export interface Transport {
   readonly signal: AbortSignal;
   botId: string;
-  resolveOutboundChannel(channelId: string): Promise<{ kind: "direct" } | { kind: "community"; guildId: string } | undefined>;
+  resolveOutboundChannel(channelId: string, signal?: AbortSignal): Promise<{ kind: "direct" } | { kind: "community"; guildId: string } | undefined>;
   openDirectConversation(recipientId: string, signal?: AbortSignal): Promise<string>;
   isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
@@ -486,15 +486,45 @@ export async function createTransport({
         throw new TransportError("fluxer_message_text_invalid");
       }
     }
+    // Classify only the channel GET, never a provider write.
+    async function lookupChannel(channelId: string, signal: AbortSignal | undefined, label: string) {
+      const cancelled = () => lifetime.signal.aborted || signal?.aborted === true;
+      const unavailable = async (result?: { status: number; retryAfter?: string | null }): Promise<never> => {
+        const { PlatformMessageNotDispatchedError } = await import("openclaw/plugin-sdk/error-runtime");
+        const { parseRetryAfterHeaderSeconds } = await import("openclaw/plugin-sdk/retry-runtime");
+        if (cancelled()) throw new PlatformMessageNotDispatchedError(
+          label + " cancelled", { retryable: false },
+        );
+        const error = new PlatformMessageNotDispatchedError(
+          label + " unavailable" + (result ? ` (HTTP ${result.status})` : ""),
+          { retryable: true, cause: undefined },
+        );
+        if (result) {
+          const seconds = parseRetryAfterHeaderSeconds(result.retryAfter);
+          Object.assign(error, { status: result.status, retryAfterMs: seconds === undefined ? undefined : seconds * 1000 });
+        }
+        throw error;
+      };
+      const active = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000), ...(signal ? [signal] : [])]);
+      let result;
+      try {
+        result = await request(api + Routes.channel(channelId), active, token);
+      } catch (error) {
+        if (!(error instanceof RequestIoError)) throw error;
+        return unavailable();
+      }
+      if (cancelled() || result.status === 429 || (result.status >= 500 && result.status < 600)) {
+        return unavailable(result);
+      }
+      return result;
+    }
     return {
       botId: id,
       signal: lifetime.signal,
-      async resolveOutboundChannel(channelId) {
+      async resolveOutboundChannel(channelId, signal) {
         requireActive();
         if (!snowflake(channelId)) return;
-        const result = await request(api + Routes.channel(channelId),
-          AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]), token);
-        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+        const result = await lookupChannel(channelId, signal, "Fluxer community channel lookup");
         const channel = record(result.data);
         if (result.status !== 200 || channel?.id !== channelId) return;
         if (channel.type === ChannelType.DM && channel.guild_id == null) return { kind: "direct" };
@@ -517,34 +547,7 @@ export async function createTransport({
       async isDirectConversation(channelId, senderId, signal) {
         requireActive();
         if (!snowflake(channelId) || !snowflake(senderId) || senderId === id) return false;
-        const cancelled = () => lifetime.signal.aborted || signal?.aborted === true;
-        const unavailable = async (result?: { status: number; retryAfter?: string | null }): Promise<never> => {
-          const { PlatformMessageNotDispatchedError } = await import("openclaw/plugin-sdk/error-runtime");
-          const { parseRetryAfterHeaderSeconds } = await import("openclaw/plugin-sdk/retry-runtime");
-          if (cancelled()) throw new PlatformMessageNotDispatchedError(
-            "Fluxer DM participant verification cancelled", { retryable: false },
-          );
-          const error = new PlatformMessageNotDispatchedError(
-            "Fluxer DM participant verification unavailable" + (result ? ` (HTTP ${result.status})` : ""),
-            { retryable: true, cause: undefined },
-          );
-          if (result) {
-            const seconds = parseRetryAfterHeaderSeconds(result.retryAfter);
-            Object.assign(error, { status: result.status, retryAfterMs: seconds === undefined ? undefined : seconds * 1000 });
-          }
-          throw error;
-        };
-        const active = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000), ...(signal ? [signal] : [])]);
-        let result;
-        try {
-          result = await request(api + Routes.channel(channelId), active, token);
-        } catch (error) {
-          if (!(error instanceof RequestIoError)) throw error;
-          return unavailable();
-        }
-        if (cancelled() || result.status === 429 || (result.status >= 500 && result.status < 600)) {
-          return unavailable(result);
-        }
+        const result = await lookupChannel(channelId, signal, "Fluxer DM participant verification");
         const channel = record(result.data);
         return result.status === 200 && channel?.id === channelId && matchesDirectPeer(channel, senderId);
       },

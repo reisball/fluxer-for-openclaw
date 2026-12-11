@@ -37,6 +37,8 @@ For example, set `FLUXER_LAB_TOKEN` in the protected Gateway environment. This c
 }
 ```
 
+Before sending to a community channel, the adapter looks up its community and checks the configured filters. If this lookup is rate-limited, temporarily unavailable (HTTP 5xx), or interrupted by a network failure or lookup timeout, no message has been posted. OpenClaw can retry and receives the retry delay when Fluxer supplies a valid `Retry-After` header. This does not authorize retries after an unconfirmed message POST.
+
 A channel binding takes precedence over a community or account binding. Use raw Fluxer IDs in bindings. Unmatched messages are ignored. To serve several communities, remove `match.guildId` from the account binding or add a binding for each community; expanding the plugin allowlist alone cannot broaden a binding.
 
 Named bots keep community sessions separate even with the same agent, channel ID or `session.groupScope: "main"`. For the flat bot, scheduled sends and `openclaw agent --deliver` use the matching binding's session scope when identifiable; without a known community, inbound community-specific bindings may select a different history. For Gateway lifecycle operations, specify the account ID if several named bots are configured; a sole named bot with no flat bot is selected automatically.
