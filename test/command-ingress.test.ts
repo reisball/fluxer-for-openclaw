@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { stat } from "node:fs/promises";
 import { registerHooks } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 import {
@@ -971,4 +972,44 @@ test("DM stop releases a staged file and the queue before a pending pairing read
   } finally { finish.resolve(); }
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(dispatched.map(x => x.ctxPayload.messageId), ["103"]);
+});
+
+test("a voice note after /stop gets linked busy feedback until the stopped provider settles", { timeout: 5000 }, async t => {
+  withFixtureToken(t);
+  const { ctx, transport, deps, dispatched } = harness({ channels: { [channel]: { ...cfg.channels[channel], enabled: true } } });
+  const started = Promise.withResolvers<string>();
+  const release = Promise.withResolvers<void>();
+  const busy = Promise.withResolvers<void>();
+  const replies: unknown[][] = [];
+  let calls = 0;
+  transport.downloadVoice = async () => ({ format: "wav", bytes: Buffer.from("fixture") });
+  transport.send = async (target, body, anchor) => {
+    replies.push([target, body, anchor]);
+    if (anchor === "104") busy.resolve();
+    return "999";
+  };
+  const enqueue = createInboundQueue(ctx, transport, log, text => text === "/stop", undefined, undefined, deps,
+    async ({ filePath }) => {
+      calls++;
+      started.resolve(filePath);
+      await release.promise;
+      return { text: "late" };
+    });
+  const note = { ...message, text: "<@44> media", voiceMessage: { attachment: {
+    id: "77", url: "https://fluxer.example/test", size: 1, format: "wav" as const, fileName: "fixture.wav",
+  } } };
+  try {
+    enqueue(note);
+    const scratch = await started.promise;
+    enqueue({ ...message, id: "102", text: "<@44> /stop" });
+    enqueue({ ...message, id: "103", text: "<@44> /stop" });
+    enqueue({ ...note, id: "104" });
+    await busy.promise;
+    assert.equal(calls, 1);
+    assert.deepEqual(replies, [["22", "Stop requested.", "102"],
+      ["22", "Transcription is still busy. Please resend this voice message later or send text.", "104"]]);
+    await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
+  } finally { release.resolve(); }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(dispatched, []);
 });
