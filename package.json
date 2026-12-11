@@ -1,6 +1,6 @@
 {
   "name": "@reisball/fluxer-for-openclaw",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.",
   "private": true,
   "type": "module",
@@ -23,7 +23,7 @@
     "form-data-encoder": "4.1.0"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.11.12 || >=2026.12.6-beta.1 <2026.12.6 || >=2026.12.9-beta.2 <2026.12.9"
+    "openclaw": ">=2026.11.12 || >=2026.12.6-beta.1 <2026.12.6 || >=2026.12.9-beta.2 <2026.12.9 || >=2026.12.12-beta.1 <2026.12.12"
   },
   "devDependencies": {
     "esbuild": "0.28.1",
