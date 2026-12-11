@@ -18,7 +18,7 @@ process.env.OPENCLAW_CONFIG_PATH = join(stateDir, "openclaw.json");
 process.env.FLUXER_BOT_TOKEN = "fixture-token-not-a-secret";
 const sdkPath = join(staged, "node_modules/openclaw");
 const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8"));
-assert.ok(["2026.11.12", "2026.12.1-beta.3", "2026.12.1", "2026.12.2", "2026.12.3", "2026.12.4", "2026.12.6-beta.1", "2026.12.6", "2026.12.7", "2026.12.9-beta.2"].includes(version), "Use a pinned SDK fixture");
+assert.ok(["2026.11.12", "2026.12.1-beta.3", "2026.12.1", "2026.12.2", "2026.12.3", "2026.12.4", "2026.12.6-beta.1", "2026.12.6", "2026.12.7", "2026.12.9-beta.2", "2026.12.12-beta.1"].includes(version), "Use a pinned SDK fixture");
 const { getMediaDir, encodePngRgba, saveMediaBuffer } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/media-runtime.js")));
 const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-inbound.js")));
 const { resolveStableChannelMessageIngress } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-ingress-runtime.js")));
