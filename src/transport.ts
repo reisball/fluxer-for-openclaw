@@ -309,7 +309,7 @@ async function request(url: string, signal: AbortSignal, token?: string, method 
     // Don't expose bodies, endpoint URLs, SDK errors or abort reasons to callers.
     // A non-2xx status already received remains usable even if discarding
     // the irrelevant response body races with cancellation.
-    if (upload) await response.body?.cancel().catch(() => {});
+    if (method === "GET" || upload) await response.body?.cancel().catch(() => {});
     else await response.body?.cancel();
     return { status: response.status, data: undefined, retryAfter: response.headers.get("Retry-After") };
   } catch (error) {

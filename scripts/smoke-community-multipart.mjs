@@ -119,8 +119,12 @@ try {
   await assertBatch(posts[0], "10");
   const send = signal => plugin.outbound.sendPayload({ cfg, to: channel + ":20", replyToId: "11",
     payload: { mediaUrls }, mediaAccess: { localRoots: [root] }, signal });
-  for (const [status, header, retryAfterMs] of [[429, "2", 2000], [503, "invalid", undefined]]) {
-    lookupOverride = () => new Response(null, { status, headers: { "Retry-After": header } });
+  // Headers have arrived, but discarding the failed response stream rejects.
+  const failedBody = init => new Response(new ReadableStream({
+    start(controller) { controller.error(new TypeError("Lost response body")); },
+  }), init);
+  for (const [status, header, retryAfterMs] of [[429, "2", 2000], [503, "3", 3000], [503, "invalid", undefined]]) {
+    lookupOverride = () => failedBody({ status, headers: { "Retry-After": header } });
     await assert.rejects(send(), { name: "PlatformMessageNotDispatchedError", retryable: true, status, retryAfterMs });
   }
   lookupOverride = () => { throw new TypeError("Lost lookup response"); };
@@ -132,7 +136,7 @@ try {
     return new Response(null, { status: 503 });
   };
   await assert.rejects(send(caller.signal), { name: "PlatformMessageNotDispatchedError", retryable: false });
-  for (const denied of [() => new Response(null, { status: 403 }), () => Response.json({ id: "20", guild_id: "99" })]) {
+  for (const denied of [() => failedBody({ status: 403 }), () => failedBody({ status: 404 }), () => Response.json({ id: "20", guild_id: "99" })]) {
     lookupOverride = denied;
     await assert.rejects(send(), /not an accessible allowed community channel/);
   }
