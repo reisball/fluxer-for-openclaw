@@ -551,7 +551,7 @@ try {
         }
         const beforeLookup = lookups.length;
         rateLimitChannelLookup = true;
-        try { await assert.rejects(react({ emoji: "✅" }), { message: "fluxer_rate_limited" }); }
+        try { await assert.rejects(react({ emoji: "✅" }), { name: "PlatformMessageNotDispatchedError", status: 429, retryable: true }); }
         finally { rateLimitChannelLookup = false; }
         assert.equal(lookups.length, beforeLookup + 1);
         assert.equal(reactions.length, count, "Invalid IDs and rate-limited lookups must not mutate");

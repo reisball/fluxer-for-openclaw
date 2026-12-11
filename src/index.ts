@@ -438,7 +438,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true) {
     await dm.checkPolicy();
     await checkDirectParticipant();
   } else {
-    const destination = await transport!.resolveOutboundChannel(target);
+    const destination = await transport!.resolveOutboundChannel(target, ctx.signal);
     if (destination?.kind === "direct") {
       throw dmSendDenied();
     }

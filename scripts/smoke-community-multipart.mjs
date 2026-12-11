@@ -43,6 +43,8 @@ const mediaUrls = await Promise.all(cases.map(async ([name, bytes]) => {
 }));
 
 const posts = [];
+let lookupOverride;
+let losePostResponse = false;
 const connected = Promise.withResolvers();
 const dispatched = Promise.withResolvers();
 let socket;
@@ -62,10 +64,13 @@ globalThis.fetch = async (url, init) => {
     case "GET " + origin + "/.well-known/fluxer":
       return Response.json({ endpoints: { api_public: origin + "/api", gateway } });
     case "GET " + origin + "/api/v1/gateway/bot": return Response.json({ url: gateway, shards: 1 });
-    case "GET " + origin + "/api/v1/channels/20": return Response.json({ id: "20", guild_id: "30" });
+    case "GET " + origin + "/api/v1/channels/20":
+      if (lookupOverride) return lookupOverride(init.signal);
+      return Response.json({ id: "20", guild_id: "30" });
     case "POST " + origin + "/api/v1/channels/20/typing": return new Response(null, { status: 204 });
     case "POST " + origin + "/api/v1/channels/20/messages":
       posts.push(await new Request(url, init).formData());
+      if (losePostResponse) throw new TypeError("Lost message response");
       return Response.json({ id: String(100 + posts.length) });
     default: assert.fail("Unexpected mocked request: " + init.method + " " + url);
   }
@@ -112,10 +117,37 @@ try {
   await Promise.race([dispatched.promise, untilDeadline]);
   assert.equal(posts.length, 1);
   await assertBatch(posts[0], "10");
-  await Promise.race([plugin.outbound.sendPayload({ cfg, to: channel + ":20", replyToId: "11", payload: { mediaUrls },
-    mediaAccess: { localRoots: [root] } }), untilDeadline]);
+  const send = signal => plugin.outbound.sendPayload({ cfg, to: channel + ":20", replyToId: "11",
+    payload: { mediaUrls }, mediaAccess: { localRoots: [root] }, signal });
+  // Headers have arrived, but discarding the failed response stream rejects.
+  const failedBody = init => new Response(new ReadableStream({
+    start(controller) { controller.error(new TypeError("Lost response body")); },
+  }), init);
+  for (const [status, header, retryAfterMs] of [[429, "2", 2000], [503, "3", 3000], [503, "invalid", undefined]]) {
+    lookupOverride = () => failedBody({ status, headers: { "Retry-After": header } });
+    await assert.rejects(send(), { name: "PlatformMessageNotDispatchedError", retryable: true, status, retryAfterMs });
+  }
+  lookupOverride = () => { throw new TypeError("Lost lookup response"); };
+  await assert.rejects(send(), { name: "PlatformMessageNotDispatchedError", retryable: true });
+  const caller = new AbortController();
+  lookupOverride = signal => {
+    caller.abort();
+    signal.throwIfAborted();
+    return new Response(null, { status: 503 });
+  };
+  await assert.rejects(send(caller.signal), { name: "PlatformMessageNotDispatchedError", retryable: false });
+  for (const denied of [() => failedBody({ status: 403 }), () => failedBody({ status: 404 }), () => Response.json({ id: "20", guild_id: "99" })]) {
+    lookupOverride = denied;
+    await assert.rejects(send(), /not an accessible allowed community channel/);
+  }
+  assert.equal(posts.length, 1, "failed lookups must not POST");
+  lookupOverride = undefined;
+  await Promise.race([send(), untilDeadline]);
   assert.equal(posts.length, 2);
   await assertBatch(posts[1], "11");
+  losePostResponse = true;
+  await assert.rejects(send(), error => error.name !== "PlatformMessageNotDispatchedError" && error.retryable !== true);
+  assert.equal(posts.length, 3, "an ambiguous POST must not be replayed");
 } finally {
   clearTimeout(timer);
   stop.abort();
