@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.3 — Unreleased
+## 0.3.3 — 2026-12-11
 
 - Treat temporary DM participant lookup failures and transient community destination lookup failures as retryable before sending. Preserve explicit cancellation and permanent denials; do not retry an uncertain message POST.
 - Allow slow, progressing voice transfers and inbound attachment downloads to finish within size-based deadlines. The next attachment gets a fresh attempt after the first timeout; after two timeouts in one message, remaining files are skipped.
