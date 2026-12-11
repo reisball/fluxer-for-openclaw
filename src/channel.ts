@@ -7,7 +7,7 @@ import { messageTextLimit, type FluxerMessage, type FluxerReaction, type Transpo
 import { attachmentFailureNotice, attachmentLimitNotice, discardStoredAttachments, releaseStoredAttachments } from "./inbound-attachments.ts";
 import { resolveAttachmentLimits, resolveOutboundAttachmentSettings } from "./attachment-limits.ts";
 import type { StoredAttachment } from "./inbound-attachments.ts";
-import { transcribeVoice } from "./inbound-voice.ts";
+import { transcribeVoice, VoiceTranscriptionBusy } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
 import { deliverVoicePayload, resolveVoiceMediaLoadTimeoutSeconds, voiceMediaOptions, type VoicePayload } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
@@ -654,6 +654,7 @@ export function createInboundQueue(
   allowBot?: (channelId: string, senderId: string) => boolean,
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
   commands?: FluxerCommandIngress,
+  transcriber?: VoiceTranscriber,
 ) {
   // Only an active turn from this bot and native conversation is a stop target.
   // Explicit DM scopes or identity links can still share a session key.
@@ -667,7 +668,7 @@ export function createInboundQueue(
     const direct = message.scope === "direct"
       ? await prepareDirectIngress(current, transport, message, log, { issuePairingChallenge: false })
       : undefined;
-    await dispatchPreparedInbound(current, transport, message, log, allowBot, undefined, toolPresentation, direct, commands,
+    await dispatchPreparedInbound(current, transport, message, log, allowBot, transcriber, toolPresentation, direct, commands,
       (route, stop) => {
         const current = { message, route, stop };
         active = current;
@@ -926,13 +927,19 @@ async function dispatchInboundTurn(
           transcript = await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber);
         }
       }
-    } catch { /* Provider failures can contain paths or secrets. */ }
+    } catch (error) {
+      // Do not expose provider failures, which can contain paths or secrets.
+      if (error instanceof VoiceTranscriptionBusy) failure = "voice_transcription_busy";
+    }
     if (!await mediaAdmissionCurrent()) return;
     if (!transcript) {
       if (trace) trace("warn", failure);
       else log("debug", "inbound_voice_unavailable");
       try {
-        await transport.send(message.channelId, "I couldn’t transcribe this voice message. Please try again or send text.", message.id, { signal: abortSignal });
+        const notice = failure === "voice_transcription_busy"
+          ? "Transcription is still busy. Please resend this voice message later or send text."
+          : "I couldn’t transcribe this voice message. Please try again or send text.";
+        await transport.send(message.channelId, notice, message.id, { signal: abortSignal });
       } catch {
         if (!abortSignal.aborted) log("error", "reply_delivery_failed");
       }

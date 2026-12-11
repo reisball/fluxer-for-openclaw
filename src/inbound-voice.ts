@@ -205,9 +205,11 @@ const transcribeWithSdk: VoiceTranscriber = async (params, execution) => {
 // settles, even after the caller stops waiting.
 const transcribingAccounts = new Set<string>();
 
+export class VoiceTranscriptionBusy extends Error {}
+
 async function runBoundedTranscription(accountId: string, params: TranscribeParams, signal: AbortSignal, transcribe: VoiceTranscriber) {
   signal.throwIfAborted();
-  if (transcribingAccounts.has(accountId)) return;
+  if (transcribingAccounts.has(accountId)) throw new VoiceTranscriptionBusy();
   const abort = Promise.withResolvers<never>();
   const onAbort = () => abort.reject(signal.reason);
   signal.addEventListener("abort", onAbort, { once: true });
@@ -233,7 +235,7 @@ export async function transcribeVoice(
   lifetime: AbortSignal,
   transcribe: VoiceTranscriber = transcribeWithSdk,
 ) {
-  if (transcribingAccounts.has(accountId)) return;
+  if (transcribingAccounts.has(accountId)) throw new VoiceTranscriptionBusy();
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(TRANSCRIPTION_TIMEOUT_MS)]);
   signal.throwIfAborted();
   const dir = await mkdtemp(join(tmpdir(), `${channel}-voice-`));

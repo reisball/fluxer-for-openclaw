@@ -182,6 +182,8 @@ Incoming native WAV/M4A recordings use OpenClaw's configured audio transcription
 
 Incoming recordings require a declared size of 1 byte to 10 MiB. The download must match that size exactly, even without a Content-Length header. It has 10 seconds plus the declared size at 2 Mbit/s (at most 51.944 seconds), with a separate 10-second limit for the wait through headers to the first byte and each subsequent wait for data. Only a complete, validated recording reaches transcription.
 
+Each bot account transcribes one recording at a time. After `/stop` or the 60-second transcription timeout, the provider may still be finishing. If another note arrives while the provider is busy, the bot replies to that note asking you to resend it later or send text. It does not queue the recording for a retry or dispatch a late transcript.
+
 A native voice upload gets 10 seconds plus the final WAV size at 2 Mbit/s, rounded up to milliseconds (at most 51.944 seconds for 10 MiB). This is separate from source preparation and ordinary outbound attachment settings; an unconfirmed POST is not retried automatically.
 
 | Setting | Behavior |
