@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.4 — 2026-12-12
+
+- Add explicit user mentions to community text sends through the OpenClaw message tool. Only opted-in user IDs in leading tags are pinged; ordinary sends, role and mass mentions, and automatic reply pings remain suppressed. Existing inbound allowlists and loop protection are unchanged.
+- Verified in automated native message-tool tests; no live Fluxer test was performed.
+
 ## Unreleased
 
 - Allow explicit user mentions in community text sent through the OpenClaw message tool, including replies, without enabling role, mass or automatic reply pings.
