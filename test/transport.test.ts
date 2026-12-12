@@ -80,6 +80,7 @@ function setup(t: TestContext, overrides: {
   deleteStatus?: number;
   editResult?: object;
   hangOnSend?: boolean;
+  onPrivacyRead?: (url: string, init: RequestInit) => Response;
   onOpenDm?: (url: string, init: RequestInit) => Promise<Response>;
   onSend?: (url: string, init: RequestInit) => Promise<Response>;
   media?: (url: string) => Response;
@@ -106,6 +107,9 @@ function setup(t: TestContext, overrides: {
     }
     if (request === api.replace(/\/$/, "") + "/v1/users/@me/channels" && overrides.onOpenDm) {
       return overrides.onOpenDm(request, init);
+    }
+    if (overrides.onPrivacyRead && /\/v1\/(channels|guilds)\//.test(request)) {
+      return overrides.onPrivacyRead(request, init);
     }
     if (request === api.replace(/\/$/, "") + "/v1/channels/20") {
       return Response.json({ id: "20", guild_id: "30" });
@@ -1321,4 +1325,50 @@ test("HTTP 421 cannot replay a DM open or its single-attempt first message on th
   await assert.rejects(transport.openDirectConversation("601"), /dm_open_unconfirmed/);
   await assert.rejects(transport.send("20", "First", undefined, { singleAttempt: true }), /send_unconfirmed/);
   assert.deepEqual(requests, ["/api/v1/users/@me/channels", "/api/v1/channels/20/messages"]);
+});
+
+test("private text visibility follows current default role and channel permissions", async t => {
+  const view = { id: "30", type: 0, allow: "0", deny: "1024" };
+  const roles = [{ id: "30", permissions: "1024" }];
+  const room = { id: "20", guild_id: "30", type: 0, permission_overwrites: [view] };
+  let channelData: unknown = room;
+  let roleData: unknown = roles;
+  let roleStatus = 200;
+  const { promise } = setup(t, { onPrivacyRead(url, init) {
+    assert.equal(new Headers(init.headers).get("Authorization"), "Bot " + token);
+    return url.endsWith("/roles")
+      ? Response.json(roleData, { status: roleStatus })
+      : Response.json(channelData);
+  } });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const check = () => transport.isPrivateTextChannel!("20", "30");
+  assert.equal(await check(), true);
+  channelData = { ...room, permission_overwrites: [] };
+  assert.equal(await check(), false, "making a channel public takes effect without a restart");
+  roleData = [{ id: "30", permissions: "0" }];
+  assert.equal(await check(), true, "base role can deny view without an explicit overwrite");
+  for (const patch of [
+    { type: 2 }, { type: 11 }, { guild_id: "31" }, { permission_overwrites: undefined },
+    { permission_overwrites: [{ ...view, type: 2 }] },
+    { permission_overwrites: [{ ...view, allow: "1024" }] },
+    { permission_overwrites: [{ ...view, deny: "invalid" }] },
+    { permission_overwrites: [view, view] },
+  ]) {
+    channelData = { ...room, ...patch };
+    assert.equal(await check(), false);
+  }
+  channelData = room;
+  roleData = [{ id: "30", permissions: "8" }];
+  assert.equal(await check(), false, "administrator overrides channel deny");
+  roleData = [];
+  assert.equal(await check(), false, "missing default role");
+  roleData = [...roles, ...roles];
+  assert.equal(await check(), false, "ambiguous default role");
+  roleData = roles;
+  roleStatus = 429;
+  assert.equal(await check(), false);
+  await transport.stop();
+  assert.equal(await check(), false);
 });
