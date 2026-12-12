@@ -1120,3 +1120,44 @@ test("community delivery traces require opt-in and confirmed posts, and respect 
     }
   }
 });
+
+test("private text opt-in dispatches two rooms separately and preserves sender and bot gates", async t => {
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const rooms = new Set(["22", "23"]);
+  const lookedUp: string[] = [];
+  const dispatched: [string, string][] = [];
+  const local = { ...account, channelId: undefined, mentionFreePrivateChannels: true,
+    botAllowFrom: ["77"], channelAllowFrom: { "22": ["33", "77"] } };
+  const ctx = {
+    cfg: config, account: local,
+    channelRuntime: {
+      routing: { resolveAgentRoute: ({ peer }: any) => ({
+        agentId: account.agentId, sessionKey: "fixture:" + peer.id, matchedBy: "binding.peer",
+      }) },
+      inbound: {
+        buildContext: (facts: any) => facts,
+        dispatch: async ({ ctxPayload }: any) => {
+          dispatched.push([ctxPayload.messageId, ctxPayload.route.routeSessionKey]);
+        },
+      },
+    },
+  };
+  const transport = {
+    botId: "44", signal: controller.signal, typing: async () => {},
+    isPrivateTextChannel: async (id: string) => { lookedUp.push(id); return rooms.has(id); },
+  } as any;
+  const enqueue = createInboundQueue(ctx, transport, () => {}, () => false, () => true);
+  const plain = { ...message, text: "hello", mentionedIds: [] };
+  enqueue({ ...plain, id: "501" });
+  enqueue({ ...plain, id: "502", channelId: "23" });
+  enqueue({ ...plain, id: "503", senderId: "88" });
+  enqueue({ ...plain, id: "504", senderId: "77", senderIsBot: true });
+  await setImmediate();
+  rooms.delete("22");
+  enqueue({ ...plain, id: "505" });
+  enqueue({ ...message, id: "506" });
+  await setImmediate();
+  assert.deepEqual(lookedUp, ["22", "23", "22"]);
+  assert.deepEqual(dispatched, [["501", "fixture:22"], ["502", "fixture:23"], ["506", "fixture:22"]]);
+});

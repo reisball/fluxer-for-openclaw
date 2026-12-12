@@ -6,6 +6,8 @@ import {
   GatewayOpcodes,
   INSTANCE_DISCOVERY_PATH,
   MessageFlags,
+  OverwriteType,
+  PermissionFlags,
   MessageReferenceType,
   MessageType,
   Routes,
@@ -59,6 +61,7 @@ export interface Transport {
   botId: string;
   resolveOutboundChannel(channelId: string, signal?: AbortSignal): Promise<{ kind: "direct" } | { kind: "community"; guildId: string } | undefined>;
   openDirectConversation(recipientId: string, signal?: AbortSignal): Promise<string>;
+  isPrivateTextChannel?(channelId: string, guildId: string): Promise<boolean>;
   isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
   sendStickers(channelId: string, ids: string[], signal?: AbortSignal): Promise<string>;
@@ -296,6 +299,11 @@ function validatedDiscovery(value: unknown, origin: string) {
     api: apiBase + "/v1",
   };
   return { apiBase, gateway: gateway.href, voiceEndpoints };
+}
+
+// Fluxer serializes permission masks as decimal strings.
+function permissionBits(value: unknown): bigint | undefined {
+  return typeof value === "string" && /^[0-9]{1,39}$/.test(value) ? BigInt(value) : undefined;
 }
 
 async function request(url: string, signal: AbortSignal, token?: string, method = "GET", body?: object) {
@@ -542,6 +550,36 @@ export async function createTransport({
         if (channel.type === ChannelType.DM && channel.guild_id == null) return { kind: "direct" };
         if (channel.type !== ChannelType.DM && channel.type !== ChannelType.GroupDM && snowflake(channel.guild_id)) {
           return { kind: "community", guildId: channel.guild_id };
+        }
+      },
+      async isPrivateTextChannel(channelId, guildId) {
+        if (lifetime.signal.aborted || !snowflake(channelId) || !snowflake(guildId)) return false;
+        // Never reuse a positive result across messages: an administrator can
+        // change permissions without changing the channel ID.
+        const active = AbortSignal.any([lifetime.signal, AbortSignal.timeout(3_000)]);
+        try {
+          const result = await request(api + Routes.channel(channelId), active, token);
+          const channel = record(result.data);
+          if (result.status !== 200 || channel?.id !== channelId || channel.guild_id !== guildId ||
+              channel.type !== ChannelType.GuildText || !Array.isArray(channel.permission_overwrites)) return false;
+          const overwrites = channel.permission_overwrites.map(record);
+          if (overwrites.some(entry => !entry || !snowflake(entry.id) ||
+              (entry.type !== OverwriteType.Role && entry.type !== OverwriteType.Member))) return false;
+          const defaults = overwrites.filter(entry => entry?.type === OverwriteType.Role && entry.id === guildId);
+          if (defaults.length > 1) return false;
+          const overwrite = defaults[0];
+          const allow = overwrite ? permissionBits(overwrite.allow) : 0n;
+          const deny = overwrite ? permissionBits(overwrite.deny) : 0n;
+          if (allow === undefined || deny === undefined || (allow & PermissionFlags.ViewChannel) !== 0n) return false;
+          const roles = await request(api + Routes.guildRoles(guildId), active, token);
+          if (active.aborted || roles.status !== 200 || !Array.isArray(roles.data)) return false;
+          const matching = roles.data.map(record).filter(role => role?.id === guildId);
+          if (matching.length !== 1) return false;
+          const base = permissionBits(matching[0]?.permissions);
+          if (base === undefined || (base & PermissionFlags.Administrator) !== 0n) return false;
+          return (((base & ~deny) | allow) & PermissionFlags.ViewChannel) === 0n;
+        } catch {
+          return false;
         }
       },
       async openDirectConversation(recipientId, signal) {

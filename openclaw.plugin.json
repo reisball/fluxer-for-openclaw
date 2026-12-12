@@ -67,6 +67,10 @@
           "requireMention": {
             "type": "boolean"
           },
+          "mentionFreePrivateChannels": {
+            "type": "boolean",
+            "default": false
+          },
           "botRequireMention": {
             "type": "boolean"
           },
@@ -247,6 +251,10 @@
                 },
                 "requireMention": {
                   "type": "boolean"
+                },
+                "mentionFreePrivateChannels": {
+                  "type": "boolean",
+                  "default": false
                 },
                 "botRequireMention": {
                   "type": "boolean"
@@ -658,6 +666,10 @@
         },
         "requireMention": {
           "label": "Require human mentions"
+        },
+        "mentionFreePrivateChannels": {
+          "label": "Mention-free private text channels",
+          "help": "Require human mentions or replies except in verified private community text channels. Replaces the human mention policy while enabled; access controls still apply."
         },
         "botAllowFrom": {
           "label": "Allowed bot IDs"

@@ -295,6 +295,7 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
     channelId: raw?.channelId,
     channels: raw?.channels as Record<string, { requireMention?: boolean }> | undefined,
     channelAllowFrom: raw?.channelAllowFrom as Record<string, string[]> | undefined,
+    mentionFreePrivateChannels: raw?.mentionFreePrivateChannels ?? false,
     requireMention: raw?.requireMention ?? (raw?.channelId !== undefined),
     botAllowFrom: (raw?.botAllowFrom ?? []) as string[],
     botRequireMention: raw?.botRequireMention ?? true,
@@ -360,7 +361,8 @@ export function configurationError(account: Account) {
     return "channelAllowFrom must map channel IDs to arrays of sender IDs";
   }
   if (!Array.isArray(account.botAllowFrom) || !account.botAllowFrom.every(isId) ||
-      typeof account.botRequireMention !== "boolean" || typeof account.requireMention !== "boolean") {
+      typeof account.botRequireMention !== "boolean" || typeof account.requireMention !== "boolean" ||
+      typeof account.mentionFreePrivateChannels !== "boolean") {
     return "invalid mention or bot policy";
   }
   if ((!account.named || account.agentId !== undefined) &&
@@ -420,7 +422,9 @@ function acceptsCommunitySender(account: Account, channelId: string, senderId: s
   return allowedSenders === undefined || allowedSenders.includes(senderId);
 }
 
-export function inboundTrigger(message: FluxerMessage, account: Account, botId: string) {
+export function inboundTrigger(message: FluxerMessage, account: Account, botId: string,
+  privateVisibility: "pending" | "private" | "unknown" = "unknown",
+) {
   const direct = message.scope === "direct";
   if (!isId(botId) || !isId(message.id) || !isId(message.senderId) ||
       !isId(message.channelId) || typeof message.senderIsBot !== "boolean" || message.senderId === botId) return;
@@ -432,12 +436,26 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
   const mention = message.mentionedIds.includes(botId);
   const reply = isId(message.referenceId) && message.referencedAuthorId === botId;
   const requireMention = !direct && (message.senderIsBot ? account.botRequireMention :
-    account.channels?.[message.channelId]?.requireMention ?? account.requireMention);
-  if (requireMention && !mention && !reply) return;
+    account.mentionFreePrivateChannels ? privateVisibility !== "private" :
+      account.channels?.[message.channelId]?.requireMention ?? account.requireMention);
+  const needsPrivateVisibility = requireMention && !mention && !reply && !message.senderIsBot &&
+    account.mentionFreePrivateChannels;
+  if (requireMention && !mention && !reply && !(needsPrivateVisibility && privateVisibility === "pending")) return;
   const body = message.text.replaceAll(`<@${botId}>`, "").replaceAll(`<@!${botId}>`, "").trim();
   const inbound = message.inboundAttachments;
   return body || message.stickers?.length || inbound?.attachments.length || inbound?.failures.size || inbound?.limitViolation || message.voiceMessage
-    ? { body, mention, reply, requireMention } : undefined;
+    ? { body, mention, reply, requireMention, ...(needsPrivateVisibility ? { needsPrivateVisibility: true } : {}) } : undefined;
+}
+
+// Cheap filtering can run before enqueue; the bounded dispatch/stop lanes resolve
+// fresh visibility before authorizing any side effects.
+async function resolveInboundTrigger(message: FluxerMessage, account: Account, transport: Transport) {
+  const candidate = inboundTrigger(message, account, transport.botId, "pending");
+  if (!candidate?.needsPrivateVisibility) return candidate;
+  if (!message.guildId || transport.signal.aborted ||
+      !await transport.isPrivateTextChannel?.(message.channelId, message.guildId)) return;
+  if (transport.signal.aborted) return;
+  return inboundTrigger(message, account, transport.botId, "private");
 }
 
 // Private to the queue boundary; standalone callers still receive the original error.
@@ -689,7 +707,7 @@ export function createInboundQueue(
     const current = message.scope === "direct" ? inboundSnapshotContext(ctx, sender.cfg, true)
       : { ...ctx, cfg: sender.cfg, account: resolveChannelAccount(sender.cfg, ctx.account.accountId) };
     if (!current) return;
-    const trigger = inboundTrigger(message, current.account, transport.botId);
+    const trigger = await resolveInboundTrigger(message, current.account, transport);
     if (!trigger || !current.account.enabled || current.account.token !== ctx.account.token) return;
     const direct = message.scope === "direct"
       ? await prepareDirectIngress(current, transport, message, log, { issuePairingChallenge: false })
@@ -727,7 +745,7 @@ export function createInboundQueue(
     const community = message.scope !== "direct";
     const inbound = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
     if (!inbound) return;
-    const trigger = inboundTrigger(message, inbound.account, transport.botId);
+    const trigger = inboundTrigger(message, inbound.account, transport.botId, "pending");
     if (!trigger) return;
     if (!message.senderIsBot && !message.voiceMessage && !message.inboundAttachments) {
       const current = inbound.cfg;
@@ -757,7 +775,7 @@ export async function dispatchInbound(
     commands = { ...commands, readConfig: getRuntimeConfigSnapshot };
   }
   const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
-  if (!current || transport.signal.aborted || !inboundTrigger(message, current.account, transport.botId)) return;
+  if (!current || transport.signal.aborted || !inboundTrigger(message, current.account, transport.botId, "pending")) return;
   const direct = message.scope === "direct" ? await prepareDirectIngress(current, transport, message, log) : undefined;
   return dispatchPreparedInbound(current, transport, message, log, allowBot, transcriber, toolPresentation, direct, commands, undefined, undefined, ctx.cfg);
 }
@@ -773,7 +791,7 @@ async function dispatchPreparedInbound(
 ) {
   const { account, cfg } = ctx;
   const abortSignal = transport.signal;
-  const trigger = inboundTrigger(message, account, transport.botId);
+  const trigger = await resolveInboundTrigger(message, account, transport);
   if (!trigger || abortSignal.aborted) return;
   const peer = resolveInboundPeer(message);
   if (peer.kind === "direct" && !direct) return;
