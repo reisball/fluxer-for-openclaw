@@ -259,3 +259,13 @@ Incoming community stickers supply untrusted structured metadata (ID, name
 and animated flag when present), not commands or downloaded images. A
 sticker-only message appears as `[sticker]` if the normal sender and mention
 rules admit it; stickers alongside text leave that text unchanged.
+
+### Explicit outbound user mentions
+
+Ordinary messages do not ping anyone. For a single community text message sent
+through OpenClaw's `message` tool (`action: "send"`), set
+`fluxerMentionUserIds: ["USER_ID"]` and begin the text with `<@USER_ID>`
+followed by a space. For multiple users, put their space-separated tags at the
+start. This also works with `replyTo`. Quoted or code-only tags do not opt in;
+role, mass and automatic reply pings remain disabled. DMs, media and text
+longer than one message do not support this option.
