@@ -374,7 +374,10 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
   const proof = key === undefined ? undefined : mentionProofs.get(key);
   if (key !== undefined) {
     if (!proof || proof.text !== ctx.text || proof.to !== target ||
-        proof.account !== (ctx.accountId ?? accountId)) throw new Error("Invalid Fluxer mention intent");
+        proof.account !== (ctx.accountId ?? accountId)) {
+      throw new PlatformMessageNotDispatchedError("Invalid Fluxer mention intent", { retryable: false });
+    }
+    // Never replay a prepared ping. A new explicit send must prepare a new intent.
     mentionProofs.delete(key);
   }
   const send = async (text: string, replyId?: string) => {

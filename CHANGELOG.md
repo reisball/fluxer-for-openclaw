@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Allow explicit user mentions in community text sent through the OpenClaw message tool, including replies, without enabling role, mass or automatic reply pings.
+
 ## 0.3.3 — 2026-12-11
 
 - Treat temporary DM participant lookup failures and transient community destination lookup failures as retryable before sending. Preserve explicit cancellation and permanent denials; do not retry an uncertain message POST.

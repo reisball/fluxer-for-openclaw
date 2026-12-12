@@ -613,6 +613,31 @@ try {
             }), /match leading/);
             assert.equal(posts.length, count);
           }
+          const mentionText = "<@99> <@98> ping";
+          const mentionContext = { cfg, accountId: "beta", to: "20" };
+          const prepareMention = (payload, to = "20") => plugin.actions.prepareSendPayload({
+            to, payload, ctx: { cfg, accountId: "beta", params: { fluxerMentionUserIds: ["99", "98"] } },
+          });
+          const beforeRejectedMentions = posts.length;
+          for (const [payload, to] of [
+            [{ text: mentionText }, "user:99"],
+            [{ text: mentionText, mediaUrl: doc }, "20"],
+            [{ text: mentionText, audioAsVoice: true }, "20"],
+            [{ text: mentionText + "x".repeat(plugin.outbound.textChunkLimit) }, "20"],
+          ]) {
+            await assert.rejects(prepareMention(payload, to), /require one community text message/);
+          }
+          const mentionPayload = await prepareMention({ text: mentionText });
+          const noDispatch = { name: "PlatformMessageNotDispatchedError", retryable: false,
+            message: "Invalid Fluxer mention intent" };
+          await assert.rejects(plugin.outbound.sendPayload({
+            ...mentionContext, payload: { ...mentionPayload, text: mentionText + " changed" },
+          }), noDispatch);
+          assert.equal(posts.length, beforeRejectedMentions);
+          await plugin.outbound.sendPayload({ ...mentionContext, payload: mentionPayload });
+          assert.deepEqual(posts.at(-1).fields.allowed_mentions, { parse: [], users: ["99", "98"], replied_user: false });
+          await assert.rejects(plugin.outbound.sendPayload({ ...mentionContext, payload: mentionPayload }), noDispatch);
+          assert.equal(posts.length, beforeRejectedMentions + 1);
           const beforeToolSticker = posts.length;
           await message.execute("fixture-sticker", { channel, action: "sticker", target: channel + ":20", stickerId: [sticker.id] });
           assert.equal(posts.length, beforeToolSticker + 1);

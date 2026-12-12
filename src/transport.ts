@@ -104,7 +104,7 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
 const maxProviderId = "9223372036854775807";
 // A leading explicit tag cannot be part of a Markdown quote or code span.
 export function explicitMentionUsers(text: string, value: unknown): string[] {
-  const prefix = text.match(/^(?:<@[1-9][0-9]{0,18}>(?:\s+|$))+/)?.[0] ?? "";
+  const prefix = text.match(/^(?:<@[1-9][0-9]{0,18}>(?: +|$))+/)?.[0] ?? "";
   const present = new Set([...prefix.matchAll(/<@([0-9]+)>/g)].map((match) => match[1]));
   if (!Array.isArray(value) || !value.length || value.length > 100 ||
       !value.every((id) => typeof id === "string" && present.has(id) &&
