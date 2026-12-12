@@ -7,6 +7,8 @@
 
 ## Unreleased
 
+- Add an opt-in to answer without a mention in private community text channels while preserving existing channel, sender, and bot access rules.
+
 - Allow explicit user mentions in community text sent through the OpenClaw message tool, including replies, without enabling role, mass or automatic reply pings.
 
 ## 0.3.3 — 2026-12-11

@@ -564,6 +564,37 @@ test("/stop cancels only the active conversation dispatch and remembers idle rep
   } finally { running.resolve(); }
 });
 
+test("mention-free stop only cancels a turn in a confirmed private text channel", { timeout: 5000 }, async () => {
+  const { ctx, transport, deps } = harness({
+    channels: { [channel]: { enabled: true, guildId: "11", agentId: "example", mentionFreePrivateChannels: true } },
+  });
+  const ready = Promise.withResolvers<AbortSignal>();
+  const running = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<string>();
+  let privateRoom = false;
+  transport.isPrivateTextChannel = async () => privateRoom;
+  transport.send = async (_channelId, _text, replyTo) => { stopped.resolve(replyTo!); return "9345"; };
+  ctx.channelRuntime.inbound.dispatch = async (input: any) => {
+    ready.resolve(input.replyOptions.abortSignal);
+    await running.promise;
+  };
+  const enqueue = createInboundQueue(ctx, transport, () => {},
+    text => text === "/stop", undefined, undefined, deps);
+  enqueue({ ...message, text: "<@44> work" });
+  try {
+    const signal = await ready.promise;
+    const stop = { ...message, id: "102", text: "/stop", mentionedIds: [] };
+    enqueue(stop);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(signal.aborted, false);
+    privateRoom = true;
+    enqueue({ ...stop, id: "103" });
+    assert.equal(await stopped.promise, "103");
+    assert.equal(signal.aborted, true);
+    assert.equal(transport.signal.aborted, false);
+  } finally { running.resolve(); }
+});
+
 test("native stop phrases cancel only the active Fluxer conversation, even with a shared SDK session", {
   skip: !sdkRoot && "Set OPENCLAW_SDK_ROOT to a pinned OpenClaw SDK checkout.",
   timeout: 15_000,

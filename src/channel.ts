@@ -447,8 +447,8 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
     ? { body, mention, reply, requireMention, ...(needsPrivateVisibility ? { needsPrivateVisibility: true } : {}) } : undefined;
 }
 
-// Cheap filtering can run before enqueue; the bounded dispatch/stop lanes resolve
-// fresh visibility before authorizing any side effects.
+// Cheap filtering can run before enqueue. Admission and dispatch each check
+// visibility, so queued messages cannot rely on stale permissions.
 async function resolveInboundTrigger(message: FluxerMessage, account: Account, transport: Transport) {
   const candidate = inboundTrigger(message, account, transport.botId, "pending");
   if (!candidate?.needsPrivateVisibility) return candidate;
@@ -740,6 +740,15 @@ export function createInboundQueue(
     // A full dispatch queue never took ownership. Let a replay retry admission.
     if (direct && dispatch(message) === "full") return "retry";
   }, level => log(level, level === "warn" ? "dm_admission_queue_full" : "dm_admission_failed"));
+  // Unverified chatter must never consume the queue reserved for admitted
+  // messages. Reuse the bounded admission pattern without caching permissions.
+  const admitPrivate = createQueue(transport.signal, async message => {
+    const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
+    if (!current) return;
+    const trigger = await resolveInboundTrigger(message, current.account, transport);
+    if (trigger && dispatch(message) === "full") return "retry";
+  }, (level, event) => log(level, event === "inbound_queue_full"
+    ? "private_channel_admission_queue_full" : "private_channel_admission_failed"));
   return (message: FluxerMessage) => {
     if (transport.signal.aborted) return;
     const community = message.scope !== "direct";
@@ -756,6 +765,7 @@ export function createInboundQueue(
       }
     }
     if (message.scope === "direct") admitDirect(message);
+    else if (trigger.needsPrivateVisibility) admitPrivate(message);
     else dispatch(message);
   };
 }

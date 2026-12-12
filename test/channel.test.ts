@@ -915,7 +915,7 @@ function queuedDmFixture(onDispatch?: (id: string) => void) {
     send: async () => { effects.push("send"); return "999"; },
   } as any;
   const enqueue = createInboundQueue(ctx, transport, (_level, event) => { events.push(event); }, () => false);
-  return { controller, transport, waitingTurn, dispatched, checked, effects, events, dm, enqueue, revoke: () => { approved = false; } };
+  return { ctx, controller, transport, waitingTurn, dispatched, checked, effects, events, dm, enqueue, revoke: () => { approved = false; } };
 }
 
 test("same-account DM passes admission but dispatch waits for a slow community turn", async t => {
@@ -1158,6 +1158,53 @@ test("private text opt-in dispatches two rooms separately and preserves sender a
   enqueue({ ...plain, id: "505" });
   enqueue({ ...message, id: "506" });
   await setImmediate();
-  assert.deepEqual(lookedUp, ["22", "23", "22"]);
+  assert.deepEqual(lookedUp.filter(id => id === "22"), ["22", "22", "22"]);
+  assert.deepEqual(lookedUp.filter(id => id === "23"), ["23", "23"]);
+  assert.equal(lookedUp.length, 5, "blocked senders and bots do not enter admission");
   assert.deepEqual(dispatched, [["501", "fixture:22"], ["502", "fixture:23"], ["506", "fixture:22"]]);
+});
+
+test("unverified public chatter cannot fill the queue for genuine mentions", async t => {
+  const f = queuedDmFixture();
+  t.after(() => { f.controller.abort(); f.waitingTurn.resolve(); });
+  const visibility = Promise.withResolvers<boolean>();
+  f.transport.isPrivateTextChannel = () => visibility.promise;
+  const ctx = { ...f.ctx, account: { ...f.ctx.account, channelId: undefined, mentionFreePrivateChannels: true } };
+  const enqueue = createInboundQueue(ctx, f.transport, (_level, event) => { f.events.push(event); }, () => false);
+  enqueue(message);
+  await setImmediate();
+  assert.deepEqual(f.dispatched, [message.id]);
+  for (let i = 0; i < 40; i++) {
+    enqueue({ ...message, id: String(600 + i), channelId: "23", text: "chatter", mentionedIds: [] });
+  }
+  enqueue({ ...message, id: "700" });
+  f.waitingTurn.resolve();
+  try {
+    await setImmediate();
+    assert.deepEqual(f.dispatched, [message.id, "700"], "mentions must not wait for classification");
+    assert.ok(!f.events.includes("inbound_queue_full"), "only the admission queue may fill");
+  } finally {
+    visibility.resolve(false);
+  }
+  await setImmediate();
+  assert.deepEqual(f.dispatched, [message.id, "700"]);
+});
+
+test("admitted private messages recheck visibility before dispatch", async t => {
+  const f = queuedDmFixture();
+  t.after(() => { f.controller.abort(); f.waitingTurn.resolve(); });
+  let isPrivate = true;
+  let lookups = 0;
+  f.transport.isPrivateTextChannel = async () => { lookups++; return isPrivate; };
+  const ctx = { ...f.ctx, account: { ...f.ctx.account, mentionFreePrivateChannels: true } };
+  const enqueue = createInboundQueue(ctx, f.transport, () => {}, () => false);
+  enqueue(message);
+  enqueue({ ...message, id: "601", text: "hello", mentionedIds: [] });
+  await setImmediate();
+  assert.equal(lookups, 1, "admit before entering the dispatch queue");
+  isPrivate = false;
+  f.waitingTurn.resolve();
+  await setImmediate();
+  assert.equal(lookups, 2);
+  assert.deepEqual(f.dispatched, [message.id]);
 });

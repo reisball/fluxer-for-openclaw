@@ -1350,7 +1350,8 @@ test("private text visibility follows current default role and channel permissio
   roleData = [{ id: "30", permissions: "0" }];
   assert.equal(await check(), true, "base role can deny view without an explicit overwrite");
   for (const patch of [
-    { type: 2 }, { guild_id: "31" }, { permission_overwrites: undefined },
+    { type: 2 }, { type: 11 }, { guild_id: "31" }, { permission_overwrites: undefined },
+    { permission_overwrites: [{ ...view, type: 2 }] },
     { permission_overwrites: [{ ...view, allow: "1024" }] },
     { permission_overwrites: [{ ...view, deny: "invalid" }] },
     { permission_overwrites: [view, view] },
@@ -1361,6 +1362,10 @@ test("private text visibility follows current default role and channel permissio
   channelData = room;
   roleData = [{ id: "30", permissions: "8" }];
   assert.equal(await check(), false, "administrator overrides channel deny");
+  roleData = [];
+  assert.equal(await check(), false, "missing default role");
+  roleData = [...roles, ...roles];
+  assert.equal(await check(), false, "ambiguous default role");
   roleData = roles;
   roleStatus = 429;
   assert.equal(await check(), false);
