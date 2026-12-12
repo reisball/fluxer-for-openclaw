@@ -52,7 +52,7 @@ export interface FluxerReaction {
 
 export const messageTextLimit = 3_900;
 
-export interface SendOptions { signal?: AbortSignal; silent?: boolean; singleAttempt?: boolean }
+export interface SendOptions { signal?: AbortSignal; silent?: boolean; singleAttempt?: boolean; mentionUsers?: readonly string[] }
 
 export interface Transport {
   readonly signal: AbortSignal;
@@ -102,6 +102,18 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
     : undefined;
 
 const maxProviderId = "9223372036854775807";
+// A leading explicit tag cannot be part of a Markdown quote or code span.
+export function explicitMentionUsers(text: string, value: unknown): string[] {
+  const prefix = text.match(/^(?:<@[1-9][0-9]{0,18}>(?: +|$))+/)?.[0] ?? "";
+  const present = new Set([...prefix.matchAll(/<@([0-9]+)>/g)].map((match) => match[1]));
+  if (!Array.isArray(value) || !value.length || value.length > 100 ||
+      !value.every((id) => typeof id === "string" && present.has(id) &&
+        (id.length < maxProviderId.length || id <= maxProviderId))) {
+    throw new Error("Fluxer mention IDs must match leading <@ID> tags");
+  }
+  return [...new Set<string>(value)];
+}
+
 const directId = (value: unknown): value is string =>
   snowflake(value) && value[0] !== "0" && (value.length < maxProviderId.length ||
     (value.length === maxProviderId.length && value <= maxProviderId));
@@ -557,6 +569,9 @@ export async function createTransport({
         const payload = {
           ...envelope,
           content: text,
+          ...(options?.mentionUsers === undefined ? {} : {
+            allowed_mentions: { ...envelope.allowed_mentions, users: explicitMentionUsers(text, options.mentionUsers) },
+          }),
           flags: (linkPreview ? 0 : MessageFlags.SuppressEmbeds) | (options?.silent ? MessageFlags.SuppressNotifications : 0),
         };
         return confirmedId(await post(Routes.channelMessages(channelId), 10_000,

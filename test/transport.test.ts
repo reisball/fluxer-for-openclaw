@@ -9,9 +9,25 @@ import { dirname, join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { after, before, test, type TestContext } from "node:test";
 import type { MediaStreamWriter } from "../src/inbound-attachments.ts";
-import { createTransport, type FluxerMessage, type FluxerReaction } from "../src/transport.ts";
+import { createTransport, explicitMentionUsers, type FluxerMessage, type FluxerReaction } from "../src/transport.ts";
 import { dispatchInbound, inboundTrigger, resolveAccount } from "../src/channel.ts";
 import { nativeWav } from "./fixtures/voice.ts";
+
+test("explicit user mentions are limited to leading tags on the first line", () => {
+  assert.deepEqual(explicitMentionUsers("<@99> <@98> hello\nmore", ["99", "98", "99"]), ["99", "98"]);
+  assert.deepEqual(explicitMentionUsers("<@99>", ["99"]), ["99"]);
+  for (const text of [
+    "<@99>\n<@98> next line",
+    "<@99>\n\n    <@98> code",
+    "<@99>\r\n    <@98> code",
+    "<@99> \t<@98> not space-separated",
+    "> <@99> <@98> quote",
+    "`<@99> <@98>` code",
+  ]) {
+    assert.throws(() => explicitMentionUsers(text, ["99", "98"]), /match leading/);
+  }
+  assert.deepEqual(explicitMentionUsers("<@99> hello\n\n    <@98> code", ["99"]), ["99"]);
+});
 
 const origin = "https://instance.invalid:8443";
 const gatewayUrl = "wss://instance.invalid:8443/ws";

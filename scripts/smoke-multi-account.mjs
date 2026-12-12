@@ -597,6 +597,47 @@ try {
             assert.deepEqual([posts.at(-1).accountId, posts.at(-1).target, posts.at(-1).fields.content],
               ["beta", "20", content]);
           }
+          for (const replyTo of [undefined, "110"]) {
+            await message.execute("fixture-mention-" + replyTo, {
+              ...params, message: "<@99> ping @everyone <@&21> <@98>", fluxerMentionUserIds: ["99"], replyTo,
+            });
+            assert.deepEqual(posts.at(-1).fields.allowed_mentions, { parse: [], users: ["99"], replied_user: false });
+            assert.equal(posts.at(-1).fields.message_reference?.message_id, replyTo);
+          }
+          await message.execute("fixture-silent-tag", { ...params, message: "<@99> label only" });
+          assert.deepEqual(posts.at(-1).fields.allowed_mentions, { parse: [], replied_user: false });
+          for (const content of ["> <@99> quote", "`<@99>` code", "    <@99> code", "<@98> wrong user"]) {
+            const count = posts.length;
+            await assert.rejects(message.execute("fixture-invalid-mention", {
+              ...params, message: content, fluxerMentionUserIds: ["99"],
+            }), /match leading/);
+            assert.equal(posts.length, count);
+          }
+          const mentionText = "<@99> <@98> ping";
+          const mentionContext = { cfg, accountId: "beta", to: "20" };
+          const prepareMention = (payload, to = "20") => plugin.actions.prepareSendPayload({
+            to, payload, ctx: { cfg, accountId: "beta", params: { fluxerMentionUserIds: ["99", "98"] } },
+          });
+          const beforeRejectedMentions = posts.length;
+          for (const [payload, to] of [
+            [{ text: mentionText }, "user:99"],
+            [{ text: mentionText, mediaUrl: doc }, "20"],
+            [{ text: mentionText, audioAsVoice: true }, "20"],
+            [{ text: mentionText + "x".repeat(plugin.outbound.textChunkLimit) }, "20"],
+          ]) {
+            await assert.rejects(prepareMention(payload, to), /require one community text message/);
+          }
+          const mentionPayload = await prepareMention({ text: mentionText });
+          const noDispatch = { name: "PlatformMessageNotDispatchedError", retryable: false,
+            message: "Invalid Fluxer mention intent" };
+          await assert.rejects(plugin.outbound.sendPayload({
+            ...mentionContext, payload: { ...mentionPayload, text: mentionText + " changed" },
+          }), noDispatch);
+          assert.equal(posts.length, beforeRejectedMentions);
+          await plugin.outbound.sendPayload({ ...mentionContext, payload: mentionPayload });
+          assert.deepEqual(posts.at(-1).fields.allowed_mentions, { parse: [], users: ["99", "98"], replied_user: false });
+          await assert.rejects(plugin.outbound.sendPayload({ ...mentionContext, payload: mentionPayload }), noDispatch);
+          assert.equal(posts.length, beforeRejectedMentions + 1);
           const beforeToolSticker = posts.length;
           await message.execute("fixture-sticker", { channel, action: "sticker", target: channel + ":20", stickerId: [sticker.id] });
           assert.equal(posts.length, beforeToolSticker + 1);

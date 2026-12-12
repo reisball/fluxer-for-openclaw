@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { copyReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { requireStickerIds } from "./stickers.ts";
@@ -13,7 +15,7 @@ import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.
 import { createBotLoopGuard } from "./bot-loop.ts";
 import { assertNoDmReplyMarker, createDmReplyAuthority, dmSendDenied, type PrepareSend } from "./dm-reply-authority.ts";
 import { establishedDms } from "./established-dms.ts";
-import { createTransport } from "./transport.ts";
+import { createTransport, explicitMentionUsers } from "./transport.ts";
 import type { FluxerMessage, Transport } from "./transport.ts";
 import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
 import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
@@ -50,6 +52,16 @@ type AccountRun = {
   ready: boolean;
   dmReplies?: ReturnType<typeof createDmReplyAuthority>;
 };
+const mentionIntent = "fluxerMentionIntent";
+const mentionProofs = new Map<string, { users: string[]; text: string; to: string; account: string }>();
+const mentionSchema = [{
+  actions: ["send"] as const,
+  visibility: "all-configured" as const,
+  properties: { fluxerMentionUserIds: {
+    type: "array", items: { type: "string" }, minItems: 1, maxItems: 100,
+    description: "Fluxer community text only: explicitly ping these user IDs. Put their <@ID> tags at the start of the message.",
+  } },
+}];
 const accountRuns = new Map<string, AccountRun>();
 
 async function flatOutboundSessionKey(cfg: Parameters<typeof accountConversationSessionKey>[0],
@@ -268,6 +280,7 @@ export const plugin = {
   actions: {
     describeMessageTool: ({ chatType }: { chatType?: string } = {}) => ({
       actions: chatType === "direct" ? ["send"] as const : ["send", "react", "sticker"] as const,
+      ...(chatType === "direct" ? {} : { schema: mentionSchema }),
     }),
     // Ordinary sends still belong to the outbound adapter.
     supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => action === "react" || action === "sticker",
@@ -292,6 +305,23 @@ export const plugin = {
     async prepareSendPayload(input: Parameters<PrepareSend>[0]) {
       assertNoDmReplyMarker(input.payload);
       const prepared = await accountRuns.get(input.ctx.accountId ?? accountId)?.dmReplies?.prepareSendPayload(input);
+      const ids = input.ctx.params?.fluxerMentionUserIds;
+      if (ids !== undefined) {
+        if (prepared || normalizeTarget(input.to)?.startsWith("user:") ||
+            input.payload.audioAsVoice || attachmentSources(input.payload).length ||
+            typeof input.payload.text !== "string" || input.payload.text.length > textChunkLimit) {
+          throw new Error("Fluxer mentions require one community text message");
+        }
+        const users = explicitMentionUsers(input.payload.text, ids);
+        const key = randomUUID();
+        const to = normalizeTarget(input.to);
+        if (!to || mentionProofs.size >= 256) throw new Error("Cannot prepare Fluxer mention");
+        mentionProofs.set(key, { users, text: input.payload.text, to, account: input.ctx.accountId ?? accountId });
+        setTimeout(() => mentionProofs.delete(key), 30_000).unref();
+        return copyReplyPayloadMetadata(input.payload, {
+          ...input.payload, channelData: { ...input.payload.channelData, [mentionIntent]: key },
+        });
+      }
       // Preserve Core's unhooked presentation fallback for ordinary sends.
       return prepared ?? (normalizeMessagePresentation(input.payload.presentation) ? input.payload : undefined);
     },
@@ -340,12 +370,22 @@ export const plugin = {
 async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof resolveOutboundTarget>>) {
   const { transport, target, assertConnected, beforeSend } = outbound;
   const replyToId = ctx.replyToId ?? undefined;
+  const key = ctx.payload?.channelData?.[mentionIntent];
+  const proof = key === undefined ? undefined : mentionProofs.get(key);
+  if (key !== undefined) {
+    if (!proof || proof.text !== ctx.text || proof.to !== target ||
+        proof.account !== (ctx.accountId ?? accountId)) {
+      throw new PlatformMessageNotDispatchedError("Invalid Fluxer mention intent", { retryable: false });
+    }
+    // Never replay a prepared ping. A new explicit send must prepare a new intent.
+    mentionProofs.delete(key);
+  }
   const send = async (text: string, replyId?: string) => {
     await beforeSend?.();
     ctx.assertDirectAdapterHandoff?.();
     ctx.signal?.throwIfAborted();
     assertConnected();
-    const messageId = await transport.send(target, text, replyId, { signal: ctx.signal, silent: ctx.silent });
+    const messageId = await transport.send(target, text, replyId, { signal: ctx.signal, silent: ctx.silent, mentionUsers: proof?.users });
     return { channel, messageId, chatId: target };
   };
   if (ctx.text.length <= textChunkLimit) return send(ctx.text, replyToId);
@@ -417,6 +457,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true) {
     };
   }
   const dm = live?.dmReplies?.resolveSend(ctx.cfg, target, ctx.replyToId, ctx.payload);
+  if (dm && ctx.payload?.channelData?.[mentionIntent]) throw new Error("Fluxer mentions require a community channel");
   if (!dm) {
     assertNoDmReplyMarker(ctx.payload);
     if (!acceptsChannel(account, target)) throw new Error("Fluxer target outside configured channel");
