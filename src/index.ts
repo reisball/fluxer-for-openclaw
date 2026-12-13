@@ -5,7 +5,8 @@ import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-run
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { requireStickerIds } from "./stickers.ts";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
-import { jsonResult, readReactionParams } from "openclaw/plugin-sdk/channel-actions";
+import { jsonResult, readPositiveIntegerParam, readReactionParams, readStringArrayParam, readStringParam, resolvePollMaxSelections } from "openclaw/plugin-sdk/channel-actions";
+import { readBooleanParam } from "openclaw/plugin-sdk/boolean-param";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-plugin-common";
 import { isDiagnosticFlagEnabled } from "openclaw/plugin-sdk/diagnostic-flags";
 import { defineChannelPluginEntry, type ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
@@ -287,17 +288,7 @@ export const plugin = {
     supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => action === "react" || action === "sticker" || action === "poll",
     async handleAction(ctx: ChannelMessageActionContext) {
       const { params } = ctx;
-      if (ctx.action === "poll") {
-        // Core's generic poll fallback does not carry these original tool arguments.
-        if ((params.pollAnonymous != null && params.pollAnonymous !== false) ||
-            (params.isAnonymous != null && params.isAnonymous !== false) ||
-            params.pollDurationSeconds != null || params.replyTo != null) {
-          throw new PlatformMessageNotDispatchedError(
-            "Fluxer polls do not support anonymity, seconds-based duration or reply references", { retryable: false });
-        }
-        // Keep the native normalization, routing and delivery path for ordinary polls.
-        return null;
-      }
+      if (ctx.action === "poll") return handlePollAction(ctx);
       const mutation = parseMessageMutation(ctx);
       const { transport, target, assertConnected } = await resolveOutboundTarget({
         cfg: ctx.cfg, accountId: ctx.accountId, to: params.target ?? params.to ?? params.channelId, signal: ctx.abortSignal,
@@ -343,25 +334,7 @@ export const plugin = {
     textChunkLimit,
     chunker: chunkFluxerMarkdown,
     pollMaxOptions: 10,
-    async sendPoll(ctx: any) {
-      const poll = { ...ctx.poll, content: ctx.content?.trim() || undefined };
-      try {
-        if (ctx.threadId != null || ctx.replyToId != null || ctx.isAnonymous != null || ctx.poll?.durationSeconds != null) {
-          throw new Error("Unsupported Fluxer poll options or destination");
-        }
-        validatePoll(poll);
-      } catch (error) {
-        throw new PlatformMessageNotDispatchedError((error as Error).message, { retryable: false });
-      }
-      const { transport, target, beforeSend, assertConnected } = await resolveOutboundTarget(ctx, false, true);
-      ctx.signal?.throwIfAborted();
-      await beforeSend?.();
-      ctx.signal?.throwIfAborted();
-      ctx.assertDirectAdapterHandoff?.();
-      assertConnected();
-      const messageId = await transport.sendPoll(target, poll, ctx.signal, ctx.silent);
-      return { channel, messageId, channelId: target };
-    },
+    sendPoll: sendOutboundPoll,
     async sendText(ctx: any) {
       return sendOutboundText(ctx, await resolveOutboundTarget(ctx));
     },
@@ -443,6 +416,60 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
   if (!last) return send(ctx.text, replyToId);
   const accepted = delivery.result();
   return { ...last, ...("receipt" in accepted ? { receipt: accepted.receipt } : {}) };
+}
+
+async function handlePollAction(ctx: ChannelMessageActionContext) {
+  const { params } = ctx;
+  let outbound;
+  try {
+    // Core's fallthrough drops these arguments. Check every alias independently so
+    // an explicit public value cannot mask a conflicting request for anonymity.
+    const booleanFlag = (key: string) => readBooleanParam({ [key]: params[key] }, key);
+    if (["pollAnonymous", "isAnonymous", "poll_anonymous", "is_anonymous"]
+          .some(key => params[key] != null && booleanFlag(key) !== false) ||
+        ["pollPublic", "poll_public"].some(key => params[key] != null && booleanFlag(key) !== true) ||
+        ["pollDurationSeconds", "poll_duration_seconds", "durationSeconds", "duration_seconds",
+          "replyTo", "reply_to", "replyToId", "reply_to_id", "threadId", "thread_id"]
+          .some(key => params[key] != null)) {
+      throw new Error("Fluxer polls do not support anonymity, seconds-based duration, threads or reply references");
+    }
+    const question = readStringParam(params, "pollQuestion", { required: true });
+    const options = readStringArrayParam(params, "pollOption", { required: true });
+    const content = readStringParam(params, "message", { allowEmpty: true })?.trim() || undefined;
+    const maxSelections = resolvePollMaxSelections(options.length, readBooleanParam(params, "pollMulti") ?? false);
+    const durationHours = readPositiveIntegerParam(params, "pollDurationHours") ?? undefined;
+    const poll = { question, options, maxSelections, durationHours };
+    validatePoll({ ...poll, content });
+    outbound = { cfg: ctx.cfg, accountId: ctx.accountId, to: params.to ?? params.target ?? params.channelId,
+      poll, content, signal: ctx.abortSignal, assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
+      silent: readBooleanParam(params, "silent") };
+  } catch (error) {
+    throw new PlatformMessageNotDispatchedError((error as Error).message, { retryable: false });
+  }
+  if (ctx.dryRun) return jsonResult({ dryRun: true });
+  // The host dispatcher already ran its callback. Do not invoke it a second time.
+  const result = await sendOutboundPoll(outbound);
+  return jsonResult({ ok: true, ...result });
+}
+
+async function sendOutboundPoll(ctx: any) {
+  const poll = { ...ctx.poll, content: ctx.content?.trim() || undefined };
+  try {
+    if (ctx.threadId != null || ctx.replyToId != null || ctx.isAnonymous != null || ctx.poll?.durationSeconds != null) {
+      throw new Error("Unsupported Fluxer poll options or destination");
+    }
+    validatePoll(poll);
+  } catch (error) {
+    throw new PlatformMessageNotDispatchedError((error as Error).message, { retryable: false });
+  }
+  const { transport, target, beforeSend, assertConnected } = await resolveOutboundTarget(ctx, false, true);
+  ctx.signal?.throwIfAborted();
+  await beforeSend?.();
+  ctx.signal?.throwIfAborted();
+  ctx.assertDirectAdapterHandoff?.();
+  assertConnected();
+  const messageId = await transport.sendPoll(target, poll, ctx.signal, ctx.silent);
+  return { channel, messageId, channelId: target };
 }
 
 async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly = false) {
