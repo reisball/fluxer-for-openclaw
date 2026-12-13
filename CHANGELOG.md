@@ -6,6 +6,10 @@
 
 - Scope mention-free replies in private text channels to selected communities, without listing individual channels. Existing access rules still apply.
 
+### Fixed
+
+- Explain when Fluxer rejects poll creation because the bot is not enabled for polls.
+
 ## 0.3.5 — 2026-12-13
 
 ### Added
