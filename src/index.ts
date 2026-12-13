@@ -284,9 +284,20 @@ export const plugin = {
       ...(chatType === "direct" ? {} : { schema: mentionSchema }),
     }),
     // Ordinary sends still belong to the outbound adapter.
-    supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => action === "react" || action === "sticker",
+    supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => action === "react" || action === "sticker" || action === "poll",
     async handleAction(ctx: ChannelMessageActionContext) {
       const { params } = ctx;
+      if (ctx.action === "poll") {
+        // Core's generic poll fallback does not carry these original tool arguments.
+        if ((params.pollAnonymous != null && params.pollAnonymous !== false) ||
+            (params.isAnonymous != null && params.isAnonymous !== false) ||
+            params.pollDurationSeconds != null || params.replyTo != null) {
+          throw new PlatformMessageNotDispatchedError(
+            "Fluxer polls do not support anonymity, seconds-based duration or reply references", { retryable: false });
+        }
+        // Keep the native normalization, routing and delivery path for ordinary polls.
+        return null;
+      }
       const mutation = parseMessageMutation(ctx);
       const { transport, target, assertConnected } = await resolveOutboundTarget({
         cfg: ctx.cfg, accountId: ctx.accountId, to: params.target ?? params.to ?? params.channelId, signal: ctx.abortSignal,

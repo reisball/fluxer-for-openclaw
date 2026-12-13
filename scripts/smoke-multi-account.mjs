@@ -500,6 +500,11 @@ try {
         assert.ok(!(await discoveredActions("direct")).includes("react")); // Discovery metadata only.
         const ctx = { channel, cfg, action: "react", accountId: "beta", requesterAccountId: "beta",
           toolContext: { currentChannelProvider: channel, currentChannelId: "20", currentMessageId: "101" } };
+        const poll = params => dispatch({ ...ctx, action: "poll", params: { target: "20", ...params } });
+        const beforePoll = posts.length;
+        await assert.rejects(poll({ pollAnonymous: true }), /do not support anonymity/);
+        assert.equal(await poll({ pollAnonymous: false }), null);
+        assert.equal(posts.length, beforePoll);
         const react = (params, overrides = {}) => dispatch({ ...ctx, ...overrides, params: { target: "20", ...params } });
         assert.ok((await discoveredActions("channel")).includes("sticker"));
         const sendStickers = (stickerId, overrides = {}) => dispatch({ ...ctx, action: "sticker",
