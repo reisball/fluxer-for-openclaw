@@ -1,3 +1,4 @@
+import { validatePoll } from "./transport.ts";
 import { randomUUID } from "node:crypto";
 import { copyReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
@@ -330,16 +331,25 @@ export const plugin = {
     deliveryMode: "direct",
     textChunkLimit,
     chunker: chunkFluxerMarkdown,
+    pollMaxOptions: 10,
     async sendPoll(ctx: any) {
-      if (ctx.threadId != null || ctx.replyToId != null) {
-        throw new Error("Fluxer polls require a community text channel");
+      const poll = { ...ctx.poll, content: ctx.content?.trim() || undefined };
+      try {
+        if (ctx.threadId != null || ctx.replyToId != null || ctx.isAnonymous != null || ctx.poll?.durationSeconds != null) {
+          throw new Error("Unsupported Fluxer poll options or destination");
+        }
+        validatePoll(poll);
+      } catch (error) {
+        throw new PlatformMessageNotDispatchedError((error as Error).message, { retryable: false });
       }
       const { transport, target, beforeSend, assertConnected } = await resolveOutboundTarget(ctx, false, true);
+      ctx.signal?.throwIfAborted();
       await beforeSend?.();
+      ctx.signal?.throwIfAborted();
       ctx.assertDirectAdapterHandoff?.();
       assertConnected();
-      const messageId = await transport.sendPoll(target, ctx.poll, ctx.signal);
-      return { channel, messageId, chatId: target };
+      const messageId = await transport.sendPoll(target, poll, ctx.signal, ctx.silent);
+      return { channel, messageId, channelId: target };
     },
     async sendText(ctx: any) {
       return sendOutboundText(ctx, await resolveOutboundTarget(ctx));

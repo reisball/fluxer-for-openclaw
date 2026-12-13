@@ -1378,6 +1378,7 @@ test("native poll writes one Fluxer message with explicit answer and duration fi
     const body = await new Request(url, init as RequestInit & { duplex: string }).json();
     assert.deepEqual(body, {
       allowed_mentions: { parse: [], replied_user: false },
+      content: "Context", flags: 4096,
       poll: { question: { text: "When?" }, answers: ["Tuesday", "Thursday"].map(text => ({ poll_media: { text } })),
         allow_multiselect: true, duration: 2 },
     });
@@ -1387,7 +1388,8 @@ test("native poll writes one Fluxer message with explicit answer and duration fi
   Socket.sockets[0].ready();
   const transport = await promise;
   const poll = { question: "When?", options: ["Tuesday", "Thursday"], maxSelections: 2, durationHours: 2 };
-  assert.equal(await transport.sendPoll("20", poll), "501");
+  assert.equal(await transport.sendPoll("20", { ...poll, content: "Context" }, undefined, true), "501");
+  await assert.rejects(transport.sendPoll("20", { ...poll, durationHours: 769 }), /Invalid Fluxer poll/);
   assert.equal(calls.filter(call => call.init.method === "POST").length, 1);
   await transport.stop();
 });
