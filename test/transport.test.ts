@@ -1439,3 +1439,25 @@ test("poll read returns only provider-visible aggregate data and rejects mismatc
   await assert.rejects(transport.readPoll("20", "501"), /could not be read/);
   await transport.stop();
 });
+
+test("poll experiment denial is actionable, sanitized and not retried", async t => {
+  if (!process.env.OPENCLAW_SDK_ROOT) {
+    try { import.meta.resolve("openclaw/plugin-sdk/error-runtime"); }
+    catch (error) {
+      if (error.code !== "ERR_MODULE_NOT_FOUND") throw error;
+      return t.skip("Requires an installed OpenClaw peer SDK");
+    }
+  }
+  const { promise, calls } = setup(t, { onSend: async () => Response.json({
+    code: "POLLS_UNAVAILABLE", message: "provider-private details",
+  }, { status: 403 }) });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  await assert.rejects(transport.sendPoll("20", { question: "When?", options: ["Tue", "Thu"] }), {
+    message: /^(?!.*provider-private).*POLLS_UNAVAILABLE.*bot assignment/,
+    retryable: false,
+  });
+  assert.equal(calls.filter(call => call.init.method === "POST").length, 1);
+  await transport.stop();
+});

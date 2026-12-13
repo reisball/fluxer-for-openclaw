@@ -321,7 +321,28 @@ function permissionBits(value: unknown): bigint | undefined {
   return typeof value === "string" && /^[0-9]{1,39}$/.test(value) ? BigInt(value) : undefined;
 }
 
-async function request(url: string, signal: AbortSignal, token?: string, method = "GET", body?: object) {
+async function pollDenial(response: Response): Promise<boolean> {
+  const reader = response.body?.getReader();
+  if (!reader) return false;
+  const bytes = new Uint8Array(4096);
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (length + value.length > bytes.length) return false;
+      bytes.set(value, length);
+      length += value.length;
+    }
+    return record(JSON.parse(new TextDecoder().decode(bytes.subarray(0, length))))?.code === "POLLS_UNAVAILABLE";
+  } catch {
+    return false;
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
+
+async function request(url: string, signal: AbortSignal, token?: string, method = "GET", body?: object, inspectPollDenial = false) {
   try {
     const upload = body instanceof FormDataEncoder ? body : undefined;
     const stream = upload ? ReadableStream.from(upload.encode()) : body instanceof ReadableStream ? body : undefined;
@@ -344,6 +365,9 @@ async function request(url: string, signal: AbortSignal, token?: string, method 
     // Don't expose bodies, endpoint URLs, SDK errors or abort reasons to callers.
     // A non-2xx status already received remains usable even if discarding
     // the irrelevant response body races with cancellation.
+    if (inspectPollDenial && response.status === 403) {
+      return { status: 403, data: undefined, pollUnavailable: await pollDenial(response) };
+    }
     if (method === "GET" || upload) await response.body?.cancel().catch(() => {});
     else await response.body?.cancel();
     return { status: response.status, data: undefined, retryAfter: response.headers.get("Retry-After") };
@@ -494,9 +518,9 @@ export async function createTransport({
     notifyReady();
 
     const voiceLimits = voiceLimitsFromDiscovery(discovered.data);
-    const post = (route: string, timeout: number, body?: object, signal?: AbortSignal) =>
+    const post = (route: string, timeout: number, body?: object, signal?: AbortSignal, inspectPollDenial = false) =>
       request(api + route, AbortSignal.any([lifetime.signal, AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]),
-        token, "POST", body);
+        token, "POST", body, inspectPollDenial);
     function messageEnvelope(channelId: string, replyToId?: string) {
       requireActive();
       if (!snowflake(channelId) || (replyToId !== undefined && !snowflake(replyToId))) {
@@ -668,7 +692,14 @@ export async function createTransport({
           allow_multiselect: (poll.maxSelections ?? 1) > 1,
           ...(poll.durationHours === undefined ? {} : { duration: poll.durationHours }),
         } });
-        const result = await post(Routes.channelMessages(channelId), 10_000, body, signal);
+        const result = await post(Routes.channelMessages(channelId), 10_000, body, signal, true);
+        if (result.pollUnavailable) {
+          const { PlatformMessageNotDispatchedError } = await import("openclaw/plugin-sdk/error-runtime");
+          throw new PlatformMessageNotDispatchedError(
+            "Fluxer rejected the poll (POLLS_UNAVAILABLE). Check the instance's poll experiment and bot assignment.",
+            { retryable: false },
+          );
+        }
         const message = record(result.data);
         const confirmedPoll = record(message?.poll);
         if (result.status === 429) throw new TransportError("fluxer_rate_limited");
