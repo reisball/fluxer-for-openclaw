@@ -417,7 +417,7 @@ export function acceptsCommunity(account: Account, id: unknown) {
     (account.guildIds === undefined || account.guildIds.includes(id));
 }
 
-function acceptsCommunitySender(account: Account, channelId: string, senderId: string) {
+export function acceptsCommunitySender(account: Account, channelId: string, senderId: string) {
   const allowedSenders = account.channelAllowFrom?.[channelId];
   return allowedSenders === undefined || allowedSenders.includes(senderId);
 }
@@ -596,7 +596,7 @@ export async function boundDirectRoute(cfg: RoutingConfig, account: Account, sen
   return scopeDirectRoute(cfg, account, route, peer);
 }
 
-function acceptsAgentBinding(account: Account, route: ResolvedAgentRoute) {
+export function acceptsAgentBinding(account: Account, route: ResolvedAgentRoute) {
   return route.matchedBy?.startsWith("binding.") && (account.agentId === undefined || account.agentId === route.agentId);
 }
 

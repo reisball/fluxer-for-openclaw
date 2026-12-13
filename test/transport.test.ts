@@ -1417,7 +1417,7 @@ test("native poll does not accept a text receipt or a different channel and does
 test("poll read returns only provider-visible aggregate data and rejects mismatched messages", async t => {
   const expiry = "2026-12-14T01:00:00Z";
   const poll = { expiry, results: { is_finalized: false, total_votes: 2,
-    answer_counts: [{ answer_id: 1, count: 2, me_voted: true }], voters: ["77"] } };
+    answer_counts: [{ id: 1, count: 2, me_voted: true }], voters: ["77"] } };
   let body: object = { id: "501", channel_id: "20", poll };
   const { promise } = setup(t, { onPollRead: () => Response.json(body) });
   await nextTurn();
@@ -1425,6 +1425,13 @@ test("poll read returns only provider-visible aggregate data and rejects mismatc
   const transport = await promise;
   assert.deepEqual(await transport.readPoll("20", "501"), {
     expiresAt: expiry, isFinalized: false, totalVotes: 2, counts: [{ answerId: 1, count: 2 }],
+  });
+  body = { id: "501", channel_id: "20", poll: { expiry, results: { is_finalized: false, total_votes: 2 } } };
+  assert.deepEqual(await transport.readPoll("20", "501"), { expiresAt: expiry, isFinalized: false, totalVotes: 2 });
+  body = { id: "501", channel_id: "20", poll: { expiry, results: { is_finalized: true, total_votes: 0,
+    answer_counts: [{ id: 1, count: 0 }] } } };
+  assert.deepEqual(await transport.readPoll("20", "501"), {
+    expiresAt: expiry, isFinalized: true, totalVotes: 0, counts: [{ answerId: 1, count: 0 }],
   });
   body = { id: "501", channel_id: "20", poll: { expiry } };
   assert.deepEqual(await transport.readPoll("20", "501"), { expiresAt: expiry, isFinalized: null });

@@ -648,7 +648,7 @@ export async function createTransport({
         const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
         const counts = Array.isArray(results?.answer_counts) ? results.answer_counts.flatMap(value => {
           const entry = record(value);
-          return entry && count(entry.answer_id) && count(entry.count) ? [{ answerId: entry.answer_id, count: entry.count }] : [];
+          return entry && count(entry.id) && count(entry.count) ? [{ answerId: entry.id, count: entry.count }] : [];
         }) : undefined;
         return {
           expiresAt: poll.expiry,

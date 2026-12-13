@@ -22,7 +22,7 @@ import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
 import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import {
-  acceptsChannel, acceptsCommunity, accountConversationSessionKey, accountId, configurationError, createLogger,
+  acceptsAgentBinding, acceptsChannel, acceptsCommunity, acceptsCommunitySender, accountCommandScope, accountConversationSessionKey, accountId, configurationError, createLogger,
   createInboundQueue, boundDirectRoute, isId, listAccountIds, loadFluxerStopDetector, normalizeTarget, resolveChannelAccount, textChunkLimit, type Account,
 } from "./channel.ts";
 
@@ -76,6 +76,59 @@ async function flatOutboundSessionKey(cfg: Parameters<typeof accountConversation
   // An explicit outbound agent owns its transcript even if a different
   // agent would receive messages from this peer.
   return route.agentId === agentId ? route.sessionKey : buildOutboundBaseSessionKey({ ...target, agentId });
+}
+
+async function readPollAction(ctx: ChannelMessageActionContext) {
+  const { params, toolContext } = ctx;
+  const messageId = params.messageId !== undefined ? params.messageId : params.message_id;
+  if (!isId(messageId)) throw new Error("A Fluxer poll message ID is required");
+  const deny = () => new Error("Fluxer poll read requires an authorized community text channel without threads");
+  const to = params.target ?? params.to ?? params.channelId;
+  const requested = normalizeTarget(to);
+  if (!isId(requested) || params.threadId != null || toolContext?.currentThreadTs != null) throw deny();
+
+  // The host fences delegated reads. Also require both source identifiers to
+  // agree: a mismatched native channel and messaging target is not a grant.
+  const sourceAccount = resolveChannelAccount(ctx.cfg, ctx.accountId);
+  const delegated = ctx.conversationReadOrigin !== "direct-operator" || toolContext != null ||
+    ctx.requesterAccountId != null || ctx.requesterSenderId != null;
+  let senderId: string | undefined;
+  let scope: ReturnType<typeof accountCommandScope>;
+  if (delegated) {
+    if (ctx.requesterAccountId !== sourceAccount.accountId ||
+        !toolContext || !plugin.threading.matchesToolContextTarget({ target: requested, toolContext }) ||
+        !ctx.agentId) throw deny();
+    scope = accountCommandScope(ctx.cfg, sourceAccount);
+    const prefix = sourceAccount.accountId + ":";
+    const sender = ctx.requesterSenderId;
+    const nativeSender = scope === "qualified" && sender?.startsWith(prefix) ? sender.slice(prefix.length)
+      : scope === "raw" ? sender : undefined;
+    if (!isId(nativeSender)) throw deny();
+    senderId = nativeSender;
+  }
+
+  const { resolveAgentRoute } = await import("openclaw/plugin-sdk/routing");
+  const { transport, target, verifiedGuildId, assertConnected } = await resolveOutboundTarget({
+    cfg: ctx.cfg, accountId: ctx.accountId, to, signal: ctx.abortSignal,
+  }, false, true);
+  const assertCurrent = () => {
+    ctx.assertDirectAdapterHandoff?.();
+    ctx.abortSignal?.throwIfAborted();
+    assertConnected();
+    if (!delegated) return;
+    const cfg = getRuntimeConfigSnapshot() ?? ctx.cfg;
+    const account = resolveChannelAccount(cfg, sourceAccount.accountId);
+    if (!senderId || accountCommandScope(cfg, account) !== scope ||
+        !acceptsCommunitySender(account, target, senderId)) throw deny();
+    const route = resolveAgentRoute({ cfg, channel, accountId: account.accountId, guildId: verifiedGuildId,
+      peer: { kind: "channel", id: target } });
+    if (!acceptsAgentBinding(account, route) || route.agentId !== ctx.agentId) throw deny();
+  };
+  assertCurrent();
+  if (ctx.dryRun) return jsonResult({ dryRun: true });
+  const poll = await transport.readPoll(target, messageId, ctx.abortSignal);
+  assertCurrent();
+  return jsonResult({ channelId: target, messageId, poll });
 }
 
 export const plugin = {
@@ -287,20 +340,7 @@ export const plugin = {
     supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => action === "react" || action === "sticker" || action === "read",
     async handleAction(ctx: ChannelMessageActionContext) {
       const { params } = ctx;
-      if (ctx.action === "read") {
-        const messageId = params.messageId;
-        if (!isId(messageId)) throw new Error("A Fluxer poll message ID is required");
-        const { transport, target, assertConnected } = await resolveOutboundTarget({
-          cfg: ctx.cfg, accountId: ctx.accountId, to: params.target ?? params.to ?? params.channelId, signal: ctx.abortSignal,
-        }, false, true);
-        ctx.assertDirectAdapterHandoff?.();
-        assertConnected();
-        if (ctx.dryRun) return jsonResult({ dryRun: true });
-        const poll = await transport.readPoll(target, messageId, ctx.abortSignal);
-        ctx.abortSignal?.throwIfAborted();
-        assertConnected();
-        return jsonResult({ channelId: target, messageId, poll });
-      }
+      if (ctx.action === "read") return readPollAction(ctx);
       const mutation = parseMessageMutation(ctx);
       const { transport, target, assertConnected } = await resolveOutboundTarget({
         cfg: ctx.cfg, accountId: ctx.accountId, to: params.target ?? params.to ?? params.channelId, signal: ctx.abortSignal,
@@ -482,7 +522,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
     const singleAttempt: Transport = { ...transport!, send: (id, text, replyTo, options) =>
       transport!.send(id, text, replyTo, { ...options, singleAttempt: true }) };
     return {
-      transport: singleAttempt, target: channelId, outboundAttachmentSettings: account.outboundAttachmentSettings,
+      transport: singleAttempt, target: channelId, verifiedGuildId: undefined, outboundAttachmentSettings: account.outboundAttachmentSettings,
       voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds, assertConnected,
       beforeSend: async () => {
         await ctx.onPlatformSendDispatch?.();
@@ -527,7 +567,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
   }
   assertConnected();
   return {
-    transport: transport!, target, dm, outboundAttachmentSettings: account.outboundAttachmentSettings,
+    transport: transport!, target, dm, verifiedGuildId, outboundAttachmentSettings: account.outboundAttachmentSettings,
     voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds,
     beforeSend: dm ? async () => {
       await ctx.onPlatformSendDispatch?.();
