@@ -1,17 +1,21 @@
 # Connect your first Fluxer bot
 
-Start with the [plugin installed](../README.md#getting-started) and an existing OpenClaw agent.
+Start with the [plugin installed](../README.md#getting-started), an existing OpenClaw agent and a test channel for trusted users. This example lets any human in that channel reach the agent and its tools by mentioning the bot. DMs stay off.
 
 ## 1. Create and invite the bot
 
 1. Open [Applications in Fluxer](https://web.fluxer.app/settings/user?tab=applications), or open **Applications** in user settings on your own instance.
-2. Select **Create application**, enter an application name, and select **Create**. Fluxer creates the bot account along with the application.
-3. Under **Secrets & tokens**, copy the **Bot token** to a password manager for the connection step below. The application ID and client secret are not bot tokens. Never share the token or commit it to source control.
-4. Turn off **Public bot** and save the change before inviting the bot to your community. Give it permission to view the test channel and send messages there.
+2. Select **Create application**, enter a name and select **Create**. Fluxer creates the bot account with the application.
+3. Under **Secrets & tokens**, save the **Bot token** in a password manager. The application ID and client secret cannot substitute for it. Never share the token or commit it to source control.
+4. Turn off **Public bot** and save. Invite the bot to your community. Give it **View Channel** and **Send Messages** in the test channel and copy the channel’s numeric ID.
 
 ## 2. Connect it to an agent
 
-Set `FLUXER_BOT_TOKEN` to the saved bot token in the Gateway’s protected environment. Merge the following entries into your OpenClaw configuration, preserving existing bindings. For Fluxer Cloud, use `https://fluxer.app` as shown below. For self-hosted Fluxer, use your instance’s HTTPS origin; the public API and WebSocket endpoints must share its host and port. Replace both occurrences of `example-agent` with your agent ID.
+Set `FLUXER_BOT_TOKEN` to the saved bot token in the Gateway’s protected environment. Merge this example into your OpenClaw configuration, preserving existing entries and bindings.
+
+- Replace `234567890123456781` with the test **channel ID**, keeping the quotes.
+- Replace both occurrences of `example-agent` with your **OpenClaw agent ID**.
+- For self-hosted Fluxer, replace `https://fluxer.app` with your [instance origin](configuration.md#common-settings).
 
 ```json
 {
@@ -20,7 +24,8 @@ Set `FLUXER_BOT_TOKEN` to the saved bot token in the Gateway’s protected envir
     "fluxer-for-openclaw": {
       "enabled": true,
       "origin": "https://fluxer.app",
-      "agentId": "example-agent"
+      "agentId": "example-agent",
+      "channelId": "234567890123456781"
     }
   },
   "bindings": [
@@ -35,10 +40,10 @@ Set `FLUXER_BOT_TOKEN` to the saved bot token in the Gateway’s protected envir
 }
 ```
 
-This example has no community or channel filter. Keep the bot private; before inviting it elsewhere, review [routing and access settings](configuration.md).
+The binding routes this bot to the agent. The channel setting `agentId` checks that the selected agent matches. The `channelId` filter limits the bot to one community channel and makes mentions or direct replies mandatory there by default.
 
 ## 3. Check the first reply
 
-Apply the configuration and send a short message in the test channel. The bot should reply there. If it does not, check `openclaw channels status`, the bot’s channel permissions and the Gateway logs.
+Apply the configuration and run `openclaw channels status`. Once the account is connected, select the bot from Fluxer’s mention picker and send **@bot Hello!** in the test channel. Expect a reply there. A plain **Hello!** sent as a new message should be ignored.
 
-For DMs, more bots, or changes to how replies appear, see the [configuration reference](configuration.md).
+If the bot stays silent, [trace the missing reply](configuration.md#trace-a-missing-reply). Before adding channels, review [who can reach the agent](configuration.md#limit-community-access-and-mentions). For more bots, DMs and reply options, see the [configuration reference](configuration.md).
