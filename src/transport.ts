@@ -77,6 +77,7 @@ export interface Transport {
   isPrivateTextChannel?(channelId: string, guildId: string): Promise<boolean>;
   isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
+  readPoll(channelId: string, messageId: string, signal?: AbortSignal): Promise<object>;
   sendPoll(channelId: string, poll: { question: string; content?: string; options: string[]; maxSelections?: number; durationHours?: number }, signal?: AbortSignal, silent?: boolean): Promise<string>;
   sendStickers(channelId: string, ids: string[], signal?: AbortSignal): Promise<string>;
   setOwnReaction(channelId: string, messageId: string, emoji: string, remove: boolean, signal?: AbortSignal): Promise<void>;
@@ -629,6 +630,32 @@ export async function createTransport({
         };
         return confirmedId(await post(Routes.channelMessages(channelId), 10_000,
           options?.singleAttempt ? oneShotJson(payload) : payload, options?.signal));
+      },
+      async readPoll(channelId, messageId, signal) {
+        requireActive();
+        if (!snowflake(channelId) || !snowflake(messageId)) throw new TransportError("fluxer_message_target_invalid");
+        const active = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000), ...(signal ? [signal] : [])]);
+        active.throwIfAborted();
+        const result = await request(api + Routes.channelMessage(channelId, messageId), active, token);
+        active.throwIfAborted();
+        const message = record(result.data);
+        const poll = record(message?.poll);
+        if (result.status !== 200 || message?.id !== messageId || message.channel_id !== channelId || !poll ||
+            typeof poll.expiry !== "string" || !Number.isFinite(Date.parse(poll.expiry))) {
+          throw new TransportError("Fluxer poll could not be read in the requested channel");
+        }
+        const results = record(poll.results);
+        const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+        const counts = Array.isArray(results?.answer_counts) ? results.answer_counts.flatMap(value => {
+          const entry = record(value);
+          return entry && count(entry.id) && count(entry.count) ? [{ answerId: entry.id, count: entry.count }] : [];
+        }) : undefined;
+        return {
+          expiresAt: poll.expiry,
+          isFinalized: typeof results?.is_finalized === "boolean" ? results.is_finalized : null,
+          ...(count(results?.total_votes) ? { totalVotes: results?.total_votes } : {}),
+          ...(counts === undefined ? {} : { counts }),
+        };
       },
       async sendPoll(channelId, poll, signal, silent) {
         const envelope = messageEnvelope(channelId);

@@ -42,12 +42,14 @@ export type FluxerMenuRequest = {
   route: CommandRoute;
   assertAuthorizedCurrent: () => void;
 };
+type AdmittedFluxerTurn = {
+  target: string; anchor: string; senderId: string; senderIsBot: boolean; requesterId: string;
+  agentId: string; sessionKey: string;
+};
 export type FluxerCommandIngress = CommandDeps & {
   onMenu?: (request: FluxerMenuRequest) => Promise<boolean>;
-  onAdmittedDmDispatch?: (turn: {
-    target: string; anchor: string; senderId: string; senderIsBot: boolean; requesterId: string;
-    agentId: string; sessionKey: string;
-  }) => (() => void) | undefined;
+  onAdmittedDmDispatch?: (turn: AdmittedFluxerTurn) => (() => void) | undefined;
+  onAdmittedCommunityDispatch?: (turn: AdmittedFluxerTurn) => (() => void) | undefined;
 };
 
 function parseMenuCommand(text: string): (CommandCandidate & { name: FluxerMenuCommand }) | undefined {
@@ -417,7 +419,7 @@ export function acceptsCommunity(account: Account, id: unknown) {
     (account.guildIds === undefined || account.guildIds.includes(id));
 }
 
-function acceptsCommunitySender(account: Account, channelId: string, senderId: string) {
+export function acceptsCommunitySender(account: Account, channelId: string, senderId: string) {
   const allowedSenders = account.channelAllowFrom?.[channelId];
   return allowedSenders === undefined || allowedSenders.includes(senderId);
 }
@@ -596,7 +598,7 @@ export async function boundDirectRoute(cfg: RoutingConfig, account: Account, sen
   return scopeDirectRoute(cfg, account, route, peer);
 }
 
-function acceptsAgentBinding(account: Account, route: ResolvedAgentRoute) {
+export function acceptsAgentBinding(account: Account, route: ResolvedAgentRoute) {
   return route.matchedBy?.startsWith("binding.") && (account.agentId === undefined || account.agentId === route.agentId);
 }
 
@@ -849,12 +851,13 @@ async function dispatchPreparedInbound(
       turnStop,
       // DM reply authority begins only at handoff, never while preparing media.
       onDispatch() {
-        const endDm = direct && commands?.onAdmittedDmDispatch?.({
+        const admit = direct ? commands?.onAdmittedDmDispatch : commands?.onAdmittedCommunityDispatch;
+        const endAdmission = admit?.({
           target: message.channelId, anchor: message.id, senderId: message.senderId, senderIsBot: message.senderIsBot,
           requesterId: sender.id, agentId: route.agentId, sessionKey: route.sessionKey,
         });
         // Do not acknowledge stops after SDK completion during card cleanup.
-        return () => { unregisterStop?.(); endDm?.(); };
+        return () => { unregisterStop?.(); endAdmission?.(); };
       },
     });
   } finally {

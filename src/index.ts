@@ -23,8 +23,8 @@ import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
 import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import {
-  acceptsChannel, acceptsCommunity, accountConversationSessionKey, accountId, configurationError, createLogger,
-  createInboundQueue, boundDirectRoute, isId, listAccountIds, loadFluxerStopDetector, normalizeTarget, resolveChannelAccount, textChunkLimit, type Account,
+  acceptsAgentBinding, acceptsChannel, acceptsCommunity, acceptsCommunitySender, accountCommandScope, accountConversationSessionKey, accountId, configurationError, createLogger,
+  createInboundQueue, boundDirectRoute, isId, listAccountIds, loadFluxerStopDetector, normalizeTarget, resolveChannelAccount, textChunkLimit, type Account, type FluxerCommandIngress,
 } from "./channel.ts";
 
 // The public SDK formatter can include sensitive argument-derived details.
@@ -48,11 +48,14 @@ function parseMessageMutation({ action, params, toolContext }: ChannelMessageAct
     ...readReactionParams(params, { removeErrorMessage: "A Fluxer reaction emoji is required" }) };
 }
 
+type CommunityTurn = Parameters<NonNullable<FluxerCommandIngress["onAdmittedCommunityDispatch"]>>[0];
 type AccountRun = {
   account: Account;
   transport?: Transport;
   ready: boolean;
+  readinessGeneration: number;
   dmReplies?: ReturnType<typeof createDmReplyAuthority>;
+  communityTurns: Map<string, CommunityTurn>;
 };
 const mentionIntent = "fluxerMentionIntent";
 const mentionProofs = new Map<string, { users: string[]; text: string; to: string; account: string }>();
@@ -77,6 +80,69 @@ async function flatOutboundSessionKey(cfg: Parameters<typeof accountConversation
   // An explicit outbound agent owns its transcript even if a different
   // agent would receive messages from this peer.
   return route.agentId === agentId ? route.sessionKey : buildOutboundBaseSessionKey({ ...target, agentId });
+}
+
+async function readPollAction(ctx: ChannelMessageActionContext) {
+  const { params, toolContext } = ctx;
+  const messageId = params.messageId !== undefined ? params.messageId : params.message_id;
+  if (!isId(messageId)) throw new Error("A Fluxer poll message ID is required");
+  const deny = () => new Error("Fluxer poll read requires an authorized community text channel without threads");
+  const to = params.target ?? params.to ?? params.channelId;
+  const requested = normalizeTarget(to);
+  if (!isId(requested) || params.threadId != null || toolContext?.currentThreadTs != null) throw deny();
+
+  // The host fences delegated reads. Also require both source identifiers to
+  // agree: a mismatched native channel and messaging target is not a grant.
+  const sourceAccount = resolveChannelAccount(ctx.cfg, ctx.accountId);
+  const delegated = ctx.conversationReadOrigin !== "direct-operator" || toolContext != null ||
+    ctx.requesterAccountId != null || ctx.requesterSenderId != null;
+  const sourceRun = accountRuns.get(sourceAccount.accountId);
+  let admitted: CommunityTurn | undefined;
+  let senderId: string | undefined;
+  let scope: ReturnType<typeof accountCommandScope>;
+  if (delegated) {
+    if (ctx.requesterAccountId !== sourceAccount.accountId ||
+        !toolContext || !plugin.threading.matchesToolContextTarget({ target: requested, toolContext }) ||
+        !ctx.agentId) throw deny();
+    scope = accountCommandScope(ctx.cfg, sourceAccount);
+    const prefix = sourceAccount.accountId + ":";
+    const sender = ctx.requesterSenderId;
+    const nativeSender = scope === "qualified" && sender?.startsWith(prefix) ? sender.slice(prefix.length)
+      : scope === "raw" ? sender : undefined;
+    if (!isId(nativeSender)) throw deny();
+    senderId = nativeSender;
+    // The SDK exposes requester IDs, but not the trusted Fluxer author type.
+    admitted = sourceRun?.communityTurns.get(requested);
+    if (!admitted || admitted.requesterId !== sender || admitted.senderId !== senderId ||
+        admitted.agentId !== ctx.agentId ||
+        (toolContext.currentMessageId != null && toolContext.currentMessageId !== admitted.anchor)) throw deny();
+  }
+
+  const { resolveAgentRoute } = await import("openclaw/plugin-sdk/routing");
+  const { transport, target, verifiedGuildId, assertConnected } = await resolveOutboundTarget({
+    cfg: ctx.cfg, accountId: ctx.accountId, to, signal: ctx.abortSignal,
+  }, false, true, true);
+  const assertCurrent = () => {
+    ctx.assertDirectAdapterHandoff?.();
+    ctx.abortSignal?.throwIfAborted();
+    assertConnected();
+    if (!delegated) return;
+    const cfg = getRuntimeConfigSnapshot() ?? ctx.cfg;
+    const account = resolveChannelAccount(cfg, sourceAccount.accountId);
+    if (!senderId || !admitted || accountRuns.get(account.accountId) !== sourceRun ||
+        sourceRun?.communityTurns.get(target) !== admitted ||
+        (admitted.senderIsBot && !account.botAllowFrom.includes(senderId)) ||
+        accountCommandScope(cfg, account) !== scope ||
+        !acceptsCommunitySender(account, target, senderId)) throw deny();
+    const route = resolveAgentRoute({ cfg, channel, accountId: account.accountId, guildId: verifiedGuildId,
+      peer: { kind: "channel", id: target } });
+    if (!acceptsAgentBinding(account, route) || route.agentId !== ctx.agentId) throw deny();
+  };
+  assertCurrent();
+  if (ctx.dryRun) return jsonResult({ dryRun: true });
+  const poll = await transport.readPoll(target, messageId, ctx.abortSignal);
+  assertCurrent();
+  return jsonResult({ channelId: target, messageId, poll });
 }
 
 export const plugin = {
@@ -189,7 +255,7 @@ export const plugin = {
       const setConnected = (connected: boolean) =>
         ctx.setStatus({ ...ctx.getStatus(), accountId, connected });
       let transport: Transport | undefined;
-      const state: AccountRun = { account: ctx.account, ready: false };
+      const state: AccountRun = { account: ctx.account, ready: false, readinessGeneration: 0, communityTurns: new Map() };
       let terminalEventReported = false;
       let finish!: (failure: boolean) => void;
       const finished = new Promise<boolean>((resolve) => { finish = resolve; });
@@ -222,6 +288,7 @@ export const plugin = {
             if (["fluxer_gateway_disconnected", "fluxer_gateway_closed",
               "fluxer_gateway_auth_failed", "fluxer_gateway_identity_invalid"].includes(event)) {
               state.ready = false;
+              state.readinessGeneration++;
               setConnected(false);
               if (event === "fluxer_gateway_disconnected") log("warn", event);
               else {
@@ -249,6 +316,12 @@ export const plugin = {
         state.dmReplies = dmReplies;
         enqueue = createInboundQueue({ ...ctx, isDiagnosticFlagEnabled }, run, log, isStop, allowBot, statusToolPresentation, {
           ...menus, onAdmittedDmDispatch: dmReplies.beginTurn, readConfig: getRuntimeConfigSnapshot,
+          onAdmittedCommunityDispatch(turn) {
+            state.communityTurns.set(turn.target, turn);
+            return () => {
+              if (state.communityTurns.get(turn.target) === turn) state.communityTurns.delete(turn.target);
+            };
+          },
         });
         state.transport = run;
         if (state.ready) setConnected(true);
@@ -281,13 +354,14 @@ export const plugin = {
   },
   actions: {
     describeMessageTool: ({ chatType }: { chatType?: string } = {}) => ({
-      actions: chatType === "direct" ? ["send"] as const : ["send", "react", "sticker", "poll"] as const,
+      actions: chatType === "direct" ? ["send"] as const : ["send", "react", "sticker", "poll", "read"] as const,
       ...(chatType === "direct" ? {} : { schema: mentionSchema }),
     }),
     // Ordinary sends still belong to the outbound adapter.
-    supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => action === "react" || action === "sticker" || action === "poll",
+    supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => action === "react" || action === "sticker" || action === "read" || action === "poll",
     async handleAction(ctx: ChannelMessageActionContext) {
       const { params } = ctx;
+      if (ctx.action === "read") return readPollAction(ctx);
       if (ctx.action === "poll") return handlePollAction(ctx);
       const mutation = parseMessageMutation(ctx);
       const { transport, target, assertConnected } = await resolveOutboundTarget({
@@ -472,7 +546,7 @@ async function sendOutboundPoll(ctx: any) {
   return { channel, messageId, channelId: target };
 }
 
-async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly = false) {
+async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly = false, requireReady = false) {
   const account = resolveChannelAccount(ctx.cfg, ctx.accountId);
   const target = normalizeTarget(ctx.to);
   if (!account.enabled || configurationError(account) || !target) {
@@ -506,7 +580,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
     const singleAttempt: Transport = { ...transport!, send: (id, text, replyTo, options) =>
       transport!.send(id, text, replyTo, { ...options, singleAttempt: true }) };
     return {
-      transport: singleAttempt, target: channelId, outboundAttachmentSettings: account.outboundAttachmentSettings,
+      transport: singleAttempt, target: channelId, verifiedGuildId: undefined, outboundAttachmentSettings: account.outboundAttachmentSettings,
       voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds, assertConnected,
       beforeSend: async () => {
         await ctx.onPlatformSendDispatch?.();
@@ -522,8 +596,11 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
     assertNoDmReplyMarker(ctx.payload);
     if (!acceptsChannel(account, target)) throw new Error("Fluxer target outside configured channel");
   }
+  // A reconnect can restore readiness, but cannot restore an in-flight poll read.
+  const readinessGeneration = live?.readinessGeneration;
   const assertConnected = () => {
     if (!live || !transport || transport.signal.aborted ||
+        (requireReady && (!live.ready || live.readinessGeneration !== readinessGeneration)) ||
         live.account.origin !== account.origin || live.account.token !== account.token) {
       throw new Error("Fluxer account is not connected");
     }
@@ -551,7 +628,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
   }
   assertConnected();
   return {
-    transport: transport!, target, dm, outboundAttachmentSettings: account.outboundAttachmentSettings,
+    transport: transport!, target, dm, verifiedGuildId, outboundAttachmentSettings: account.outboundAttachmentSettings,
     voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds,
     beforeSend: dm ? async () => {
       await ctx.onPlatformSendDispatch?.();

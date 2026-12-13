@@ -282,3 +282,16 @@ Preview pending live acceptance. In an allowed community text channel, ask the a
 two to ten options using OpenClaw's native message poll action. Fluxer must
 enable poll creation for the bot, and the bot needs both Send Messages and
 Send Polls in that channel. This action does not support DMs or threads. Polls are not anonymous; reply references and durations in seconds are not supported.
+
+In an allowed community text channel, use OpenClaw's message `read` action
+with the current channel and the poll's `messageId` (or `message_id`).
+Delegated reads run during an authorized inbound turn in the same Fluxer
+conversation and bot account. DMs, other channels and threads are not supported.
+Run the action in the connected OpenClaw runtime; a standalone CLI process
+cannot use the Gateway's live Fluxer connection.
+
+The result includes the expiry timestamp and the provider's finalization
+status (unknown if Fluxer omits it). An expired poll may not yet be finalized.
+Fluxer can expose a total without exposing per-option counts: hidden counts
+are omitted, not reported as zero. Voter identities are never returned.
+The action does not schedule reminders.
