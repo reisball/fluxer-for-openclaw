@@ -5,12 +5,12 @@
 | Task | Jump to |
 | --- | --- |
 | Connect a bot and choose an agent | [Common settings](#common-settings) · [Binding precedence](#binding-precedence) |
-| Decide who can start a turn | [Community access](#limit-community-access-and-mentions) · [Mention precedence](#when-a-mention-is-required) · [Private text mode](#private-text-mode-unreleased) · [One-to-one DMs](#admit-one-to-one-dms) |
+| Decide who can start a turn | [Community access](#limit-community-access-and-mentions) · [Mention precedence](#when-a-mention-is-required) · [Private text mode](#private-text-mode) · [One-to-one DMs](#admit-one-to-one-dms) |
 | Control what appears in chat | [Replies and previews](#choose-reply-links-quoted-text-and-status-cards) · [Progress cards](#live-status-cards) · [Commands and menus](#grant-commands-and-use-reaction-menus) |
 | Send a message | [Community targets](#send-to-a-community-channel) · [User mentions](#explicit-outbound-user-mentions) · [Existing DMs](#return-to-an-existing-dm) · [New DMs](#start-a-dm-by-user-id) |
 | Share media or react | [Files](#send-and-receive-files) · [Voice and transcripts](#use-voice-notes-and-transcripts) · [Reactions](#react-to-a-community-message) · [Stickers](#send-and-receive-community-stickers) |
 | Diagnose a problem | [Trace a missing reply](#trace-a-missing-reply) |
-| Review proposed functionality | [Native polls](#native-polls) |
+| Create and read native polls | [Native polls](#native-polls) |
 
 ## Connect accounts and route them to agents
 
@@ -118,7 +118,7 @@ Mention the connected bot or reply directly to one of its messages. For a reply 
 | Listed bot in a community | `botRequireMention` defaults to `true` and is independent of every human setting. |
 | Human in a community | Use `channels.<id>.requireMention` first, then the bot’s `requireMention`. If neither is set, the default is **`true` with `channelId`** and **`false` otherwise**, even for a one-entry `channels` map. |
 
-#### Private text mode (unreleased)
+#### Private text mode
 
 Starting in 0.3.5 (default `false`), `"mentionFreePrivateChannels": true` overrides both the account and per-channel human mention rules.
 
@@ -389,7 +389,7 @@ Match `dispatch_started` to the outcome by `correlation`. The trace omits messag
 
 ## Native polls
 
-> **New in 0.3.5.** Creating a non-anonymous poll was confirmed in a live test after enabling the bot account in Fluxer. Vote readback and general availability are not confirmed here.
+> **New in 0.3.5.** A live test on a self-hosted Fluxer instance confirmed that the bot could create a non-anonymous, single-choice poll and read its expiry, open status, and visible vote count using the OpenClaw message tool. The bot account had poll creation enabled in Fluxer.
 
 An agent can use the OpenClaw `message` tool with `action: "poll"` to create a standalone poll in an allowed community text channel. DMs, threads and reply targets are excluded.
 
