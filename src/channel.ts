@@ -297,6 +297,7 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
     channelId: raw?.channelId,
     channels: raw?.channels as Record<string, { requireMention?: boolean }> | undefined,
     channelAllowFrom: raw?.channelAllowFrom as Record<string, string[]> | undefined,
+    mentionFreePrivateChannelGuildIds: raw?.mentionFreePrivateChannelGuildIds as string[] | undefined,
     mentionFreePrivateChannels: raw?.mentionFreePrivateChannels ?? false,
     requireMention: raw?.requireMention ?? (raw?.channelId !== undefined),
     botAllowFrom: (raw?.botAllowFrom ?? []) as string[],
@@ -343,6 +344,9 @@ export function configurationError(account: Account) {
   }
   if (account.guildId !== undefined && !isId(account.guildId)) return "guildId is invalid";
   if (account.guildIds !== undefined && !isIdList(account.guildIds)) return "guildIds must be an array of community IDs";
+  if (account.mentionFreePrivateChannelGuildIds !== undefined && !isIdList(account.mentionFreePrivateChannelGuildIds)) {
+    return "mentionFreePrivateChannelGuildIds must be an array of community IDs";
+  }
   if (!dmPolicies.includes(account.dmPolicy) || !Array.isArray(account.allowFrom) ||
       !account.allowFrom.every((entry: unknown) => isId(entry) || entry === "*")) {
     return "invalid dmPolicy or allowFrom";
@@ -437,11 +441,14 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
   if (!direct && !acceptsCommunitySender(account, message.channelId, message.senderId)) return;
   const mention = message.mentionedIds.includes(botId);
   const reply = isId(message.referenceId) && message.referencedAuthorId === botId;
+  const privateMode = account.mentionFreePrivateChannels &&
+    (account.mentionFreePrivateChannelGuildIds === undefined ||
+      (message.guildId !== undefined && account.mentionFreePrivateChannelGuildIds.includes(message.guildId)));
   const requireMention = !direct && (message.senderIsBot ? account.botRequireMention :
-    account.mentionFreePrivateChannels ? privateVisibility !== "private" :
+    privateMode ? privateVisibility !== "private" :
       account.channels?.[message.channelId]?.requireMention ?? account.requireMention);
   const needsPrivateVisibility = requireMention && !mention && !reply && !message.senderIsBot &&
-    account.mentionFreePrivateChannels;
+    privateMode;
   if (requireMention && !mention && !reply && !(needsPrivateVisibility && privateVisibility === "pending")) return;
   const body = message.text.replaceAll(`<@${botId}>`, "").replaceAll(`<@!${botId}>`, "").trim();
   const inbound = message.inboundAttachments;
