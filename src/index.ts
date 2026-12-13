@@ -84,7 +84,7 @@ export const plugin = {
     blurb: "Fluxer community messages and opt-in direct messages.",
   },
   capabilities: {
-    chatTypes: ["channel", "direct"], media: true, reactions: true, blockStreaming: false,
+    chatTypes: ["channel", "direct"], media: true, reactions: true, polls: true, blockStreaming: false,
     // Keep provider audio-file output and let Fluxer validate and normalize it to WAV.
     tts: { voice: {
       synthesisTarget: "audio-file",
@@ -279,7 +279,7 @@ export const plugin = {
   },
   actions: {
     describeMessageTool: ({ chatType }: { chatType?: string } = {}) => ({
-      actions: chatType === "direct" ? ["send"] as const : ["send", "react", "sticker"] as const,
+      actions: chatType === "direct" ? ["send"] as const : ["send", "react", "sticker", "poll"] as const,
       ...(chatType === "direct" ? {} : { schema: mentionSchema }),
     }),
     // Ordinary sends still belong to the outbound adapter.
@@ -330,6 +330,17 @@ export const plugin = {
     deliveryMode: "direct",
     textChunkLimit,
     chunker: chunkFluxerMarkdown,
+    async sendPoll(ctx: any) {
+      if (ctx.threadId != null || ctx.replyToId != null) {
+        throw new Error("Fluxer polls require a community text channel");
+      }
+      const { transport, target, beforeSend, assertConnected } = await resolveOutboundTarget(ctx, false, true);
+      await beforeSend?.();
+      ctx.assertDirectAdapterHandoff?.();
+      assertConnected();
+      const messageId = await transport.sendPoll(target, ctx.poll, ctx.signal);
+      return { channel, messageId, chatId: target };
+    },
     async sendText(ctx: any) {
       return sendOutboundText(ctx, await resolveOutboundTarget(ctx));
     },
@@ -413,7 +424,7 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
   return { ...last, ...("receipt" in accepted ? { receipt: accepted.receipt } : {}) };
 }
 
-async function resolveOutboundTarget(ctx: any, allowInitiation = true) {
+async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly = false) {
   const account = resolveChannelAccount(ctx.cfg, ctx.accountId);
   const target = normalizeTarget(ctx.to);
   if (!account.enabled || configurationError(account) || !target) {
@@ -457,6 +468,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true) {
     };
   }
   const dm = live?.dmReplies?.resolveSend(ctx.cfg, target, ctx.replyToId, ctx.payload);
+  if (dm && textOnly) throw dmSendDenied();
   if (dm && ctx.payload?.channelData?.[mentionIntent]) throw new Error("Fluxer mentions require a community channel");
   if (!dm) {
     assertNoDmReplyMarker(ctx.payload);
@@ -479,7 +491,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true) {
     await dm.checkPolicy();
     await checkDirectParticipant();
   } else {
-    const destination = await transport!.resolveOutboundChannel(target, ctx.signal);
+    const destination = await transport!.resolveOutboundChannel(target, ctx.signal, textOnly);
     if (destination?.kind === "direct") {
       throw dmSendDenied();
     }

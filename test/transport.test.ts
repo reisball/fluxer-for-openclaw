@@ -1372,3 +1372,22 @@ test("private text visibility follows current default role and channel permissio
   await transport.stop();
   assert.equal(await check(), false);
 });
+
+test("native poll writes one Fluxer message with explicit answer and duration fields", async t => {
+  const { promise, calls } = setup(t, { onSend: async (url, init) => {
+    const body = await new Request(url, init as RequestInit & { duplex: string }).json();
+    assert.deepEqual(body, {
+      allowed_mentions: { parse: [], replied_user: false },
+      poll: { question: { text: "When?" }, answers: ["Tuesday", "Thursday"].map(text => ({ poll_media: { text } })),
+        allow_multiselect: true, duration: 2 },
+    });
+    return Response.json({ id: "501" });
+  } });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const poll = { question: "When?", options: ["Tuesday", "Thursday"], maxSelections: 2, durationHours: 2 };
+  assert.equal(await transport.sendPoll("20", poll), "501");
+  assert.equal(calls.filter(call => call.init.method === "POST").length, 1);
+  await transport.stop();
+});

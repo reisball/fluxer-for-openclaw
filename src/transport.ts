@@ -59,11 +59,12 @@ export interface SendOptions { signal?: AbortSignal; silent?: boolean; singleAtt
 export interface Transport {
   readonly signal: AbortSignal;
   botId: string;
-  resolveOutboundChannel(channelId: string, signal?: AbortSignal): Promise<{ kind: "direct" } | { kind: "community"; guildId: string } | undefined>;
+  resolveOutboundChannel(channelId: string, signal?: AbortSignal, textOnly?: boolean): Promise<{ kind: "direct" } | { kind: "community"; guildId: string } | undefined>;
   openDirectConversation(recipientId: string, signal?: AbortSignal): Promise<string>;
   isPrivateTextChannel?(channelId: string, guildId: string): Promise<boolean>;
   isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
+  sendPoll(channelId: string, poll: { question: string; content?: string; options: string[]; maxSelections?: number; durationHours?: number }, signal?: AbortSignal): Promise<string>;
   sendStickers(channelId: string, ids: string[], signal?: AbortSignal): Promise<string>;
   setOwnReaction(channelId: string, messageId: string, emoji: string, remove: boolean, signal?: AbortSignal): Promise<void>;
   editText(channelId: string, messageId: string, text: string): Promise<void>;
@@ -541,12 +542,13 @@ export async function createTransport({
     return {
       botId: id,
       signal: lifetime.signal,
-      async resolveOutboundChannel(channelId, signal) {
+      async resolveOutboundChannel(channelId, signal, textOnly) {
         requireActive();
         if (!snowflake(channelId)) return;
         const result = await lookupChannel(channelId, signal, "Fluxer community channel lookup");
         const channel = record(result.data);
         if (result.status !== 200 || channel?.id !== channelId) return;
+        if (textOnly && channel.type !== ChannelType.GuildText) return;
         if (channel.type === ChannelType.DM && channel.guild_id == null) return { kind: "direct" };
         if (channel.type !== ChannelType.DM && channel.type !== ChannelType.GroupDM && snowflake(channel.guild_id)) {
           return { kind: "community", guildId: channel.guild_id };
@@ -614,6 +616,22 @@ export async function createTransport({
         };
         return confirmedId(await post(Routes.channelMessages(channelId), 10_000,
           options?.singleAttempt ? oneShotJson(payload) : payload, options?.signal));
+      },
+      async sendPoll(channelId, poll, signal) {
+        const envelope = messageEnvelope(channelId);
+        if (!Array.isArray(poll.options) || poll.options.length < 2 || poll.options.length > 10) {
+          throw new TransportError("Fluxer polls need 2 to 10 options");
+        }
+        if (poll.maxSelections !== undefined && poll.maxSelections !== 1 && poll.maxSelections !== poll.options.length) {
+          throw new TransportError("Fluxer supports single choice or unrestricted multiple choice");
+        }
+        const body = oneShotJson({ ...envelope, ...(poll.content ? { content: poll.content } : {}), poll: {
+          question: { text: poll.question },
+          answers: poll.options.map(text => ({ poll_media: { text } })),
+          allow_multiselect: (poll.maxSelections ?? 1) > 1,
+          ...(poll.durationHours === undefined ? {} : { duration: poll.durationHours }),
+        } });
+        return confirmedId(await post(Routes.channelMessages(channelId), 10_000, body, signal));
       },
       async sendStickers(channelId, ids, signal) {
         const payload = { ...messageEnvelope(channelId), sticker_ids: ids };
