@@ -389,8 +389,6 @@ Match `dispatch_started` to the outcome by `correlation`. The trace omits messag
 
 ## Native polls
 
-> **New in 0.3.5.** A live test on a self-hosted Fluxer instance confirmed that the bot could create a non-anonymous, single-choice poll and read its expiry, open status, and visible vote count using the OpenClaw message tool. The bot account had poll creation enabled in Fluxer.
-
 An agent can use the OpenClaw `message` tool with `action: "poll"` to create a standalone poll in an allowed community text channel. DMs, threads and reply targets are excluded.
 
 For a scoped self-hosted setup:
