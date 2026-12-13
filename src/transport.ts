@@ -641,7 +641,17 @@ export async function createTransport({
           allow_multiselect: (poll.maxSelections ?? 1) > 1,
           ...(poll.durationHours === undefined ? {} : { duration: poll.durationHours }),
         } });
-        return confirmedId(await post(Routes.channelMessages(channelId), 10_000, body, signal));
+        const result = await post(Routes.channelMessages(channelId), 10_000, body, signal);
+        const message = record(result.data);
+        const confirmedPoll = record(message?.poll);
+        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+        if (result.status < 200 || result.status >= 300 || message?.channel_id !== channelId ||
+            record(confirmedPoll?.question)?.text !== poll.question.trim() || !Array.isArray(confirmedPoll?.answers) ||
+            confirmedPoll.answers.length !== poll.options.length ||
+            !confirmedPoll.answers.every((answer, i) => record(record(answer)?.poll_media)?.text === poll.options[i].trim())) {
+          throw new TransportError("fluxer_poll_unconfirmed");
+        }
+        return confirmedId(result);
       },
       async sendStickers(channelId, ids, signal) {
         const payload = { ...messageEnvelope(channelId), sticker_ids: ids };

@@ -1382,7 +1382,7 @@ test("native poll writes one Fluxer message with explicit answer and duration fi
       poll: { question: { text: "When?" }, answers: ["Tuesday", "Thursday"].map(text => ({ poll_media: { text } })),
         allow_multiselect: true, duration: 2 },
     });
-    return Response.json({ id: "501" });
+    return Response.json({ id: "501", channel_id: "20", poll: body.poll });
   } });
   await nextTurn();
   Socket.sockets[0].ready();
@@ -1391,5 +1391,20 @@ test("native poll writes one Fluxer message with explicit answer and duration fi
   assert.equal(await transport.sendPoll("20", { ...poll, content: "Context" }, undefined, true), "501");
   await assert.rejects(transport.sendPoll("20", { ...poll, durationHours: 769 }), /Invalid Fluxer poll/);
   assert.equal(calls.filter(call => call.init.method === "POST").length, 1);
+  await transport.stop();
+});
+
+test("native poll does not accept a text receipt or a different channel and does not retry", async t => {
+  let response: object = { id: "501", channel_id: "20", content: "Ordinary message" };
+  const { promise, calls } = setup(t, { onSend: async () => Response.json(response) });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const poll = { question: "When?", options: ["Tuesday", "Thursday"] };
+  await assert.rejects(transport.sendPoll("20", poll), /fluxer_poll_unconfirmed/);
+  response = { id: "501", channel_id: "21", poll: { question: { text: poll.question },
+    answers: poll.options.map(text => ({ poll_media: { text } })) } };
+  await assert.rejects(transport.sendPoll("20", poll), /fluxer_poll_unconfirmed/);
+  assert.equal(calls.filter(call => call.init.method === "POST").length, 2);
   await transport.stop();
 });

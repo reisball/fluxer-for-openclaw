@@ -497,6 +497,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
       throw dmSendDenied();
     }
   }
+  let verifiedGuildId: string | undefined;
   if (dm) {
     await dm.checkPolicy();
     await checkDirectParticipant();
@@ -508,6 +509,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
     if (destination?.kind !== "community" || !acceptsCommunity(account, destination.guildId)) {
       throw new Error("Fluxer target is not an accessible allowed community channel");
     }
+    verifiedGuildId = destination.guildId;
   }
   assertConnected();
   return {
@@ -518,7 +520,18 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
       if (dm.established) await checkDirectParticipant();
       await dm.checkPolicy();
     } : ctx.onPlatformSendDispatch,
-    assertConnected: () => { assertConnected(); dm?.assertCurrent(); },
+    assertConnected: () => {
+      assertConnected();
+      dm?.assertCurrent();
+      if (textOnly) {
+        const current = resolveChannelAccount(getRuntimeConfigSnapshot() ?? ctx.cfg, account.accountId);
+        if (!current.enabled || configurationError(current) || accountRuns.get(account.accountId) !== live ||
+            current.origin !== account.origin || current.token !== account.token ||
+            !acceptsChannel(current, target) || !acceptsCommunity(current, verifiedGuildId)) {
+          throw new PlatformMessageNotDispatchedError("Fluxer poll destination is no longer authorized", { retryable: false });
+        }
+      }
+    },
   };
 }
 
