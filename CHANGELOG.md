@@ -1,15 +1,20 @@
 # Changelog
 
+## 0.3.5 — Release candidate
+
+### Added
+
+- Add `mentionFreePrivateChannels` to let humans chat without a mention in verified private community text channels. Other community channels require a mention or direct reply while this option is enabled. Channel, sender and bot access rules still apply.
+- Create native non-anonymous polls and read expiry, finalization and visible aggregate results in supported Fluxer text channels.
+
+### Changed
+
+- Reorganize setup and configuration documentation around common tasks, permissions and troubleshooting.
+
 ## 0.3.4 — 2026-12-12
 
 - Add explicit user mentions to community text sends through the OpenClaw message tool. Only opted-in user IDs in leading tags are pinged; ordinary sends, role and mass mentions, and automatic reply pings remain suppressed. Existing inbound allowlists and loop protection are unchanged.
 - Verified in automated native message-tool tests; no live Fluxer test was performed.
-
-## Unreleased
-
-- Add an opt-in to answer without a mention in private community text channels while preserving existing channel, sender, and bot access rules.
-
-- Allow explicit user mentions in community text sent through the OpenClaw message tool, including replies, without enabling role, mass or automatic reply pings.
 
 ## 0.3.3 — 2026-12-11
 

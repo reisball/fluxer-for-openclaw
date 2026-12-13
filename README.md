@@ -1,42 +1,46 @@
 # Fluxer for OpenClaw
 
-Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.
+Chat with OpenClaw agents in Fluxer community channels and one-to-one DMs. One OpenClaw Gateway can run several bots across different Fluxer instances.
 
-> **Unofficial plugin.** I maintain this plugin as a personal project. I’m not affiliated with either Fluxer or OpenClaw. An official integration may come along someday, but in the meantime, you’re welcome to use mine.
-
-[Release notes](https://github.com/reisball/fluxer-for-openclaw/blob/main/CHANGELOG.md) · [Setup](https://github.com/reisball/fluxer-for-openclaw/blob/bee6c1fcd63c312cbae17c1f0e8314cc067ef4f7/docs/setup.md) · [Plugin Configuration](https://github.com/reisball/fluxer-for-openclaw/blob/bee6c1fcd63c312cbae17c1f0e8314cc067ef4f7/docs/configuration.md)
-
-## Features
-
-- **Multiple bots and agents.** Run several Fluxer bots on one OpenClaw Gateway. Assign an agent to a whole community or an individual channel, and enable one-to-one DMs per bot.
-- **Voice messages and attachments.** Transcribe incoming voice notes, send spoken replies, and share images, documents, and other files in either direction.
-- **Per-bot access controls.** Choose which communities, channels, and senders each bot responds to. Require a mention in busy channels, and use pairing or an allowlist for DMs.
-- **Community stickers.** Send up to three existing stickers in one message and receive sticker metadata without downloading images. See [community stickers](https://github.com/reisball/fluxer-for-openclaw/blob/bee6c1fcd63c312cbae17c1f0e8314cc067ef4f7/docs/configuration.md#send-and-receive-community-stickers).
-- **Native OpenClaw commands.** Start fresh with `/new`, check the session with `/status`, or interrupt a running turn with `/stop`. In community channels, use numbered reaction menus to choose a model or change session settings.
-- **Linked replies and live status.** Follow conversations with reply links and typing indicators. Optionally show tool activity on a temporary live card and include a short summary with the final reply.
+> **Unofficial plugin.** I maintain this plugin as a personal project. I’m not affiliated with either Fluxer or OpenClaw.
 
 ## Getting started
 
-Install the plugin from [ClawHub](https://clawhub.ai/reisball/plugins/fluxer-for-openclaw):
+Install from [ClawHub](https://clawhub.ai/reisball/plugins/fluxer-for-openclaw) on a Gateway with an existing agent.
 
 ```sh
 openclaw plugins install clawhub:@reisball/fluxer-for-openclaw
 ```
 
-Then follow [Setup](https://github.com/reisball/fluxer-for-openclaw/blob/bee6c1fcd63c312cbae17c1f0e8314cc067ef4f7/docs/setup.md) to connect your first Fluxer bot and get a reply. To add more bots or change who they respond to, see [Plugin Configuration](https://github.com/reisball/fluxer-for-openclaw/blob/bee6c1fcd63c312cbae17c1f0e8314cc067ef4f7/docs/configuration.md).
+[Connect your first bot](docs/setup.md) to test a reply in one channel. The guide covers the Fluxer invitation, token, OpenClaw binding and first mention.
 
 ### Compatibility
 
-- **OpenClaw:** stable releases from `2026.11.12`. See [package metadata](package.json) for supported prereleases and the [CI matrix](.github/workflows/verify.yml) for versions actually tested.
-- **Node.js:** `24.16.0` or later in the 24.x series, or `26.1.0` and later.
+- Use a stable **OpenClaw** release from `2026.11.12` onward. See [package metadata](package.json) for supported prereleases and the [CI matrix](.github/workflows/verify.yml) for tested versions.
+- **Node.js** must be `24.16.0` or later in the 24.x series, or `26.1.0` or later.
 
 ### Install from an archive
 
-Download the `.tgz` file from [GitHub Releases](https://github.com/reisball/fluxer-for-openclaw/releases) and install it by path:
+Download the `.tgz` file from [GitHub Releases](https://github.com/reisball/fluxer-for-openclaw/releases) and install it by path.
 
 ```sh
 openclaw plugins install ./path/to/downloaded-plugin.tgz
 ```
+
+## Features
+
+| I want to… | Guide |
+| --- | --- |
+| Choose which bot and agent answer | [Accounts and bindings](docs/configuration.md#connect-accounts-and-route-them-to-agents) |
+| Restrict communities, channels and senders | [Access and mentions](docs/configuration.md#limit-community-access-and-mentions) |
+| Allow DMs or contact someone first | [Incoming DMs](docs/configuration.md#admit-one-to-one-dms) · [Start a DM](docs/configuration.md#start-a-dm-by-user-id) |
+| Use `/new`, `/status`, `/stop` or select a model | [Commands and reaction menus](docs/configuration.md#grant-commands-and-use-reaction-menus) |
+| Link replies or show tool progress | [Reply settings](docs/configuration.md#choose-reply-links-quoted-text-and-status-cards) · [Live status cards](docs/configuration.md#live-status-cards) |
+| Share files or transcribe and send voice notes | [Attachments](docs/configuration.md#send-and-receive-files) · [Voice](docs/configuration.md#use-voice-notes-and-transcripts) |
+| Send a ping, reaction or community sticker | [User mentions](docs/configuration.md#explicit-outbound-user-mentions) · [Reactions](docs/configuration.md#react-to-a-community-message) · [Stickers](docs/configuration.md#send-and-receive-community-stickers) |
+| Troubleshoot a silent bot | [Trace a missing reply](docs/configuration.md#trace-a-missing-reply) |
+
+See the [plugin reference](docs/configuration.md) for defaults and examples. If you’re reading the package listing, [browse the guides on GitHub](https://github.com/reisball/fluxer-for-openclaw/tree/main/docs). Check [release notes](https://github.com/reisball/fluxer-for-openclaw/blob/main/CHANGELOG.md) for your version.
 
 ## Build from source
 
