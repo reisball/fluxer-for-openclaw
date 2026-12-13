@@ -275,3 +275,10 @@ not support this option.
 If OpenClaw forces Core delivery or requires queue persistence, it skips the
 plugin's send preparation and can deliver the text without pinging. Prepared
 mention sends are single-use and cannot be replayed after expiry or restart.
+
+### Native polls
+
+Preview pending live acceptance. In an allowed community text channel, ask the agent to create a poll with
+two to ten options using OpenClaw's native message poll action. Fluxer must
+enable poll creation for the bot, and the bot needs both Send Messages and
+Send Polls in that channel. This action does not support DMs or threads. Polls are not anonymous; reply references and durations in seconds are not supported.

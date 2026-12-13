@@ -1372,3 +1372,39 @@ test("private text visibility follows current default role and channel permissio
   await transport.stop();
   assert.equal(await check(), false);
 });
+
+test("native poll writes one Fluxer message with explicit answer and duration fields", async t => {
+  const { promise, calls } = setup(t, { onSend: async (url, init) => {
+    const body = await new Request(url, init as RequestInit & { duplex: string }).json();
+    assert.deepEqual(body, {
+      allowed_mentions: { parse: [], replied_user: false },
+      content: "Context", flags: 4096,
+      poll: { question: { text: "When?" }, answers: ["Tuesday", "Thursday"].map(text => ({ poll_media: { text } })),
+        allow_multiselect: true, duration: 2 },
+    });
+    return Response.json({ id: "501", channel_id: "20", poll: body.poll });
+  } });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const poll = { question: "When?", options: ["Tuesday", "Thursday"], maxSelections: 2, durationHours: 2 };
+  assert.equal(await transport.sendPoll("20", { ...poll, content: "Context" }, undefined, true), "501");
+  await assert.rejects(transport.sendPoll("20", { ...poll, durationHours: 769 }), /Invalid Fluxer poll/);
+  assert.equal(calls.filter(call => call.init.method === "POST").length, 1);
+  await transport.stop();
+});
+
+test("native poll does not accept a text receipt or a different channel and does not retry", async t => {
+  let response: object = { id: "501", channel_id: "20", content: "Ordinary message" };
+  const { promise, calls } = setup(t, { onSend: async () => Response.json(response) });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const poll = { question: "When?", options: ["Tuesday", "Thursday"] };
+  await assert.rejects(transport.sendPoll("20", poll), /fluxer_poll_unconfirmed/);
+  response = { id: "501", channel_id: "21", poll: { question: { text: poll.question },
+    answers: poll.options.map(text => ({ poll_media: { text } })) } };
+  await assert.rejects(transport.sendPoll("20", poll), /fluxer_poll_unconfirmed/);
+  assert.equal(calls.filter(call => call.init.method === "POST").length, 2);
+  await transport.stop();
+});

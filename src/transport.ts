@@ -56,14 +56,28 @@ export const messageTextLimit = 3_900;
 
 export interface SendOptions { signal?: AbortSignal; silent?: boolean; singleAttempt?: boolean; mentionUsers?: readonly string[] }
 
+export function validatePoll(poll: { question: string; content?: string; options: string[]; maxSelections?: number; durationHours?: number }) {
+  const valid = (value: unknown, max: number) => typeof value === "string" && value.trim().length > 0 && value.length <= max;
+  if (!valid(poll?.question, 300) || !Array.isArray(poll.options) || poll.options.length < 2 ||
+      poll.options.length > 10 || !poll.options.every(option => valid(option, 55)) ||
+      (poll.content !== undefined && !valid(poll.content, messageTextLimit)) ||
+      (poll.durationHours !== undefined && (!Number.isInteger(poll.durationHours) || poll.durationHours < 1 || poll.durationHours > 768))) {
+    throw new TransportError("Invalid Fluxer poll question, options, content or duration");
+  }
+  if (poll.maxSelections !== undefined && poll.maxSelections !== 1 && poll.maxSelections !== poll.options.length) {
+    throw new TransportError("Fluxer supports single choice or unrestricted multiple choice");
+  }
+}
+
 export interface Transport {
   readonly signal: AbortSignal;
   botId: string;
-  resolveOutboundChannel(channelId: string, signal?: AbortSignal): Promise<{ kind: "direct" } | { kind: "community"; guildId: string } | undefined>;
+  resolveOutboundChannel(channelId: string, signal?: AbortSignal, textOnly?: boolean): Promise<{ kind: "direct" } | { kind: "community"; guildId: string } | undefined>;
   openDirectConversation(recipientId: string, signal?: AbortSignal): Promise<string>;
   isPrivateTextChannel?(channelId: string, guildId: string): Promise<boolean>;
   isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
+  sendPoll(channelId: string, poll: { question: string; content?: string; options: string[]; maxSelections?: number; durationHours?: number }, signal?: AbortSignal, silent?: boolean): Promise<string>;
   sendStickers(channelId: string, ids: string[], signal?: AbortSignal): Promise<string>;
   setOwnReaction(channelId: string, messageId: string, emoji: string, remove: boolean, signal?: AbortSignal): Promise<void>;
   editText(channelId: string, messageId: string, text: string): Promise<void>;
@@ -541,13 +555,14 @@ export async function createTransport({
     return {
       botId: id,
       signal: lifetime.signal,
-      async resolveOutboundChannel(channelId, signal) {
+      async resolveOutboundChannel(channelId, signal, textOnly) {
         requireActive();
         if (!snowflake(channelId)) return;
         const result = await lookupChannel(channelId, signal, "Fluxer community channel lookup");
         const channel = record(result.data);
         if (result.status !== 200 || channel?.id !== channelId) return;
         if (channel.type === ChannelType.DM && channel.guild_id == null) return { kind: "direct" };
+        if (textOnly && channel.type !== ChannelType.GuildText) return;
         if (channel.type !== ChannelType.DM && channel.type !== ChannelType.GroupDM && snowflake(channel.guild_id)) {
           return { kind: "community", guildId: channel.guild_id };
         }
@@ -614,6 +629,29 @@ export async function createTransport({
         };
         return confirmedId(await post(Routes.channelMessages(channelId), 10_000,
           options?.singleAttempt ? oneShotJson(payload) : payload, options?.signal));
+      },
+      async sendPoll(channelId, poll, signal, silent) {
+        const envelope = messageEnvelope(channelId);
+        validatePoll(poll);
+        signal?.throwIfAborted();
+        const flags = (linkPreview ? 0 : MessageFlags.SuppressEmbeds) | (silent ? MessageFlags.SuppressNotifications : 0);
+        const body = oneShotJson({ ...envelope, ...(flags ? { flags } : {}), ...(poll.content ? { content: poll.content } : {}), poll: {
+          question: { text: poll.question },
+          answers: poll.options.map(text => ({ poll_media: { text } })),
+          allow_multiselect: (poll.maxSelections ?? 1) > 1,
+          ...(poll.durationHours === undefined ? {} : { duration: poll.durationHours }),
+        } });
+        const result = await post(Routes.channelMessages(channelId), 10_000, body, signal);
+        const message = record(result.data);
+        const confirmedPoll = record(message?.poll);
+        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+        if (result.status < 200 || result.status >= 300 || message?.channel_id !== channelId ||
+            record(confirmedPoll?.question)?.text !== poll.question.trim() || !Array.isArray(confirmedPoll?.answers) ||
+            confirmedPoll.answers.length !== poll.options.length ||
+            !confirmedPoll.answers.every((answer, i) => record(record(answer)?.poll_media)?.text === poll.options[i].trim())) {
+          throw new TransportError("fluxer_poll_unconfirmed");
+        }
+        return confirmedId(result);
       },
       async sendStickers(channelId, ids, signal) {
         const payload = { ...messageEnvelope(channelId), sticker_ids: ids };
