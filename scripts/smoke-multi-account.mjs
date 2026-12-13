@@ -154,7 +154,7 @@ globalThis.fetch = async (url, init) => {
     lookups.push({ accountId, target });
     if (rateLimitChannelLookup) return Response.json({}, { status: 429 });
     afterLookup?.();
-    return Response.json({ id: target, guild_id: target === "23" ? "999" : guildId });
+    return Response.json({ id: target, type: 0, guild_id: target === "23" ? "999" : guildId });
   }
   if (init.method === "POST" && operation === "typing") return new Response(null, { status: 204 });
   assert.equal(init.method, "POST");
@@ -165,7 +165,7 @@ globalThis.fetch = async (url, init) => {
   const file = form?.get("files[0]");
   posts.push({ accountId, target, fields, bytes: file ? Buffer.from(await file.arrayBuffer()) : undefined });
   if (fields.sticker_ids && stickerStatus !== 200) return Response.json({ detail: "private" }, { status: stickerStatus });
-  return Response.json({ id: String(1000 + posts.length), channel_id: target });
+  return Response.json({ id: String(1000 + posts.length), channel_id: target, poll: fields.poll });
 };
 globalThis.fetch.mock = {};
 
@@ -500,6 +500,33 @@ try {
         assert.ok(!(await discoveredActions("direct")).includes("react")); // Discovery metadata only.
         const ctx = { channel, cfg, action: "react", accountId: "beta", requesterAccountId: "beta",
           toolContext: { currentChannelProvider: channel, currentChannelId: "20", currentMessageId: "101" } };
+        const runMessageAction = await bind("message-action-runner", "runMessageAction");
+        const pollCtx = { ...ctx, action: "poll" };
+        const pollArgs = { channel, accountId: "beta", target: "20", pollQuestion: "When?", pollOption: ["Tuesday", "Thursday"],
+          message: "Choose a day", silent: true };
+        let dispatches = 0;
+        const runner = params => runMessageAction({ ...pollCtx, params: { ...pollArgs, ...params },
+          onPlatformSendDispatch: () => { dispatches++; } });
+        const gatewayDispatch = params => dispatch({ ...pollCtx, params: { ...pollArgs, ...params } });
+        for (const invoke of [runner, gatewayDispatch]) {
+          const beforePoll = posts.length;
+          for (const flag of ["pollAnonymous", "isAnonymous", "poll_anonymous", "is_anonymous"]) {
+            await assert.rejects(invoke({ [flag]: true }), /do not support anonymity/);
+          }
+          for (const flag of ["pollPublic", "poll_public"]) {
+            await assert.rejects(invoke({ [flag]: false }), /do not support anonymity/);
+          }
+          assert.equal(posts.length, beforePoll, "Privacy refusal must not POST");
+          dispatches = 0;
+          const result = await invoke({ pollAnonymous: false });
+          assert.ok(result, "A standard poll must be handled");
+          assert.equal(posts.length, beforePoll + 1, "Exactly one poll POST");
+          assert.equal(dispatches, invoke === runner ? 1 : 0, "No duplicate dispatch callback");
+          const post = posts.at(-1);
+          assert.deepEqual([post.accountId, post.target, post.fields.content, post.fields.flags],
+            ["beta", "20", "Choose a day", 4100]);
+          assert.equal(post.fields.poll.allow_multiselect, false);
+        }
         const react = (params, overrides = {}) => dispatch({ ...ctx, ...overrides, params: { target: "20", ...params } });
         assert.ok((await discoveredActions("channel")).includes("sticker"));
         const sendStickers = (stickerId, overrides = {}) => dispatch({ ...ctx, action: "sticker",
