@@ -1208,3 +1208,17 @@ test("admitted private messages recheck visibility before dispatch", async t => 
   assert.equal(lookups, 2);
   assert.deepEqual(f.dispatched, [message.id]);
 });
+
+test("private mention mode can be scoped without changing other community rules", () => {
+  const local = { ...account, guildId: undefined, mentionFreePrivateChannels: true,
+    mentionFreePrivateChannelGuildIds: ["11"], requireMention: true };
+  const plain = { ...message, text: "hello", mentionedIds: [] };
+  assert.equal(inboundTrigger(plain, local, "44", "pending")?.needsPrivateVisibility, true);
+  assert.equal(inboundTrigger(plain, local, "44", "private")?.requireMention, false);
+  assert.equal(inboundTrigger(plain, local, "44", "unknown"), undefined);
+  const other = { ...plain, guildId: "12" };
+  assert.equal(inboundTrigger(other, local, "44", "private"), undefined);
+  assert.equal(inboundTrigger(other, { ...local, requireMention: false }, "44", "pending")?.needsPrivateVisibility, undefined);
+  assert.equal(inboundTrigger(plain, { ...local, mentionFreePrivateChannelGuildIds: [] }, "44", "pending"), undefined);
+  assert.equal(inboundTrigger(other, { ...local, mentionFreePrivateChannelGuildIds: undefined }, "44", "private")?.requireMention, false);
+});

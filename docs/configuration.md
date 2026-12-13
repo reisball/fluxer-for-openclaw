@@ -122,6 +122,12 @@ Mention the connected bot or reply directly to one of its messages. For a reply 
 
 Starting in 0.3.5 (default `false`), `"mentionFreePrivateChannels": true` overrides both the account and per-channel human mention rules.
 
+To limit the mode to selected communities, set `mentionFreePrivateChannels: true` and
+`mentionFreePrivateChannelGuildIds: ["123456789012345678"]` on the bot account. Omit the list
+to keep the account-wide behavior, or set it to `[]` to select none. Outside the list, normal
+mention rules apply. This list does not grant access or replace `guildId` / `guildIds`.
+
+
 - Humans can omit the mention only in community text channels where the current `@everyone` role and channel override confirm that `@everyone` lacks `VIEW_CHANNEL`. Other roles may still have access.
 - Public channels, other channel types and failed or inconclusive visibility checks require a mention or direct reply. The plugin checks visibility again before dispatching queued messages.
 - All routing and sender restrictions remain in force. Bot messages and DMs keep their own rules.
