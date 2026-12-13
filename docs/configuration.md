@@ -389,9 +389,17 @@ Match `dispatch_started` to the outcome by `correlation`. The trace omits messag
 
 ## Native polls
 
-> **Proposed in [PR #139](https://github.com/reisball/fluxer-for-openclaw/pull/139), unreleased and unavailable in 0.3.4.** Native polls still need live verification against Fluxer.
+> **Proposed in [PR #139](https://github.com/reisball/fluxer-for-openclaw/pull/139), unreleased and unavailable in 0.3.4.** Creating a non-anonymous poll was confirmed in a live test after enabling the bot account in Fluxer. Vote readback and general availability are not confirmed here.
 
-The proposal would let an agent use the OpenClaw `message` tool with `action: "poll"` to create a standalone poll in an allowed community text channel. Fluxer would need to enable poll creation for the bot and grant both **Send Messages** and **Send Polls**. DMs, threads and reply targets are excluded.
+The proposal would let an agent use the OpenClaw `message` tool with `action: "poll"` to create a standalone poll in an allowed community text channel. DMs, threads and reply targets are excluded.
+
+For a scoped self-hosted setup:
+
+1. In Fluxer Admin, open **Instance Configuration → Polls** and check **Allow polls**. Before enabling it, review the existing rollout and inclusion lists so you do not unintentionally enable polls for other accounts.
+2. Add the bot's **user ID**, not the channel ID, under **Always-on User IDs**. Preserve existing entries and check that the bot is not excluded. No global rollout increase is needed.
+3. Grant the bot **Send Messages** and **Send Polls** in the target channel.
+
+If Fluxer returns HTTP 403 with `POLLS_UNAVAILABLE`, check the saved experiment settings and bot ID first. Enabling **Allow polls** alone did not unblock the bot in the live test.
 
 | OpenClaw tool inputs | Proposed Fluxer behavior |
 | --- | --- |
