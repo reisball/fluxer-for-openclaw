@@ -280,13 +280,27 @@ export const plugin = {
   },
   actions: {
     describeMessageTool: ({ chatType }: { chatType?: string } = {}) => ({
-      actions: chatType === "direct" ? ["send"] as const : ["send", "react", "sticker", "poll"] as const,
+      actions: chatType === "direct" ? ["send"] as const : ["send", "react", "sticker", "poll", "read"] as const,
       ...(chatType === "direct" ? {} : { schema: mentionSchema }),
     }),
     // Ordinary sends still belong to the outbound adapter.
-    supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => action === "react" || action === "sticker",
+    supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => action === "react" || action === "sticker" || action === "read",
     async handleAction(ctx: ChannelMessageActionContext) {
       const { params } = ctx;
+      if (ctx.action === "read") {
+        const messageId = params.messageId;
+        if (!isId(messageId)) throw new Error("A Fluxer poll message ID is required");
+        const { transport, target, assertConnected } = await resolveOutboundTarget({
+          cfg: ctx.cfg, accountId: ctx.accountId, to: params.target ?? params.to ?? params.channelId, signal: ctx.abortSignal,
+        }, false, true);
+        ctx.assertDirectAdapterHandoff?.();
+        assertConnected();
+        if (ctx.dryRun) return jsonResult({ dryRun: true });
+        const poll = await transport.readPoll(target, messageId, ctx.abortSignal);
+        ctx.abortSignal?.throwIfAborted();
+        assertConnected();
+        return jsonResult({ channelId: target, messageId, poll });
+      }
       const mutation = parseMessageMutation(ctx);
       const { transport, target, assertConnected } = await resolveOutboundTarget({
         cfg: ctx.cfg, accountId: ctx.accountId, to: params.target ?? params.to ?? params.channelId, signal: ctx.abortSignal,

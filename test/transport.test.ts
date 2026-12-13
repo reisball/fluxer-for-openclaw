@@ -82,6 +82,7 @@ function setup(t: TestContext, overrides: {
   hangOnSend?: boolean;
   onPrivacyRead?: (url: string, init: RequestInit) => Response;
   onOpenDm?: (url: string, init: RequestInit) => Promise<Response>;
+  onPollRead?: () => Response;
   onSend?: (url: string, init: RequestInit) => Promise<Response>;
   media?: (url: string) => Response;
   saveMediaStream?: MediaStreamWriter;
@@ -134,6 +135,10 @@ function setup(t: TestContext, overrides: {
         });
       }
       return Response.json({ id: "101" }, { status: overrides.sendStatus ?? 200 });
+    }
+    if (request === api + "/v1/channels/20/messages/501" && overrides.onPollRead) {
+      assert.equal(init.method, "GET");
+      return overrides.onPollRead();
     }
     if (request === api.replace(/\/$/, "") + "/v1/channels/20/messages/101") {
       if (init.method === "DELETE") return new Response(null, { status: overrides.deleteStatus ?? 204 });
@@ -1406,5 +1411,24 @@ test("native poll does not accept a text receipt or a different channel and does
     answers: poll.options.map(text => ({ poll_media: { text } })) } };
   await assert.rejects(transport.sendPoll("20", poll), /fluxer_poll_unconfirmed/);
   assert.equal(calls.filter(call => call.init.method === "POST").length, 2);
+  await transport.stop();
+});
+
+test("poll read returns only provider-visible aggregate data and rejects mismatched messages", async t => {
+  const expiry = "2026-12-14T01:00:00Z";
+  const poll = { expiry, results: { is_finalized: false, total_votes: 2,
+    answer_counts: [{ answer_id: 1, count: 2, me_voted: true }], voters: ["77"] } };
+  let body: object = { id: "501", channel_id: "20", poll };
+  const { promise } = setup(t, { onPollRead: () => Response.json(body) });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  assert.deepEqual(await transport.readPoll("20", "501"), {
+    expiresAt: expiry, isFinalized: false, totalVotes: 2, counts: [{ answerId: 1, count: 2 }],
+  });
+  body = { id: "501", channel_id: "20", poll: { expiry } };
+  assert.deepEqual(await transport.readPoll("20", "501"), { expiresAt: expiry, isFinalized: null });
+  body = { id: "501", channel_id: "21", poll };
+  await assert.rejects(transport.readPoll("20", "501"), /could not be read/);
   await transport.stop();
 });
