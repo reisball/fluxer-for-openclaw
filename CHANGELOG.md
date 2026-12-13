@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.3.5 — Release candidate
+## 0.3.6 — Release candidate
+
+### Added
+
+- Scope mention-free replies in private text channels to selected communities, without listing individual channels. Existing access rules still apply.
+
+## 0.3.5 — 2026-12-13
 
 ### Added
 
