@@ -52,6 +52,7 @@ type AccountRun = {
   account: Account;
   transport?: Transport;
   ready: boolean;
+  readinessGeneration: number;
   dmReplies?: ReturnType<typeof createDmReplyAuthority>;
   communityTurns: Map<string, CommunityTurn>;
 };
@@ -253,7 +254,7 @@ export const plugin = {
       const setConnected = (connected: boolean) =>
         ctx.setStatus({ ...ctx.getStatus(), accountId, connected });
       let transport: Transport | undefined;
-      const state: AccountRun = { account: ctx.account, ready: false, communityTurns: new Map() };
+      const state: AccountRun = { account: ctx.account, ready: false, readinessGeneration: 0, communityTurns: new Map() };
       let terminalEventReported = false;
       let finish!: (failure: boolean) => void;
       const finished = new Promise<boolean>((resolve) => { finish = resolve; });
@@ -286,6 +287,7 @@ export const plugin = {
             if (["fluxer_gateway_disconnected", "fluxer_gateway_closed",
               "fluxer_gateway_auth_failed", "fluxer_gateway_identity_invalid"].includes(event)) {
               state.ready = false;
+              state.readinessGeneration++;
               setConnected(false);
               if (event === "fluxer_gateway_disconnected") log("warn", event);
               else {
@@ -556,8 +558,11 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
     assertNoDmReplyMarker(ctx.payload);
     if (!acceptsChannel(account, target)) throw new Error("Fluxer target outside configured channel");
   }
+  // A reconnect can restore readiness, but cannot restore an in-flight poll read.
+  const readinessGeneration = live?.readinessGeneration;
   const assertConnected = () => {
-    if (!live || !transport || transport.signal.aborted || (requireReady && !live.ready) ||
+    if (!live || !transport || transport.signal.aborted ||
+        (requireReady && (!live.ready || live.readinessGeneration !== readinessGeneration)) ||
         live.account.origin !== account.origin || live.account.token !== account.token) {
       throw new Error("Fluxer account is not connected");
     }

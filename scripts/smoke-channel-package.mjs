@@ -256,7 +256,8 @@ globalThis.fetch = async (url, init) => {
       return Response.json({ id: "20", guild_id: "30", type: 0 });
     case origin + "/api/v1/channels/20/messages/501":
       pollFetches++;
-      onPollRead?.();
+      const pendingPollRead = onPollRead?.();
+      if (pendingPollRead) await pendingPollRead;
       return Response.json({ id: "501", channel_id: "20", poll: { expiry: "2026-12-14T01:00:00Z",
         results: { is_finalized: false, total_votes: 2, answer_counts: [{ id: 1, count: 2 }] } } });
     case origin + "/api/v1/channels/801":
@@ -527,6 +528,19 @@ function assertReceiptRefs(result, ids, label) {
   assert.deepEqual(result.receipt.parts.map(part => [part.platformMessageId, part.replyToId]), expected,
     `${label}: per-message references match confirmed Fluxer POSTs`);
 }
+async function checkReadAcrossReconnect(readPoll) {
+  const preReconnectSocket = socket;
+  onPollRead = async () => {
+    preReconnectSocket.readyState = 3;
+    preReconnectSocket.emit("close", 1006);
+    await waitFor(() => socket !== preReconnectSocket, "Fluxer reconnect did not open a socket");
+    socket.ready();
+    await waitFor(() => status.connected);
+  };
+  try { await assert.rejects(readPoll(), /Fluxer account is not connected/); }
+  finally { onPollRead = undefined; }
+  assert.deepEqual((await readPoll()).details.poll.counts, [{ answerId: 1, count: 2 }]);
+}
 try {
   await waitFor(() => socket);
   socket.ready();
@@ -569,6 +583,7 @@ try {
       }
       finally { onPollRead = undefined; clearRuntimeConfigSnapshot(); }
     }
+    if (ctxPayload.SenderId === "41") await checkReadAcrossReconnect(() => readPoll({}));
     if (version === "2026.12.6" && ctxPayload.SenderId === "40") {
       const bind = await nativeFixture(sdkPath);
       const setActivePluginRegistry = await bind("runtime", "setActivePluginRegistry");
@@ -624,6 +639,7 @@ try {
   socket.ready();
   await waitFor(() => status.connected);
   assert.deepEqual((await directPollRead()).details.poll.counts, [{ answerId: 1, count: 2 }]);
+  await checkReadAcrossReconnect(directPollRead);
   const automaticVoiceBudgets = [];
   const voiceTimeout = AbortSignal.timeout;
   let receipt;
