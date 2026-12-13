@@ -3,10 +3,8 @@
 ## 0.3.5 — Release candidate
 
 - Add `mentionFreePrivateChannels` to let humans chat without a mention in verified private community text channels. Other community channels require a mention or direct reply while this option is enabled. Channel, sender and bot access rules still apply.
-
 - Create native non-anonymous polls and read expiry, finalization and visible aggregate results in supported Fluxer text channels.
 - Reorganize setup and configuration documentation around common tasks, permissions and troubleshooting.
-- Live creation was verified on an earlier candidate after enabling polls for the bot; live readback of the combined release candidate remains pending.
 
 ## 0.3.4 — 2026-12-12
 
