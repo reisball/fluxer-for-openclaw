@@ -285,8 +285,8 @@ Send Polls in that channel. This action does not support DMs or threads. Polls a
 
 In an allowed community text channel, use OpenClaw's message `read` action
 with the current channel and the poll's `messageId` (or `message_id`).
-Delegated reads require the current Fluxer conversation, bot account, and
-authorized agent and sender. DMs, other channels and threads are not supported.
+Delegated reads run during an authorized inbound turn in the same Fluxer
+conversation and bot account. DMs, other channels and threads are not supported.
 Run the action in the connected OpenClaw runtime; a standalone CLI process
 cannot use the Gateway's live Fluxer connection.
 

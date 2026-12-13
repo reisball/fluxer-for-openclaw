@@ -87,6 +87,8 @@ let deliverAutomaticAttachment;
 let failPlain;
 let replyTestCardId;
 let onPollRead;
+let runPollReadFixture;
+let pollFetches = 0;
 const unexpectedRequests = [];
 const sendWithoutMessageId = Symbol("sendWithoutMessageId");
 const dispatchedMessages = [];
@@ -253,6 +255,7 @@ globalThis.fetch = async (url, init) => {
     case origin + "/api/v1/channels/20":
       return Response.json({ id: "20", guild_id: "30", type: 0 });
     case origin + "/api/v1/channels/20/messages/501":
+      pollFetches++;
       onPollRead?.();
       return Response.json({ id: "501", channel_id: "20", poll: { expiry: "2026-12-14T01:00:00Z",
         results: { is_finalized: false, total_votes: 2, answer_counts: [{ id: 1, count: 2 }] } } });
@@ -350,7 +353,7 @@ assert.deepEqual(plugin.capabilities.tts.voice, {
 assert.equal(typeof plugin.outbound.sendMedia, "function");
 const cfg = {
   channels: { [channel]: {
-    enabled: true, origin, guildId: "30", channelId: "20", agentId: "fixture", voiceMediaLoadTimeoutSeconds: 37,
+    enabled: true, origin, guildId: "30", channelId: "20", agentId: "fixture", voiceMediaLoadTimeoutSeconds: 37, botAllowFrom: ["41"],
   } },
   bindings: [{ agentId: "fixture", match: { channel, accountId: "default", guildId: "30" } }],
 };
@@ -390,6 +393,10 @@ const started = plugin.gateway.startAccount({
       },
       async dispatch(params) {
         const { delivery, ctxPayload, replyOptions } = params;
+        if (["492", "493"].includes(ctxPayload.MessageSid)) {
+          await runPollReadFixture(ctxPayload);
+          return { queuedFinal: false, counts: {} };
+        }
         dispatchedMessages.push(ctxPayload.MessageSid);
         assert.equal(params.channel, channel);
         assert.equal(ctxPayload.Provider, channel);
@@ -524,51 +531,99 @@ try {
   await waitFor(() => socket);
   socket.ready();
   await waitFor(() => status.connected);
-  const pollSource = { currentChannelProvider: channel, currentChatType: "channel",
-    currentChannelId: "20", currentMessagingTarget: channel + ":20" };
-  const pollRead = { cfg, action: "read", accountId: "default", requesterAccountId: "default",
-    requesterSenderId: "40", agentId: "fixture", conversationReadOrigin: "delegated", toolContext: pollSource,
-    params: { target: "20", messageId: "501" } };
-  const readPoll = overrides => plugin.actions.handleAction({ ...pollRead, ...overrides });
-  const denied = /Fluxer poll read requires/;
-  for (const overrides of [
-    { toolContext: { ...pollSource, currentChannelId: "21" } },
-    { toolContext: { ...pollSource, currentMessagingTarget: channel + ":21" } },
-    { toolContext: { ...pollSource, currentThreadTs: "900" } },
-    { params: { ...pollRead.params, threadId: "900" } },
-    { requesterAccountId: "other" },
-    { agentId: "other" },
-  ]) await assert.rejects(readPoll(overrides), denied);
-  const pollResult = await readPoll({ params: { target: "20", message_id: "501" } });
-  assert.deepEqual(pollResult.details.poll.counts, [{ answerId: 1, count: 2 }]);
-  for (const revoke of [
-    changed => { changed.channels[channel].channelAllowFrom = { "20": ["41"] }; },
-    changed => { changed.bindings = []; },
-  ]) {
-    const changed = structuredClone(cfg);
-    revoke(changed);
-    onPollRead = () => setRuntimeConfigSnapshot(changed);
-    try { await assert.rejects(readPoll({}), denied); }
-    finally { onPollRead = undefined; clearRuntimeConfigSnapshot(); }
+  async function checkPollReads(ctxPayload) {
+    const pollSource = { currentChannelProvider: channel, currentChatType: "channel",
+      currentChannelId: "20", currentMessagingTarget: channel + ":20", currentMessageId: ctxPayload.MessageSid };
+    const pollRead = { cfg, action: "read", accountId: "default", requesterAccountId: "default",
+      requesterSenderId: ctxPayload.SenderId, agentId: "fixture", conversationReadOrigin: "delegated", toolContext: pollSource,
+      params: { target: "20", messageId: "501" } };
+    const readPoll = overrides => plugin.actions.handleAction({ ...pollRead, ...overrides });
+    const denied = /Fluxer poll read requires/;
+    for (const overrides of [
+      { toolContext: { ...pollSource, currentChannelId: "21" } },
+      { toolContext: { ...pollSource, currentMessagingTarget: channel + ":21" } },
+      { toolContext: { ...pollSource, currentThreadTs: "900" } },
+      { toolContext: { ...pollSource, currentMessageId: "491" } },
+      { params: { ...pollRead.params, threadId: "900" } },
+      { requesterAccountId: "other" },
+      { agentId: "other" },
+    ]) await assert.rejects(readPoll(overrides), denied);
+    const pollResult = await readPoll({ params: { target: "20", message_id: "501" } });
+    assert.deepEqual(pollResult.details.poll.counts, [{ answerId: 1, count: 2 }]);
+    for (const revoke of [
+      changed => { changed.channels[channel].channelAllowFrom = { "20": ["42"] }; },
+      changed => { changed.bindings = []; },
+      ...(ctxPayload.SenderId === "41" ? [changed => { changed.channels[channel].botAllowFrom = []; }] : []),
+    ]) {
+      const changed = structuredClone(cfg);
+      revoke(changed);
+      try {
+        setRuntimeConfigSnapshot(changed);
+        const before = pollFetches;
+        await assert.rejects(readPoll({}), denied);
+        assert.equal(pollFetches, before);
+        clearRuntimeConfigSnapshot();
+        onPollRead = () => setRuntimeConfigSnapshot(changed);
+        await assert.rejects(readPoll({}), denied);
+        assert.equal(pollFetches, before + 1);
+      }
+      finally { onPollRead = undefined; clearRuntimeConfigSnapshot(); }
+    }
+    if (version === "2026.12.6" && ctxPayload.SenderId === "40") {
+      const bind = await nativeFixture(sdkPath);
+      const setActivePluginRegistry = await bind("runtime", "setActivePluginRegistry");
+      const createEmptyPluginRegistry = await bind("registry-empty", "createEmptyPluginRegistry");
+      const runMessageAction = await bind("message-action-runner", "runMessageAction");
+      const registry = createEmptyPluginRegistry();
+      registry.channels.push({ pluginId: channel, plugin, source: join(staged, "dist/index.js") });
+      setActivePluginRegistry(registry, "fluxer-poll-fixture");
+      const nativeRead = toolContext => runMessageAction({
+        cfg, agentId: "fixture", defaultAccountId: "default", requesterAccountId: "default", requesterSenderId: ctxPayload.SenderId,
+        actionOrigin: "message-tool", action: "read", params: { channel, target: "20", message_id: "501" }, toolContext,
+      });
+      try {
+        const result = await nativeRead(pollSource);
+        assert.deepEqual(result.toolResult.details.poll.counts, [{ answerId: 1, count: 2 }]);
+        await assert.rejects(nativeRead({ ...pollSource, currentChannelId: "21" }), /requires/);
+      } finally { setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-fixture"); }
+    }
   }
-  if (version === "2026.12.6") {
-    const bind = await nativeFixture(sdkPath);
-    const setActivePluginRegistry = await bind("runtime", "setActivePluginRegistry");
-    const createEmptyPluginRegistry = await bind("registry-empty", "createEmptyPluginRegistry");
-    const runMessageAction = await bind("message-action-runner", "runMessageAction");
-    const registry = createEmptyPluginRegistry();
-    registry.channels.push({ pluginId: channel, plugin, source: join(staged, "dist/index.js") });
-    setActivePluginRegistry(registry, "fluxer-poll-fixture");
-    const nativeRead = toolContext => runMessageAction({
-      cfg, agentId: "fixture", defaultAccountId: "default", requesterAccountId: "default", requesterSenderId: "40",
-      actionOrigin: "message-tool", action: "read", params: { channel, target: "20", message_id: "501" }, toolContext,
-    });
-    try {
-      const result = await nativeRead(pollSource);
-      assert.deepEqual(result.toolResult.details.poll.counts, [{ answerId: 1, count: 2 }]);
-      await assert.rejects(nativeRead({ ...pollSource, currentChannelId: "21" }), /requires/);
-    } finally { setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-fixture"); }
+  for (const [id, author] of [["492", { id: "40" }], ["493", { id: "41", bot: true }]]) {
+    const checked = Promise.withResolvers();
+    runPollReadFixture = async ctxPayload => {
+      try { await checkPollReads(ctxPayload); checked.resolve(); }
+      catch (error) { checked.reject(error); }
+    };
+    socket.message(id, { author });
+    await Promise.race([checked.promise, sleep(3000, undefined, { ref: false }).then(() => assert.fail("Poll turn did not dispatch"))]);
   }
+  const deniedOutsideTurn = /Fluxer poll read requires/;
+  await assert.rejects(plugin.actions.handleAction({
+    cfg, action: "read", accountId: "default", requesterAccountId: "default",
+    requesterSenderId: "42", agentId: "fixture", conversationReadOrigin: "delegated",
+    toolContext: { currentChannelProvider: channel, currentChatType: "channel", currentChannelId: "20" },
+    params: { target: "20", messageId: "501" },
+  }), deniedOutsideTurn);
+  const directPollRead = () => plugin.actions.handleAction({
+    cfg, action: "read", accountId: "default", conversationReadOrigin: "direct-operator",
+    params: { target: "20", messageId: "501" },
+  });
+  const readySocket = socket;
+  onPollRead = () => {
+    readySocket.readyState = 3;
+    readySocket.emit("close", 1006);
+  };
+  const attempts = pollFetches;
+  try { await assert.rejects(directPollRead(), /Fluxer account is not connected/); }
+  finally { onPollRead = undefined; }
+  assert.equal(pollFetches, attempts + 1);
+  assert.equal(status.connected, false);
+  await assert.rejects(directPollRead(), /Fluxer account is not connected/);
+  assert.equal(pollFetches, attempts + 1);
+  await waitFor(() => socket !== readySocket, "Fluxer reconnect did not open a socket");
+  socket.ready();
+  await waitFor(() => status.connected);
+  assert.deepEqual((await directPollRead()).details.poll.counts, [{ answerId: 1, count: 2 }]);
   const automaticVoiceBudgets = [];
   const voiceTimeout = AbortSignal.timeout;
   let receipt;
