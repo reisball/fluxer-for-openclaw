@@ -1,6 +1,16 @@
 # Changelog
 
-## 0.3.6 — Release candidate
+## 0.3.7 — Release candidate
+
+### Added
+
+- Inherit chat behavior per setting across plugin, bot account, community, channel class, category, and room. Existing configurations continue to work without migration.
+
+### Changed
+
+- Reorganize the configuration guide around access, routing, and inherited behavior, with a complete project-channel example.
+
+## 0.3.6 — 2026-12-13
 
 ### Added
 
