@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.3.7 — Release candidate
+## 0.3.8 — Release candidate
+
+### Added
+
+- Configure standalone tool progress with inherited `behavior.toolProgressMessages`. With a live status card, routine standalone tool lines are hidden by default.
+
+### Fixed
+
+- Keep visible tool rows and counts when Codex emits a suppressed duplicate for the same call.
+- Open setup and configuration guides on GitHub from the ClawHub package listing instead of downloading Markdown files.
+
+## 0.3.7 — 2026-12-14
 
 ### Added
 
