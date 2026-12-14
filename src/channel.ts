@@ -1,3 +1,4 @@
+import { behaviorCommunity, behaviorOverrides, type BehaviorConfig, type ChannelMetadata } from "./behavior.ts";
 import { untilAborted } from "./abortable-wait.ts";
 import { randomUUID } from "node:crypto";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
@@ -285,6 +286,7 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
     ? (isNamedAccountId(id) && root?.accounts && Object.hasOwn(root.accounts, id) ? root.accounts[id] : undefined)
     : root;
   return {
+    behaviorConfig: { defaults: root?.behavior, account: named ? raw?.behavior : undefined, communities: raw?.communities } as BehaviorConfig,
     accountId: id,
     named,
     enabled: root?.enabled !== false && raw?.enabled === true,
@@ -428,8 +430,16 @@ export function acceptsCommunitySender(account: Account, channelId: string, send
   return allowedSenders === undefined || allowedSenders.includes(senderId);
 }
 
+function communityBehavior(account: Account, message: FluxerMessage, metadata?: ChannelMetadata, privateText = false) {
+  return behaviorOverrides(account.behaviorConfig, {
+    guildId: message.scope === "direct" ? undefined : message.guildId,
+    channelId: message.channelId, metadata, privateText,
+  });
+}
+
 export function inboundTrigger(message: FluxerMessage, account: Account, botId: string,
   privateVisibility: "pending" | "private" | "unknown" = "unknown",
+  metadata?: ChannelMetadata,
 ) {
   const direct = message.scope === "direct";
   if (!isId(botId) || !isId(message.id) || !isId(message.senderId) ||
@@ -444,27 +454,37 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
   const privateMode = account.mentionFreePrivateChannels &&
     (account.mentionFreePrivateChannelGuildIds === undefined ||
       (message.guildId !== undefined && account.mentionFreePrivateChannelGuildIds.includes(message.guildId)));
+  const behavior = communityBehavior(account, message, metadata, privateVisibility === "private");
+  const community = !direct && behaviorCommunity(account.behaviorConfig, message.guildId);
+  const pendingBehavior = privateVisibility === "pending" && !!community &&
+    !!(community.channelClasses || community.categories);
   const requireMention = !direct && (message.senderIsBot ? account.botRequireMention :
-    privateMode ? privateVisibility !== "private" :
-      account.channels?.[message.channelId]?.requireMention ?? account.requireMention);
+    behavior.requireMention ?? (privateMode ? privateVisibility !== "private" :
+      account.channels?.[message.channelId]?.requireMention ?? account.requireMention));
   const needsPrivateVisibility = requireMention && !mention && !reply && !message.senderIsBot &&
-    privateMode;
+    (privateMode || pendingBehavior);
   if (requireMention && !mention && !reply && !(needsPrivateVisibility && privateVisibility === "pending")) return;
   const body = message.text.replaceAll(`<@${botId}>`, "").replaceAll(`<@!${botId}>`, "").trim();
   const inbound = message.inboundAttachments;
   return body || message.stickers?.length || inbound?.attachments.length || inbound?.failures.size || inbound?.limitViolation || message.voiceMessage
-    ? { body, mention, reply, requireMention, ...(needsPrivateVisibility ? { needsPrivateVisibility: true } : {}) } : undefined;
+    ? { body, mention, reply, requireMention, ...(Object.keys(behavior).length ? { behavior } : {}), ...(needsPrivateVisibility ? { needsPrivateVisibility: true } : {}) } : undefined;
 }
 
 // Cheap filtering can run before enqueue. Admission and dispatch each check
 // visibility, so queued messages cannot rely on stale permissions.
 async function resolveInboundTrigger(message: FluxerMessage, account: Account, transport: Transport) {
   const candidate = inboundTrigger(message, account, transport.botId, "pending");
-  if (!candidate?.needsPrivateVisibility) return candidate;
-  if (!message.guildId || transport.signal.aborted ||
-      !await transport.isPrivateTextChannel?.(message.channelId, message.guildId)) return;
+  if (!candidate || !message.guildId || message.scope === "direct") return candidate;
+  const community = behaviorCommunity(account.behaviorConfig, message.guildId);
+  const needsMetadata = !!(community?.channelClasses || community?.categories);
+  if (!candidate.needsPrivateVisibility && !needsMetadata) return candidate;
   if (transport.signal.aborted) return;
-  return inboundTrigger(message, account, transport.botId, "private");
+  const metadata = needsMetadata ? await transport.resolveCommunityChannelMetadata?.(message.channelId, message.guildId) : undefined;
+  const checkPrivate = !!community?.channelClasses?.privateText || candidate.needsPrivateVisibility &&
+    account.mentionFreePrivateChannels;
+  const privateText = checkPrivate && await transport.isPrivateTextChannel?.(message.channelId, message.guildId);
+  if (transport.signal.aborted) return;
+  return inboundTrigger(message, account, transport.botId, privateText ? "private" : "unknown", metadata);
 }
 
 // Private to the queue boundary; standalone callers still receive the original error.
@@ -852,7 +872,14 @@ async function dispatchPreparedInbound(
     return true;
   });
   try {
-    await dispatchInboundTurn(ctx, transport, message, log, route, trigger, transcriber, toolPresentation, {
+    const behavior = trigger.behavior;
+    const turnTransport = behavior?.linkPreview === undefined ? transport : {
+      ...transport,
+      send: (id: string, text: string, replyTo?: string, options?: Parameters<Transport["send"]>[3]) =>
+        transport.send(id, text, replyTo, { ...options, linkPreview: behavior.linkPreview }),
+    };
+    await dispatchInboundTurn(behavior ? { ...ctx, account: { ...account, ...behavior } } : ctx,
+      turnTransport, message, log, route, trigger, transcriber, toolPresentation, {
       sender, command, suppress: !mayInterpretCommand, isStop,
     }, undefined, undefined, direct?.channelIngress, {
       turnStop,

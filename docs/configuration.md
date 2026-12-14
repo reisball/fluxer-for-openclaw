@@ -142,6 +142,47 @@ Each receiving account tracks each sending bot separately per channel, including
 | `windowSeconds` | 60 | 1–600 |
 | `cooldownSeconds` | 60 | 1–3,600 |
 
+## Inherit chat behavior
+Set chat defaults under `behavior` in the Fluxer channel configuration or a
+named bot account. Put community overrides under that account's `communities`
+map (at the channel root for the flat account). Use Fluxer IDs as keys.
+
+```json
+{
+  "behavior": { "replyToMode": "off", "requireMention": true },
+  "communities": {
+    "123456789012345678": {
+      "channelClasses": {
+        "privateText": { "requireMention": false, "statusCard": "plain" }
+      },
+      "categories": {
+        "234567890123456789": { "behavior": { "statusCard": "icons" } }
+      },
+      "rooms": {
+        "345678901234567890": { "behavior": { "statusCard": "off" } }
+      }
+    }
+  }
+}
+```
+
+Per field, the most specific value wins: built-in and legacy settings,
+plugin defaults, bot behavior, community behavior, channel class, category,
+then room. Missing fields inherit; `false` and `"off"` override.
+`text`, `privateText` and `voice` are channel classes; private defaults
+require confirmed visibility. Voice-channel settings do not enable calls.
+Unknown channel metadata does not apply the unverified class or category.
+Community settings do not apply to DMs. Overrides are not access grants or
+allowlists; the existing `channels` restriction is unchanged.
+
+Supported behavior fields are `requireMention`, `replyToMode`, `linkPreview`,
+`includeReplyContext`, `statusCard`, `statusCardReply`, `statusCardSummary`,
+`statusCardSummaryPlacement`, `statusCardRecap`, `statusCardMaxToolRows`,
+`showVoiceTranscript`, `voiceTranscriptReply`, and `captionedFinalText`.
+An effective new `requireMention` takes precedence over the legacy private
+mention opt-in; without it the old rules, including the community scope and
+legacy per-channel overrides, still apply.
+
 ## Choose reply links, quoted text and status cards
 
 Typing indicators run during dispatch independently of cards. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.

@@ -276,7 +276,7 @@ export const plugin = {
           origin: ctx.account.origin, token: ctx.account.token, signal: ctx.abortSignal,
           linkPreview: ctx.account.linkPreview,
           inboundAttachmentLimits: ctx.account.inboundAttachmentLimits,
-          includeReplyContext: ctx.account.includeReplyContext, saveMediaStream,
+          includeReplyContext: true, saveMediaStream,
           onReady: () => {
             if (ctx.abortSignal.aborted) return;
             state.ready = true;

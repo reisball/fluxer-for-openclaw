@@ -1,3 +1,4 @@
+import type { ChannelMetadata } from "./behavior.ts";
 import { inboundStickers } from "./stickers.ts";
 import { randomBytes } from "node:crypto";
 import {
@@ -54,7 +55,7 @@ export interface FluxerReaction {
 
 export const messageTextLimit = 3_900;
 
-export interface SendOptions { signal?: AbortSignal; silent?: boolean; singleAttempt?: boolean; mentionUsers?: readonly string[] }
+export interface SendOptions { linkPreview?: boolean; signal?: AbortSignal; silent?: boolean; singleAttempt?: boolean; mentionUsers?: readonly string[] }
 
 export function validatePoll(poll: { question: string; content?: string; options: string[]; maxSelections?: number; durationHours?: number }) {
   const valid = (value: unknown, max: number) => typeof value === "string" && value.trim().length > 0 && value.length <= max;
@@ -74,6 +75,7 @@ export interface Transport {
   botId: string;
   resolveOutboundChannel(channelId: string, signal?: AbortSignal, textOnly?: boolean): Promise<{ kind: "direct" } | { kind: "community"; guildId: string } | undefined>;
   openDirectConversation(recipientId: string, signal?: AbortSignal): Promise<string>;
+  resolveCommunityChannelMetadata?(channelId: string, guildId: string): Promise<ChannelMetadata | undefined>;
   isPrivateTextChannel?(channelId: string, guildId: string): Promise<boolean>;
   isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
@@ -592,6 +594,17 @@ export async function createTransport({
           return { kind: "community", guildId: channel.guild_id };
         }
       },
+      async resolveCommunityChannelMetadata(channelId, guildId) {
+        if (lifetime.signal.aborted || !snowflake(channelId) || !snowflake(guildId)) return;
+        try {
+          const result = await lookupChannel(channelId, undefined, "Fluxer channel metadata");
+          const data = record(result.data);
+          if (result.status !== 200 || data?.id !== channelId || data.guild_id !== guildId || lifetime.signal.aborted) return;
+          const kind = data.type === ChannelType.GuildText ? "text" : data.type === ChannelType.GuildVoice ? "voice" : undefined;
+          // A thread's parent is a channel, not a category.
+          return { kind, categoryId: kind && snowflake(data.parent_id) ? data.parent_id : undefined };
+        } catch { return; }
+      },
       async isPrivateTextChannel(channelId, guildId) {
         if (lifetime.signal.aborted || !snowflake(channelId) || !snowflake(guildId)) return false;
         // Never reuse a positive result across messages: an administrator can
@@ -650,7 +663,7 @@ export async function createTransport({
           ...(options?.mentionUsers === undefined ? {} : {
             allowed_mentions: { ...envelope.allowed_mentions, users: explicitMentionUsers(text, options.mentionUsers) },
           }),
-          flags: (linkPreview ? 0 : MessageFlags.SuppressEmbeds) | (options?.silent ? MessageFlags.SuppressNotifications : 0),
+          flags: ((options?.linkPreview ?? linkPreview) ? 0 : MessageFlags.SuppressEmbeds) | (options?.silent ? MessageFlags.SuppressNotifications : 0),
         };
         return confirmedId(await post(Routes.channelMessages(channelId), 10_000,
           options?.singleAttempt ? oneShotJson(payload) : payload, options?.signal));
