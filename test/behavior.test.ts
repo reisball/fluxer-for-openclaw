@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { behaviorOverrides } from "../src/behavior.ts";
+import { inboundTrigger, resolveAccount, resolveInboundTrigger } from "../src/channel.ts";
+
+const config = {
+  defaults: { linkPreview: true, replyToMode: "off" },
+  account: { statusCard: "plain" },
+  communities: { "11": {
+    behavior: { requireMention: true },
+    channelClasses: { privateText: { requireMention: false }, text: { replyToMode: "first" }, voice: { linkPreview: false } },
+    categories: { "22": { behavior: { statusCard: "icons" } } },
+    rooms: { "33": { behavior: { statusCard: "off" } } },
+  } },
+} as const;
+
+test("inherits each setting across type, category and room independently", () => {
+  const target = { guildId: "11", channelId: "33", metadata: { kind: "text" as const, categoryId: "22" } };
+  assert.deepEqual(behaviorOverrides(config, { ...target, metadata: { ...target.metadata, textVisibility: "private" } }), {
+    linkPreview: true, replyToMode: "off", statusCard: "off", requireMention: false,
+  });
+  assert.equal(behaviorOverrides(config, { ...target, channelId: "34" }).statusCard, "icons");
+  assert.equal(behaviorOverrides(config, { ...target, metadata: { kind: "voice" } }).linkPreview, false);
+  assert.equal(behaviorOverrides(config, { ...target, metadata: undefined }).requireMention, true);
+  assert.equal(behaviorOverrides(config, { ...target, guildId: undefined }).requireMention, undefined);
+});
+
+test("behavior overrides never admit an otherwise blocked sender or channel", () => {
+  const account = { ...resolveAccount({}), guildId: "11", behaviorConfig: config,
+    channels: { "33": {} }, channelAllowFrom: { "33": ["44"] } };
+  const msg = { id: "1", guildId: "11", channelId: "33", senderId: "44", senderIsBot: false,
+    text: "hello", mentionedIds: [] };
+  assert.equal(inboundTrigger(msg, account, "55", "pending")?.needsPrivateVisibility, true);
+  assert.equal(inboundTrigger(msg, account, "55", "unknown"), undefined);
+  assert.equal(inboundTrigger(msg, account, "55", "private", { kind: "text", textVisibility: "private" })?.requireMention, false);
+  assert.equal(inboundTrigger({ ...msg, channelId: "34" }, account, "55", "private"), undefined);
+  assert.equal(inboundTrigger({ ...msg, senderId: "45" }, account, "55", "private"), undefined);
+});
+
+const msg = { id: "1", guildId: "11", channelId: "33", senderId: "44", senderIsBot: false,
+  text: "hello", mentionedIds: [] };
+
+function namedAccount(defaults: object, settings: object) {
+  return resolveAccount({ channels: { "fluxer-for-openclaw": {
+    behavior: defaults, accounts: { alpha: settings },
+  } } }, {}, "alpha");
+}
+
+test("more specific legacy keys beat plugin defaults, but new keys win at the same scope", () => {
+  const account = namedAccount({ statusCard: "off", linkPreview: true, requireMention: true }, {
+    statusCard: "detailed", linkPreview: false, channels: { "33": { requireMention: false } },
+    communities: { "11": { behavior: { requireMention: true } } },
+  });
+  const result = inboundTrigger(msg, account, "55");
+  assert.equal(result?.requireMention, false);
+  assert.equal(result?.behavior?.statusCard, "detailed");
+  assert.equal(result?.behavior?.linkPreview, false);
+  const updated = namedAccount({ statusCard: "off", requireMention: true }, {
+    statusCard: "detailed", channels: { "33": { requireMention: false } },
+    behavior: { statusCard: "plain" },
+    communities: { "11": { rooms: { "33": { behavior: { requireMention: true } } } } },
+  });
+  assert.equal(inboundTrigger(msg, updated, "55"), undefined);
+  assert.equal(inboundTrigger({ ...msg, mentionedIds: ["55"] }, updated, "55")?.behavior?.statusCard, "plain");
+});
+
+test("global mention defaults do not disable the named bot's legacy scoped private opt-in", async () => {
+  const account = namedAccount({ requireMention: true }, {
+    mentionFreePrivateChannels: true, mentionFreePrivateChannelGuildIds: ["11"],
+  });
+  const transport = {
+    botId: "55", signal: new AbortController().signal, isPrivateTextChannel: async () => true,
+  } as Parameters<typeof resolveInboundTrigger>[2];
+  assert.equal((await resolveInboundTrigger(msg, account, transport))?.requireMention, false);
+  assert.equal(await resolveInboundTrigger({ ...msg, guildId: "12" }, account, transport), undefined);
+});
+
+test("confirmed private text has the same class regardless of mention and unrelated legacy opt-in", async () => {
+  const calls: boolean[] = [];
+  const transport = {
+    botId: "55", signal: new AbortController().signal,
+    async resolveCommunityChannelMetadata(_channel: string, _guild: string, classify = false) {
+      calls.push(classify);
+      return { kind: "text", ...(classify ? { textVisibility: "private" } : {}) };
+    },
+    isPrivateTextChannel: async () => true,
+  } as Parameters<typeof resolveInboundTrigger>[2];
+  for (const mentionFreePrivateChannels of [false, true]) {
+    const account = namedAccount({}, {
+      requireMention: false, mentionFreePrivateChannels, mentionFreePrivateChannelGuildIds: ["12"],
+      communities: { "11": { channelClasses: { text: { statusCard: "icons" } } } },
+    });
+    for (const mentionedIds of [[], ["55"]]) {
+      assert.equal((await resolveInboundTrigger({ ...msg, mentionedIds }, account, transport))?.behavior?.statusCard, undefined);
+    }
+  }
+  assert.deepEqual(calls, [true, true, true, true]);
+});
+
+test("failed metadata ignores class and category but preserves explicit room settings", async () => {
+  const account = namedAccount({}, {
+    communities: { "11": {
+      behavior: { requireMention: true, statusCard: "off" },
+      channelClasses: { privateText: { requireMention: false }, text: { requireMention: false } },
+      categories: { "22": { behavior: { statusCard: "icons" } } },
+      rooms: { "33": { behavior: { linkPreview: false } } },
+    } },
+  });
+  const transport = {
+    botId: "55", signal: new AbortController().signal,
+    resolveCommunityChannelMetadata: async () => undefined,
+  } as Parameters<typeof resolveInboundTrigger>[2];
+  assert.equal(await resolveInboundTrigger(msg, account, transport), undefined);
+  const mentioned = { ...msg, mentionedIds: ["55"] };
+  assert.deepEqual((await resolveInboundTrigger(mentioned, account, transport))?.behavior,
+    { requireMention: true, statusCard: "off", linkPreview: false });
+});

@@ -1,3 +1,4 @@
+import type { ChannelMetadata } from "./behavior.ts";
 import { inboundStickers } from "./stickers.ts";
 import { randomBytes } from "node:crypto";
 import {
@@ -54,7 +55,7 @@ export interface FluxerReaction {
 
 export const messageTextLimit = 3_900;
 
-export interface SendOptions { signal?: AbortSignal; silent?: boolean; singleAttempt?: boolean; mentionUsers?: readonly string[] }
+export interface SendOptions { linkPreview?: boolean; signal?: AbortSignal; silent?: boolean; singleAttempt?: boolean; mentionUsers?: readonly string[] }
 
 export function validatePoll(poll: { question: string; content?: string; options: string[]; maxSelections?: number; durationHours?: number }) {
   const valid = (value: unknown, max: number) => typeof value === "string" && value.trim().length > 0 && value.length <= max;
@@ -74,6 +75,7 @@ export interface Transport {
   botId: string;
   resolveOutboundChannel(channelId: string, signal?: AbortSignal, textOnly?: boolean): Promise<{ kind: "direct" } | { kind: "community"; guildId: string } | undefined>;
   openDirectConversation(recipientId: string, signal?: AbortSignal): Promise<string>;
+  resolveCommunityChannelMetadata?(channelId: string, guildId: string, classifyText?: boolean): Promise<ChannelMetadata | undefined>;
   isPrivateTextChannel?(channelId: string, guildId: string): Promise<boolean>;
   isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
@@ -577,6 +579,29 @@ export async function createTransport({
       }
       return result;
     }
+    // Use the same channel snapshot for type, category and visibility. Do not
+    // reuse the result across admissions or dispatches: permissions can change.
+    async function textVisibility(channel: Record<string, unknown>, guildId: string, active: AbortSignal) {
+      if (!Array.isArray(channel.permission_overwrites)) return;
+      const overwrites = channel.permission_overwrites.map(record);
+      if (overwrites.some(entry => !entry || !snowflake(entry.id) ||
+          (entry.type !== OverwriteType.Role && entry.type !== OverwriteType.Member))) return;
+      const defaults = overwrites.filter(entry => entry?.type === OverwriteType.Role && entry.id === guildId);
+      if (defaults.length > 1) return;
+      const overwrite = defaults[0];
+      const allow = overwrite ? permissionBits(overwrite.allow) : 0n;
+      const deny = overwrite ? permissionBits(overwrite.deny) : 0n;
+      if (allow === undefined || deny === undefined) return;
+      if ((allow & PermissionFlags.ViewChannel) !== 0n) return "visible" as const;
+      const roles = await request(api + Routes.guildRoles(guildId), active, token);
+      if (active.aborted || roles.status !== 200 || !Array.isArray(roles.data)) return;
+      const matching = roles.data.map(record).filter(role => role?.id === guildId);
+      if (matching.length !== 1) return;
+      const base = permissionBits(matching[0]?.permissions);
+      if (base === undefined) return;
+      return (base & PermissionFlags.Administrator) !== 0n ||
+        (((base & ~deny) | allow) & PermissionFlags.ViewChannel) !== 0n ? "visible" as const : "private" as const;
+    }
     return {
       botId: id,
       signal: lifetime.signal,
@@ -592,6 +617,20 @@ export async function createTransport({
           return { kind: "community", guildId: channel.guild_id };
         }
       },
+      async resolveCommunityChannelMetadata(channelId, guildId, classifyText) {
+        if (lifetime.signal.aborted || !snowflake(channelId) || !snowflake(guildId)) return;
+        try {
+          const result = await lookupChannel(channelId, undefined, "Fluxer channel metadata");
+          const data = record(result.data);
+          if (result.status !== 200 || data?.id !== channelId || data.guild_id !== guildId || lifetime.signal.aborted) return;
+          const kind = data.type === ChannelType.GuildText ? "text" : data.type === ChannelType.GuildVoice ? "voice" : undefined;
+          // A thread's parent is a channel, not a category.
+          const categoryId = kind && snowflake(data.parent_id) ? data.parent_id : undefined;
+          if (!classifyText || kind !== "text") return { kind, categoryId };
+          const active = AbortSignal.any([lifetime.signal, AbortSignal.timeout(3_000)]);
+          return { kind, categoryId, textVisibility: await textVisibility(data, guildId, active).catch(() => undefined) };
+        } catch { return; }
+      },
       async isPrivateTextChannel(channelId, guildId) {
         if (lifetime.signal.aborted || !snowflake(channelId) || !snowflake(guildId)) return false;
         // Never reuse a positive result across messages: an administrator can
@@ -600,24 +639,9 @@ export async function createTransport({
         try {
           const result = await request(api + Routes.channel(channelId), active, token);
           const channel = record(result.data);
-          if (result.status !== 200 || channel?.id !== channelId || channel.guild_id !== guildId ||
-              channel.type !== ChannelType.GuildText || !Array.isArray(channel.permission_overwrites)) return false;
-          const overwrites = channel.permission_overwrites.map(record);
-          if (overwrites.some(entry => !entry || !snowflake(entry.id) ||
-              (entry.type !== OverwriteType.Role && entry.type !== OverwriteType.Member))) return false;
-          const defaults = overwrites.filter(entry => entry?.type === OverwriteType.Role && entry.id === guildId);
-          if (defaults.length > 1) return false;
-          const overwrite = defaults[0];
-          const allow = overwrite ? permissionBits(overwrite.allow) : 0n;
-          const deny = overwrite ? permissionBits(overwrite.deny) : 0n;
-          if (allow === undefined || deny === undefined || (allow & PermissionFlags.ViewChannel) !== 0n) return false;
-          const roles = await request(api + Routes.guildRoles(guildId), active, token);
-          if (active.aborted || roles.status !== 200 || !Array.isArray(roles.data)) return false;
-          const matching = roles.data.map(record).filter(role => role?.id === guildId);
-          if (matching.length !== 1) return false;
-          const base = permissionBits(matching[0]?.permissions);
-          if (base === undefined || (base & PermissionFlags.Administrator) !== 0n) return false;
-          return (((base & ~deny) | allow) & PermissionFlags.ViewChannel) === 0n;
+          if (active.aborted || result.status !== 200 || channel?.id !== channelId ||
+              channel.guild_id !== guildId || channel.type !== ChannelType.GuildText) return false;
+          return await textVisibility(channel, guildId, active) === "private";
         } catch {
           return false;
         }
@@ -650,7 +674,7 @@ export async function createTransport({
           ...(options?.mentionUsers === undefined ? {} : {
             allowed_mentions: { ...envelope.allowed_mentions, users: explicitMentionUsers(text, options.mentionUsers) },
           }),
-          flags: (linkPreview ? 0 : MessageFlags.SuppressEmbeds) | (options?.silent ? MessageFlags.SuppressNotifications : 0),
+          flags: ((options?.linkPreview ?? linkPreview) ? 0 : MessageFlags.SuppressEmbeds) | (options?.silent ? MessageFlags.SuppressNotifications : 0),
         };
         return confirmedId(await post(Routes.channelMessages(channelId), 10_000,
           options?.singleAttempt ? oneShotJson(payload) : payload, options?.signal));

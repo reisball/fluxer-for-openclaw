@@ -24,7 +24,7 @@ For a community reply, check all three requirements.
 
 ### Common settings
 
-Enable the plugin at `plugins.entries.fluxer-for-openclaw.enabled`. Put bot settings under **`channels.fluxer-for-openclaw`** for the default bot, or **`channels.fluxer-for-openclaw.accounts.<id>`** for a named bot. Named bots inherit neither settings nor credentials from the default bot. Top-level `bindings`, `commands` and `diagnostics` sit alongside `channels`.
+Enable the plugin at `plugins.entries.fluxer-for-openclaw.enabled`. Put bot settings under **`channels.fluxer-for-openclaw`** for the default bot, or **`channels.fluxer-for-openclaw.accounts.<id>`** for a named bot. Named bots do not inherit the default bot's flat settings or credentials. The top-level `behavior` block is shared. Top-level `bindings`, `commands` and `diagnostics` sit alongside `channels`.
 
 | Setting | Default or requirement | Use |
 | --- | --- | --- |
@@ -141,6 +141,62 @@ Each receiving account tracks each sending bot separately per channel, including
 | `maxEvents` | 12 | 1–120 |
 | `windowSeconds` | 60 | 1–600 |
 | `cooldownSeconds` | 60 | 1–3,600 |
+
+## Inherit chat behavior
+Set chat defaults under `behavior` in the Fluxer channel configuration or a
+named bot account. Put community overrides under that account's `communities`
+map (at the channel root for the flat account). Use Fluxer IDs as keys.
+
+```json
+{
+  "behavior": { "replyToMode": "off", "requireMention": true },
+  "communities": {
+    "123456789012345678": {
+      "channelClasses": {
+        "privateText": { "requireMention": false, "statusCard": "plain" }
+      },
+      "categories": {
+        "234567890123456789": { "behavior": { "statusCard": "icons" } }
+      },
+      "rooms": {
+        "345678901234567890": { "behavior": { "statusCard": "off" } }
+      }
+    }
+  }
+}
+```
+
+Per field, the most specific value wins: built-in defaults, plugin
+`behavior`, named bot settings, community, channel class, category,
+then room. Missing fields inherit; `false` and `"off"` override.
+
+- `text` applies to text channels visible to the community's default role;
+  `privateText` applies to confirmed private text channels. These classes are
+  mutually exclusive. If visibility cannot be verified, neither applies.
+  `voice` applies to voice channels and does not enable calls. A failed
+  channel lookup skips both class and category; an explicit room override
+  still applies.
+- Community overrides do not apply to DMs. Overrides are not access grants
+  or allowlists; the existing `channels` restriction is unchanged.
+- Flat behavior keys stay at their existing bot scope. They override shared
+  defaults for named bots, but a new `behavior` value wins at the same scope.
+  For the default bot, the root `behavior` block wins over its flat keys.
+- The legacy `channels.<id>.requireMention` setting stays at room scope.
+  `communities.<id>.rooms.<id>.behavior.requireMention` wins over it without
+  changing the allowlist. The old private mention opt-in and its community
+  allowlist retain their legacy behavior: within that scope they replace
+  legacy mention settings, including the old channel map's mention setting.
+  A new bot-level or more specific `requireMention` overrides that opt-in.
+  To migrate, set `channelClasses.privateText.requireMention: false` on each
+  intended community and remove the two legacy private mention keys once
+  those communities are covered. No config file is rewritten automatically.
+
+Supported behavior fields are `requireMention`, `replyToMode`, `linkPreview`,
+`includeReplyContext`, `statusCard`, `statusCardReply`, `statusCardSummary`,
+`statusCardSummaryPlacement`, `statusCardRecap`, `statusCardMaxToolRows`,
+`showVoiceTranscript`, `voiceTranscriptReply`, and `captionedFinalText`.
+These overrides apply to incoming turns and their replies. Standalone
+outbound sends and polls do not use the incoming turn's link-preview setting.
 
 ## Choose reply links, quoted text and status cards
 
