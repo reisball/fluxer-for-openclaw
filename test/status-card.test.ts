@@ -286,6 +286,22 @@ test("only detailed mode shows channel-safe progressText and only while the tool
   }
 });
 
+test("suppressed duplicates do not hide visible tool progress in either order", async () => {
+  for (const suppressedFirst of [true, false]) {
+    const card = fixture("icons", { summary: true });
+    card.start();
+    const duplicate = () => card.tool("read", "running", { itemId: "native-read", suppressChannelProgress: true });
+    if (suppressedFirst) duplicate();
+    card.tool("read", "running");
+    if (!suppressedFirst) duplicate();
+    await setImmediate();
+    assert.match(card.operations[0]?.text ?? "", /📖 ⏳ Label read/);
+    card.tool("read", "completed");
+    await card.close({ id: "300" });
+    assert.match(card.operations.at(-1)?.text ?? "", /1 call$/);
+  }
+});
+
 test("retractions before create and after public detail neither leak nor leave a stale row", async (t) => {
   const tick = mockClock(t);
   const card = fixture("detailed", { summary: true, recap: true });
@@ -302,7 +318,7 @@ test("retractions before create and after public detail neither leak nor leave a
   tick(1250);
   await setImmediate();
   assert.equal(card.operations.length, 1);
-  card.tool("read", "running", { kind: "status", suppressChannelProgress: true });
+  card.tool("read", "running", { kind: "status", hideFromChannelProgress: true, suppressChannelProgress: true });
   card.tool("read", "running", { phase: "update", progressText: "Cannot resurrect" });
   await setImmediate();
   assert.equal(card.operations[1].text, "⏳ Working · 00:01");
