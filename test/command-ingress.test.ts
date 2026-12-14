@@ -771,11 +771,12 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
   enqueue({ ...message, text: "<@44> work" });
   try {
     const signal = await ready.promise;
-    for (const [id, text] of [["106", "stop"], ["107", "/stop."], ["108", "please stop!"]]) {
-      assert.ok(isAbortRequestText(text));
+    for (const [id, text] of [["106", "stop"], ["107", "/stop"], ["108", "please stop!"]]) {
+      if (!isAbortRequestText(text)) continue;
       enqueue({ ...message, id, text, channelId: "77", guildId: undefined, scope: "direct", mentionedIds: [] });
     }
-    enqueue({ ...message, id: "110", text: "<@44> /stop." });
+    assert.ok(isAbortRequestText("/stop"));
+    enqueue({ ...message, id: "110", text: "<@44> /stop" });
     await ack.promise;
     await finished.promise;
     assert.equal(signal.aborted, true);

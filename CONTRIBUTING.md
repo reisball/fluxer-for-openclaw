@@ -36,8 +36,10 @@ SDK's bundled chunks; missing or ambiguous bindings fail the lane. The published
 
 ### Model persistence and installed-package checks
 
-The pinned jobs retain the Node 24 SDK matrix and repeat the 2026.12.4 lane on
-Node 26. To reproduce the two integration checks, start with the dependencies
+On Node 24, pin the oldest supported stable SDK, the current stable SDK,
+and the current supported beta or RC. Repeat current stable on Node 26.
+Rotate pins rather than adding a permanent lane for each new build. Keep extra pins
+only for a documented regression. Tested pins do not define the supported version range. To reproduce the two integration checks, start with the dependencies
 installed above and set `OPENCLAW_SDK_ROOT` to an installed matrix SDK:
 
 ```sh

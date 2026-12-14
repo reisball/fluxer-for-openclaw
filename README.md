@@ -2,7 +2,7 @@
 
 Chat with OpenClaw agents in Fluxer community channels and one-to-one DMs. One OpenClaw Gateway can run several bots across different Fluxer instances.
 
-> **Unofficial plugin.** I maintain this plugin as a personal project. I’m not affiliated with either Fluxer or OpenClaw.
+> A personal open-source project that connects Fluxer to OpenClaw. It is maintained independently of both projects.
 
 ## Getting started
 
