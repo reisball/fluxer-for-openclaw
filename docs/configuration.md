@@ -170,6 +170,7 @@ The bot’s settings are at `channels.fluxer-for-openclaw` for the default bot a
 | `replyToMode` | Unset | [Replies and previews](#choose-reply-links-quoted-text-and-status-cards) |
 | `linkPreview` | `true` | [Replies and previews](#choose-reply-links-quoted-text-and-status-cards) |
 | `includeReplyContext` | `false` | [Replies and previews](#choose-reply-links-quoted-text-and-status-cards) |
+| `toolProgressMessages` | Unset (automatic) | [Live status cards](#live-status-cards) |
 | `statusCard`, `statusCardReply`, `statusCardSummary`, `statusCardSummaryPlacement`, `statusCardRecap`, `statusCardMaxToolRows` | `off`, `false`, `true`, `append`, `false`, `5` | [Live status cards](#live-status-cards) |
 | `showVoiceTranscript`, `voiceTranscriptReply`, `captionedFinalText` | `false` | [Voice notes and transcripts](#use-voice-notes-and-transcripts) |
 
@@ -356,6 +357,7 @@ With cards enabled, the plugin requests structured progress in place of default 
 | Setting | Default | Behavior |
 | --- | --- | --- |
 | `statusCard` | `off` | `plain` shows tool labels and states as text. `icons` uses compact symbols. `detailed` shows short updates while a tool runs if OpenClaw marks the progress text as public to the channel. |
+| `toolProgressMessages` | Unset (automatic) | Set in a `behavior` block or channel class. When unset, routine standalone tool lines are suppressed while a live card is active. Set `false` to suppress them even without a card, or `true` to permit normal OpenClaw delivery even with a card. Card rows and counts are independent. OpenClaw still delivers exceptions such as approval prompts, user questions, and media. |
 | `statusCardReply` | `false` | Set to `true` to link the temporary card to the triggering message without pinging the author. |
 | `statusCardMaxToolRows` | `5` | Show the most recently started calls in start order. Choose an integer from 1 to 12. |
 | `statusCardSummary` | `true` | Show elapsed time and total observed tool calls, including calls beyond the row limit. |

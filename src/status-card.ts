@@ -225,12 +225,13 @@ export function createStatusCard(params: {
       const fallback = item.itemId?.startsWith("tool:") ? item.itemId.slice(5) : undefined;
       const id = item.toolCallId || fallback;
       if (!id) return false;
-      if (item.hideFromChannelProgress || item.suppressChannelProgress) {
+      // A suppressed duplicate does not retract the entire tool call.
+      if (item.hideFromChannelProgress) {
         hidden.add(id);
         if (tools.delete(id)) requestUpdate();
         return false;
       }
-      if (runEndedAt !== undefined || item.kind !== "tool" || hidden.has(id)) return false;
+      if (item.suppressChannelProgress || runEndedAt !== undefined || item.kind !== "tool" || hidden.has(id)) return false;
       const before = tools.get(id);
       const status = readToolStatus(item);
       if (!status || (before && before.status !== "Running" && status === "Running")) return false;

@@ -115,3 +115,12 @@ test("failed metadata ignores class and category but preserves explicit room set
   assert.deepEqual((await resolveInboundTrigger(mentioned, account, transport))?.behavior,
     { requireMention: true, statusCard: "off", linkPreview: false });
 });
+
+test("explicit room tool progress overrides inherited false", () => {
+  const account = namedAccount({ toolProgressMessages: false }, {
+    requireMention: false,
+    communities: { "11": { rooms: { "33": { behavior: { toolProgressMessages: true } } } } },
+  });
+  assert.equal(inboundTrigger(msg, account, "55")?.behavior?.toolProgressMessages, true);
+  assert.equal(inboundTrigger({ ...msg, channelId: "34" }, account, "55")?.behavior?.toolProgressMessages, false);
+});

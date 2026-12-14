@@ -1,6 +1,6 @@
 export const behaviorKeys = [
   "requireMention", "replyToMode", "linkPreview", "includeReplyContext",
-  "statusCard", "statusCardReply", "statusCardSummary", "statusCardSummaryPlacement",
+  "toolProgressMessages", "statusCard", "statusCardReply", "statusCardSummary", "statusCardSummaryPlacement",
   "statusCardRecap", "statusCardMaxToolRows", "showVoiceTranscript", "voiceTranscriptReply", "captionedFinalText",
 ] as const;
 
