@@ -1,11 +1,13 @@
 # Plugin Reference
 
-[Connect your first Fluxer bot](setup.md) for a working one-channel configuration. This reference covers **0.3.6** unless a section says otherwise.
+[Connect your first Fluxer bot](setup.md) for a working one-channel configuration. This guide explains how the settings fit together, walks through a complete community configuration and then documents each option. It covers **0.3.6** unless a section says otherwise.
 
 | Task | Jump to |
 | --- | --- |
 | Connect a bot and choose an agent | [Common settings](#common-settings) · [Binding precedence](#binding-precedence) |
 | Decide who can start a turn | [Community access](#limit-community-access-and-mentions) · [Mention precedence](#when-a-mention-is-required) · [Private text mode](#private-text-mode) · [One-to-one DMs](#admit-one-to-one-dms) |
+| Vary behavior by community, channel type, category or channel | [Inherit chat behavior](#inherit-chat-behavior) · [Complete example](#example-a-project-community) · [Behavior precedence](#behavior-precedence) |
+| Keep an existing configuration | [Compatibility with earlier settings](#compatibility-with-earlier-settings) |
 | Control what appears in chat | [Replies and previews](#choose-reply-links-quoted-text-and-status-cards) · [Progress cards](#live-status-cards) · [Commands and menus](#grant-commands-and-use-reaction-menus) |
 | Send a message | [Community targets](#send-to-a-community-channel) · [User mentions](#explicit-outbound-user-mentions) · [Existing DMs](#return-to-an-existing-dm) · [New DMs](#start-a-dm-by-user-id) |
 | Share media or react | [Files](#send-and-receive-files) · [Voice and transcripts](#use-voice-notes-and-transcripts) · [Reactions](#react-to-a-community-message) · [Stickers](#send-and-receive-community-stickers) |
@@ -14,17 +16,20 @@
 
 ## Connect accounts and route them to agents
 
-For a community reply, check all three requirements.
+Four independent decisions shape a community reply. The first three decide **whether** a message reaches an agent and which one. Behavior only shapes **how** the bot handles a message that has already been admitted.
 
 | Decision | Who controls it | What to check |
 | --- | --- | --- |
 | Can the bot read and post here? | Fluxer | Invite each bot to the community. Check **View Channel** and **Send Messages** in the destination. Outgoing files and voice need **Attach Files**. [Reactions](#react-to-a-community-message) have additional requirements. |
 | Which agent handles the message? | Top-level OpenClaw `bindings` | Match the plugin, bot account and optional community or peer. A missing binding or mismatched agent blocks the turn. |
-| May this message trigger that agent? | [Per-bot access rules](#limit-community-access-and-mentions) | Check the community, channel, sender and mention requirements. [Commands](#grant-commands-and-use-reaction-menus) also require OpenClaw authorization. |
+| May this message trigger that agent? | [Per-bot access rules](#limit-community-access-and-mentions) | Check the community, channel and sender filters, then the mention rule. [Commands](#grant-commands-and-use-reaction-menus) also require OpenClaw authorization. |
+| How does the bot respond? | [Behavior settings](#inherit-chat-behavior) | Mention rule, reply links, link previews, quoted context, status cards and voice transcripts. Set them once and override them per community, channel type, category or channel. |
+
+The mention rule is the only behavior setting that affects admission. It can hold back a message that passed every access filter until the bot is mentioned. It never admits a message that Fluxer, a binding or an access filter blocks.
 
 ### Common settings
 
-Enable the plugin at `plugins.entries.fluxer-for-openclaw.enabled`. Put bot settings under **`channels.fluxer-for-openclaw`** for the default bot, or **`channels.fluxer-for-openclaw.accounts.<id>`** for a named bot. Named bots do not inherit the default bot's flat settings or credentials. The top-level `behavior` block is shared. Top-level `bindings`, `commands` and `diagnostics` sit alongside `channels`.
+Enable the plugin at `plugins.entries.fluxer-for-openclaw.enabled`. Put bot settings under **`channels.fluxer-for-openclaw`** for the default bot, or **`channels.fluxer-for-openclaw.accounts.<id>`** for a named bot. Named bots do not inherit the default bot's credentials, access filters, `communities` or flat settings. The one exception is the `behavior` block at `channels.fluxer-for-openclaw.behavior`, which also supplies [shared defaults](#behavior-precedence) to every named bot. Top-level `bindings`, `commands` and `diagnostics` sit alongside `channels`.
 
 | Setting | Default or requirement | Use |
 | --- | --- | --- |
@@ -34,8 +39,10 @@ Enable the plugin at `plugins.entries.fluxer-for-openclaw.enabled`. Put bot sett
 | `accounts` | Optional, root only | Map account IDs to complete bot configurations. Account and agent IDs use 1–64 lowercase letters, digits, underscores or hyphens, starting with a letter or digit. The account names `default`, `constructor` and `prototype` are reserved. |
 | `token` | Required for enabled named bots only | Prefer a SecretRef with `source` (`env`, `file`, `exec` or `store`), `provider` and `id`. A nonblank string is also accepted. Use distinct tokens on the same origin. The default bot reads `FLUXER_BOT_TOKEN` from the Gateway environment instead. |
 | `logLevel` | `info` | Choose `debug`, `info`, `warn` or `error`. [Delivery tracing](#trace-a-missing-reply) is separately opt-in. |
+| `behavior` | Unset | Chat behavior for every conversation of this bot. At the root, it is also the shared default for named bots. See [Inherit chat behavior](#inherit-chat-behavior). |
+| `communities` | Unset | Behavior overrides keyed by community ID, with optional channel-class, category and channel levels. Grants no access. |
 
-For the [setup example](setup.md), you can allow more channels. Replace `channelId` with a [`channels` map](#limit-community-access-and-mentions) and set `"requireMention": true` to keep the same mention rule. DMs remain [disabled by default](#admit-one-to-one-dms).
+For the [setup example](setup.md), you can allow more channels. Replace `channelId` with a [`channels` map](#limit-community-access-and-mentions) and add `"behavior": { "requireMention": true }` to keep the same mention rule. DMs remain [disabled by default](#admit-one-to-one-dms).
 
 ### Binding precedence
 
@@ -48,7 +55,7 @@ Use `"channel": "fluxer-for-openclaw"` and the bot’s `accountId` in each `matc
 | 2 | `"guildId": "123456789012345678"` | One community, excluding DMs |
 | 3 | None | Account-wide fallback, including admitted DMs |
 
-Setting the bot’s `agentId` alone creates no binding. If it disagrees with the winning binding, the plugin ignores the message without trying a broader match. Expanding `guildIds` also requires a binding that covers the additional communities.
+Setting the bot’s `agentId` alone creates no binding. If it disagrees with the winning binding, the plugin ignores the message without trying a broader match. Expanding `guildIds` also requires a binding that covers the additional communities. Behavior settings never select an agent.
 
 For example, set `FLUXER_LAB_TOKEN` in the protected Gateway environment and merge this named account and its bindings into your configuration. Replace the sample IDs and origin. OpenClaw routes the first channel to `qa-agent` and the second to `lab-agent`. Both require a mention or direct reply.
 
@@ -63,7 +70,7 @@ For example, set `FLUXER_LAB_TOKEN` in the protected Gateway environment and mer
           "token": { "source": "env", "provider": "default", "id": "FLUXER_LAB_TOKEN" },
           "guildId": "123456789012345678",
           "channels": { "234567890123456781": {}, "234567890123456782": {} },
-          "requireMention": true
+          "behavior": { "requireMention": true }
         }
       }
     }
@@ -84,7 +91,7 @@ For Gateway operations, specify the account ID when several named bots are confi
 
 ## Limit community access and mentions
 
-**Without filters, any human who can post in a channel the bot reads and routes can reach the agent and its tools.** Restrict public bots to trusted communities and senders. Filters only narrow existing access.
+**Without filters, any human who can post in a channel the bot reads and routes can reach the agent and its tools.** Restrict public bots to trusted communities and senders. Filters only narrow existing access, and only these bot-level settings decide access. [Behavior settings](#what-behavior-settings-do-not-change) cannot widen or narrow it.
 
 Use exact IDs as strings of 1–20 digits with no leading zero. All applicable filters must pass. Names and wildcards are invalid here.
 
@@ -92,19 +99,29 @@ Use exact IDs as strings of 1–20 digits with no leading zero. All applicable f
 | --- | --- | --- |
 | `guildId`, `guildIds` | Any community | Allow one ID or a list. If both are set, the ID must match both. An empty list blocks all communities. |
 | `channelId` | No single-channel limit | Allow one channel. Mutually exclusive with `channels`. |
-| `channels` | No channel map restriction | Allow only the listed channel IDs (up to 256). Use `{}` per channel to inherit the account’s mention rule. An empty map blocks all community channels. |
+| `channels` | No channel map restriction | Allow only the listed channel IDs (up to 256). Use `{}` per channel. A `requireMention` value inside an entry is a [legacy per-channel mention setting](#per-channel-mention-settings). An empty map blocks all community channels. |
 | `channelAllowFrom` | Any otherwise eligible sender | Map channel IDs to allowed inbound human or bot IDs. An empty list blocks everyone in that channel. Unlisted channels stay unrestricted by this map. Threads and forum posts do not inherit a parent’s list. |
 | `botAllowFrom` | `[]` | Admit only the listed other bots (up to 256 distinct IDs), subject to all other checks. The bot always ignores itself and webhooks. |
 
-For example, replace the setup guide’s `channelId` with these bot settings. In the first channel, only the listed sender can trigger a turn, and a mention or reply is required. In the second, any human can start a turn without a mention.
+For example, replace the setup guide’s `channelId` with these bot settings. Both channels are allowed. In the first, only the listed sender can trigger a turn. In the second, any human can. The `behavior` line keeps the setup guide’s mention rule in both.
 
 ```json
 {
-  "channels": {
-    "234567890123456781": { "requireMention": true },
-    "234567890123456782": {}
-  },
-  "channelAllowFrom": { "234567890123456781": ["345678901234567891"] }
+  "channels": { "234567890123456781": {}, "234567890123456782": {} },
+  "channelAllowFrom": { "234567890123456781": ["345678901234567891"] },
+  "behavior": { "requireMention": true }
+}
+```
+
+To let humans in the second channel start a turn without a mention, override the rule for that channel in its community. Add the community ID and the channel under [`rooms`](#inherit-chat-behavior). The channel must still be in the `channels` map.
+
+```json
+{
+  "communities": {
+    "123456789012345678": {
+      "rooms": { "234567890123456782": { "behavior": { "requireMention": false } } }
+    }
+  }
 }
 ```
 
@@ -115,22 +132,10 @@ Mention the connected bot or reply directly to one of its messages. For a reply 
 | Sender and context | Rule |
 | --- | --- |
 | Admitted one-to-one DM | No mention required. [DM policy](#admit-one-to-one-dms) applies. |
-| Listed bot in a community | `botRequireMention` defaults to `true` and is independent of every human setting. |
-| Human in a community | Use `channels.<id>.requireMention` first, then the bot’s `requireMention`. If neither is set, the default is **`true` with `channelId`** and **`false` otherwise**, even for a one-entry `channels` map. |
+| Listed bot in a community | `botRequireMention` defaults to `true` and is independent of every human setting, including behavior blocks. |
+| Human in a community | The `requireMention` value [resolved for that channel](#behavior-precedence). If no scope sets it, the default is **`true` with `channelId`** and **`false` otherwise**, even for a one-entry `channels` map. |
 
-#### Private text mode
-
-Starting in 0.3.5 (default `false`), `"mentionFreePrivateChannels": true` overrides both the account and per-channel human mention rules.
-
-Starting in 0.3.6, to limit the mode to selected communities, set `mentionFreePrivateChannels: true` and
-`mentionFreePrivateChannelGuildIds: ["123456789012345678"]` on the bot account. Omit the list
-to keep the account-wide behavior, or set it to `[]` to select none. Outside the list, normal
-mention rules apply. This list does not grant access or replace `guildId` / `guildIds`.
-
-
-- Humans can omit the mention only in community text channels where the current `@everyone` role and channel override confirm that `@everyone` lacks `VIEW_CHANNEL`. Other roles may still have access.
-- Public channels, other channel types and failed or inconclusive visibility checks require a mention or direct reply. The plugin checks visibility again before dispatching queued messages.
-- All routing and sender restrictions remain in force. Bot messages and DMs keep their own rules.
+To drop the mention only in private text channels, set `channelClasses.privateText.requireMention` to `false` for the community, as in the [complete example](#example-a-project-community). The older [private text mode](#private-text-mode) still works.
 
 ### Bot loop limits
 
@@ -143,68 +148,188 @@ Each receiving account tracks each sending bot separately per channel, including
 | `cooldownSeconds` | 60 | 1–3,600 |
 
 ## Inherit chat behavior
-Set chat defaults under `behavior` in the Fluxer channel configuration or a
-named bot account. Put community overrides under that account's `communities`
-map (at the channel root for the flat account). Use Fluxer IDs as keys.
+
+Behavior settings decide how the bot handles a message that has already passed Fluxer permissions, routing and access filters. Set a default once, then override only what differs in a community, a kind of channel, a category or a single channel.
+
+| Scope | Location | Applies to |
+| --- | --- | --- |
+| Shared defaults | `channels.fluxer-for-openclaw.behavior` | Every named bot. For the default bot, this block is its bot scope. |
+| Bot | `behavior` on the bot | Every conversation of this bot, including DMs |
+| Community | `communities.<community-id>.behavior` on the bot | Every channel in that community |
+| Channel class | `communities.<community-id>.channelClasses.text`, `.privateText` or `.voice` | Channels of that [class](#how-channels-are-classified) in that community |
+| Category | `communities.<community-id>.categories.<category-id>.behavior` | Text and voice channels in that category |
+| Channel | `communities.<community-id>.rooms.<channel-id>.behavior` | One channel, by its own ID |
+
+The bot’s settings are at `channels.fluxer-for-openclaw` for the default bot and `channels.fluxer-for-openclaw.accounts.<id>` for a named bot. Each bot reads only its own `communities` map. Channel classes hold the fields directly. Communities, categories and channels wrap them in `behavior`. Each `communities`, `categories` and `rooms` map accepts up to 256 IDs.
+
+**Each field resolves on its own.** A scope that omits a field inherits it from the scope above. `false` and `"off"` are values and override inherited ones. For example, a category can turn status cards off while the channel class above it still decides the mention rule.
+
+| Behavior field | Built-in default | Details |
+| --- | --- | --- |
+| `requireMention` | `true` with `channelId`, otherwise `false` | [When a mention is required](#when-a-mention-is-required) |
+| `replyToMode` | Unset | [Replies and previews](#choose-reply-links-quoted-text-and-status-cards) |
+| `linkPreview` | `true` | [Replies and previews](#choose-reply-links-quoted-text-and-status-cards) |
+| `includeReplyContext` | `false` | [Replies and previews](#choose-reply-links-quoted-text-and-status-cards) |
+| `statusCard`, `statusCardReply`, `statusCardSummary`, `statusCardSummaryPlacement`, `statusCardRecap`, `statusCardMaxToolRows` | `off`, `false`, `true`, `append`, `false`, `5` | [Live status cards](#live-status-cards) |
+| `showVoiceTranscript`, `voiceTranscriptReply`, `captionedFinalText` | `false` | [Voice notes and transcripts](#use-voice-notes-and-transcripts) |
+
+Values use the same types and ranges as the matching bot settings. `replyToMode` cannot be reset: once a scope sets it, a more specific scope can choose `off`, `first` or `all` but not the unset default. All other settings, including access filters, DM policy, attachment limits, voice timeouts, `botRequireMention` and `botLoop`, exist only at bot level.
+
+### Example: a project community
+
+This configuration runs one named bot, `project`, in the community of a fictional open-source project. All IDs are placeholders. Set `FLUXER_PROJECT_TOKEN` in the Gateway’s protected environment. Replace the IDs, agent IDs and origin, then merge the example into your configuration.
 
 ```json
 {
-  "behavior": { "replyToMode": "off", "requireMention": true },
-  "communities": {
-    "123456789012345678": {
-      "channelClasses": {
-        "privateText": { "requireMention": false, "statusCard": "plain" }
-      },
-      "categories": {
-        "234567890123456789": { "behavior": { "statusCard": "icons" } }
-      },
-      "rooms": {
-        "345678901234567890": { "behavior": { "statusCard": "off" } }
+  "plugins": { "entries": { "fluxer-for-openclaw": { "enabled": true } } },
+  "channels": {
+    "fluxer-for-openclaw": {
+      "behavior": { "replyToMode": "first", "statusCard": "plain" },
+      "accounts": {
+        "project": {
+          "enabled": true,
+          "origin": "https://fluxer.app",
+          "token": { "source": "env", "provider": "default", "id": "FLUXER_PROJECT_TOKEN" },
+          "guildIds": ["123456789012345678"],
+          "channelAllowFrom": {
+            "234567890123456783": ["345678901234567891", "345678901234567892"]
+          },
+          "behavior": { "requireMention": true },
+          "communities": {
+            "123456789012345678": {
+              "behavior": { "includeReplyContext": true },
+              "channelClasses": {
+                "privateText": { "requireMention": false, "statusCard": "detailed" },
+                "voice": { "statusCard": "off" }
+              },
+              "categories": {
+                "456789012345678901": { "behavior": { "statusCard": "off", "linkPreview": false } }
+              },
+              "rooms": {
+                "234567890123456783": { "behavior": { "requireMention": false, "statusCardRecap": true } }
+              }
+            }
+          }
+        }
       }
     }
-  }
+  },
+  "bindings": [
+    { "agentId": "project-agent", "match": {
+      "channel": "fluxer-for-openclaw", "accountId": "project",
+      "guildId": "123456789012345678"
+    } },
+    { "agentId": "triage-agent", "match": {
+      "channel": "fluxer-for-openclaw", "accountId": "project",
+      "peer": { "kind": "channel", "id": "234567890123456783" }
+    } }
+  ]
 }
 ```
 
-Per field, the most specific value wins: built-in defaults, plugin
-`behavior`, named bot settings, community, channel class, category,
-then room. Missing fields inherit; `false` and `"off"` override.
+Read it as three separate layers.
 
-- `text` applies to text channels visible to the community's default role;
-  `privateText` applies to confirmed private text channels. These classes are
-  mutually exclusive. If visibility cannot be verified, neither applies.
-  `voice` applies to voice channels and does not enable calls. A failed
-  channel lookup skips both class and category; an explicit room override
-  still applies.
-- Community overrides do not apply to DMs. Overrides are not access grants
-  or allowlists; the existing `channels` restriction is unchanged.
-- Flat behavior keys stay at their existing bot scope. They override shared
-  defaults for named bots, but a new `behavior` value wins at the same scope.
-  For the default bot, the root `behavior` block wins over its flat keys.
-- The legacy `channels.<id>.requireMention` setting stays at room scope.
-  `communities.<id>.rooms.<id>.behavior.requireMention` wins over it without
-  changing the allowlist. The old private mention opt-in and its community
-  allowlist retain their legacy behavior: within that scope they replace
-  legacy mention settings, including the old channel map's mention setting.
-  A new bot-level or more specific `requireMention` overrides that opt-in.
-  To migrate, set `channelClasses.privateText.requireMention: false` on each
-  intended community and remove the two legacy private mention keys once
-  those communities are covered. No config file is rewritten automatically.
+- **Routing.** The community binding sends the community to `project-agent`. The more specific channel binding sends the triage channel `234567890123456783` to `triage-agent`. The account omits `agentId`, so both agents can be bound. DMs stay disabled, so no account-wide binding is needed.
+- **Access.** `guildIds` limits the bot to this community. `channelAllowFrom` limits the triage channel to two listed maintainers. Any other channel the bot can read is open to every human who can post there, so restrict the bot with Fluxer permissions or add a [`channels` map](#limit-community-access-and-mentions).
+- **Behavior.** Shared defaults turn on plain status cards and a link on the first reply. The bot requires mentions. The community adds quoted context. Private text channels drop the mention and show detailed cards. Voice channel chat shows no cards. The release category `456789012345678901` turns off cards and link previews. The triage channel drops the mention and adds a recap.
 
-Supported behavior fields are `requireMention`, `replyToMode`, `linkPreview`,
-`includeReplyContext`, `statusCard`, `statusCardReply`, `statusCardSummary`,
-`statusCardSummaryPlacement`, `statusCardRecap`, `statusCardMaxToolRows`,
-`showVoiceTranscript`, `voiceTranscriptReply`, and `captionedFinalText`.
-These overrides apply to incoming turns and their replies. Standalone
-outbound sends and polls do not use the incoming turn's link-preview setting.
+Every community channel in the example also gets `replyToMode: "first"` from the shared defaults and `includeReplyContext: true` from the community.
+
+| Message in | `requireMention` | `statusCard` | Other differences | Agent |
+| --- | --- | --- | --- | --- |
+| Public text channel `234567890123456781` | `true` from the bot | `plain` from the shared defaults | — | `project-agent` |
+| Private text channel `234567890123456782` | `false` from `privateText` | `detailed` from `privateText` | — | `project-agent` |
+| Private text channel `234567890123456784` in the release category | `false` from `privateText` | `off` from the category | `linkPreview: false` from the category | `project-agent` |
+| Voice channel chat `234567890123456785` | `true` from the bot | `off` from `voice` | — | `project-agent` |
+| Triage channel `234567890123456783`, a public text channel | `false` from the channel | `plain` from the shared defaults | `statusCardRecap: true`; only the two listed senders | `triage-agent` |
+| Text channel whose visibility cannot be confirmed | `true` from the bot | `plain` from the shared defaults | No class applies | `project-agent` |
+
+### Behavior precedence
+
+For each field, the plugin uses the first source in this list that sets it. Paths are relative to the bot’s settings unless they start with `channels.`.
+
+| Order | Source | Fields |
+| ---: | --- | --- |
+| 1 | Channel: `communities.<community>.rooms.<channel>.behavior` | All |
+| 2 | Legacy channel map: `channels.<channel>.requireMention` | `requireMention`. Ignored where [private text mode](#private-text-mode) applies. |
+| 3 | Category: `communities.<community>.categories.<category>.behavior` | All |
+| 4 | Channel class: `communities.<community>.channelClasses.<class>` | All |
+| 5 | Community: `communities.<community>.behavior` | All |
+| 6 | Bot: `behavior` | All |
+| 7 | Legacy [private text mode](#private-text-mode): `mentionFreePrivateChannels` | `requireMention`, within its selected communities |
+| 8 | Flat bot settings, such as `statusCard` | All |
+| 9 | Shared defaults: `channels.fluxer-for-openclaw.behavior` | All. Named bots only. |
+| 10 | Built-in defaults | All |
+
+- **The root `behavior` block has two roles.** For the default bot it is row 6, so it outranks the default bot’s flat settings and private text mode. For named bots it is row 9, so anything a named bot sets outranks it, including flat settings and private text mode.
+- **Rows 1–5 apply only in community channels**, and only for communities listed under the receiving bot’s `communities`. DMs use rows 6, 8, 9 and 10. Admitted DMs never require a mention.
+- **Bot senders** follow `botRequireMention`. No `requireMention` value in this list applies to them.
+- Rows 2 and 7 keep older configurations working. See [Compatibility with earlier settings](#compatibility-with-earlier-settings).
+
+### How channels are classified
+
+Channel classes and categories depend on a channel lookup. The plugin makes it for each message, but only in communities that define `channelClasses` or `categories`. Results are not cached, so permission changes apply to the next message. Queued messages are checked again before dispatch.
+
+| Class | Matches |
+| --- | --- |
+| `text` | Community text channels that the community’s default role (`@everyone`) can view |
+| `privateText` | Community text channels where the default role’s permissions and the channel’s override for that role confirm that `@everyone` lacks **View Channel**. Other roles and members may still see the channel. |
+| `voice` | Messages in the text chat of a community voice channel. This class does not make the bot join calls. |
+
+- `text` and `privateText` are mutually exclusive. If visibility cannot be confirmed, for example because of unexpected overrides or a slow or failed permission lookup, neither class applies. The category still applies.
+- A category applies to text and voice channels whose parent is that category. Threads and other channel types get no class or category. They inherit the community settings, and a `rooms` entry for one uses its own channel ID.
+- If the channel lookup fails, neither class nor category applies. Community, bot and `rooms` settings still apply.
+
+**Make mention rules fail safe.** A failed lookup skips classes and categories. Set the stricter mention rule at bot or community level and relax it in a class or category, as the example does. A category that adds `requireMention: true` below a mention-free community does nothing when the lookup fails. Use `rooms` for channels that must always require a mention.
+
+### What behavior settings do not change
+
+- **Access.** Keys under `communities`, `categories` and `rooms` never admit a community, channel or sender. `requireMention: false` only removes the mention requirement for messages that already pass `guildId`, `guildIds`, `channelId`, `channels`, `channelAllowFrom`, `botAllowFrom` and DM policy. A community listed only under `communities` stays blocked if `guildIds` excludes it. A channel listed only under `rooms` stays blocked if the `channels` map omits it.
+- **Routing.** [Bindings](#binding-precedence) select the agent. Behavior has no agent setting.
+- **Explicit sends.** Behavior applies to an incoming turn: its mention check and its automatic replies, status cards and transcripts. `message` tool sends and polls use the bot’s flat `linkPreview` setting (default `true`), even during a turn. Scheduled deliveries do the same.
+
+## Compatibility with earlier settings
+
+Configurations written for earlier versions work unchanged. **No migration is required**, and the plugin never rewrites configuration files. Earlier settings keep the positions shown in [Behavior precedence](#behavior-precedence), so a configuration without `behavior` or `communities` behaves as it did before.
+
+### Flat behavior settings
+
+The [behavior fields](#inherit-chat-behavior) remain valid as flat settings on a bot, such as `"statusCard": "plain"` (row 8). They apply to DMs and every community channel of that bot. A `behavior` block on the same bot outranks them field by field. Fields that the block omits fall through to the flat setting. For named bots, flat settings outrank the shared root `behavior`. The flat `linkPreview` setting also controls [explicit sends](#what-behavior-settings-do-not-change).
+
+### Per-channel mention settings
+
+`channels.<channel-id>.requireMention` inside the channel allowlist still sets the human mention rule for that channel (row 2). It outranks categories, channel classes, the community and the bot’s `behavior`. `communities.<community>.rooms.<channel>.behavior.requireMention` outranks it. Neither changes which channels the `channels` map allows.
+
+### Private text mode
+
+Starting in 0.3.5 (default `false`), `"mentionFreePrivateChannels": true` lets humans omit the mention in confirmed private text channels. It requires a mention or direct reply in every other community channel. The check is the same as for the [`privateText` class](#how-channels-are-classified). Public channels, other channel types and failed or inconclusive visibility checks require a mention or direct reply.
+
+Starting in 0.3.6, to limit the mode to selected communities, set `mentionFreePrivateChannels: true` and `mentionFreePrivateChannelGuildIds: ["123456789012345678"]` on the bot account. Omit the list to keep the account-wide behavior, or set it to `[]` to select none. Outside the list, normal mention rules apply. This list does not grant access or replace `guildId` / `guildIds`.
+
+- Within its scope, the mode decides the human mention rule in place of the bot’s flat `requireMention` and every `channels.<id>.requireMention` (rows 7 and 2).
+- A `requireMention` value in the bot’s `behavior` or any more specific scope overrides the mode. For named bots, the shared root `behavior` does not.
+- All routing and sender restrictions remain in force. Bot messages and DMs keep their own rules.
+
+### Move to behavior blocks
+
+Moving is optional. Make each change in a single configuration edit and test one channel before removing older keys elsewhere.
+
+| Earlier setting | Replacement |
+| --- | --- |
+| A flat behavior setting on a named bot, such as `"statusCard": "plain"` | `"behavior": { "statusCard": "plain" }` on the same bot |
+| A flat behavior setting on the default bot | The same move to `channels.fluxer-for-openclaw.behavior`. That block also becomes the shared default for named bots, so keep the flat setting if they should not inherit it. |
+| `channels.<channel>.requireMention` | `communities.<community>.rooms.<channel>.behavior.requireMention`. Keep `"<channel>": {}` in the `channels` map. |
+| `mentionFreePrivateChannels` with `mentionFreePrivateChannelGuildIds` | For each listed community, set `communities.<community>.behavior.requireMention` to `true` and `channelClasses.privateText.requireMention` to `false`. Then remove both legacy keys. Without a list, the mode covered every allowed community. |
+
+Private text mode ignores per-channel mention settings in its communities. After you remove it, any `channels.<channel>.requireMention` value in those communities applies again. Remove such values to keep the same behavior.
 
 ## Choose reply links, quoted text and status cards
 
-Typing indicators run during dispatch independently of cards. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.
+Every setting in this section is a [behavior field](#inherit-chat-behavior). Set it in a `behavior` block at any scope, or as a flat bot setting. Typing indicators run during dispatch independently of cards. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.
 
-| Bot setting | Default | Behavior |
+| Setting | Default | Behavior |
 | --- | --- | --- |
-| `linkPreview` | `true` | Allow Fluxer to preview links in ordinary outgoing text. Set to `false` to suppress previews while keeping links. |
+| `linkPreview` | `true` | Allow Fluxer to preview links in ordinary outgoing text. Set to `false` to suppress previews while keeping links. [Explicit sends](#what-behavior-settings-do-not-change) use only the flat bot setting. |
 | `replyToMode` | Unset | Link automatic text chunks and initial file or voice posts, leaving media caption continuations unlinked. Choose `off` for no links, `first` for the first successful automatic post per turn, or `all` for every automatic post including continuations. |
 | `includeReplyContext` | `false` | Give the agent up to 2,000 characters of validated same-channel quoted text as untrusted context. Only text already supplied by Fluxer is eligible. The plugin never fetches the original or includes quoted attachments. |
 
@@ -214,19 +339,21 @@ Sender filters check the triggering sender. Quoted humans may therefore be outsi
 
 ### Live status cards
 
-To show tool activity and public progress updates, add these settings to the bot.
+To show tool activity and public progress updates, add these settings to a `behavior` block, for example the bot’s. To enable cards only in some places, put them in a [community, class, category or channel scope](#inherit-chat-behavior) instead.
 
 ```json
 {
-  "statusCard": "detailed",
-  "statusCardMaxToolRows": 3,
-  "statusCardSummaryPlacement": "reply"
+  "behavior": {
+    "statusCard": "detailed",
+    "statusCardMaxToolRows": 3,
+    "statusCardSummaryPlacement": "reply"
+  }
 }
 ```
 
 With cards enabled, the plugin requests structured progress in place of default standalone tool updates. A visible tool call starts a temporary **Working** message. The bot edits it in place, refreshing elapsed time about every ten seconds between updates, and tries to delete it when dispatch ends. Time starts at dispatch, after inbound media preparation. A turn without visible tool calls can still have a summary.
 
-| Bot setting | Default | Behavior |
+| Setting | Default | Behavior |
 | --- | --- | --- |
 | `statusCard` | `off` | `plain` shows tool labels and states as text. `icons` uses compact symbols. `detailed` shows short updates while a tool runs if OpenClaw marks the progress text as public to the channel. |
 | `statusCardReply` | `false` | Set to `true` to link the temporary card to the triggering message without pinging the author. |
@@ -388,7 +515,9 @@ Set `inboundAttachments` and `outboundAttachments` separately. For example, `"in
 
 Both source audio and final WAV must fit 10 MiB, and the final WAV must fit 1,200 seconds. Instance limits can lower these caps. A native upload gets 10 seconds plus the final WAV size at 2 Mbit/s (at most 51.944 seconds). Fluxer may display [0:00 until playback](https://github.com/reisball/fluxer-for-openclaw/issues/62).
 
-| Bot setting | Default | Behavior |
+The first three settings are [behavior fields](#inherit-chat-behavior) and can vary by scope. `voiceMediaLoadTimeoutSeconds` is a bot setting only.
+
+| Setting | Default | Behavior |
 | --- | --- | --- |
 | `showVoiceTranscript` | `false` | After access and mention checks, post the transcript with 📝 and no ping. Everyone in the conversation can read it. Posting failure on an active channel still allows delivery to the agent. |
 | `voiceTranscriptReply` | `false` | Link a visible transcript to the recording. Otherwise it appears as a standalone post. |

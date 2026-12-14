@@ -34,6 +34,7 @@ openclaw plugins install ./path/to/downloaded-plugin.tgz
 | Choose which bot and agent answer | [Accounts and bindings](docs/configuration.md#connect-accounts-and-route-them-to-agents) |
 | Restrict communities, channels and senders | [Access and mentions](docs/configuration.md#limit-community-access-and-mentions) |
 | Allow DMs or contact someone first | [Incoming DMs](docs/configuration.md#admit-one-to-one-dms) · [Start a DM](docs/configuration.md#start-a-dm-by-user-id) |
+| Vary mentions, reply links or status cards by community, channel type, category or channel | [Inherit chat behavior](docs/configuration.md#inherit-chat-behavior) |
 | Use `/new`, `/status`, `/stop` or select a model | [Commands and reaction menus](docs/configuration.md#grant-commands-and-use-reaction-menus) |
 | Link replies or show tool progress | [Reply settings](docs/configuration.md#choose-reply-links-quoted-text-and-status-cards) · [Live status cards](docs/configuration.md#live-status-cards) |
 | Share files or transcribe and send voice notes | [Attachments](docs/configuration.md#send-and-receive-files) · [Voice](docs/configuration.md#use-voice-notes-and-transcripts) |
