@@ -457,8 +457,9 @@ test("inbound status writes stay bound to their own destination and never block 
     },
     async deleteMessage(...args: string[]) { deleted.push(args); },
   } as any;
-  const makeContext = (statusCard: string) => ({
-    account: { ...account, statusCard, statusCardSummary: false, channelId: undefined }, cfg: config,
+  const makeContext = (statusCard: string, toolProgressMessages?: boolean) => ({
+    account: { ...account, statusCard, statusCardSummary: false, channelId: undefined,
+      behaviorConfig: { account: { toolProgressMessages } } }, cfg: config,
     channelRuntime: {
       routing: { resolveAgentRoute: ({ peer }: any) => ({
         agentId: account.agentId, matchedBy: "binding.peer", sessionKey: "fixture:" + peer.id,
@@ -467,6 +468,8 @@ test("inbound status writes stay bound to their own destination and never block 
         buildContext: (facts: any) => facts,
         dispatch: async ({ replyOptions, delivery, ctxPayload }: any) => {
           assert.equal(Boolean(replyOptions.onItemEvent), statusCard !== "off");
+          assert.equal(replyOptions.suppressToolProgressMessages, toolProgressMessages === undefined
+            ? statusCard !== "off" : !toolProgressMessages);
           if (replyOptions.onItemEvent) {
             assert.equal(replyOptions.progressRequiresReply, true);
             assert.equal(replyOptions.allowProgressCallbacksWhenSourceDeliverySuppressed, undefined);
@@ -481,8 +484,8 @@ test("inbound status writes stay bound to their own destination and never block 
       text: { chunkText: (text: string) => [text] },
     },
   });
-  const run = (channelId: string, id: string, mode: string) =>
-    dispatchInbound(makeContext(mode), transport, { ...message, channelId, id },
+  const run = (channelId: string, id: string, mode: string, toolProgressMessages?: boolean) =>
+    dispatchInbound(makeContext(mode, toolProgressMessages), transport, { ...message, channelId, id },
       (_level, event) => reports.push(event), undefined, undefined, name => ({ label: name }));
   await Promise.all([run("22", "101", "plain"), run("23", "102", "icons"), run("24", "103", "off")]);
   assert.deepEqual(sent.filter(e => e[1].startsWith("Reply")).sort(), [
@@ -494,6 +497,9 @@ test("inbound status writes stay bound to their own destination and never block 
   assert.deepEqual(deleted, [["22", "202"]]);
   assert.equal(reports.filter(e => e === "status_card_delivery_failed").length, 1);
   assert.ok(!reports.includes("reply_delivery_failed"));
+  for (const mode of ["off", "icons"]) {
+    for (const enabled of [false, true]) await run("22", "104", mode, enabled);
+  }
 });
 
 test("summary follows the last SDK-confirmed final and only includes enabled sections", async t => {
