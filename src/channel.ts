@@ -1316,6 +1316,7 @@ async function dispatchInboundTurn(
         replyPipeline: {},
         replyOptions: {
           ...card?.options, abortSignal,
+          suppressToolProgressMessages: !(trigger.behavior?.toolProgressMessages ?? !card),
           ...(holdFinalText ? { disableBlockStreaming: true } : {}),
         },
         record: { onRecordError: () => log("warn", "session_record_failed") },
