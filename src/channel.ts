@@ -1,4 +1,4 @@
-import { behaviorCommunity, behaviorOverrides, type BehaviorConfig, type ChannelMetadata } from "./behavior.ts";
+import { behaviorCommunity, behaviorKeys, behaviorOverrides, type BehaviorConfig, type ChannelMetadata } from "./behavior.ts";
 import { untilAborted } from "./abortable-wait.ts";
 import { randomUUID } from "node:crypto";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
@@ -285,8 +285,13 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
   const raw = named
     ? (isNamedAccountId(id) && root?.accounts && Object.hasOwn(root.accounts, id) ? root.accounts[id] : undefined)
     : root;
+  const legacyAccount = Object.fromEntries(behaviorKeys.filter(key => raw?.[key] !== undefined)
+    .map(key => [key, raw[key]]));
   return {
-    behaviorConfig: { defaults: root?.behavior, account: named ? raw?.behavior : undefined, communities: raw?.communities } as BehaviorConfig,
+    behaviorConfig: {
+      defaults: named ? root?.behavior : undefined, legacyAccount, account: raw?.behavior,
+      communities: raw?.communities,
+    } as BehaviorConfig,
     accountId: id,
     named,
     enabled: root?.enabled !== false && raw?.enabled === true,
@@ -430,11 +435,10 @@ export function acceptsCommunitySender(account: Account, channelId: string, send
   return allowedSenders === undefined || allowedSenders.includes(senderId);
 }
 
-function communityBehavior(account: Account, message: FluxerMessage, metadata?: ChannelMetadata, privateText = false) {
-  return behaviorOverrides(account.behaviorConfig, {
-    guildId: message.scope === "direct" ? undefined : message.guildId,
-    channelId: message.channelId, metadata, privateText,
-  });
+function usesLegacyPrivateMention(account: Account, message: FluxerMessage) {
+  return message.scope !== "direct" && account.mentionFreePrivateChannels &&
+    (account.mentionFreePrivateChannelGuildIds === undefined ||
+      (message.guildId !== undefined && account.mentionFreePrivateChannelGuildIds.includes(message.guildId)));
 }
 
 export function inboundTrigger(message: FluxerMessage, account: Account, botId: string,
@@ -451,16 +455,20 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
   if (!direct && !acceptsCommunitySender(account, message.channelId, message.senderId)) return;
   const mention = message.mentionedIds.includes(botId);
   const reply = isId(message.referenceId) && message.referencedAuthorId === botId;
-  const privateMode = account.mentionFreePrivateChannels &&
-    (account.mentionFreePrivateChannelGuildIds === undefined ||
-      (message.guildId !== undefined && account.mentionFreePrivateChannelGuildIds.includes(message.guildId)));
-  const behavior = communityBehavior(account, message, metadata, privateVisibility === "private");
+  const privateMode = usesLegacyPrivateMention(account, message);
+  const behavior = behaviorOverrides(account.behaviorConfig, {
+    guildId: direct ? undefined : message.guildId,
+    channelId: message.channelId, metadata,
+    legacyPrivateMention: privateMode ? privateVisibility !== "private" : undefined,
+    // Preserve the legacy opt-in's precedence over the old channel map.
+    legacyRoomMention: direct || privateMode ? undefined : account.channels?.[message.channelId]?.requireMention,
+  });
   const community = !direct && behaviorCommunity(account.behaviorConfig, message.guildId);
   const pendingBehavior = privateVisibility === "pending" && !!community &&
-    !!(community.channelClasses || community.categories);
+    (Object.values(community.channelClasses ?? {}).some(value => value?.requireMention === false) ||
+      Object.values(community.categories ?? {}).some(value => value?.behavior?.requireMention === false));
   const requireMention = !direct && (message.senderIsBot ? account.botRequireMention :
-    behavior.requireMention ?? (privateMode ? privateVisibility !== "private" :
-      account.channels?.[message.channelId]?.requireMention ?? account.requireMention));
+    behavior.requireMention ?? account.requireMention);
   const needsPrivateVisibility = requireMention && !mention && !reply && !message.senderIsBot &&
     (privateMode || pendingBehavior);
   if (requireMention && !mention && !reply && !(needsPrivateVisibility && privateVisibility === "pending")) return;
@@ -472,17 +480,20 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
 
 // Cheap filtering can run before enqueue. Admission and dispatch each check
 // visibility, so queued messages cannot rely on stale permissions.
-async function resolveInboundTrigger(message: FluxerMessage, account: Account, transport: Transport) {
+export async function resolveInboundTrigger(message: FluxerMessage, account: Account, transport: Transport) {
   const candidate = inboundTrigger(message, account, transport.botId, "pending");
   if (!candidate || !message.guildId || message.scope === "direct") return candidate;
   const community = behaviorCommunity(account.behaviorConfig, message.guildId);
   const needsMetadata = !!(community?.channelClasses || community?.categories);
   if (!candidate.needsPrivateVisibility && !needsMetadata) return candidate;
   if (transport.signal.aborted) return;
-  const metadata = needsMetadata ? await transport.resolveCommunityChannelMetadata?.(message.channelId, message.guildId) : undefined;
-  const checkPrivate = !!community?.channelClasses?.privateText || candidate.needsPrivateVisibility &&
-    account.mentionFreePrivateChannels;
-  const privateText = checkPrivate && await transport.isPrivateTextChannel?.(message.channelId, message.guildId);
+  const legacyVisibility = candidate.needsPrivateVisibility && usesLegacyPrivateMention(account, message);
+  const classifyText = !!(community?.channelClasses?.text || community?.channelClasses?.privateText);
+  const metadata = needsMetadata
+    ? await transport.resolveCommunityChannelMetadata?.(message.channelId, message.guildId, classifyText || !!legacyVisibility)
+    : undefined;
+  const privateText = needsMetadata ? metadata?.textVisibility === "private"
+    : legacyVisibility && await transport.isPrivateTextChannel?.(message.channelId, message.guildId);
   if (transport.signal.aborted) return;
   return inboundTrigger(message, account, transport.botId, privateText ? "private" : "unknown", metadata);
 }

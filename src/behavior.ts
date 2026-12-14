@@ -6,7 +6,11 @@ export const behaviorKeys = [
 
 export type Behavior = Partial<Record<typeof behaviorKeys[number], any>>;
 export type ChannelClass = "text" | "privateText" | "voice";
-export type ChannelMetadata = { kind?: "text" | "voice"; categoryId?: string };
+export type ChannelMetadata = {
+  kind?: "text" | "voice";
+  categoryId?: string;
+  textVisibility?: "private" | "visible";
+};
 type Scope = { behavior?: Behavior };
 type Community = Scope & {
   channelClasses?: Partial<Record<ChannelClass, Behavior>>;
@@ -15,6 +19,7 @@ type Community = Scope & {
 };
 export type BehaviorConfig = {
   defaults?: Behavior;
+  legacyAccount?: Behavior;
   account?: Behavior;
   communities?: Record<string, Community>;
 };
@@ -24,14 +29,21 @@ export function behaviorCommunity(config: BehaviorConfig | undefined, guildId?: 
 }
 
 export function behaviorOverrides(config: BehaviorConfig | undefined, target: {
-  guildId?: string; channelId: string; metadata?: ChannelMetadata; privateText?: boolean;
+  guildId?: string; channelId: string; metadata?: ChannelMetadata;
+  legacyPrivateMention?: boolean; legacyRoomMention?: boolean;
 }): Behavior {
   const community = behaviorCommunity(config, target.guildId);
-  const kind = target.privateText ? "privateText" : target.metadata?.kind;
+  const kind = target.metadata?.kind === "text"
+    ? target.metadata.textVisibility === "private" ? "privateText"
+      : target.metadata.textVisibility === "visible" ? "text" : undefined
+    : target.metadata?.kind;
   return {
-    ...config?.defaults, ...config?.account, ...community?.behavior,
+    ...config?.defaults, ...config?.legacyAccount,
+    ...(target.legacyPrivateMention !== undefined && { requireMention: target.legacyPrivateMention }),
+    ...config?.account, ...community?.behavior,
     ...(kind && community?.channelClasses?.[kind]),
     ...(target.metadata?.categoryId && community?.categories?.[target.metadata.categoryId]?.behavior),
+    ...(target.legacyRoomMention !== undefined && { requireMention: target.legacyRoomMention }),
     ...community?.rooms?.[target.channelId]?.behavior,
   };
 }

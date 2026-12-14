@@ -1461,3 +1461,41 @@ test("poll experiment denial is actionable, sanitized and not retried", async t 
   assert.equal(calls.filter(call => call.init.method === "POST").length, 1);
   await transport.stop();
 });
+
+test("behavior metadata resolves type, category and visibility from one channel snapshot", async t => {
+  const room = { id: "20", guild_id: "30", type: 0, parent_id: "40",
+    permission_overwrites: [{ id: "30", type: 0, allow: "0", deny: "1024" }] };
+  let channelData: unknown = room;
+  let channelStatus = 200;
+  let roleStatus = 200;
+  const reads: string[] = [];
+  const { promise } = setup(t, { onPrivacyRead(url) {
+    const path = new URL(url).pathname;
+    reads.push(path);
+    return path.endsWith("/roles")
+      ? Response.json([{ id: "30", permissions: "1024" }], { status: roleStatus })
+      : Response.json(channelData, { status: channelStatus });
+  } });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const lookup = () => transport.resolveCommunityChannelMetadata!("20", "30", true);
+
+  assert.deepEqual(await lookup(), { kind: "text", categoryId: "40", textVisibility: "private" });
+  assert.deepEqual(reads.splice(0), ["/api/v1/channels/20", "/api/v1/guilds/30/roles"]);
+  channelData = { ...room, permission_overwrites: [] };
+  assert.equal((await lookup())?.textVisibility, "visible");
+  roleStatus = 429;
+  assert.deepEqual(await lookup(), { kind: "text", categoryId: "40", textVisibility: undefined });
+  reads.splice(0);
+  channelData = { ...room, type: 2 };
+  assert.deepEqual(await lookup(), { kind: "voice", categoryId: "40" });
+  channelData = { ...room, type: 11 };
+  assert.deepEqual(await lookup(), { kind: undefined, categoryId: undefined });
+  channelData = { ...room, guild_id: "31" };
+  assert.equal(await lookup(), undefined);
+  assert.deepEqual(reads, Array(3).fill("/api/v1/channels/20"));
+  channelStatus = 429;
+  assert.equal(await lookup(), undefined);
+  await transport.stop();
+});

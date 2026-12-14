@@ -105,3 +105,21 @@ test("native Fluxer secret contract assigns only enabled named account refs", {
   assert.equal(accounts.literal.token, "fixture-plaintext");
   assert.deepEqual(context.sourceConfig.channels[channelId].accounts.alpha.token, ref("ALPHA_TOKEN"));
 });
+
+test("native Fluxer schema accepts scoped behavior and rejects invalid nested values", {
+  skip: !hasSdk && "Requires an installed OpenClaw peer SDK",
+}, async () => {
+  const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
+  const accepts = (communities: unknown) => validateJsonSchemaValue({ schema, value: {
+    behavior: { replyToMode: "off" },
+    accounts: { alpha: { behavior: { linkPreview: false }, communities } },
+  } }).ok;
+  assert.equal(accepts({ "11": {
+    behavior: { requireMention: true },
+    channelClasses: { privateText: { requireMention: false, statusCard: "plain" } },
+    categories: { "22": { behavior: { statusCardSummary: false } } },
+    rooms: { "33": { behavior: { statusCard: "off" } } },
+  } }), true);
+  assert.equal(accepts({ wrong: {} }), false);
+  assert.equal(accepts({ "11": { rooms: { "33": { behavior: { statusCard: "invalid" } } } } }), false);
+});
