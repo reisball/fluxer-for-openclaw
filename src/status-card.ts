@@ -60,6 +60,7 @@ export function createStatusCard(params: {
   summaryPlacement?: typeof statusCardSummaryPlacements[number];
   recap: boolean;
   toolRowLimit?: number;
+  isCompletePreamble?: typeof import("openclaw/plugin-sdk/channel-outbound").isCompleteAgentPreamble;
   transport: Pick<Transport, "send" | "editText" | "deleteMessage" | "signal">;
   target: string;
   replyTo?: string;
@@ -71,6 +72,8 @@ export function createStatusCard(params: {
   const tools = new Map<string, ToolRow>();
   // A privacy retraction can follow a public start; don't resurrect that call.
   const hidden = new Set<string>();
+  const hiddenPreambles = new Set<string>();
+  let commentary: { id?: string; text: string } | undefined;
   let preparedRunId: string | undefined;
   let runEndedAt: number | undefined;
   let stopped = false;
@@ -92,17 +95,21 @@ export function createStatusCard(params: {
     // Map updates retain insertion order; keep the latest calls in that order.
     const visible = [...tools.values()].slice(-toolRowLimit);
     const header = (icons ? "⏳ " : "") + "Working · " + formatElapsed(now - startedAt);
-    const lines = visible.length ? [header, "", ...visible.map(row => renderTool(row))] : [header];
+    const lines = [header];
+    if (commentary) lines.push((icons ? "💬 " : "Progress: ") + commentary.text);
+    if (visible.length) lines.push("");
+    const firstTool = lines.length;
+    lines.push(...visible.map(row => renderTool(row)));
     const detailCount = visible.filter(row => row.detail).length;
     if (detailCount) {
       const detailLimit = Math.floor((cardTextLimit - lines.join("\n").length) / detailCount) - 3;
       if (detailLimit > 0) {
         visible.forEach((row, index) => {
-          if (row.detail) lines[index + 2] += " · " + clipLiteral(row.detail, detailLimit);
+          if (row.detail) lines[firstTool + index] += " · " + clipLiteral(row.detail, detailLimit);
         });
       }
     }
-    // The header alone clears a retracted last row without deleting the card.
+    // Keep the header when the last visible row is retracted.
     return lines.join("\n");
   }
 
@@ -149,7 +156,7 @@ export function createStatusCard(params: {
     pending = Promise.resolve().then(async () => {
       const hasUpdate = scheduledUpdate || dirty;
       dirty = false;
-      if (stopped || transport.signal.aborted || (!messageId && (!tools.size || runEndedAt !== undefined))) return;
+      if (stopped || transport.signal.aborted || (!messageId && ((!tools.size && !commentary) || runEndedAt !== undefined))) return;
       // Terminal outcome cancels even a clock edit scheduled for this microtask,
       // while a subsequent privacy retraction can still erase a known row.
       if (!hasUpdate && runEndedAt !== undefined) return;
@@ -203,6 +210,12 @@ export function createStatusCard(params: {
     suppressDefaultToolProgressMessages: true,
     progressRequiresReply: true,
     preserveProgressCallbackStartOrder: true,
+    ...(params.isCompletePreamble ? {
+      // The card owns commentary, never the default standalone tool lines.
+      commentaryProgressEnabled: true,
+      commentaryPayloadsEnabled: true,
+      shouldDeliverCommentaryPayloads: () => false,
+    } : {}),
     onPreparedAgentRunStart({ runId }) {
       if (stopped) return;
       if (!preparedRunId) preparedRunId = runId;
@@ -221,7 +234,33 @@ export function createStatusCard(params: {
       clearTimeout(timer);
     },
     onItemEvent(item) {
-      if (stopped || !preparedRunId || transport.signal.aborted || (item.kind !== "tool" && !item.toolCallId)) return false;
+      if (stopped || !preparedRunId || transport.signal.aborted) return false;
+      if (params.isCompletePreamble && item.kind === "preamble") {
+        const id = item.itemId;
+        if (item.hideFromChannelProgress) {
+          if (id) hiddenPreambles.add(id);
+          if (commentary && (!id || id === commentary.id)) {
+            commentary = undefined;
+            requestUpdate();
+          }
+          return false;
+        }
+        if (item.suppressChannelProgress || runEndedAt !== undefined || (id && hiddenPreambles.has(id))) return false;
+        if (!params.isCompletePreamble(item)) return false;
+        const text = literal(item.progressText ?? "", 240);
+        if (!text) {
+          if (id && commentary?.id === id && item.progressText !== undefined) {
+            commentary = undefined;
+            requestUpdate();
+          }
+          return false;
+        }
+        const changed = text !== commentary?.text;
+        commentary = { id, text };
+        if (changed) requestUpdate();
+        return false;
+      }
+      if (item.kind !== "tool" && !item.toolCallId) return false;
       const fallback = item.itemId?.startsWith("tool:") ? item.itemId.slice(5) : undefined;
       const id = item.toolCallId || fallback;
       if (!id) return false;

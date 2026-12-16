@@ -1143,6 +1143,8 @@ async function dispatchInboundTurn(
         mode: cardMode, summary: account.statusCardSummary, summaryPlacement: account.statusCardSummaryPlacement,
         recap: account.statusCardRecap === true, transport,
         target: message.channelId, replyTo: account.statusCardReply ? message.id : undefined, toolPresentation,
+        isCompletePreamble: trigger.behavior?.statusCardCommentary === true
+          ? (await import("openclaw/plugin-sdk/channel-outbound")).isCompleteAgentPreamble : undefined,
         toolRowLimit: account.statusCardMaxToolRows,
         onError: event => log("warn", event),
       })

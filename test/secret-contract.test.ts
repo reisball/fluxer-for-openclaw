@@ -144,13 +144,13 @@ test("DM scopes accept the behavior fields except mention rules, never access or
   }
 });
 
-test("reaction settings are valid only inside behavior at every scope", {
+test("reaction and card commentary settings are valid only inside behavior at every scope", {
   skip: !hasSdk && "Requires an installed OpenClaw peer SDK",
 }, async () => {
   const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
   const accepts = (value: unknown) => validateJsonSchemaValue({ schema, value }).ok;
   for (const ackReactionScope of ["group-mentions", "group-all", "direct", "all", "off", "none"]) {
-    const behavior = { ackReaction: "", ackReactionScope, statusReactions: { enabled: false } };
+    const behavior = { statusCardCommentary: true, ackReaction: "", ackReactionScope, statusReactions: { enabled: false } };
     const settings = { behavior, dm: { behavior }, communities: { "11": {
       behavior, channelClasses: { text: behavior, privateText: behavior, voice: behavior },
       categories: { "22": { behavior } }, rooms: { "33": { behavior } },
@@ -158,11 +158,11 @@ test("reaction settings are valid only inside behavior at every scope", {
     assert.ok(accepts({ ...settings, accounts: { alpha: settings } }), ackReactionScope);
   }
   assert.ok(accepts({ behavior: { ackReaction: "👀", statusReactions: { enabled: true } } }));
-  for (const flat of [{ ackReaction: "👀" }, { ackReactionScope: "all" }, { statusReactions: { enabled: true } }]) {
+  for (const flat of [{ statusCardCommentary: false }, { ackReaction: "👀" }, { ackReactionScope: "all" }, { statusReactions: { enabled: true } }]) {
     assert.equal(accepts(flat), false);
     assert.equal(accepts({ accounts: { alpha: flat } }), false);
   }
-  for (const behavior of [{ ackReaction: false }, { ackReactionScope: "always" }, { statusReactions: {} },
+  for (const behavior of [{ statusCardCommentary: "true" }, { ackReaction: false }, { ackReactionScope: "always" }, { statusReactions: {} },
     { statusReactions: { enabled: "false" } }, { statusReactions: { enabled: true, extra: true } }]) {
     assert.equal(accepts({ behavior }), false, JSON.stringify(behavior));
   }

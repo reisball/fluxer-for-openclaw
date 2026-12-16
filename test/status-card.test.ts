@@ -4,14 +4,14 @@ import { setImmediate } from "node:timers/promises";
 import { createStatusCard } from "../src/status-card.ts";
 
 function fixture(mode: "plain" | "icons" | "detailed" = "plain", opts: {
-  summary?: boolean; recap?: boolean; fail?: "create" | "edit" | "delete" | "recap"; toolRowLimit?: number;
+  commentary?: boolean; summary?: boolean; recap?: boolean; fail?: "create" | "edit" | "delete" | "recap"; toolRowLimit?: number;
   deferCreate?: Promise<void>; deferEdit?: Promise<void>;
 } = {}) {
   const operations: { target: string; id: string; text?: string; method: string }[] = [];
   const controller = new AbortController();
   const errors: string[] = [];
   const card = createStatusCard({
-    mode, summary: opts.summary ?? false, recap: opts.recap ?? false,
+    mode, isCompletePreamble: opts.commentary ? () => true : undefined, summary: opts.summary ?? false, recap: opts.recap ?? false,
     toolRowLimit: opts.toolRowLimit, target: "22", replyTo: "10",
     toolPresentation: name => ({ label: `Label ${name}`, icon: name === "read" ? "📖" : undefined }),
     onError: event => errors.push(event),
@@ -347,4 +347,92 @@ test("long escaped details and grouped recap stay within the text limit", async 
     assert.ok(text.isWellFormed());
     assert.doesNotMatch(text, /\\…/);
   }
+});
+
+test("commentary is opt-in and uses only prepared public preamble text", async () => {
+  for (const commentary of [undefined, false, true]) {
+    const card = fixture("icons", { commentary });
+    const item = card.options.onItemEvent;
+    const note = { kind: "preamble" as const, itemId: "note", progressText: "Hello" };
+    item(note);
+    card.start();
+    item({ kind: "reasoning", progressText: "private" });
+    item({ ...note, progressText: undefined, title: "not a fallback" });
+    item({ ...note, suppressChannelProgress: true });
+    await setImmediate();
+    assert.deepEqual(card.operations, []);
+    assert.equal(item(note), false);
+    await setImmediate();
+    assert.equal(card.operations.length, commentary ? 1 : 0);
+    if (commentary) {
+      assert.match(card.operations[0].text!, /\n💬 Hello$/);
+      assert.equal(card.options.shouldDeliverCommentaryPayloads?.(), false);
+    } else assert.equal(card.options.commentaryProgressEnabled, undefined);
+    await card.close();
+  }
+});
+
+test("latest preamble replaces its predecessor without affecting rows, count, detail or recap", async t => {
+  const tick = mockClock(t);
+  for (const mode of ["plain", "icons", "detailed"] as const) {
+    const card = fixture(mode, { commentary: true, toolRowLimit: 1, recap: true, summary: true });
+    card.start();
+    const item = card.options.onItemEvent;
+    item({ kind: "preamble", itemId: "a", progressText: "Earlier" });
+    await setImmediate();
+    card.tool("read", "completed");
+    card.tool("search", "running", { phase: "update", progressText: "Public detail" });
+    item({ kind: "preamble", itemId: "b", progressText: "Next\n**step**" });
+    item({ kind: "preamble", itemId: "a", hideFromChannelProgress: true });
+    tick(1250);
+    await setImmediate();
+    const content = card.operations.at(-1)!.text!;
+    assert.ok(content.includes((mode === "plain" ? "Progress: " : "💬 ") + "Next \\*\\*step\\*\\*\n\n"));
+    assert.doesNotMatch(content, /Earlier|Label read/);
+    assert.ok(content.endsWith("Label search" + (mode === "detailed" ? " · Public detail" : "")));
+    card.end("completed");
+    item({ kind: "preamble", progressText: "Late" });
+    tick(1250);
+    await setImmediate();
+    assert.equal(card.operations.length, 2);
+    await card.close({ id: "200" });
+    const recap = card.operations.at(-1)!.text!;
+    assert.match(recap, /2 calls|Observed tool calls: 2/);
+    assert.doesNotMatch(recap, /Earlier|Next|Late|Public detail/);
+  }
+});
+
+test("retracted preambles stay hidden and do not update a queued turn", async t => {
+  const tick = mockClock(t);
+  const card = fixture("icons", { commentary: true });
+  card.start();
+  const note = { kind: "preamble" as const, itemId: "n", progressText: "Temporary" };
+  card.options.onItemEvent(note);
+  await setImmediate();
+  card.options.onItemEvent({ ...note, hideFromChannelProgress: true });
+  card.options.onItemEvent(note);
+  tick(1250);
+  await setImmediate();
+  assert.equal(card.operations[1].text, "⏳ Working · 00:01");
+  card.options.onQueuedFollowupAdmitted();
+  card.options.onItemEvent({ ...note, itemId: "other" });
+  tick(1250);
+  await setImmediate();
+  assert.equal(card.operations.length, 2);
+  await card.close();
+});
+
+test("long commentary fits with twelve detailed tool rows", async () => {
+  const card = fixture("detailed", { commentary: true, toolRowLimit: 12 });
+  card.start();
+  card.options.onItemEvent({ kind: "preamble", progressText: "📍*".repeat(300) });
+  for (let i = 0; i < 12; i++) {
+    card.tool(i + "x".repeat(80), "running", { phase: "update", progressText: "z".repeat(100) });
+  }
+  await setImmediate();
+  const content = card.operations[0].text!;
+  assert.ok(content.length <= 1900);
+  assert.match(content, /…\n\n/);
+  assert.equal(content.split("\n").length, 15);
+  await card.close();
 });

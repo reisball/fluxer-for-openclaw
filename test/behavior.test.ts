@@ -129,7 +129,7 @@ const dm = { ...msg, scope: "direct" as const, guildId: undefined };
 const sharedDm = {
   replyToMode: "off", linkPreview: false, includeReplyContext: true, toolProgressMessages: false,
   statusCard: "icons", statusCardReply: true, statusCardSummary: false, statusCardSummaryPlacement: "reply",
-  statusCardRecap: true, statusCardMaxToolRows: 2, showVoiceTranscript: true, voiceTranscriptReply: false,
+  statusCardRecap: true, statusCardCommentary: true, statusCardMaxToolRows: 2, showVoiceTranscript: true, voiceTranscriptReply: false,
   captionedFinalText: true,
 };
 
@@ -199,4 +199,14 @@ test("shared and account DM reactions override bot behavior without affecting co
   assert.deepEqual(inboundTrigger(dm, account, "55")?.behavior,
     { ackReaction: "", ackReactionScope: "direct", statusReactions: { enabled: false } });
   assert.deepEqual(inboundTrigger({ ...msg, mentionedIds: ["55"] }, account, "55")?.behavior, ordinary);
+});
+
+test("card commentary is independently inherited and can be disabled per room and DM", () => {
+  const account = namedAccount({ statusCardCommentary: true, statusCard: "icons" }, {
+    dmPolicy: "pairing", dm: { behavior: { statusCardCommentary: false } },
+    communities: { "11": { rooms: { "33": { behavior: { statusCardCommentary: false } } } } },
+  });
+  assert.equal(inboundTrigger(msg, account, "55")?.behavior?.statusCardCommentary, false);
+  assert.equal(inboundTrigger({ ...msg, channelId: "34" }, account, "55")?.behavior?.statusCardCommentary, true);
+  assert.equal(inboundTrigger(dm, account, "55")?.behavior?.statusCardCommentary, false);
 });
