@@ -1082,6 +1082,10 @@ async function dispatchInboundTurn(
         command: { kind: "text-slash", name: command.candidate.name, body: command.candidate.body, authorized: true },
       } : {}),
       extra: {
+        // Let Core plan implicit message-tool replies with the same effective
+        // DM mode as automatic delivery. Explicit reply targets remain intact.
+        ...(peer.kind === "direct" && account.replyToMode !== undefined
+          ? { ReplyToMode: account.replyToMode } : {}),
         // Keep the platform ID for DM admission and routing. The SDK also uses
         // final SenderId for owner checks, independently of command suppression.
         ...(sender.id !== message.senderId ? {

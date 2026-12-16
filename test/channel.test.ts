@@ -893,7 +893,10 @@ test("DM behavior controls references across text chunks and voice, and tool pro
         text: { chunkText: (text: string) => [text] },
         inbound: {
           ingress: { resolveStable: async () => ({ ingress: { admission: "dispatch" } }) },
-          buildContext: (facts: unknown) => facts,
+          buildContext: (facts: any) => {
+            assert.equal(facts.extra.ReplyToMode, mode === "unset" ? undefined : mode);
+            return facts;
+          },
           dispatch: async ({ delivery, replyOptions }: any) => {
             suppressed = replyOptions.suppressToolProgressMessages;
             await delivery.deliver({ text: "a".repeat(3900) + "b" });

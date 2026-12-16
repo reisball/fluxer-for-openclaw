@@ -25,6 +25,7 @@ const runMessageAction = await bind("message-action-runner", "runMessageAction")
 const createOpenClawTools = await bind("openclaw-tools", "createOpenClawTools");
 const mint = await bind("message-action-turn-capability", "mintMessageActionTurnCapability");
 const revoke = await bind("message-action-turn-capability", "revokeMessageActionTurnCapability");
+const resolveReplyToMode = await bind("reply-threading", "resolveReplyToMode");
 const buildThreadingToolContext = await bind("agent-runner-utils", "buildThreadingToolContext");
 const resolveRuntimePolicySessionKey = await bind("runtime-policy-session-key", "resolveRuntimePolicySessionKey");
 const resolveOutboundSessionRoute = await bind("outbound-session", "resolveOutboundSessionRoute");
@@ -43,12 +44,14 @@ const gatewayFor = origin => origin.replace(/^https:/, "wss:") + "/ws";
 const alpha = { enabled: true, origin, token: "fixture-alpha", dmPolicy: "allowlist", allowFrom: ["40"],
   // Deliberately excludes all DM targets.
   // Only automatic DM replies suppress links. Explicit tool replies still link.
-  channels: { "20": {} }, replyToMode: "all", dm: { behavior: { replyToMode: "off" } },
+  channels: { "20": {} }, replyToMode: "all",
 };
 process.env.FLUXER_BOT_TOKEN = "fixture-flat";
-const beta = { enabled: true, origin, token: "fixture-beta", dmPolicy: "allowlist", allowFrom: ["40"] };
+const beta = { enabled: true, origin, token: "fixture-beta", dmPolicy: "allowlist", allowFrom: ["40"],
+  dm: { behavior: { replyToMode: "all" } },
+};
 const cfg = {
-  channels: { [channel]: { accounts: { alpha, beta } } },
+  channels: { [channel]: { dm: { behavior: { replyToMode: "off" } }, accounts: { alpha, beta } } },
   agents: { list: [{ id: "fixture", default: true, workspace: stateDir }] },
   bindings: ["alpha", "beta"].map(accountId => ({
     agentId: "fixture", match: { channel, accountId }, session: { dmScope: "per-channel-peer" },
@@ -250,7 +253,10 @@ async function checkDm(input) {
   assert.equal(p.AccountId, "alpha");
   assert.equal(p.SenderId, "40");
   assert.equal(p.SessionKey, "agent:fixture:" + channel + ":alpha:direct:40");
-  const toolContext = { ...buildThreadingToolContext({ config: cfg, sessionCtx: p }), currentChatType: p.ChatType };
+  // Mirror the host's reply route: omitting the fallback would default the tool
+  // to off even if the DM override never reached the inbound context.
+  const ReplyToMode = p.ReplyToMode ?? resolveReplyToMode(cfg, channel, p.AccountId, p.ChatType);
+  const toolContext = { ...buildThreadingToolContext({ config: cfg, sessionCtx: { ...p, ReplyToMode } }), currentChatType: p.ChatType };
   assert.equal(toolContext.currentMessageId, p.MessageSid);
   assert.equal(toolContext.currentChannelProvider, channel);
   const runId = "fixture-dm-run";
@@ -263,6 +269,7 @@ async function checkDm(input) {
     config: cfg, disablePluginTools: true, workspaceDir: stateDir, runId, sessionId,
     agentSessionKey: p.SessionKey, runSessionKey: p.SessionKey, requesterAgentIdOverride: "fixture",
     agentChannel: channel, agentAccountId: p.AccountId, agentTo: p.OriginatingTo,
+    replyToMode: toolContext.replyToMode,
     currentChannelId: toolContext.currentChannelId, currentMessageId: toolContext.currentMessageId,
     currentChatType: p.ChatType, requesterSenderId: p.SenderId, messageActionTurnCapability: token,
   }).find(tool => tool.name === "message");
@@ -315,8 +322,15 @@ async function checkDm(input) {
     }
 
     count = posts.length;
-    await message.execute("fixture-message-dm-implicit-target", { action: "send", message: "Implicit current DM" });
+    const implicit = await message.execute("fixture-message-dm-implicit-target", { action: "send", message: "Implicit current DM" });
     assert.deepEqual(postsSince(count), [["alpha", "22", "Implicit current DM", undefined]]);
+
+    count = posts.length;
+    if (implicit.details?.sourceReplyRoute != null) assert.equal(implicit.details.sourceReplyRoute, "current-source");
+    assert.equal(toolContext.replyToMode, "off");
+    await message.execute("fixture-message-dm-implicit-voice", { action: "send", media: opusFile, asVoice: true });
+    assert.deepEqual(postsSince(count), [["alpha", "22", undefined, undefined]]);
+    assert.equal(posts.at(-1).fields.flags, 8192);
 
     count = posts.length;
     const emoji = "<a:party:123456789012345678>";
@@ -354,7 +368,7 @@ async function checkDm(input) {
     assert.deepEqual(posts.at(-1).bytes, opus);
 
     count = posts.length;
-    await message.execute("fixture-message-dm-media", { ...send, message: "Tool DM attachment", filePath: fixtureFile });
+    await message.execute("fixture-message-dm-media", { action: "send", message: "Tool DM attachment", filePath: fixtureFile });
     assert.deepEqual(postsSince(count), [["alpha", "22", "Tool DM attachment", undefined]]);
     assert.equal(posts.at(-1).bytes.toString(), "fixture bytes\n");
     assert.ok(replay, "native host used the real queued payload adapter");
@@ -702,6 +716,7 @@ const botTarget = { cfg: botCfg, accountId: "beta", to: channel + ":22" };
 let botProof;
 const botRun = start("beta", botCfg, async ({ ctxPayload: p }) => {
   assert.equal(p.CommandInterpretationSuppressed, true);
+  assert.equal(p.ReplyToMode, "all", "account DM override wins over shared off");
   const toolContext = { ...buildThreadingToolContext({ config: botCfg, sessionCtx: p }), currentChatType: p.ChatType };
   botProof = await plugin.actions.prepareSendPayload({ ctx: { cfg: botCfg, channel, accountId: "beta",
     agentId: "fixture", requesterAccountId: "beta", requesterSenderId: p.SenderId, sessionKey: p.SessionKey,
