@@ -149,12 +149,14 @@ Each receiving account tracks each sending bot separately per channel, including
 
 ## Inherit chat behavior
 
-Behavior settings decide how the bot handles a message that has already passed Fluxer permissions, routing and access filters. Set a default once, then override only what differs in a community, a kind of channel, a category or a single channel.
+Behavior settings decide how the bot handles a message that has already passed Fluxer permissions, routing and access filters. Set a default once, then override only what differs in one-to-one DMs, a community, a kind of channel, a category or a single channel.
 
 | Scope | Location | Applies to |
 | --- | --- | --- |
 | Shared defaults | `channels.fluxer-for-openclaw.behavior` | Every named bot. For the default bot, this block is its bot scope. |
 | Bot | `behavior` on the bot | Every conversation of this bot, including DMs |
+| Shared [DM behavior](#customize-one-to-one-dms) | `channels.fluxer-for-openclaw.dm.behavior` | One-to-one DMs on all bots |
+| Bot DM behavior | `accounts.<id>.dm.behavior` under `channels.fluxer-for-openclaw` | One-to-one DMs on this named bot |
 | Community | `communities.<community-id>.behavior` on the bot | Every channel in that community |
 | Channel class | `communities.<community-id>.channelClasses.text`, `.privateText` or `.voice` | Channels of that [class](#how-channels-are-classified) in that community |
 | Category | `communities.<community-id>.categories.<category-id>.behavior` | Text and voice channels in that category |
@@ -175,6 +177,27 @@ The bot’s settings are at `channels.fluxer-for-openclaw` for the default bot a
 | `showVoiceTranscript`, `voiceTranscriptReply`, `captionedFinalText` | `false` | [Voice notes and transcripts](#use-voice-notes-and-transcripts) |
 
 Values use the same types and ranges as the matching bot settings. `replyToMode` cannot be reset: once a scope sets it, a more specific scope can choose `off`, `first` or `all` but not the unset default. All other settings, including access filters, DM policy, attachment limits, voice timeouts, `botRequireMention` and `botLoop`, exist only at bot level.
+
+### Customize one-to-one DMs
+
+To turn off automatic reply links in DMs without changing community replies, merge this fragment into `channels.fluxer-for-openclaw`. The named bot `support` is an example of an exception: it links only its first successful automatic post and inherits the shared DM settings for link previews and cards.
+
+```json
+{
+  "dm": {
+    "behavior": { "replyToMode": "off", "linkPreview": false, "statusCard": "icons" }
+  },
+  "accounts": {
+    "support": {
+      "dm": { "behavior": { "replyToMode": "first" } }
+    }
+  }
+}
+```
+
+For each field, the named bot’s `dm.behavior` wins over shared `dm.behavior`, which wins over the bot’s ordinary settings. The default bot uses the shared DM block directly. Omit both DM blocks to keep existing behavior. Private community channels are **not** DMs.
+
+All [behavior fields](#inherit-chat-behavior) except `requireMention` are available. This does not [enable DMs](#admit-one-to-one-dms), grant access or change pairing. `replyToMode` controls automatic text, file and voice replies only: `off`, `first` or `all` follow the [usual rules](#choose-reply-links-quoted-text-and-status-cards). Explicit `replyTo` requests, `statusCardReply`, `voiceTranscriptReply` and incoming quotes (`includeReplyContext`) remain independent.
 
 ### Example: a project community
 
@@ -263,7 +286,7 @@ For each field, the plugin uses the first source in this list that sets it. Path
 | 10 | Built-in defaults | All |
 
 - **The root `behavior` block has two roles.** For the default bot it is row 6, so it outranks the default bot’s flat settings and private text mode. For named bots it is row 9, so anything a named bot sets outranks it, including flat settings and private text mode.
-- **Rows 1–5 apply only in community channels**, and only for communities listed under the receiving bot’s `communities`. DMs use rows 6, 8, 9 and 10. Admitted DMs never require a mention.
+- **Rows 1–5 apply only in community channels**, and only for communities listed under the receiving bot’s `communities`. DMs check [DM overrides](#customize-one-to-one-dms) first, then rows 6, 8, 9 and 10. Admitted DMs never require a mention.
 - **Bot senders** follow `botRequireMention`. No `requireMention` value in this list applies to them.
 - Rows 2 and 7 keep older configurations working. See [Compatibility with earlier settings](#compatibility-with-earlier-settings).
 
@@ -291,7 +314,7 @@ Channel classes and categories depend on a channel lookup. The plugin makes it f
 
 ## Compatibility with earlier settings
 
-Configurations written for earlier versions work unchanged. **No migration is required**, and the plugin never rewrites configuration files. Earlier settings keep the positions shown in [Behavior precedence](#behavior-precedence), so a configuration without `behavior` or `communities` behaves as it did before.
+Configurations written for earlier versions work unchanged. **No migration is required**, and the plugin never rewrites configuration files. Earlier settings keep the positions shown in [Behavior precedence](#behavior-precedence), so a configuration without `behavior`, `dm` or `communities` behaves as it did before.
 
 ### Flat behavior settings
 
@@ -404,7 +427,7 @@ DMs use OpenClaw’s native text handling without reaction menus. Explicit value
 
 ## Admit one-to-one DMs
 
-Fluxer must permit the DM. Set `dmPolicy` and `allowFrom` (default `[]`) on the receiving bot and supply a matching binding. Community access and command grants do not open DMs. Group DMs are unsupported.
+Fluxer must permit the DM. Set `dmPolicy` and `allowFrom` (default `[]`) on the receiving bot and supply a matching binding. Community access and command grants do not open DMs. Group DMs are unsupported. To change replies after admission, see [Customize one-to-one DMs](#customize-one-to-one-dms).
 
 | `dmPolicy` | Who can reach the agent |
 | --- | --- |

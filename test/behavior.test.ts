@@ -124,3 +124,47 @@ test("explicit room tool progress overrides inherited false", () => {
   assert.equal(inboundTrigger(msg, account, "55")?.behavior?.toolProgressMessages, true);
   assert.equal(inboundTrigger({ ...msg, channelId: "34" }, account, "55")?.behavior?.toolProgressMessages, false);
 });
+
+const dm = { ...msg, scope: "direct" as const, guildId: undefined };
+const sharedDm = {
+  replyToMode: "off", linkPreview: false, includeReplyContext: true, toolProgressMessages: false,
+  statusCard: "icons", statusCardReply: true, statusCardSummary: false, statusCardSummaryPlacement: "reply",
+  statusCardRecap: true, statusCardMaxToolRows: 2, showVoiceTranscript: true, voiceTranscriptReply: false,
+  captionedFinalText: true,
+};
+
+test("shared DM behavior applies to default and named bots without enabling DMs or changing community behavior", () => {
+  const ordinary = { replyToMode: "first", linkPreview: true, requireMention: true };
+  const root = {
+    behavior: ordinary, dm: { behavior: sharedDm }, dmPolicy: "pairing",
+    accounts: { alpha: { dmPolicy: "pairing" }, disabled: {} },
+  };
+  const cfg = { channels: { "fluxer-for-openclaw": root } };
+  for (const id of ["default", "alpha"]) {
+    const bot = resolveAccount(cfg, {}, id);
+    const turn = inboundTrigger(dm, bot, "55");
+    assert.equal(turn?.requireMention, false);
+    assert.deepEqual(turn?.behavior, { ...ordinary, ...sharedDm });
+    assert.equal(inboundTrigger(msg, bot, "55"), undefined);
+    assert.deepEqual(inboundTrigger({ ...msg, mentionedIds: ["55"] }, bot, "55", "private",
+      { kind: "text", textVisibility: "private" })?.behavior, ordinary);
+  }
+  assert.equal(inboundTrigger(dm, resolveAccount(cfg, {}, "disabled"), "55"), undefined);
+});
+
+test("DM fields fall back independently from account DM to shared DM to existing bot behavior", () => {
+  const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
+    behavior: { linkPreview: true, statusCard: "off" },
+    dm: { behavior: { replyToMode: "off", linkPreview: false, showVoiceTranscript: true } },
+    accounts: { alpha: {
+      dmPolicy: "pairing", statusCard: "plain", includeReplyContext: true,
+      behavior: { replyToMode: "all", linkPreview: true, statusCard: "icons" },
+      dm: { behavior: { replyToMode: "first", showVoiceTranscript: false } },
+    } },
+  } } }, {}, "alpha");
+  const ordinary = { replyToMode: "all", linkPreview: true, statusCard: "icons", includeReplyContext: true };
+  assert.deepEqual(inboundTrigger(dm, account, "55")?.behavior,
+    { ...ordinary, replyToMode: "first", linkPreview: false, showVoiceTranscript: false });
+  assert.deepEqual(inboundTrigger({ ...msg, mentionedIds: ["55"] }, account, "55")?.behavior, ordinary);
+  assert.deepEqual(inboundTrigger(dm, namedAccount({}, { dmPolicy: "pairing", behavior: ordinary }), "55")?.behavior, ordinary);
+});

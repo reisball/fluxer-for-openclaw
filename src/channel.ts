@@ -290,6 +290,7 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
   return {
     behaviorConfig: {
       defaults: named ? root?.behavior : undefined, legacyAccount, account: raw?.behavior,
+      dm: named ? { ...root?.dm?.behavior, ...raw?.dm?.behavior } : raw?.dm?.behavior,
       communities: raw?.communities,
     } as BehaviorConfig,
     accountId: id,
@@ -457,7 +458,7 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
   const reply = isId(message.referenceId) && message.referencedAuthorId === botId;
   const privateMode = usesLegacyPrivateMention(account, message);
   const behavior = behaviorOverrides(account.behaviorConfig, {
-    guildId: direct ? undefined : message.guildId,
+    direct, guildId: direct ? undefined : message.guildId,
     channelId: message.channelId, metadata,
     legacyPrivateMention: privateMode ? privateVisibility !== "private" : undefined,
     // Preserve the legacy opt-in's precedence over the old channel map.

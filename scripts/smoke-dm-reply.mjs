@@ -42,7 +42,8 @@ const nextOrigin = "https://next.fluxer.invalid";
 const gatewayFor = origin => origin.replace(/^https:/, "wss:") + "/ws";
 const alpha = { enabled: true, origin, token: "fixture-alpha", dmPolicy: "allowlist", allowFrom: ["40"],
   // Deliberately excludes all DM targets.
-  channels: { "20": {} }, replyToMode: "off",
+  // Only automatic DM replies suppress links. Explicit tool replies still link.
+  channels: { "20": {} }, replyToMode: "all", dm: { behavior: { replyToMode: "off" } },
 };
 process.env.FLUXER_BOT_TOKEN = "fixture-flat";
 const beta = { enabled: true, origin, token: "fixture-beta", dmPolicy: "allowlist", allowFrom: ["40"] };
@@ -435,6 +436,7 @@ try {
   socket.message("101", 1);
   await waitFor(() => done);
   assert.equal(posts.at(-1).fields.content, "Automatic DM reply");
+  assert.equal(posts.at(-1).fields.message_reference, undefined, "DM off overrides bot all");
   if (finalRouting) {
     const { deliverAgentCommandResult } = await hostModule("delivery.runtime.js");
     const key = observed[0].sessionKey;

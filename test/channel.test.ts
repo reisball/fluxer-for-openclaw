@@ -502,7 +502,7 @@ test("inbound status writes stay bound to their own destination and never block 
   }
 });
 
-test("summary follows the last SDK-confirmed final and only includes enabled sections", async t => {
+function mockMultipartDeliverySdk(t: { after: (fn: () => void) => void }) {
   // Tests run without the OpenClaw peer installed. These fixture modules model
   // the public adapter result and classification signatures; release package
   // verification uses the actual 2026.11.12 SDK.
@@ -526,6 +526,11 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
     export function resolveOutboundMediaAccessForConfig() { return { localRoots: ["/fixture"] }; }
     export async function loadOutboundMediaFromUrl(url) { return { buffer: Buffer.from(url.split(",")[1], "base64") }; }
   `;
+  return wavUrl;
+}
+
+test("summary follows the last SDK-confirmed final and only includes enabled sections", async t => {
+  const wavUrl = mockMultipartDeliverySdk(t);
   for (const scenario of [
     "default", "both", "details only", "neither", "no progress", "pending", "queued", "no final", "notice only",
     "empty", "partial final", "failed final", "missing settled receipt", "dispatch throws", "delete fails",
@@ -844,6 +849,63 @@ test("one-to-one DMs use native admission and the sender's direct route before a
   assert.deepEqual(routedSenders, ["55", "33"]);
   assert.equal(contexts, 1);
   assert.deepEqual(sent, [["77", "Reply in the DM", dm.id]]);
+});
+
+test("DM behavior controls references across text chunks and voice, and tool progress", async t => {
+  // Named DM routes and reply planning use the real peer SDK.
+  try {
+    import.meta.resolve("openclaw/plugin-sdk/routing");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND") throw error;
+    return t.skip("Requires an installed OpenClaw peer SDK");
+  }
+  const mediaUrl = mockMultipartDeliverySdk(t);
+  const dm = { ...message, scope: "direct" as const, guildId: undefined, channelId: "77", mentionedIds: [] };
+  for (const [mode, shared, local, refs, suppress] of [
+    ["unset", { toolProgressMessages: false }, {}, [dm.id, dm.id, dm.id], true],
+    ["off", { replyToMode: "off" }, {}, [undefined, undefined, undefined], false],
+    ["first", { replyToMode: "all" }, { replyToMode: "first" }, [dm.id, undefined, undefined], false],
+    ["all", { replyToMode: "off", toolProgressMessages: false },
+      { replyToMode: "all", toolProgressMessages: true }, [dm.id, dm.id, dm.id], false],
+  ] as const) {
+    await t.test(mode, async () => {
+      const cfg = { channels: { [channel]: {
+        dm: { behavior: shared },
+        accounts: { lab: { ...config.channels[channel], token: "fixture", dmPolicy: "allowlist",
+          allowFrom: ["33"], ...(mode === "all" ? { replyToMode: "off" } : {}), dm: { behavior: local } } },
+      } } };
+      const resolved = resolveAccount(cfg, {}, "lab");
+      const sent: unknown[][] = [];
+      const record = (target: string, part: number | "voice", replyTo?: string) => {
+        sent.push([target, part, replyTo]);
+        return String(200 + sent.length);
+      };
+      const transport = {
+        botId: "44", signal: new AbortController().signal, typing: async () => {},
+        voiceLimits: { maxBytes: 1_000_000, maxSeconds: 30 },
+        send: async (target: string, text: string, replyTo?: string) => record(target, text.length, replyTo),
+        sendVoice: async (target: string, _bytes: Buffer, _metadata: unknown, replyTo?: string) =>
+          record(target, "voice", replyTo),
+      };
+      let suppressed: boolean | undefined;
+      const ctx = { cfg, account: resolved, channelRuntime: {
+        routing: { resolveAgentRoute: () => ({ agentId: resolved.agentId, sessionKey: "fixture", matchedBy: "binding.peer" }) },
+        text: { chunkText: (text: string) => [text] },
+        inbound: {
+          ingress: { resolveStable: async () => ({ ingress: { admission: "dispatch" } }) },
+          buildContext: (facts: unknown) => facts,
+          dispatch: async ({ delivery, replyOptions }: any) => {
+            suppressed = replyOptions.suppressToolProgressMessages;
+            await delivery.deliver({ text: "a".repeat(3900) + "b" });
+            await delivery.deliver({ mediaUrl, audioAsVoice: true });
+          },
+        },
+      } };
+      await dispatchInbound(ctx, transport as any, dm, () => {});
+      assert.deepEqual(sent, [["77", 3900, refs[0]], ["77", 1, refs[1]], ["77", "voice", refs[2]]]);
+      assert.equal(suppressed, suppress);
+    });
+  }
 });
 
 test("bot DMs require an exact bot ID, SDK admission, confirmed participant and loop budget", async () => {
