@@ -4,6 +4,7 @@
 
 ### Added
 
+- List, pin and unpin messages in authorized community text channels using the OpenClaw message tool (#156).
 - Configure one-to-one replies, link previews, quoted context, status cards, tool progress and voice behavior with shared and per-account `dm.behavior` overrides (#158).
 
 ## 0.3.8 — Release candidate

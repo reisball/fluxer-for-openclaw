@@ -1260,6 +1260,93 @@ test("native DELETE targets only the returned message ID, without a body, redire
   }
 });
 
+test("channel pins: list one page and return only the pin summary fields", async (t) => {
+  const before = "2026-03-05T14:00:00.000Z";
+  const pinnedAt = "2026-03-04T12:34:56.000Z";
+  const item = { message: { ...message, id: "501" }, pinned_at: pinnedAt, pinned_by: "77" };
+  const { calls, promise } = setup(t, { onPrivacyRead: () => Response.json({ items: [item], has_more: true }) });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const count = calls.length;
+  assert.deepEqual(await transport.listPins("20", { limit: 1, before }), {
+    pins: [{ messageId: "501", authorId: "40", content: message.content, pinnedAt }],
+    hasMore: true,
+  });
+  assert.equal(calls.length, count + 1);
+  const { url, init } = calls[count];
+  const target = new URL(url);
+  assert.deepEqual([...target.searchParams].sort(), [["before", before], ["limit", "1"]]);
+  target.search = "";
+  assert.equal(target.href, origin + "/api/v1/channels/20/messages/pins");
+  assert.equal(init.method, "GET");
+  assert.equal(init.body, undefined);
+  assert.equal(init.redirect, "error");
+  assert.equal(new Headers(init.headers).get("Authorization"), "Bot " + token);
+});
+
+test("channel pins: reject malformed pages and never return partial cross-channel results", async (t) => {
+  const item = { message: { ...message, id: "501" }, pinned_at: "2026-03-04T12:34:56.000Z" };
+  const other = { ...item, message: { ...message, id: "502", channel_id: "21" } };
+  let page: unknown = { items: [], has_more: false };
+  const { promise } = setup(t, { onPrivacyRead: () => Response.json(page) });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  assert.deepEqual(await transport.listPins("20", {}), { pins: [], hasMore: false });
+  for (page of [
+    { items: [item, other], has_more: false },
+    { items: {}, has_more: false },
+    { items: [item], has_more: "false" },
+    { items: [{ pinned_at: item.pinned_at }], has_more: false },
+  ]) {
+    await assert.rejects(transport.listPins("20", {}));
+  }
+});
+
+test("channel pins: PUT and DELETE send no body and require 204", async (t) => {
+  let status = 204;
+  const { calls, promise } = setup(t, { onPrivacyRead: () => new Response(null, { status }) });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  for (const pinned of [true, false]) {
+    for (status of [204, 200]) {
+      const count = calls.length;
+      const result = transport.setPinned("20", "501", pinned);
+      if (status === 204) assert.equal(await result, undefined);
+      else await assert.rejects(result);
+      assert.equal(calls.length, count + 1);
+      const { url, init } = calls[count];
+      assert.equal(url, origin + "/api/v1/channels/20/pins/501");
+      assert.equal(init.method, pinned ? "PUT" : "DELETE");
+      assert.equal(init.body, undefined);
+      assert.equal(init.redirect, "error");
+      assert.equal(new Headers(init.headers).get("Authorization"), "Bot " + token);
+    }
+  }
+});
+
+test("channel pins: GET, PUT and DELETE reject 403, 404 and 429 without retry", async (t) => {
+  let status = 403;
+  const { calls, promise } = setup(t, { onPrivacyRead: () => new Response(null, { status }) });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  for (status of [403, 404, 429]) {
+    for (const request of [
+      () => transport.listPins("20", {}),
+      () => transport.setPinned("20", "501", true),
+      () => transport.setPinned("20", "501", false),
+    ]) {
+      const count = calls.length;
+      if (status === 404) await assert.rejects(request());
+      else await assert.rejects(request(), status === 403 ? /permission/i : /rate/i);
+      assert.equal(calls.length, count + 1);
+    }
+  }
+});
+
 test("bot opens or reuses only the exact one-to-one recipient's channel", async (t) => {
   const ids = new Map([["601", "501"], ["602", "502"]]);
   const peers: string[] = [];
