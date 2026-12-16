@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.10 — Release candidate
 
 ### Added
 
@@ -10,7 +10,7 @@
 
 - Honor DM `replyToMode` when OpenClaw automatically links message-tool sends to the current message. Explicit replies still work (#163).
 
-## 0.3.9 — Release candidate
+## 0.3.9 — 2026-12-16
 
 ### Added
 
