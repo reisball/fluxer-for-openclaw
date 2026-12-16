@@ -486,6 +486,14 @@ try {
     registry.channels.push({ pluginId: channel, plugin, source: join(staged, "dist/index.js") });
     setActivePluginRegistry(registry, "fluxer-fixture");
     try {
+      const resolvePrompt = await bind("runtime-capabilities", "resolveRuntimeChannelPromptContext");
+      const hintsFor = provider => resolvePrompt({ cfg, channel: provider, accountId: "beta" }).messageToolHints?.join(" ") ?? "";
+      const hints = hintsFor(channel);
+      assert.match(hints, /action=send/);
+      assert.match(hints, /<@USER_ID>.*fluxerMentionUserIds/);
+      assert.match(hints, /single text message in a community channel/);
+      assert.doesNotMatch(hintsFor("discord"), /fluxerMentionUserIds/);
+
       // The global owner list names the provider before the Fluxer account.
       // An account key can also be the name of another provider.
       const { resolveCommandAuthorizationAsync } = await sdk("command-auth-native");
