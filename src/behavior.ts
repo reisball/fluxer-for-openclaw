@@ -7,6 +7,7 @@ export const behaviorKeys = [
 
 type LegacyBehavior = Partial<Record<typeof behaviorKeys[number], any>>;
 export type Behavior = LegacyBehavior & {
+  statusCardCommentary?: boolean;
   ackReaction?: string;
   ackReactionScope?: "group-mentions" | "group-all" | "direct" | "all" | "off" | "none";
   statusReactions?: { enabled: boolean };

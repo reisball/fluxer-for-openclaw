@@ -175,10 +175,11 @@ The bot’s settings are at `channels.fluxer-for-openclaw` for the default bot a
 | `includeReplyContext` | `false` | [Replies and previews](#choose-reply-links-quoted-text-and-status-cards) |
 | `ackReaction`, `ackReactionScope`, `statusReactions.enabled` | OpenClaw message settings | [Automatic message reactions](#automatic-message-reactions) |
 | `toolProgressMessages` | Unset (automatic) | [Live status cards](#live-status-cards) |
+| `statusCardCommentary` | `false` | [Live status cards](#live-status-cards) |
 | `statusCard`, `statusCardReply`, `statusCardSummary`, `statusCardSummaryPlacement`, `statusCardRecap`, `statusCardMaxToolRows` | `off`, `false`, `true`, `append`, `false`, `5` | [Live status cards](#live-status-cards) |
 | `showVoiceTranscript`, `voiceTranscriptReply`, `captionedFinalText` | `false` | [Voice notes and transcripts](#use-voice-notes-and-transcripts) |
 
-Set automatic reaction overrides only in the behavior scopes above, not as flat bot settings. Other fields use the same types and ranges as the matching bot settings. `replyToMode` cannot be reset: once a scope sets it, a more specific scope can choose `off`, `first` or `all` but not the unset default. All other settings, including access filters, DM policy, attachment limits, voice timeouts, `botRequireMention` and `botLoop`, exist only at bot level.
+Set `statusCardCommentary` and automatic reaction overrides only in the behavior scopes above, not as flat bot settings. Other fields use the same types and ranges as the matching bot settings. `replyToMode` cannot be reset: once a scope sets it, a more specific scope can choose `off`, `first` or `all` but not the unset default. All other settings, including access filters, DM policy, attachment limits, voice timeouts, `botRequireMention` and `botLoop`, exist only at bot level.
 
 ### Customize one-to-one DMs
 
@@ -351,7 +352,7 @@ Private text mode ignores per-channel mention settings in its communities. After
 
 ## Choose reply links, quoted text and status cards
 
-Every setting in this section is a [behavior field](#inherit-chat-behavior). Set it in a `behavior` block at any scope, or as a flat bot setting. Typing indicators run during dispatch independently of cards. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.
+Every setting in this section is a [behavior field](#inherit-chat-behavior). Set it in a `behavior` block at any scope, or as a flat bot setting (except `statusCardCommentary`, which is behavior-only). Typing indicators run during dispatch independently of cards. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
@@ -372,22 +373,26 @@ To show tool activity and public progress updates, add these settings to a `beha
   "behavior": {
     "statusCard": "detailed",
     "statusCardMaxToolRows": 3,
+    "statusCardCommentary": true,
     "statusCardSummaryPlacement": "reply"
   }
 }
 ```
 
-With cards enabled, the plugin requests structured progress in place of default standalone tool updates. A visible tool call starts a temporary **Working** message. The bot edits it in place, refreshing elapsed time about every ten seconds between updates, and tries to delete it when dispatch ends. Time starts at dispatch, after inbound media preparation. A turn without visible tool calls can still have a summary.
+With cards enabled, the plugin requests structured progress in place of default standalone tool updates. A visible tool call or an enabled commentary update starts a temporary **Working** message. The bot edits it in place, refreshing elapsed time about every ten seconds between updates, and tries to delete it when dispatch ends. Time starts at dispatch, after inbound media preparation. A turn without visible tool calls can still have a summary.
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
 | `statusCard` | `off` | `plain` shows tool labels and states as text. `icons` uses compact symbols. `detailed` shows short updates while a tool runs if OpenClaw marks the progress text as public to the channel. |
 | `toolProgressMessages` | Unset (automatic) | Set in a `behavior` block or channel class. When unset, routine standalone tool lines are suppressed while a live card is active. Set `false` to suppress them even without a card, or `true` to permit normal OpenClaw delivery even with a card. Card rows and counts are independent. OpenClaw still delivers exceptions such as approval prompts, user questions, and media. |
+| `statusCardCommentary` | `false` | Show the latest complete assistant progress note under the timer (💬 in `icons` and `detailed`, “Progress:” in `plain`). Use a `behavior` block or channel class. No effect with cards off. |
 | `statusCardReply` | `false` | Set to `true` to link the temporary card to the triggering message without pinging the author. |
 | `statusCardMaxToolRows` | `5` | Show the most recently started calls in start order. Choose an integer from 1 to 12. |
 | `statusCardSummary` | `true` | Show elapsed time and total observed tool calls, including calls beyond the row limit. |
 | `statusCardSummaryPlacement` | `append` | Edit the last confirmed plain-text chunk if the summary fits. Otherwise send a separate reply, as for voice or files. Choose `reply` to always use a separate reply. |
 | `statusCardRecap` | `false` | Include a separate breakdown of calls grouped by tool and outcome. This works even if the summary is off. |
+
+Commentary uses only structured OpenClaw preambles. Each update replaces the previous line (up to 240 characters after formatting), without using a tool row or changing counts, summaries or recaps. No verbose mode is required. With this option on, the card takes over standalone preamble progress even when `toolProgressMessages` allows separate tool lines. Models and runtimes that do not emit preambles show no extra line. Ordinary streamed reply text is unchanged.
 
 Cards exclude hidden calls and never use tool arguments or results as progress text. Anyone who can read the conversation can see public updates. Summaries and recaps require cards to be enabled and a confirmed final reply. A failed summary edit is not retried as a separate post.
 

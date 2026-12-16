@@ -435,6 +435,15 @@ const started = plugin.gateway.startAccount({
         }
         if (ctxPayload.MessageSid === "11" || ctxPayload.MessageSid === "12") {
           replyOptions.onPreparedAgentRunStart({ runId: "fixture", transcriptStart: null });
+          if (ctxPayload.MessageSid === "11") {
+            assert.equal(replyOptions.commentaryProgressEnabled, true);
+            assert.equal(replyOptions.shouldDeliverCommentaryPayloads(), false);
+          } else {
+            assert.equal(replyOptions.shouldDeliverCommentaryPayloads, undefined);
+          }
+          assert.equal(replyOptions.onItemEvent({ kind: "preamble", itemId: "note",
+            phase: "end", progressText: "Checking public references" }), false);
+          replyOptions.onItemEvent({ kind: "preamble", itemId: "later", phase: "update", progressText: "Partial text" });
           replyOptions.onItemEvent({ kind: "tool", toolCallId: "alpha", phase: "update", name: "web_search",
             status: "running", progressText: "Checking sources", meta: "private search arguments" });
           for (let i = 0; i < 7; i++) {
@@ -796,6 +805,7 @@ try {
 
   // Exercise the packaged adapter with the released SDK's real dispatcher
   // and delivery observer. Only progress and model reply production are faked.
+  resolved.behaviorConfig.account = { statusCardCommentary: true };
   resolved.statusCard = "icons";
   resolved.statusCardRecap = true;
   resolved.statusCardMaxToolRows = 8;
@@ -817,8 +827,8 @@ try {
   delete cfg.messages;
   const card = JSON.parse(posts[6]);
   assert.equal(card.message_reference, undefined);
-  assert.equal(card.content.split("\n").slice(2).length, 8);
-  assert.match(card.content, /^⏳ Working · 00:00\n\n/);
+  assert.equal(card.content.split("\n").slice(3).length, 8);
+  assert.match(card.content, /^⏳ Working · 00:00\n💬 Checking public references\n\n/);
   assert.match(card.content, /🔎 ⏳ Web Search/);
   assert.doesNotMatch(card.content, /private search arguments|Checking sources|Running:|⏱️|OpenClaw/);
   assert.equal(JSON.parse(posts[7]).content, firstFinalChunk);
@@ -830,6 +840,8 @@ try {
   assert.match(summary.content, /🔎 ❔ Web Search ×7/);
   assert.deepEqual(summary.allowed_mentions, { parse: [], replied_user: false });
 
+  assert.doesNotMatch(summary.content, /Checking public references/);
+  delete resolved.behaviorConfig.account;
   resolved.statusCard = "detailed";
   resolved.statusCardReply = true;
   resolved.statusCardSummaryPlacement = "append";
@@ -840,7 +852,7 @@ try {
   assert.equal(detailed.message_reference.message_id, "12");
   assert.deepEqual(detailed.allowed_mentions, { parse: [], replied_user: false });
   assert.match(detailed.content, /🔎 ⏳ Web Search · Checking sources/);
-  assert.doesNotMatch(detailed.content, /private search arguments/);
+  assert.doesNotMatch(detailed.content, /private search arguments|Checking public references/);
   assert.equal(JSON.parse(posts[11]).content, firstFinalChunk);
   assert.equal(JSON.parse(posts[12]).content, "reply");
   assert.match(edits[0].content, /^reply\n\n⏱️ [0-9:]+ · 8 calls$/);
