@@ -123,3 +123,23 @@ test("native Fluxer schema accepts scoped behavior and rejects invalid nested va
   assert.equal(accepts({ wrong: {} }), false);
   assert.equal(accepts({ "11": { rooms: { "33": { behavior: { statusCard: "invalid" } } } } }), false);
 });
+
+test("DM scopes accept the behavior fields except mention rules, never access or routing options", {
+  skip: !hasSdk && "Requires an installed OpenClaw peer SDK",
+}, async () => {
+  const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
+  const { requireMention, ...fields } = schema.properties.behavior.properties;
+  assert.deepEqual(schema.properties.dm.properties.behavior.properties, fields);
+  for (const wrap of [(dm: unknown) => ({ dm }), (dm: unknown) => ({ accounts: { alpha: { dm } } })]) {
+    const accepts = (dm: unknown) => validateJsonSchemaValue({ schema, value: wrap(dm) }).ok;
+    for (const replyToMode of ["off", "first", "all"]) {
+      assert.ok(accepts({ behavior: { replyToMode, statusCard: "icons", toolProgressMessages: false } }));
+    }
+    assert.ok(accepts({ behavior: {} }));
+    assert.equal(accepts({ replyToMode: "off" }), false);
+    for (const behavior of [{ replyToMode: "none" }, { replyToMode: null }, { statusCardMaxToolRows: 13 },
+      { requireMention: false }, { dmPolicy: "open" }, { allowFrom: ["*"] }, { agentId: "other" }]) {
+      assert.equal(accepts({ behavior }), false, JSON.stringify(behavior));
+    }
+  }
+});
