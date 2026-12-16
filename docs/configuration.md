@@ -501,9 +501,11 @@ For another OpenClaw bot to reply, configure [inbound bot admission and a bindin
 
 Automatic replies use the receiving bot. For explicit OpenClaw `message` actions, select the intended `accountId` and use a numeric channel ID or `fluxer-for-openclaw:<channel-id>` as the target. The plugin checks the destination community and channel against that account’s filters. Inbound sender and mention rules do not limit destinations. It never switches bots to bypass a denial.
 
+**Agent guidance.** In Fluxer, OpenClaw supplies short message tool hints for reply links, Markdown, voice notes, mentions, reactions, stickers, polls and pins. These hints do not enable actions or grant access. In DMs only `send` is available. In a community text channel, `read` retrieves a [poll](#native-polls) by message ID, not chat history.
+
 ### Explicit outbound user mentions
 
-A visible tag alone does not ping a user or bot. The plugin gives agents in Fluxer a reminder to use the `message` tool for intentional pings. This is guidance, not automatic notification.
+A visible tag alone does not ping a user or bot. Use the `message` tool for intentional pings.
 
 For example, to reply to one person and ping someone else, set `replyTo` to the original message ID. Start the text with the intended recipient’s tag and include that recipient’s ID in `fluxerMentionUserIds`:
 
