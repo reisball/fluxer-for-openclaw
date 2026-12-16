@@ -4,6 +4,7 @@
 
 ### Added
 
+- Guide agents in Fluxer to use explicit user and bot mentions without changing ping behavior (#189).
 - Show the latest assistant progress note in a live status card with `behavior.statusCardCommentary` (off by default, #167).
 
 ## 0.3.10 — Release candidate

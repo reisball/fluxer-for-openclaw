@@ -198,6 +198,12 @@ export const plugin = {
       captionedFinalText: false,
     } },
   } as const,
+  agentPrompt: {
+    messageToolHints: () => [
+      "- Fluxer mentions: to ping a user or bot, use `message` with `action=send`. Start the message with `<@USER_ID>` and include the same ID in `fluxerMentionUserIds`. A tag alone does not ping.",
+      "- Use `fluxerMentionUserIds` only for a single text message in a community channel, not for DMs, media, or split messages.",
+    ],
+  },
   pairing: { idLabel: "Fluxer user ID" },
   config: {
     listAccountIds,
