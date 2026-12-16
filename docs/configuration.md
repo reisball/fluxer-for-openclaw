@@ -173,11 +173,12 @@ The bot’s settings are at `channels.fluxer-for-openclaw` for the default bot a
 | `replyToMode` | Unset | [Replies and previews](#choose-reply-links-quoted-text-and-status-cards) |
 | `linkPreview` | `true` | [Replies and previews](#choose-reply-links-quoted-text-and-status-cards) |
 | `includeReplyContext` | `false` | [Replies and previews](#choose-reply-links-quoted-text-and-status-cards) |
+| `ackReaction`, `ackReactionScope`, `statusReactions.enabled` | OpenClaw message settings | [Automatic message reactions](#automatic-message-reactions) |
 | `toolProgressMessages` | Unset (automatic) | [Live status cards](#live-status-cards) |
 | `statusCard`, `statusCardReply`, `statusCardSummary`, `statusCardSummaryPlacement`, `statusCardRecap`, `statusCardMaxToolRows` | `off`, `false`, `true`, `append`, `false`, `5` | [Live status cards](#live-status-cards) |
 | `showVoiceTranscript`, `voiceTranscriptReply`, `captionedFinalText` | `false` | [Voice notes and transcripts](#use-voice-notes-and-transcripts) |
 
-Values use the same types and ranges as the matching bot settings. `replyToMode` cannot be reset: once a scope sets it, a more specific scope can choose `off`, `first` or `all` but not the unset default. All other settings, including access filters, DM policy, attachment limits, voice timeouts, `botRequireMention` and `botLoop`, exist only at bot level.
+Set automatic reaction overrides only in the behavior scopes above, not as flat bot settings. Other fields use the same types and ranges as the matching bot settings. `replyToMode` cannot be reset: once a scope sets it, a more specific scope can choose `off`, `first` or `all` but not the unset default. All other settings, including access filters, DM policy, attachment limits, voice timeouts, `botRequireMention` and `botLoop`, exist only at bot level.
 
 ### Customize one-to-one DMs
 
@@ -549,6 +550,62 @@ The first three settings are [behavior fields](#inherit-chat-behavior) and can v
 | `voiceTranscriptReply` | `false` | Link a visible transcript to the recording. Otherwise it appears as a standalone post. |
 | `captionedFinalText` | `false` | Post final text separately after an automatic spoken reply. Native voice cannot carry a caption. Send text alone if no voice is produced or preparation fails. Excludes explicit sends, transcripts and ACP streaming/order. |
 | `voiceMediaLoadTimeoutSeconds` | `15` | Source audio read/download deadline for explicit and automatic voice (integer, 1–2,147,483). Independent of synthesis, conversion, upload and ordinary attachments. |
+
+## Automatic message reactions
+
+The receiving bot can acknowledge an admitted message with an emoji on the original message before processing starts. This does not send a chat message or require a model call. In communities, check **Read Message History** and **Add Reactions** for new emoji. A failed reaction does not block the reply.
+
+Each [behavior override](#inherit-chat-behavior) falls back independently to the corresponding OpenClaw `messages` setting:
+
+- `ackReactionScope`: by default, `group-mentions` acknowledges community mentions and recognized replies to the bot, not DMs. Use `group-all` for all admitted community messages, `direct` for one-to-one DMs, `all` for both, or `off` / `none` for neither.
+- `ackReaction`: defaults to the agent’s identity emoji, then 👀. Set `""` to disable both acknowledgement and status reactions in that scope.
+- `statusReactions.enabled`: off by default. With `false`, the static acknowledgement stays on the message. With `true`, OpenClaw controls the emoji and timing for thinking, tools, compaction and completion (✅ or ❌). The bot removes intermediate reactions on completion and attempts to clear them on cancellation.
+
+Status updates depend on the events OpenClaw emits. Short steps may not appear. Older SDKs may omit the queued follow-up notification. Without a known terminal outcome or confirmed final delivery, the bot keeps the acknowledgement rather than guessing success. [Live status cards](#live-status-cards) and [manual reactions](#react-to-a-community-message) work independently.
+
+**Existing OpenClaw settings** — acknowledge all admitted messages and enable lifecycle updates:
+
+```json
+{
+  "messages": {
+    "ackReaction": "👀",
+    "ackReactionScope": "all",
+    "statusReactions": {
+      "enabled": true
+    }
+  }
+}
+```
+
+**Fluxer overrides** — merge this fragment into an existing setup:
+
+```json
+{
+  "channels": {
+    "fluxer-for-openclaw": {
+      "behavior": {
+        "ackReactionScope": "group-mentions"
+      },
+      "dm": {
+        "behavior": {
+          "ackReaction": "💜",
+          "ackReactionScope": "direct",
+          "statusReactions": { "enabled": false }
+        }
+      },
+      "accounts": {
+        "lab": {
+          "behavior": {
+            "ackReaction": "🌌"
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Together, these examples give the `lab` bot a 🌌 acknowledgement on community mentions with status updates enabled. Admitted one-to-one DMs use a static 💜 instead. These settings do not grant DM or community access.
 
 ## React to a community message
 

@@ -94,6 +94,7 @@ let pinned = false;
 let denyPin = false;
 let onPinList;
 const unexpectedRequests = [];
+const feedback = [];
 const sendWithoutMessageId = Symbol("sendWithoutMessageId");
 const dispatchedMessages = [];
 const streamedContexts = new Map();
@@ -250,6 +251,11 @@ globalThis.fetch = async (url, init) => {
     }
     const [bytes, item] = available.get(url);
     return new Response(bytes, { headers: { "Content-Type": item.content_type } });
+  }
+  const reaction = /^https:\/\/fluxer\.invalid\/api\/v1\/channels\/20\/messages\/(\d+)\/reactions\/([^/]+)\/@me$/.exec(url);
+  if (reaction) {
+    feedback.push([reaction[1], init.method, decodeURIComponent(reaction[2])]);
+    return new Response(null, { status: 204 });
   }
   switch (url) {
     case origin + "/.well-known/fluxer":
@@ -777,9 +783,22 @@ try {
   resolved.statusCard = "icons";
   resolved.statusCardRecap = true;
   resolved.statusCardMaxToolRows = 8;
+  cfg.messages = { ackReaction: "💜", statusReactions: { enabled: true } };
   socket.message("11");
   await waitFor(() => posts.length === 10 && deletes.length === 1);
   assert.deepEqual(traffic.slice(6), ["POST 106", "POST 107", "POST 108", "DELETE 106", "POST 109"]);
+  const cardFeedback = () => feedback.filter(([id]) => id === "11");
+  await waitFor(() => {
+    const updates = cardFeedback();
+    return updates.some(([, method, emoji]) => method === "PUT" && emoji === "✅") &&
+      updates.filter(([, method]) => method === "DELETE").length * 2 + 1 === updates.length;
+  }, "The SDK finishes its status reactions without taking over the card");
+  const emojis = verb => cardFeedback().filter(([, method]) => method === verb).map(([, , emoji]) => emoji);
+  const added = emojis("PUT");
+  assert.equal(added[0], "💜");
+  assert.equal(added.pop(), "✅");
+  assert.deepEqual(emojis("DELETE").sort(), added.sort(), "All intermediate reactions are removed");
+  delete cfg.messages;
   const card = JSON.parse(posts[6]);
   assert.equal(card.message_reference, undefined);
   assert.equal(card.content.split("\n").slice(2).length, 8);

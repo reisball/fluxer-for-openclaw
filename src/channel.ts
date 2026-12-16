@@ -1,3 +1,4 @@
+import { prepareMessageReactions } from "./message-reactions.ts";
 import { behaviorCommunity, behaviorKeys, behaviorOverrides, type BehaviorConfig, type ChannelMetadata } from "./behavior.ts";
 import { untilAborted } from "./abortable-wait.ts";
 import { randomUUID } from "node:crypto";
@@ -1125,6 +1126,12 @@ async function dispatchInboundTurn(
     };
     if (nativeStopAtHandoff()) return;
     const replyPlan = await resolveAutomaticReplyPlan(account, message.id);
+    // Menu selections are synthetic commands, not new user messages.
+    const startReactions = expected ? undefined : await prepareMessageReactions({
+      cfg, agentId: route.agentId, transport, message, behavior: trigger.behavior,
+      mentioned: trigger.mention || trigger.reply,
+      onError: () => { if (!transport.signal.aborted) log("warn", "message_reaction_failed"); },
+    });
     if (abortSignal.aborted) return;
     if (expected && !sameCommandSession(await readFluxerCommandSession(ctx, route, deps?.readSession), expected)) return;
     if (abortSignal.aborted) return;
@@ -1157,6 +1164,8 @@ async function dispatchInboundTurn(
     let lastSentFinalText: { id: string; text: string } | undefined;
     let hasConfirmedPost = false;
     let deliveryError = false;
+    let reactions: ReturnType<NonNullable<typeof startReactions>>;
+    let reactionResult: "failed" | "delivered" | "unknown" = "failed";
     let endDispatch: (() => void) | undefined;
     try {
       abortSignal.addEventListener("abort", stopTyping, { once: true });
@@ -1165,6 +1174,7 @@ async function dispatchInboundTurn(
       if (abortSignal.aborted) return;
       releaseStoredAttachments(stored);
       endDispatch = lifecycle?.onDispatch?.();
+      reactions = startReactions?.(card?.options);
       const turn = await runtime.inbound.dispatch({
         // Native authorization must see the same snapshot used to prepare the sender.
         cfg: sender.cfg, channel, accountId, route: { agentId: route.agentId, sessionKey: route.sessionKey }, ctxPayload,
@@ -1309,8 +1319,8 @@ async function dispatchInboundTurn(
             },
           } : {}),
           onError: () => {
-            if (trace) deliveryError = true; // Report once with the settled outcome.
-            else log("error", "reply_delivery_failed");
+            deliveryError = true;
+            if (!trace) log("error", "reply_delivery_failed");
           },
         },
         assertAuthority: () => {
@@ -1320,7 +1330,7 @@ async function dispatchInboundTurn(
         },
         replyPipeline: {},
         replyOptions: {
-          ...card?.options, abortSignal,
+          ...card?.options, ...reactions?.options, abortSignal,
           suppressToolProgressMessages: !(trigger.behavior?.toolProgressMessages ?? !card),
           ...(holdFinalText ? { disableBlockStreaming: true } : {}),
         },
@@ -1329,17 +1339,19 @@ async function dispatchInboundTurn(
       // The observer qualifies the content; the SDK's completed dispatch result
       // also rejects a later failed, partial, or transport-pending final.
       const receipt = turn?.dispatchResult?.settledReceipt;
-      if (trace) {
+      if (trace || reactions) {
         const counts = Object.values(receipt?.counts ?? {}) as {
           delivered: number; failedAfterSend: number; failedBeforeSend: number;
         }[];
         const delivered = counts.some(count => count.delivered > 0);
         const failed = deliveryError || counts.some(count => count.failedBeforeSend > 0 || count.failedAfterSend > 0);
-        if (hasConfirmedPost && failed) trace("warn", "delivery_partial");
-        else if (receipt?.hasPendingDelivery) trace("warn", "delivery_pending");
-        else if (failed) trace("error", "delivery_failed");
-        else if (!counts.length || (delivered && !hasConfirmedPost)) trace("warn", "delivery_receipt_missing");
-        else trace("info", delivered ? "delivery_confirmed" : "delivery_not_visible");
+        reactionResult = failed ? "failed" : !receipt?.hasPendingDelivery &&
+          (receipt?.counts?.final?.delivered ?? 0) > 0 ? "delivered" : "unknown";
+        if (hasConfirmedPost && failed) trace?.("warn", "delivery_partial");
+        else if (receipt?.hasPendingDelivery) trace?.("warn", "delivery_pending");
+        else if (failed) trace?.("error", "delivery_failed");
+        else if (!counts.length || (delivered && !hasConfirmedPost)) trace?.("warn", "delivery_receipt_missing");
+        else trace?.("info", delivered ? "delivery_confirmed" : "delivery_not_visible");
       }
       const final = receipt?.counts?.final;
       if (!receipt?.hasPendingDelivery && final?.delivered > 0 &&
@@ -1353,6 +1365,7 @@ async function dispatchInboundTurn(
         throw error;
       }
     } finally {
+      reactions?.finish(abortSignal.aborted ? "aborted" : reactionResult);
       endDispatch?.();
       abortSignal.removeEventListener("abort", stopTyping);
       stopTyping();

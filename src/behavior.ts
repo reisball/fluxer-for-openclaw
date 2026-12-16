@@ -1,10 +1,16 @@
+// Only these legacy options can also be read from flat account settings.
 export const behaviorKeys = [
   "requireMention", "replyToMode", "linkPreview", "includeReplyContext",
   "toolProgressMessages", "statusCard", "statusCardReply", "statusCardSummary", "statusCardSummaryPlacement",
   "statusCardRecap", "statusCardMaxToolRows", "showVoiceTranscript", "voiceTranscriptReply", "captionedFinalText",
 ] as const;
 
-export type Behavior = Partial<Record<typeof behaviorKeys[number], any>>;
+type LegacyBehavior = Partial<Record<typeof behaviorKeys[number], any>>;
+export type Behavior = LegacyBehavior & {
+  ackReaction?: string;
+  ackReactionScope?: "group-mentions" | "group-all" | "direct" | "all" | "off" | "none";
+  statusReactions?: { enabled: boolean };
+};
 export type ChannelClass = "text" | "privateText" | "voice";
 export type ChannelMetadata = {
   kind?: "text" | "voice";
@@ -19,7 +25,7 @@ type Community = Scope & {
 };
 export type BehaviorConfig = {
   defaults?: Behavior;
-  legacyAccount?: Behavior;
+  legacyAccount?: LegacyBehavior;
   account?: Behavior;
   dm?: Omit<Behavior, "requireMention">;
   communities?: Record<string, Community>;

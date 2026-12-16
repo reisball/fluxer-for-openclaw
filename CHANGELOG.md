@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Acknowledge community mentions and replies by default. Use OpenClaw message settings or inherited Fluxer behavior to change the emoji, include DMs, enable status reactions or opt out (#162).
+
 ### Fixed
 
 - Honor DM `replyToMode` when OpenClaw automatically links message-tool sends to the current message. Explicit replies still work (#163).
