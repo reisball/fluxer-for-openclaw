@@ -76,13 +76,14 @@ test("native status controller observes tools and compaction without claiming pr
   options.onPreparedAgentRunStart({ runId: "one" });
   await tick();
   assert.equal(events.at(-1), "+" + DEFAULT_EMOJIS.thinking);
+  assert.equal(options.onToolStart({ name: "web_search" }), false);
   assert.equal(options.onItemEvent({ kind: "tool", phase: "start", name: "web_search" }), false);
   await tick();
   assert.equal(events.at(-1), "+" + resolveToolEmoji("web_search", DEFAULT_EMOJIS));
-  options.onCompactionStart();
+  assert.equal(options.onCompactionStart(), false);
   await tick();
   assert.equal(events.at(-1), "+" + DEFAULT_EMOJIS.compacting);
-  options.onCompactionEnd();
+  assert.equal(options.onCompactionEnd(), false);
   options.onAgentRunTerminalOutcome("completed");
   status.finish("unknown");
   await setImmediate();
@@ -103,7 +104,9 @@ test("error, abort, queued handoff and a different run never signal false comple
     status.options.onAgentRunTerminalOutcome(mode === "failed" ? "failed" : "completed");
     status.finish(mode === "delivery" ? "failed" : mode === "aborted" ? "aborted" : "delivered");
     await setImmediate();
-    status.options.onCompactionStart();
+    assert.equal(status.options.onToolStart({ name: "web_search" }), false);
+    assert.equal(status.options.onCompactionStart(), false);
+    assert.equal(status.options.onCompactionEnd(), false);
     t.mock.timers.tick(60_000);
     await setImmediate();
     assert.deepEqual(events, mode === "failed" || mode === "delivery" ? ["+👀", "+❌", "-👀"]

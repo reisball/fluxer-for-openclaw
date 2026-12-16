@@ -65,6 +65,8 @@ export async function prepareMessageReactions(params: {
       allowToolLifecycleWhenProgressHidden: true,
       onToolStart({ name }) {
         if (!detached && !outcome) controller.setTool(name ?? "");
+        // Reactions never count as a visible reply, including on queued turns.
+        return false;
       },
       onItemEvent(item) {
         if (!detached && !outcome && item.kind === "tool" && !item.hideFromChannelProgress && !item.suppressChannelProgress) {
@@ -73,8 +75,8 @@ export async function prepareMessageReactions(params: {
         }
         return card?.onItemEvent(item) ?? false;
       },
-      onCompactionStart() { if (!detached && !outcome) controller.setCompacting(); },
-      onCompactionEnd() { if (!detached && !outcome) controller.setThinking(); },
+      onCompactionStart() { if (!detached && !outcome) controller.setCompacting(); return false; },
+      onCompactionEnd() { if (!detached && !outcome) controller.setThinking(); return false; },
       onAgentRunTerminalOutcome(value) {
         card?.onAgentRunTerminalOutcome(value);
         if (!detached) outcome = value;
