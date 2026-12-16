@@ -26,6 +26,7 @@ const { resolveStableChannelMessageIngress } = await import(pathToFileURL(join(s
 const { upsertChannelPairingRequest } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/conversation-runtime.js")));
 const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/runtime-config-snapshot.js")));
 const { resolveAgentRoute } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/routing.js")));
+const { DEFAULT_EMOJIS, resolveToolEmoji } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-feedback.js")));
 const { chunkText } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/reply-runtime.js")));
 const mediaDir = getMediaDir();
 assert.equal(mediaDir, join(stateDir, "media"));
@@ -451,7 +452,22 @@ const started = plugin.gateway.startAccount({
             },
           });
         }
-        assert.equal(replyOptions.onItemEvent, undefined);
+        if (ctxPayload.MessageSid === "13") {
+          // Model verbose off: only opted-in lifecycle listeners receive the
+          // start. No tool item event, status card or standalone tool message.
+          assert.equal(replyOptions.suppressDefaultToolProgressMessages, undefined);
+          assert.equal(replyOptions.suppressToolProgressMessages, false);
+          assert.equal(replyOptions.allowToolLifecycleWhenProgressHidden, true);
+          replyOptions.onPreparedAgentRunStart({ runId: "no-card", transcriptStart: null });
+          replyOptions.onToolStart({ name: "web_search", phase: "start" });
+          const toolEmoji = resolveToolEmoji("web_search", DEFAULT_EMOJIS);
+          await waitFor(() => feedback.some(([id, verb, emoji]) =>
+            id === "13" && verb === "PUT" && emoji === toolEmoji), "Missing tool reaction without a card");
+          replyOptions.onAgentRunTerminalOutcome("completed");
+        } else {
+          assert.equal(replyOptions.onItemEvent, undefined);
+          assert.equal(replyOptions.allowToolLifecycleWhenProgressHidden, undefined);
+        }
         if (ctxPayload.MessageSid === "13" || ctxPayload.MessageSid === "14") {
           return dispatchChannelInboundTurn({
             ...params,
@@ -853,9 +869,13 @@ try {
       assert.deepEqual(Buffer.from(await file.arrayBuffer()), png);
     }
   };
+  cfg.messages = { ackReactionScope: "all", statusReactions: { enabled: true } };
   socket.message("13");
   await waitFor(() => posts.length === 15);
   await assertImage(14, "13");
+  await waitFor(() => feedback.some(([id, verb, emoji]) => id === "13" && verb === "PUT" && emoji === "✅"));
+  assert.ok(!feedback.some(([id, , emoji]) => id === "13" && emoji === DEFAULT_EMOJIS.stallHard));
+  delete cfg.messages;
   socket.message("14");
   await waitFor(() => posts.length === 16);
   await assertImage(15, "14", "Automatic image caption");

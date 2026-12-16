@@ -19,7 +19,12 @@ export async function prepareMessageReactions(params: {
 }) {
   const { cfg, agentId, transport, message, behavior, mentioned, onError } = params;
   if (!transport.setOwnReaction) return;
-  const sdk = await import("openclaw/plugin-sdk/channel-feedback");
+  // Feedback is optional: even an unavailable SDK helper must not drop a turn.
+  const sdk = await import("openclaw/plugin-sdk/channel-feedback").catch(() => {
+    onError();
+    return undefined;
+  });
+  if (!sdk) return;
   const direct = message.scope === "direct";
   if (!sdk.shouldAckReaction({
     scope: behavior?.ackReactionScope ?? cfg.messages?.ackReactionScope,
@@ -54,6 +59,12 @@ export async function prepareMessageReactions(params: {
         if (runId && runId !== start.runId) detached = true;
         runId ??= start.runId;
         if (!detached && !outcome) controller.setThinking();
+      },
+      // With verbose off and no card the SDK can filter tool item events.
+      // Observe starts without requesting any standalone tool summaries.
+      allowToolLifecycleWhenProgressHidden: true,
+      onToolStart({ name }) {
+        if (!detached && !outcome) controller.setTool(name ?? "");
       },
       onItemEvent(item) {
         if (!detached && !outcome && item.kind === "tool" && !item.hideFromChannelProgress && !item.suppressChannelProgress) {
