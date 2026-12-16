@@ -35,7 +35,7 @@ const channel = "fluxer-for-openclaw";
 const origin = "https://multi.fluxer.invalid";
 const gateway = "wss://multi.fluxer.invalid/ws";
 const guildId = "30";
-const alpha = { enabled: true, origin, guildIds: [guildId, "31"], token: "fixture-alpha-token" };
+const alpha = { enabled: true, origin, behavior: { ackReactionScope: "group-all", ackReaction: "🌌" }, guildIds: [guildId, "31"], token: "fixture-alpha-token" };
 const beta = { enabled: true, linkPreview: false, origin, guildId, token: "fixture-beta-token", agentId: "fixture", requireMention: true,
   channelAllowFrom: { "20": ["40"] }, replyToMode: "off", voiceMediaLoadTimeoutSeconds: 46,
 };
@@ -68,6 +68,7 @@ const registryChecks = [];
 const lookups = [];
 const posts = [];
 const reactions = [];
+const acknowledgements = [];
 let rateLimitChannelLookup = false;
 let stickerStatus = 200;
 const sticker = { id: "9223372036854775807", name: "/stop", animated: true };
@@ -137,6 +138,11 @@ globalThis.fetch = async (url, init) => {
   if (pathname === "/api/v1/gateway/bot") {
     registryChecks.push(accountId);
     return Response.json({ url: gateway, shards: accountId === "alpha" ? 2 : 1 });
+  }
+  const ack = /^\/api\/v1\/channels\/(\d+)\/messages\/(\d+)\/reactions\/([^/]+)\/@me$/.exec(pathname);
+  if (ack && ["🌌", "👀"].includes(decodeURIComponent(ack[3]))) {
+    acknowledgements.push([accountId, ack[1], ack[2], decodeURIComponent(ack[3]), init.method]);
+    return new Response(null, { status: ack[2] === "102" ? 403 : 204 });
   }
   if (/^\/api\/v1\/channels\/20\/messages\/(101|102|103)\/reactions\//.test(pathname)) {
     reactions.push([accountId, pathname, init.method]);
@@ -426,6 +432,9 @@ try {
   await waitFor(() => dispatched.size === expected.size, "Expected account-specific automatic replies");
   assert.deepEqual(posts.filter(p => p.accountId === "alpha").map(p => p.fields.content).slice(0, 2),
     ["Automatic 101", "Automatic 103"], "Early messages are delivered once, in wire order");
+  assert.deepEqual(acknowledgements.slice().sort(), [...expected].map(([id, { accountId, target }]) =>
+    [accountId, target, id, accountId === "alpha" ? "🌌" : "👀", "PUT"]).sort(),
+    "Only admitted messages are acknowledged, once per bot even on replay; permission denial does not block delivery");
   assert.notEqual(dispatched.get("101"), dispatched.get("102"), "Same agent and raw channel must not share sessions");
   assert.ok(bindingMatches.some(({ accountId, peerId, matchedBy }) =>
     accountId === "alpha" && peerId === "21" && matchedBy === "binding.peer"));

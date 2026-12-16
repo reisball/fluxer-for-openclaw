@@ -51,7 +51,8 @@ const beta = { enabled: true, origin, token: "fixture-beta", dmPolicy: "allowlis
   dm: { behavior: { replyToMode: "all" } },
 };
 const cfg = {
-  channels: { [channel]: { dm: { behavior: { replyToMode: "off" } }, accounts: { alpha, beta } } },
+  channels: { [channel]: { dm: { behavior: { replyToMode: "off",
+    ackReactionScope: "direct", ackReaction: "💜", statusReactions: { enabled: false } } }, accounts: { alpha, beta } } },
   agents: { list: [{ id: "fixture", default: true, workspace: stateDir }] },
   bindings: ["alpha", "beta"].map(accountId => ({
     agentId: "fixture", match: { channel, accountId }, session: { dmScope: "per-channel-peer" },
@@ -75,6 +76,7 @@ function initiatedChannel(accountId, target) {
   return { id: target, type: 1, recipients: [{ id: accountId === "alpha" ? match[0] : "90" }] };
 }
 const unexpected = [];
+const acknowledgements = [];
 let alphaBotId = "90";
 let dmLookupFailure;
 let dmChannel = { id: "22", type: 1, recipients: [{ id: "40" }] };
@@ -137,6 +139,11 @@ globalThis.fetch = async (url, init) => {
     assert.equal(accountId, "alpha");
     assert.ok(Object.hasOwn(channelsByPeer, recipient_id));
     return Response.json(initiatedChannel(accountId, channelsByPeer[recipient_id]));
+  }
+  const ack = /^\/api\/v1\/channels\/(\d+)\/messages\/(\d+)\/reactions\/([^/]+)\/@me$/.exec(pathname);
+  if (ack) {
+    acknowledgements.push([accountId, ack[1], ack[2], init.method, decodeURIComponent(ack[3])]);
+    return new Response(null, { status: 204 });
   }
   const match = /^\/api\/v1\/channels\/(20|22|23|24|25)(?:\/(messages|typing))?$/.exec(pathname);
   if (!match) {
@@ -449,6 +456,8 @@ try {
   socket.message("98", 1, "41");
   socket.message("101", 1);
   await waitFor(() => done);
+  assert.deepEqual(acknowledgements, [["alpha", "22", "101", "PUT", "💜"]],
+    "Only the admitted DM gets the receiving bot's static acknowledgement");
   assert.equal(posts.at(-1).fields.content, "Automatic DM reply");
   assert.equal(posts.at(-1).fields.message_reference, undefined, "DM off overrides bot all");
   if (finalRouting) {

@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { prepareMessageReactions } from "../src/message-reactions.ts";
+
+type Params = Parameters<typeof prepareMessageReactions>[0];
+let skip = false;
+try {
+  import.meta.resolve("openclaw/plugin-sdk/channel-feedback");
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND") throw error;
+  skip = true;
+}
+
+async function fixture({ cfg = {}, behavior, direct = false, mentioned = true, denied = false }: {
+  cfg?: Params["cfg"]; behavior?: Params["behavior"]; direct?: boolean; mentioned?: boolean; denied?: boolean;
+} = {}) {
+  const events: string[] = [];
+  const start = await prepareMessageReactions({
+    agentId: "fixture", cfg, behavior, mentioned,
+    message: { scope: direct ? "direct" : "community", channelId: "22", id: "101" } as Params["message"],
+    transport: {
+      async setOwnReaction(channel, id, emoji, remove) {
+        assert.equal(channel, "22");
+        assert.equal(id, "101");
+        events.push((remove ? "-" : "+") + emoji);
+        if (denied) throw new Error("forbidden");
+      },
+    } as Params["transport"],
+    onError: () => events.push("error"),
+  });
+  assert.deepEqual(events, [], "no acknowledgement during preparation");
+  const status = start?.();
+  await setImmediate();
+  return { events, status };
+}
+
+test("SDK acknowledgement scopes apply equally to static and status reactions", { skip }, async () => {
+  for (const [scope, expected] of [
+    [undefined, [true, false, false]], ["group-mentions", [true, false, false]],
+    ["group-all", [true, true, false]], ["direct", [false, false, true]], ["all", [true, true, true]],
+    ["off", [false, false, false]], ["none", [false, false, false]],
+  ] as const) {
+    for (const enabled of [true, false]) {
+      for (const [index, allowed] of expected.entries()) {
+        const { events, status } = await fixture({ direct: index === 2, mentioned: index === 0,
+          cfg: { messages: { ackReactionScope: scope, statusReactions: { enabled } } } });
+        assert.deepEqual(events, allowed ? ["+👀"] : [], String(scope));
+        assert.equal(!!status, allowed && enabled);
+        status?.finish("aborted");
+      }
+    }
+  }
+});
+
+test("global, identity and behavior emoji, explicit disable and rejected reaction", { skip }, async () => {
+  const agents = { list: [{ id: "fixture", identity: { emoji: "🌌" } }] };
+  assert.deepEqual((await fixture({ cfg: { agents } })).events, ["+🌌"]);
+  assert.deepEqual((await fixture({ cfg: { agents, messages: { ackReaction: "" } } })).events, []);
+  const cfg = { agents, messages: { ackReaction: "💚", statusReactions: { enabled: true } } };
+  assert.deepEqual((await fixture({ cfg, behavior: { ackReaction: "" } })).events, []);
+  const ack = await fixture({ cfg, direct: true, denied: true,
+    behavior: { ackReactionScope: "direct", ackReaction: "💜", statusReactions: { enabled: false } } });
+  assert.equal(ack.status, undefined);
+  assert.deepEqual(ack.events, ["+💜", "error"]);
+});
+
+const behavior = { statusReactions: { enabled: true } };
+test("native status controller observes tools and compaction without claiming progress", { skip }, async t => {
+  const { DEFAULT_TIMING, DEFAULT_EMOJIS, resolveToolEmoji } = await import("openclaw/plugin-sdk/channel-feedback");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const tick = async () => { t.mock.timers.tick(DEFAULT_TIMING.debounceMs + 1); await setImmediate(); };
+  const { events, status } = await fixture({ behavior });
+  assert.ok(status);
+  const { options } = status;
+  options.onPreparedAgentRunStart({ runId: "one" });
+  await tick();
+  assert.equal(events.at(-1), "+" + DEFAULT_EMOJIS.thinking);
+  assert.equal(options.onToolStart({ name: "web_search" }), false);
+  assert.equal(options.onItemEvent({ kind: "tool", phase: "start", name: "web_search" }), false);
+  await tick();
+  assert.equal(events.at(-1), "+" + resolveToolEmoji("web_search", DEFAULT_EMOJIS));
+  assert.equal(options.onCompactionStart(), false);
+  await tick();
+  assert.equal(events.at(-1), "+" + DEFAULT_EMOJIS.compacting);
+  assert.equal(options.onCompactionEnd(), false);
+  options.onAgentRunTerminalOutcome("completed");
+  status.finish("unknown");
+  await setImmediate();
+  assert.deepEqual(events.filter(e => e.startsWith("+")).at(-1), "+✅");
+  assert.deepEqual(events.filter(e => e.startsWith("-")).sort(),
+    ["-👀", "-" + DEFAULT_EMOJIS.thinking, "-" + resolveToolEmoji("web_search", DEFAULT_EMOJIS), "-" + DEFAULT_EMOJIS.compacting].sort());
+  t.mock.timers.tick(DEFAULT_TIMING.doneHoldMs + DEFAULT_TIMING.stallHardMs);
+});
+
+test("error, abort, queued handoff and a different run never signal false completion", { skip }, async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const mode of ["failed", "aborted", "queued", "other", "delivery"] as const) {
+    const { events, status } = await fixture({ behavior });
+    assert.ok(status);
+    status.options.onPreparedAgentRunStart({ runId: "one" });
+    if (mode === "queued") status.options.onQueuedFollowupAdmitted();
+    if (mode === "other") status.options.onPreparedAgentRunStart({ runId: "two" });
+    status.options.onAgentRunTerminalOutcome(mode === "failed" ? "failed" : "completed");
+    status.finish(mode === "delivery" ? "failed" : mode === "aborted" ? "aborted" : "delivered");
+    await setImmediate();
+    assert.equal(status.options.onToolStart({ name: "web_search" }), false);
+    assert.equal(status.options.onCompactionStart(), false);
+    assert.equal(status.options.onCompactionEnd(), false);
+    t.mock.timers.tick(60_000);
+    await setImmediate();
+    assert.deepEqual(events, mode === "failed" || mode === "delivery" ? ["+👀", "+❌", "-👀"]
+      : mode === "aborted" ? ["+👀", "-👀"] : ["+👀"], mode);
+  }
+});

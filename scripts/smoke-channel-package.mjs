@@ -26,6 +26,7 @@ const { resolveStableChannelMessageIngress } = await import(pathToFileURL(join(s
 const { upsertChannelPairingRequest } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/conversation-runtime.js")));
 const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/runtime-config-snapshot.js")));
 const { resolveAgentRoute } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/routing.js")));
+const { DEFAULT_EMOJIS, resolveToolEmoji } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/channel-feedback.js")));
 const { chunkText } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/reply-runtime.js")));
 const mediaDir = getMediaDir();
 assert.equal(mediaDir, join(stateDir, "media"));
@@ -94,6 +95,7 @@ let pinned = false;
 let denyPin = false;
 let onPinList;
 const unexpectedRequests = [];
+const feedback = [];
 const sendWithoutMessageId = Symbol("sendWithoutMessageId");
 const dispatchedMessages = [];
 const streamedContexts = new Map();
@@ -250,6 +252,11 @@ globalThis.fetch = async (url, init) => {
     }
     const [bytes, item] = available.get(url);
     return new Response(bytes, { headers: { "Content-Type": item.content_type } });
+  }
+  const reaction = /^https:\/\/fluxer\.invalid\/api\/v1\/channels\/20\/messages\/(\d+)\/reactions\/([^/]+)\/@me$/.exec(url);
+  if (reaction) {
+    feedback.push([reaction[1], init.method, decodeURIComponent(reaction[2])]);
+    return new Response(null, { status: 204 });
   }
   switch (url) {
     case origin + "/.well-known/fluxer":
@@ -445,7 +452,22 @@ const started = plugin.gateway.startAccount({
             },
           });
         }
-        assert.equal(replyOptions.onItemEvent, undefined);
+        if (ctxPayload.MessageSid === "13") {
+          // Model verbose off: only opted-in lifecycle listeners receive the
+          // start. No tool item event, status card or standalone tool message.
+          assert.equal(replyOptions.suppressDefaultToolProgressMessages, undefined);
+          assert.equal(replyOptions.suppressToolProgressMessages, false);
+          assert.equal(replyOptions.allowToolLifecycleWhenProgressHidden, true);
+          replyOptions.onPreparedAgentRunStart({ runId: "no-card", transcriptStart: null });
+          replyOptions.onToolStart({ name: "web_search", phase: "start" });
+          const toolEmoji = resolveToolEmoji("web_search", DEFAULT_EMOJIS);
+          await waitFor(() => feedback.some(([id, verb, emoji]) =>
+            id === "13" && verb === "PUT" && emoji === toolEmoji), "Missing tool reaction without a card");
+          replyOptions.onAgentRunTerminalOutcome("completed");
+        } else {
+          assert.equal(replyOptions.onItemEvent, undefined);
+          assert.equal(replyOptions.allowToolLifecycleWhenProgressHidden, undefined);
+        }
         if (ctxPayload.MessageSid === "13" || ctxPayload.MessageSid === "14") {
           return dispatchChannelInboundTurn({
             ...params,
@@ -777,9 +799,22 @@ try {
   resolved.statusCard = "icons";
   resolved.statusCardRecap = true;
   resolved.statusCardMaxToolRows = 8;
+  cfg.messages = { ackReaction: "💜", statusReactions: { enabled: true } };
   socket.message("11");
   await waitFor(() => posts.length === 10 && deletes.length === 1);
   assert.deepEqual(traffic.slice(6), ["POST 106", "POST 107", "POST 108", "DELETE 106", "POST 109"]);
+  const cardFeedback = () => feedback.filter(([id]) => id === "11");
+  await waitFor(() => {
+    const updates = cardFeedback();
+    return updates.some(([, method, emoji]) => method === "PUT" && emoji === "✅") &&
+      updates.filter(([, method]) => method === "DELETE").length * 2 + 1 === updates.length;
+  }, "The SDK finishes its status reactions without taking over the card");
+  const emojis = verb => cardFeedback().filter(([, method]) => method === verb).map(([, , emoji]) => emoji);
+  const added = emojis("PUT");
+  assert.equal(added[0], "💜");
+  assert.equal(added.pop(), "✅");
+  assert.deepEqual(emojis("DELETE").sort(), added.sort(), "All intermediate reactions are removed");
+  delete cfg.messages;
   const card = JSON.parse(posts[6]);
   assert.equal(card.message_reference, undefined);
   assert.equal(card.content.split("\n").slice(2).length, 8);
@@ -834,9 +869,13 @@ try {
       assert.deepEqual(Buffer.from(await file.arrayBuffer()), png);
     }
   };
+  cfg.messages = { ackReactionScope: "all", statusReactions: { enabled: true } };
   socket.message("13");
   await waitFor(() => posts.length === 15);
   await assertImage(14, "13");
+  await waitFor(() => feedback.some(([id, verb, emoji]) => id === "13" && verb === "PUT" && emoji === "✅"));
+  assert.ok(!feedback.some(([id, , emoji]) => id === "13" && emoji === DEFAULT_EMOJIS.stallHard));
+  delete cfg.messages;
   socket.message("14");
   await waitFor(() => posts.length === 16);
   await assertImage(15, "14", "Automatic image caption");

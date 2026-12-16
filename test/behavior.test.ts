@@ -168,3 +168,35 @@ test("DM fields fall back independently from account DM to shared DM to existing
   assert.deepEqual(inboundTrigger({ ...msg, mentionedIds: ["55"] }, account, "55")?.behavior, ordinary);
   assert.deepEqual(inboundTrigger(dm, namedAccount({}, { dmPolicy: "pairing", behavior: ordinary }), "55")?.behavior, ordinary);
 });
+
+test("reaction overrides inherit independently through community, class, category and room", () => {
+  const defaults = { ackReaction: "👀", ackReactionScope: "group-mentions", statusReactions: { enabled: true } };
+  const account = namedAccount(defaults, {
+    behavior: { ackReaction: "🌌" },
+    communities: { "11": {
+      behavior: { ackReactionScope: "group-all" },
+      channelClasses: { privateText: { ackReaction: "💜" } },
+      categories: { "22": { behavior: { statusReactions: { enabled: false } } } },
+      rooms: { "33": { behavior: { ackReaction: "" } } },
+    } },
+  });
+  const metadata = { kind: "text", textVisibility: "private", categoryId: "22" } as const;
+  const resolve = (guildId: string, channelId: string) =>
+    behaviorOverrides(account.behaviorConfig, { guildId, channelId, metadata });
+  assert.deepEqual(resolve("12", "33"), { ...defaults, ackReaction: "🌌" });
+  const category = { ackReaction: "💜", ackReactionScope: "group-all", statusReactions: { enabled: false } };
+  assert.deepEqual(resolve("11", "34"), category);
+  assert.deepEqual(resolve("11", "33"), { ...category, ackReaction: "" });
+});
+
+test("shared and account DM reactions override bot behavior without affecting communities", () => {
+  const ordinary = { ackReaction: "👀", ackReactionScope: "all", statusReactions: { enabled: true } };
+  const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
+    behavior: ordinary,
+    dm: { behavior: { ackReaction: "💜", ackReactionScope: "direct", statusReactions: { enabled: false } } },
+    accounts: { alpha: { dmPolicy: "pairing", dm: { behavior: { ackReaction: "" } } } },
+  } } }, {}, "alpha");
+  assert.deepEqual(inboundTrigger(dm, account, "55")?.behavior,
+    { ackReaction: "", ackReactionScope: "direct", statusReactions: { enabled: false } });
+  assert.deepEqual(inboundTrigger({ ...msg, mentionedIds: ["55"] }, account, "55")?.behavior, ordinary);
+});
