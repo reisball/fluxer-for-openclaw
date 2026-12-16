@@ -198,7 +198,7 @@ To turn off automatic reply links in DMs without changing community replies, mer
 
 For each field, the named bot’s `dm.behavior` wins over shared `dm.behavior`, which wins over the bot’s ordinary settings. The default bot uses the shared DM block directly. Omit both DM blocks to keep existing behavior. Private community channels are **not** DMs.
 
-All [behavior fields](#inherit-chat-behavior) except `requireMention` are available. This does not [enable DMs](#admit-one-to-one-dms), grant access or change pairing. `replyToMode` controls automatic text, file and voice replies only: `off`, `first` or `all` follow the [usual rules](#choose-reply-links-quoted-text-and-status-cards). Explicit `replyTo` requests, `statusCardReply`, `voiceTranscriptReply` and incoming quotes (`includeReplyContext`) remain independent.
+All [behavior fields](#inherit-chat-behavior) except `requireMention` are available. This does not [enable DMs](#admit-one-to-one-dms), grant access or change pairing. `replyToMode` controls automatic text, file and voice replies only: `off`, `first` or `all` follow the [usual rules](#choose-reply-links-quoted-text-and-status-cards). This includes links OpenClaw adds when the `message` tool sends to the current DM without an explicit reply target. Explicit `replyTo` requests, `statusCardReply`, `voiceTranscriptReply` and incoming quotes (`includeReplyContext`) remain independent.
 
 ### Example: a project community
 
