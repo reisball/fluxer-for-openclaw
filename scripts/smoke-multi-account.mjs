@@ -496,8 +496,12 @@ try {
         const discoveredActions = async chatType => (await discover(discoverySteps({
           channel, cfg, accountId: "beta", chatType,
         }, { includeActions: true }))).actions;
-        assert.ok((await discoveredActions("channel")).includes("react"));
-        assert.ok(!(await discoveredActions("direct")).includes("react")); // Discovery metadata only.
+        const actions = await discoveredActions("channel");
+        const dmActions = await discoveredActions("direct");
+        for (const action of ["react", "pin", "unpin", "list-pins"]) {
+          assert.ok(actions.includes(action));
+          assert.ok(!dmActions.includes(action));
+        }
         const ctx = { channel, cfg, action: "react", accountId: "beta", requesterAccountId: "beta",
           toolContext: { currentChannelProvider: channel, currentChannelId: "20", currentMessageId: "101" } };
         const runMessageAction = await bind("message-action-runner", "runMessageAction");

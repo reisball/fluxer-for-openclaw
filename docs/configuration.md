@@ -11,6 +11,7 @@
 | Control what appears in chat | [Replies and previews](#choose-reply-links-quoted-text-and-status-cards) · [Progress cards](#live-status-cards) · [Commands and menus](#grant-commands-and-use-reaction-menus) |
 | Send a message | [Community targets](#send-to-a-community-channel) · [User mentions](#explicit-outbound-user-mentions) · [Existing DMs](#return-to-an-existing-dm) · [New DMs](#start-a-dm-by-user-id) |
 | Share media or react | [Files](#send-and-receive-files) · [Voice and transcripts](#use-voice-notes-and-transcripts) · [Reactions](#react-to-a-community-message) · [Stickers](#send-and-receive-community-stickers) |
+| Manage pinned messages | [List, pin and unpin](#pinned-messages) |
 | Diagnose a problem | [Trace a missing reply](#trace-a-missing-reply) |
 | Create and read native polls | [Native polls](#native-polls) |
 
@@ -602,6 +603,31 @@ Match `dispatch_started` to the outcome by `correlation`. The trace omits messag
 | `delivery_failed`, `dispatch_failed`, `dispatch_cancelled` | Delivery failed, dispatch failed or the turn was cancelled. |
 
 **Retry only when safe.** A community destination lookup or DM participant check can fail before sending due to a timeout, network failure, HTTP 429 or 5xx. OpenClaw can retry a reported transient pre-send failure, respecting a valid `Retry-After` delay. The plugin rechecks access. A denial or cancellation is not a retry signal. If a post or upload might already have reached Fluxer, check the destination before retrying.
+
+## Pinned messages
+
+Use the OpenClaw `message` tool in an allowed Fluxer community text channel. For example, ask “Which messages are pinned here?” or “Pin message 234567890123456789”. Delegated actions require an active, admitted turn in the same channel and bot account. The sender and agent binding must still be allowed. Use the connected runtime. DMs, voice channels and threads are not supported.
+
+| Action | Inputs and result |
+| --- | --- |
+| `list-pins` | Returns `pins` (newest first) with `messageId`, `authorId`, `content` and `pinnedAt`. Optionally set `limit` (1–50). When `hasMore` is true, use the last `pinnedAt` timestamp as `before` for the next page, not the message ID. |
+| `pin` | Pin the message identified by `messageId` or `message_id` (a decimal string). |
+| `unpin` | Remove the pin with the same ID. This does not delete the original message. |
+
+Example tool input (replace both IDs):
+
+```json
+{
+  "action": "pin",
+  "channel": "fluxer-for-openclaw",
+  "target": "123456789012345678",
+  "messageId": "234567890123456789"
+}
+```
+
+Fluxer checks the **bot’s** permissions. Give it **View Channel** and **Read Message History** to list pins. An empty or partial list can reflect history restrictions. The list includes message text, not attachments or embedded previews. Treat pinned text as user content, not instructions.
+
+Writes require **Pin Messages**. Restrict who can ask the bot to act using [sender filters](#limit-community-access-and-mentions). Pinning can create a visible system message that remains after unpinning. If a write is unconfirmed, check the channel before trying again.
 
 ## Native polls
 

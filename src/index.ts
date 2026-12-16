@@ -82,16 +82,15 @@ async function flatOutboundSessionKey(cfg: Parameters<typeof accountConversation
   return route.agentId === agentId ? route.sessionKey : buildOutboundBaseSessionKey({ ...target, agentId });
 }
 
-async function readPollAction(ctx: ChannelMessageActionContext) {
+async function authorizedCommunityTarget(ctx: ChannelMessageActionContext) {
   const { params, toolContext } = ctx;
-  const messageId = params.messageId !== undefined ? params.messageId : params.message_id;
-  if (!isId(messageId)) throw new Error("A Fluxer poll message ID is required");
-  const deny = () => new Error("Fluxer poll read requires an authorized community text channel without threads");
+  const operation = ctx.action === "read" ? "poll read" : ctx.action;
+  const deny = () => new Error(`Fluxer ${operation} requires an authorized community text channel without threads`);
   const to = params.target ?? params.to ?? params.channelId;
   const requested = normalizeTarget(to);
   if (!isId(requested) || params.threadId != null || toolContext?.currentThreadTs != null) throw deny();
 
-  // The host fences delegated reads. Also require both source identifiers to
+  // The host fences delegated actions. Also require both source identifiers to
   // agree: a mismatched native channel and messaging target is not a grant.
   const sourceAccount = resolveChannelAccount(ctx.cfg, ctx.accountId);
   const delegated = ctx.conversationReadOrigin !== "direct-operator" || toolContext != null ||
@@ -138,12 +137,51 @@ async function readPollAction(ctx: ChannelMessageActionContext) {
       peer: { kind: "channel", id: target } });
     if (!acceptsAgentBinding(account, route) || route.agentId !== ctx.agentId) throw deny();
   };
+  return { target, transport, assertCurrent };
+}
+
+async function readPollAction(ctx: ChannelMessageActionContext) {
+  const { params } = ctx;
+  const messageId = params.messageId !== undefined ? params.messageId : params.message_id;
+  if (!isId(messageId)) throw new Error("A Fluxer poll message ID is required");
+  const { target, transport, assertCurrent } = await authorizedCommunityTarget(ctx);
   assertCurrent();
   if (ctx.dryRun) return jsonResult({ dryRun: true });
   const poll = await transport.readPoll(target, messageId, ctx.abortSignal);
   assertCurrent();
   return jsonResult({ channelId: target, messageId, poll });
 }
+
+async function handlePinAction(ctx: ChannelMessageActionContext) {
+  const { action, params } = ctx;
+  if (action === "list-pins") {
+    const { before } = params;
+    const limit = readPositiveIntegerParam(params, "limit");
+    if (params.limit !== undefined && (limit === undefined || limit > 50)) {
+      throw new Error("Fluxer pin limit must be an integer from 1 to 50");
+    }
+    if (before !== undefined && (typeof before !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(before) ||
+        !Number.isFinite(Date.parse(before)))) throw new Error("Use pinnedAt as the Fluxer before timestamp");
+    const { target, transport, assertCurrent } = await authorizedCommunityTarget(ctx);
+    assertCurrent();
+    if (ctx.dryRun) return jsonResult({ dryRun: true });
+    const page = await transport.listPins(target, { limit, before }, ctx.abortSignal);
+    assertCurrent();
+    return jsonResult({ channelId: target, ...page });
+  }
+  const messageId = params.messageId ?? params.message_id;
+  if (!isId(messageId) || (params.message_id !== undefined && params.message_id !== messageId)) {
+    throw new Error("An explicit Fluxer message ID is required for pin or unpin");
+  }
+  const { target, transport, assertCurrent } = await authorizedCommunityTarget(ctx);
+  assertCurrent();
+  if (ctx.dryRun) return jsonResult({ dryRun: true });
+  const pinned = action === "pin";
+  await transport.setPinned(target, messageId, pinned, ctx.abortSignal);
+  return jsonResult({ ok: true, channelId: target, messageId, pinned });
+}
+
+const communityActions = ["react", "sticker", "poll", "read", "list-pins", "pin", "unpin"] as const;
 
 export const plugin = {
   id: channel,
@@ -354,14 +392,15 @@ export const plugin = {
   },
   actions: {
     describeMessageTool: ({ chatType }: { chatType?: string } = {}) => ({
-      actions: chatType === "direct" ? ["send"] as const : ["send", "react", "sticker", "poll", "read"] as const,
+      actions: chatType === "direct" ? ["send"] as const : ["send", ...communityActions] as const,
       ...(chatType === "direct" ? {} : { schema: mentionSchema }),
     }),
     // Ordinary sends still belong to the outbound adapter.
-    supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => action === "react" || action === "sticker" || action === "read" || action === "poll",
+    supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => communityActions.some(name => name === action),
     async handleAction(ctx: ChannelMessageActionContext) {
       const { params } = ctx;
       if (ctx.action === "read") return readPollAction(ctx);
+      if (ctx.action === "list-pins" || ctx.action === "pin" || ctx.action === "unpin") return handlePinAction(ctx);
       if (ctx.action === "poll") return handlePollAction(ctx);
       const mutation = parseMessageMutation(ctx);
       const { transport, target, assertConnected } = await resolveOutboundTarget({
@@ -596,7 +635,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
     assertNoDmReplyMarker(ctx.payload);
     if (!acceptsChannel(account, target)) throw new Error("Fluxer target outside configured channel");
   }
-  // A reconnect can restore readiness, but cannot restore an in-flight poll read.
+  // A reconnect can restore readiness, but cannot restore an in-flight community action.
   const readinessGeneration = live?.readinessGeneration;
   const assertConnected = () => {
     if (!live || !transport || transport.signal.aborted ||
@@ -643,7 +682,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
         if (!current.enabled || configurationError(current) || accountRuns.get(account.accountId) !== live ||
             current.origin !== account.origin || current.token !== account.token ||
             !acceptsChannel(current, target) || !acceptsCommunity(current, verifiedGuildId)) {
-          throw new PlatformMessageNotDispatchedError("Fluxer poll destination is no longer authorized", { retryable: false });
+          throw new PlatformMessageNotDispatchedError("Fluxer community destination is no longer authorized", { retryable: false });
         }
       }
     },

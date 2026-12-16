@@ -89,6 +89,10 @@ let replyTestCardId;
 let onPollRead;
 let runPollReadFixture;
 let pollFetches = 0;
+const pinRequests = [];
+let pinned = false;
+let denyPin = false;
+let onPinList;
 const unexpectedRequests = [];
 const sendWithoutMessageId = Symbol("sendWithoutMessageId");
 const dispatchedMessages = [];
@@ -254,6 +258,19 @@ globalThis.fetch = async (url, init) => {
       return Response.json({ url: gateway, shards: 1 });
     case origin + "/api/v1/channels/20":
       return Response.json({ id: "20", guild_id: "30", type: 0 });
+    case origin + "/api/v1/channels/20/messages/pins?limit=10":
+      assert.equal(pinned, true);
+      // fall through
+    case origin + "/api/v1/channels/20/messages/pins":
+      pinRequests.push(init.method + new URL(url).search);
+      onPinList?.();
+      return Response.json({ items: pinned ? [{ pinned_at: "2026-12-10T12:00:00Z",
+        message: { id: "501", channel_id: "20", author: { id: "40" }, content: "Project notes" } }] : [], has_more: false });
+    case origin + "/api/v1/channels/20/pins/501":
+      pinRequests.push(init.method);
+      if (denyPin) return new Response(null, { status: 403 });
+      pinned = init.method === "PUT";
+      return new Response(null, { status: 204 });
     case origin + "/api/v1/channels/20/messages/501":
       pollFetches++;
       const pendingPollRead = onPollRead?.();
@@ -528,6 +545,32 @@ function assertReceiptRefs(result, ids, label) {
   assert.deepEqual(result.receipt.parts.map(part => [part.platformMessageId, part.replyToId]), expected,
     `${label}: per-message references match confirmed Fluxer POSTs`);
 }
+async function checkNativePins(ctxPayload, toolContext) {
+  const bind = await nativeFixture(sdkPath);
+  const setRegistry = await bind("runtime", "setActivePluginRegistry");
+  const empty = await bind("registry-empty", "createEmptyPluginRegistry");
+  const run = await bind("message-action-runner", "runMessageAction");
+  const mint = await bind("message-action-turn-capability", "mintMessageActionTurnCapability");
+  const revoke = await bind("message-action-turn-capability", "revokeMessageActionTurnCapability");
+  const registry = empty();
+  registry.channels.push({ pluginId: channel, plugin, source: join(staged, "dist/index.js") });
+  const source = { agentId: "fixture", sessionId: "pin-fixture", sessionKey: ctxPayload.SessionKey,
+    runId: "pin-run", requesterAccountId: "default", requesterSenderId: ctxPayload.SenderId, toolContext };
+  const token = mint(source);
+  setRegistry(registry, "fluxer-pin-fixture");
+  try {
+    const invoke = async (action, params = {}) => (await run({ cfg, ...source, actionOrigin: "message-tool",
+      messageActionTurnCapability: token, action, defaultAccountId: "default",
+      params: { channel, target: "20", ...params } })).toolResult.details;
+    assert.deepEqual((await invoke("list-pins")).pins, []);
+    assert.equal((await invoke("pin", { messageId: "501" })).pinned, true);
+    assert.deepEqual(await invoke("list-pins", { limit: "10" }), { channelId: "20", hasMore: false,
+      pins: [{ messageId: "501", authorId: "40", content: "Project notes", pinnedAt: "2026-12-10T12:00:00Z" }] });
+    assert.equal((await invoke("unpin", { message_id: "501" })).pinned, false);
+    assert.deepEqual((await invoke("list-pins")).pins, []);
+  } finally { revoke(token); setRegistry(empty(), "fluxer-pin-reset"); }
+}
+
 async function checkReadAcrossReconnect(readPoll) {
   const preReconnectSocket = socket;
   onPollRead = async () => {
@@ -551,6 +594,38 @@ try {
     const pollRead = { cfg, action: "read", accountId: "default", requesterAccountId: "default",
       requesterSenderId: ctxPayload.SenderId, agentId: "fixture", conversationReadOrigin: "delegated", toolContext: pollSource,
       params: { target: "20", messageId: "501" } };
+    if (ctxPayload.SenderId === "40") {
+      const pinAction = (action, overrides = {}) => plugin.actions.handleAction({ ...pollRead, action, ...overrides });
+      for (const action of ["list-pins", "pin", "unpin"]) {
+        for (const overrides of [
+          { toolContext: { ...pollSource, currentChannelId: "21" } },
+          { toolContext: { ...pollSource, currentChatType: "direct" } },
+          { toolContext: { ...pollSource, currentThreadTs: "900" } },
+          { requesterAccountId: "other" }, { agentId: "other" }, { requesterSenderId: "42" },
+          { params: { ...pollRead.params, threadId: "900" } },
+        ]) await assert.rejects(pinAction(action, overrides), /requires an authorized/);
+        assert.equal((await pinAction(action, { dryRun: true })).details.dryRun, true);
+      }
+      for (const params of [{}, { messageId: 501 }, { messageId: "501", message_id: "502" }]) {
+        await assert.rejects(pinAction("pin", { params: { target: "20", ...params } }), /explicit Fluxer message ID/);
+      }
+      for (const params of [{ limit: 0 }, { limit: 51 }, { limit: "1.5" }, { limit: "10abc" }, { limit: null }, { before: "501" }]) {
+        await assert.rejects(pinAction("list-pins", { params: { target: "20", ...params } }), /limit|timestamp/);
+      }
+      assert.deepEqual(pinRequests, []);
+      await checkNativePins(ctxPayload, pollSource);
+      denyPin = true;
+      try { await assert.rejects(pinAction("pin"), /permissions/); }
+      finally { denyPin = false; }
+      const changed = structuredClone(cfg);
+      changed.bindings = [];
+      onPinList = () => setRuntimeConfigSnapshot(changed);
+      try {
+        await assert.rejects(pinAction("list-pins"), /requires an authorized/);
+        await assert.rejects(pinAction("pin"), /requires an authorized/);
+      } finally { onPinList = undefined; clearRuntimeConfigSnapshot(); }
+      assert.deepEqual(pinRequests, ["GET", "PUT", "GET?limit=10", "DELETE", "GET", "PUT", "GET"]);
+    }
     const readPoll = overrides => plugin.actions.handleAction({ ...pollRead, ...overrides });
     const denied = /Fluxer poll read requires/;
     for (const overrides of [
@@ -610,7 +685,7 @@ try {
       catch (error) { checked.reject(error); }
     };
     socket.message(id, { author });
-    await Promise.race([checked.promise, sleep(3000, undefined, { ref: false }).then(() => assert.fail("Poll turn did not dispatch"))]);
+    await Promise.race([checked.promise, sleep(15000, undefined, { ref: false }).then(() => assert.fail("Community action turn did not dispatch"))]);
   }
   const deniedOutsideTurn = /Fluxer poll read requires/;
   await assert.rejects(plugin.actions.handleAction({

@@ -79,6 +79,11 @@ export interface Transport {
   isPrivateTextChannel?(channelId: string, guildId: string): Promise<boolean>;
   isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
+  listPins(channelId: string, page: { limit?: number; before?: string }, signal?: AbortSignal): Promise<{
+    pins: { messageId: string; authorId: string; content: string; pinnedAt: string }[];
+    hasMore: boolean;
+  }>;
+  setPinned(channelId: string, messageId: string, pinned: boolean, signal?: AbortSignal): Promise<void>;
   readPoll(channelId: string, messageId: string, signal?: AbortSignal): Promise<object>;
   sendPoll(channelId: string, poll: { question: string; content?: string; options: string[]; maxSelections?: number; durationHours?: number }, signal?: AbortSignal, silent?: boolean): Promise<string>;
   sendStickers(channelId: string, ids: string[], signal?: AbortSignal): Promise<string>;
@@ -150,7 +155,7 @@ function oneShotJson(payload: object) {
 
 // Both batch producers in the gateway cap individual frames at 512 entries.
 const reactionBatchLimit = 512;
-const reactionSnowflake = (value: unknown): value is string =>
+const providerSnowflake = (value: unknown): value is string =>
   snowflake(value) && value[0] !== "0" &&
   (value.length < 20 || value <= "18446744073709551615");
 const unicodeReactionEmoji = /^\p{RGI_Emoji}$/v;
@@ -160,9 +165,9 @@ const unqualifiedKeycap = /^[0-9#*]\u20E3$/u;
 
 function* normalizeReactions(type: string, value: unknown): Generator<FluxerReaction> {
   const data = record(value);
-  if (!data || !reactionSnowflake(data.channel_id) || !reactionSnowflake(data.message_id)) return;
+  if (!data || !providerSnowflake(data.channel_id) || !providerSnowflake(data.message_id)) return;
   const guildId = data.guild_id ?? undefined;
-  if (guildId !== undefined && !reactionSnowflake(guildId)) return;
+  if (guildId !== undefined && !providerSnowflake(guildId)) return;
   const scope = {
     channelId: data.channel_id, messageId: data.message_id,
     ...(guildId === undefined ? {} : { guildId }),
@@ -179,7 +184,7 @@ function* normalizeReactions(type: string, value: unknown): Generator<FluxerReac
   }
   for (const addition of additions) {
     const entry = record(addition);
-    if (!entry || !reactionSnowflake(entry.user_id)) continue;
+    if (!entry || !providerSnowflake(entry.user_id)) continue;
     // In a batch only the enclosing frame defines target scope. Never merge
     // entry-level overrides or infer actor identity from member metadata.
     if (entry !== data && ("channel_id" in entry || "message_id" in entry || "guild_id" in entry)) continue;
@@ -321,6 +326,14 @@ function validatedDiscovery(value: unknown, origin: string) {
 // Fluxer serializes permission masks as decimal strings.
 function permissionBits(value: unknown): bigint | undefined {
   return typeof value === "string" && /^[0-9]{1,39}$/.test(value) ? BigInt(value) : undefined;
+}
+
+function checkPinStatus(status: number, expected: 200 | 204) {
+  if (status === expected) return;
+  if (status === 403) throw new TransportError("Fluxer denied the pin action. Check bot permissions and channel restrictions.");
+  if (status === 404) throw new TransportError("Fluxer pin channel or message unavailable");
+  if (status === 429) throw new TransportError("fluxer_rate_limited");
+  throw new TransportError("Fluxer pin action unconfirmed");
 }
 
 async function pollDenial(response: Response): Promise<boolean> {
@@ -679,6 +692,43 @@ export async function createTransport({
         return confirmedId(await post(Routes.channelMessages(channelId), 10_000,
           options?.singleAttempt ? oneShotJson(payload) : payload, options?.signal));
       },
+      async listPins(channelId, { limit, before }, signal) {
+        requireActive();
+        if (!providerSnowflake(channelId)) throw new TransportError("fluxer_message_target_invalid");
+        const url = new URL(api + Routes.channelPins(channelId));
+        if (limit !== undefined) url.searchParams.set("limit", String(limit));
+        if (before !== undefined) url.searchParams.set("before", before);
+        const active = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000), ...(signal ? [signal] : [])]);
+        active.throwIfAborted();
+        const result = await request(url.href, active, token);
+        active.throwIfAborted();
+        checkPinStatus(result.status, 200);
+        const page = record(result.data);
+        if (!Array.isArray(page?.items) || page.items.length > (limit ?? 50) || typeof page.has_more !== "boolean") {
+          throw new TransportError("Invalid Fluxer pin page");
+        }
+        const pins = page.items.map(value => {
+          const item = record(value);
+          const message = record(item?.message);
+          const authorId = record(message?.author)?.id;
+          if (message?.channel_id !== channelId || !providerSnowflake(message.id) || !providerSnowflake(authorId) ||
+              typeof item?.pinned_at !== "string" || !Number.isFinite(Date.parse(item.pinned_at)) ||
+              (message.content != null && typeof message.content !== "string")) {
+            throw new TransportError("Invalid Fluxer pinned message");
+          }
+          return { messageId: message.id, authorId, content: message.content ?? "", pinnedAt: item.pinned_at };
+        });
+        return { pins, hasMore: page.has_more };
+      },
+      async setPinned(channelId, messageId, pinned, signal) {
+        requireActive();
+        if (!providerSnowflake(channelId) || !providerSnowflake(messageId)) throw new TransportError("fluxer_message_target_invalid");
+        const active = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000), ...(signal ? [signal] : [])]);
+        active.throwIfAborted();
+        const result = await request(api + Routes.channelPinMessage(channelId, messageId), active, token,
+          pinned ? "PUT" : "DELETE");
+        checkPinStatus(result.status, 204);
+      },
       async readPoll(channelId, messageId, signal) {
         requireActive();
         if (!snowflake(channelId) || !snowflake(messageId)) throw new TransportError("fluxer_message_target_invalid");
@@ -742,10 +792,10 @@ export async function createTransport({
       },
       async setOwnReaction(channelId, messageId, emoji, remove, signal) {
         requireActive();
-        if (!reactionSnowflake(channelId) || !reactionSnowflake(messageId)) throw new TransportError("fluxer_message_target_invalid");
+        if (!providerSnowflake(channelId) || !providerSnowflake(messageId)) throw new TransportError("fluxer_message_target_invalid");
         const raw = emoji.replace(/^<a?:(\w+:[0-9]+)>$/, "$1");
         const custom = /^(\w+):([0-9]+)$/.exec(raw);
-        if (!raw || [...raw].length > 64 || !(custom ? reactionSnowflake(custom[2]) :
+        if (!raw || [...raw].length > 64 || !(custom ? providerSnowflake(custom[2]) :
             unicodeReactionEmoji.test(raw) || unicodeReactionEmoji.test(raw + "\uFE0F") || unqualifiedKeycap.test(raw))) {
           throw new TransportError("fluxer_reaction_emoji_invalid");
         }
