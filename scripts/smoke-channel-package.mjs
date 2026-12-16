@@ -258,8 +258,11 @@ globalThis.fetch = async (url, init) => {
       return Response.json({ url: gateway, shards: 1 });
     case origin + "/api/v1/channels/20":
       return Response.json({ id: "20", guild_id: "30", type: 0 });
+    case origin + "/api/v1/channels/20/messages/pins?limit=10":
+      assert.equal(pinned, true);
+      // fall through
     case origin + "/api/v1/channels/20/messages/pins":
-      pinRequests.push(init.method);
+      pinRequests.push(init.method + new URL(url).search);
       onPinList?.();
       return Response.json({ items: pinned ? [{ pinned_at: "2026-12-10T12:00:00Z",
         message: { id: "501", channel_id: "20", author: { id: "40" }, content: "Project notes" } }] : [], has_more: false });
@@ -561,7 +564,7 @@ async function checkNativePins(ctxPayload, toolContext) {
       params: { channel, target: "20", ...params } })).toolResult.details;
     assert.deepEqual((await invoke("list-pins")).pins, []);
     assert.equal((await invoke("pin", { messageId: "501" })).pinned, true);
-    assert.deepEqual(await invoke("list-pins"), { channelId: "20", hasMore: false,
+    assert.deepEqual(await invoke("list-pins", { limit: "10" }), { channelId: "20", hasMore: false,
       pins: [{ messageId: "501", authorId: "40", content: "Project notes", pinnedAt: "2026-12-10T12:00:00Z" }] });
     assert.equal((await invoke("unpin", { message_id: "501" })).pinned, false);
     assert.deepEqual((await invoke("list-pins")).pins, []);
@@ -606,7 +609,7 @@ try {
       for (const params of [{}, { messageId: 501 }, { messageId: "501", message_id: "502" }]) {
         await assert.rejects(pinAction("pin", { params: { target: "20", ...params } }), /explicit Fluxer message ID/);
       }
-      for (const params of [{ limit: 0 }, { limit: 51 }, { before: "501" }]) {
+      for (const params of [{ limit: 0 }, { limit: 51 }, { limit: "1.5" }, { limit: "10abc" }, { limit: null }, { before: "501" }]) {
         await assert.rejects(pinAction("list-pins", { params: { target: "20", ...params } }), /limit|timestamp/);
       }
       assert.deepEqual(pinRequests, []);
@@ -621,7 +624,7 @@ try {
         await assert.rejects(pinAction("list-pins"), /requires an authorized/);
         await assert.rejects(pinAction("pin"), /requires an authorized/);
       } finally { onPinList = undefined; clearRuntimeConfigSnapshot(); }
-      assert.deepEqual(pinRequests, ["GET", "PUT", "GET", "DELETE", "GET", "PUT", "GET"]);
+      assert.deepEqual(pinRequests, ["GET", "PUT", "GET?limit=10", "DELETE", "GET", "PUT", "GET"]);
     }
     const readPoll = overrides => plugin.actions.handleAction({ ...pollRead, ...overrides });
     const denied = /Fluxer poll read requires/;

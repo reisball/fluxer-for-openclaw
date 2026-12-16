@@ -155,8 +155,9 @@ async function readPollAction(ctx: ChannelMessageActionContext) {
 async function handlePinAction(ctx: ChannelMessageActionContext) {
   const { action, params } = ctx;
   if (action === "list-pins") {
-    const { limit, before } = params;
-    if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 50)) {
+    const { before } = params;
+    const limit = readPositiveIntegerParam(params, "limit");
+    if (params.limit !== undefined && (limit === undefined || limit > 50)) {
       throw new Error("Fluxer pin limit must be an integer from 1 to 50");
     }
     if (before !== undefined && (typeof before !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(before) ||
