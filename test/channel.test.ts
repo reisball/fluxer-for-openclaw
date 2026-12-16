@@ -443,7 +443,15 @@ test("status options default off and reject invalid account settings", () => {
   assert.match(configurationError({ ...account, statusCardRecap: "true" })!, /status card/);
 });
 
-test("inbound status writes stay bound to their own destination and never block ordinary replies on failure", async t => {
+let hasProgressSdk = true;
+try {
+  import.meta.resolve("openclaw/plugin-sdk/channel-outbound");
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND") throw error;
+  hasProgressSdk = false;
+}
+
+test("inbound status writes stay bound to their own destination and never block ordinary replies on failure", { skip: !hasProgressSdk }, async t => {
   mockDeliverySdk(t);
   const sent: string[][] = [];
   const deleted: string[][] = [];
@@ -529,7 +537,7 @@ function mockMultipartDeliverySdk(t: { after: (fn: () => void) => void }) {
   return wavUrl;
 }
 
-test("summary follows the last SDK-confirmed final and only includes enabled sections", async t => {
+test("summary follows the last SDK-confirmed final and only includes enabled sections", { skip: !hasProgressSdk }, async t => {
   const wavUrl = mockMultipartDeliverySdk(t);
   for (const scenario of [
     "default", "both", "details only", "neither", "no progress", "pending", "queued", "no final", "notice only",
@@ -578,7 +586,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
         },
         async send(_target: string, text: string, replyTo: string, options?: { silent?: boolean }) {
           if (options?.silent) {
-            if (/^(?:⏳ Working ·|✅|🛠️)/.test(text)) {
+            if (text.startsWith("Working")) {
               assert.equal(replyTo, cardReply ? message.id : undefined);
               actions.push("card");
               return "201";
@@ -623,7 +631,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
                   phase: "end", status: "completed" });
                 await setImmediate();
               }
-              if (scenario === "queued") replyOptions.onQueuedFollowupAdmitted();
+              if (scenario === "queued") await replyOptions.onQueuedFollowupAdmitted();
               replyOptions.onAgentRunTerminalOutcome("completed");
               const deliver = async (kind: string, payload: {
                 text?: string; fixtureNotice?: boolean; mediaUrl?: string; audioAsVoice?: boolean;
@@ -669,7 +677,8 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
       const expectsFinal = !["no final", "notice only", "empty"].includes(scenario);
       if (expectsFinal) {
         await enteredLastSend.promise;
-        assert.ok(!actions.includes("delete card") && !actions.includes("summary") && !actions.includes("edit final"));
+        assert.equal(actions.includes("delete card"), scenario === "queued");
+        assert.ok(!actions.includes("summary") && !actions.includes("edit final"));
         response.resolve();
       }
       if (scenario === "dispatch throws") await assert.rejects(run, /dispatch failure/);
@@ -1292,4 +1301,58 @@ test("private mention mode can be scoped without changing other community rules"
   assert.equal(inboundTrigger(other, { ...local, requireMention: false }, "44", "pending")?.needsPrivateVisibility, undefined);
   assert.equal(inboundTrigger(plain, { ...local, mentionFreePrivateChannelGuildIds: [] }, "44", "pending"), undefined);
   assert.equal(inboundTrigger(other, { ...local, mentionFreePrivateChannelGuildIds: undefined }, "44", "private")?.requireMention, false);
+});
+
+test("native progress observes fallback without replacing response prefixes or the real final", {
+  skip: !hasProgressSdk,
+}, async t => {
+  mockDeliverySdk(t);
+  for (const prefix of ["{model}", "{provider}"]) {
+    const cfg = { ...config, messages: { responsePrefix: prefix }, channels: { [channel]: {
+      ...config.channels[channel], streaming: { mode: "progress", progress: { toolProgress: true } },
+      behavior: { statusCardModel: true, statusCardSummary: false, toolProgressMessages: true },
+    } } };
+    const events: string[] = [];
+    let retired: (() => void) | undefined;
+    const transport = {
+      signal: new AbortController().signal, botId: "44", async typing() {},
+      async send(_target: string, text: string) { events.push(text); return String(200 + events.length); },
+      async deleteMessage(_target: string, id: string) { events.push("delete " + id); },
+    } as any;
+    const ctx = {
+      cfg, account: resolveAccount(cfg, { FLUXER_BOT_TOKEN: "fixture.token" }),
+      channelRuntime: {
+        routing: { resolveAgentRoute: () => ({ agentId: account.agentId, sessionKey: "fixture", matchedBy: "binding.peer" }) },
+        inbound: {
+          buildContext: (facts: unknown) => facts,
+          async dispatch({ replyOptions: o, dispatcherOptions, delivery }: any) {
+            assert.equal(o.suppressToolProgressMessages, false);
+            o.onModelSelected({ model: "primary", provider: "host" });
+            o.onPreparedAgentRunStart({ runId: "run" });
+            o.onModelSelected({ model: "provider/fallback", provider: "second" });
+            assert.equal(dispatcherOptions.resolveResponsePrefix(), prefix === "{model}" ? "fallback" : "second");
+            o.onItemEvent({ kind: "tool", phase: "start", name: "read", toolCallId: "a", status: "running" });
+            await setImmediate();
+            o.onAgentRunTerminalOutcome("completed");
+            const info = { kind: "final", adoptProgressDraft(draft: { retire: () => void }) {
+              retired = draft.retire;
+              return true;
+            } };
+            const accepted = await delivery.deliver({ text: "waiting" }, info);
+            assert.equal(accepted.visibleReplySent, true);
+            await delivery.deliver({ text: "Exec" }, { kind: "final" });
+          },
+        },
+      },
+    };
+    await dispatchInbound(ctx, transport, message, () => {}, undefined, undefined, name => ({ label: name }));
+    assert.equal(events.length, 2);
+    assert.equal(events[0].includes("Model: fallback"), prefix !== "{model}");
+    assert.doesNotMatch(events[0], /primary|provider\//);
+    assert.equal(events[1], "Exec");
+    assert.ok(retired);
+    retired();
+    await setImmediate();
+    assert.equal(events[2], "delete 201");
+  }
 });

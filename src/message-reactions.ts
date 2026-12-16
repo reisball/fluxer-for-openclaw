@@ -63,10 +63,9 @@ export async function prepareMessageReactions(params: {
       // With verbose off and no card the SDK can filter tool item events.
       // Observe starts without requesting any standalone tool summaries.
       allowToolLifecycleWhenProgressHidden: true,
-      onToolStart({ name }) {
-        if (!detached && !outcome) controller.setTool(name ?? "");
-        // Reactions never count as a visible reply, including on queued turns.
-        return false;
+      onToolStart(payload) {
+        if (!detached && !outcome) controller.setTool(payload.name ?? "");
+        return card?.onToolStart(payload) ?? false;
       },
       onItemEvent(item) {
         if (!detached && !outcome && item.kind === "tool" && !item.hideFromChannelProgress && !item.suppressChannelProgress) {
@@ -75,15 +74,21 @@ export async function prepareMessageReactions(params: {
         }
         return card?.onItemEvent(item) ?? false;
       },
-      onCompactionStart() { if (!detached && !outcome) controller.setCompacting(); return false; },
-      onCompactionEnd() { if (!detached && !outcome) controller.setThinking(); return false; },
+      onCompactionStart() {
+        if (!detached && !outcome) controller.setCompacting();
+        return card?.onCompactionStart() ?? false;
+      },
+      onCompactionEnd() {
+        if (!detached && !outcome) controller.setThinking();
+        return card?.onCompactionEnd() ?? false;
+      },
       onAgentRunTerminalOutcome(value) {
         card?.onAgentRunTerminalOutcome(value);
         if (!detached) outcome = value;
       },
       onQueuedFollowupAdmitted() {
-        card?.onQueuedFollowupAdmitted();
         detached = true;
+        return card?.onQueuedFollowupAdmitted();
       },
     } satisfies Partial<GetReplyOptions>;
     return {

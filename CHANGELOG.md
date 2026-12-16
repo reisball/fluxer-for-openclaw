@@ -4,7 +4,8 @@
 
 ### Added
 
-- Show the latest assistant progress note in a live status card with `behavior.statusCardCommentary` (off by default, #167).
+- Use OpenClaw progress drafts for Fluxer status cards. Enable `streaming.mode` with `progress` and configure tool activity, command display, commentary (#167), narration and row limits per conversation scope. Use `behavior.statusCardModel` to show the selected model.
+- Show plan updates, approvals, file change statistics, subagent activity and context compaction when supplied by OpenClaw. Existing `statusCard` settings use the same renderer. Elapsed time now appears in the final summary only.
 
 ## 0.3.10 — Release candidate
 

@@ -98,6 +98,10 @@ try {
   assert.ok(cfg.uiHints.showVoiceTranscript.label && cfg.uiHints.showVoiceTranscript.help);
   assert.deepEqual(cfg.schema.properties.voiceTranscriptReply, { type: "boolean", default: false });
   assert.ok(cfg.uiHints.voiceTranscriptReply.label && cfg.uiHints.voiceTranscriptReply.help);
+  assert.deepEqual(legacyFields.streaming, legacyFields.behavior.properties.streaming);
+  assert.deepEqual(legacyFields.streaming.properties.mode.enum, ["off", "progress"]);
+  assert.deepEqual(legacyFields.behavior.properties.statusCardModel, { type: "boolean" });
+  assert.ok(cfg.uiHints["streaming.mode"].help && cfg.uiHints["streaming.progress.commandText"].help);
   assert.deepEqual(cfg.schema.properties.statusCard, {
     type: "string", enum: ["off", "plain", "icons", "detailed"], default: "off",
   });
@@ -133,6 +137,8 @@ try {
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/media-understanding-runtime/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/outbound-media/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/channel-outbound/);
+  assert.match(read("dist/index.js"), /createChannelProgressDraftCompositor/);
+  assert.match(read("dist/index.js"), /createFinalizableDraftLifecycle/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/media-store/);
   if (process.env.OPENCLAW_SDK_ROOT) {
     execFileSync("tar", ["-xf", archive, "-C", temp]);

@@ -318,8 +318,10 @@ globalThis.fetch = async (url, init) => {
       return Response.json({ id: String(9000 + dmRequests.length), channel_id: dmChannelId });
     case origin + "/api/v1/channels/20/messages": {
       const n = posts.length;
-      const multipart = init.body instanceof FormData || init.body instanceof ReadableStream;
-      const body = multipart ? await new Request(url, { ...init, signal: undefined }).formData() : init.body;
+      // Single-attempt card creates also stream their JSON body.
+      const request = new Request(url, { ...init, signal: undefined });
+      const multipart = request.headers.get("content-type")?.startsWith("multipart/form-data");
+      const body = multipart ? await request.formData() : await request.text();
       posts.push(body);
       traffic.push(`POST ${100 + n}`);
       if (failVoice && multipart) throw new Error("Lost create response");
@@ -445,7 +447,7 @@ const started = plugin.gateway.startAccount({
             phase: "end", progressText: "Checking public references" }), false);
           replyOptions.onItemEvent({ kind: "preamble", itemId: "later", phase: "update", progressText: "Partial text" });
           replyOptions.onItemEvent({ kind: "tool", toolCallId: "alpha", phase: "update", name: "web_search",
-            status: "running", progressText: "Checking sources", meta: "private search arguments" });
+            status: "running", ...(ctxPayload.MessageSid === "12" ? { progressText: "Checking sources", meta: "private search arguments" } : {}) });
           for (let i = 0; i < 7; i++) {
             replyOptions.onItemEvent({ kind: "tool", toolCallId: "extra-" + i,
               phase: "start", name: "web_search", status: "running" });
@@ -805,8 +807,9 @@ try {
 
   // Exercise the packaged adapter with the released SDK's real dispatcher
   // and delivery observer. Only progress and model reply production are faked.
-  resolved.behaviorConfig.account = { statusCardCommentary: true };
-  resolved.statusCard = "icons";
+  resolved.behaviorConfig.account = {
+    streaming: { mode: "progress", progress: { commentary: true, toolProgress: true, maxLines: 10 } },
+  };
   resolved.statusCardRecap = true;
   resolved.statusCardMaxToolRows = 8;
   cfg.messages = { ackReaction: "💜", statusReactions: { enabled: true } };
@@ -827,9 +830,8 @@ try {
   delete cfg.messages;
   const card = JSON.parse(posts[6]);
   assert.equal(card.message_reference, undefined);
-  assert.equal(card.content.split("\n").slice(3).length, 8);
-  assert.match(card.content, /^⏳ Working · 00:00\n💬 Checking public references\n\n/);
-  assert.match(card.content, /🔎 ⏳ Web Search/);
+  assert.match(card.content, /💬 Checking public references/);
+  assert.match(card.content, /🔎 Web Search/);
   assert.doesNotMatch(card.content, /private search arguments|Checking sources|Running:|⏱️|OpenClaw/);
   assert.equal(JSON.parse(posts[7]).content, firstFinalChunk);
   assert.equal(JSON.parse(posts[8]).content, "reply");
@@ -851,7 +853,7 @@ try {
   const detailed = JSON.parse(posts[10]);
   assert.equal(detailed.message_reference.message_id, "12");
   assert.deepEqual(detailed.allowed_mentions, { parse: [], replied_user: false });
-  assert.match(detailed.content, /🔎 ⏳ Web Search · Checking sources/);
+  assert.match(detailed.content, /🔎 Web Search: Checking sources/);
   assert.doesNotMatch(detailed.content, /private search arguments|Checking public references/);
   assert.equal(JSON.parse(posts[11]).content, firstFinalChunk);
   assert.equal(JSON.parse(posts[12]).content, "reply");

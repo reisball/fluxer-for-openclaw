@@ -1,13 +1,20 @@
-// Only these legacy options can also be read from flat account settings.
+import type { ChannelStreamingProgressConfig } from "openclaw/plugin-sdk/channel-outbound";
+
+export type FluxerStreaming = { mode?: "off" | "progress"; progress?: ChannelStreamingProgressConfig };
+
+// Fields also accepted on a flat account.
 export const behaviorKeys = [
   "requireMention", "replyToMode", "linkPreview", "includeReplyContext",
-  "toolProgressMessages", "statusCard", "statusCardReply", "statusCardSummary", "statusCardSummaryPlacement",
+  "streaming", "toolProgressMessages", "statusCard", "statusCardReply", "statusCardSummary", "statusCardSummaryPlacement",
   "statusCardRecap", "statusCardMaxToolRows", "showVoiceTranscript", "voiceTranscriptReply", "captionedFinalText",
 ] as const;
 
-type LegacyBehavior = Partial<Record<typeof behaviorKeys[number], any>>;
+type LegacyBehavior = Partial<Record<Exclude<typeof behaviorKeys[number], "streaming">, any>> & {
+  streaming?: FluxerStreaming;
+};
 export type Behavior = LegacyBehavior & {
   statusCardCommentary?: boolean;
+  statusCardModel?: boolean;
   ackReaction?: string;
   ackReactionScope?: "group-mentions" | "group-all" | "direct" | "all" | "off" | "none";
   statusReactions?: { enabled: boolean };
@@ -36,26 +43,52 @@ export function behaviorCommunity(config: BehaviorConfig | undefined, guildId?: 
   return guildId ? config?.communities?.[guildId] : undefined;
 }
 
+// Streaming is nested, but each field follows the same scope precedence as
+// the flat settings. A room can disable a parent card using either spelling.
+export function mergeBehavior(...scopes: (Behavior | undefined)[]): Behavior {
+  const result: Behavior = {};
+  for (const scope of scopes) {
+    if (!scope) continue;
+    const previous = result.streaming;
+    Object.assign(result, scope);
+    if (!previous && !scope.streaming) continue;
+    const streaming = { ...previous, ...scope.streaming };
+    if (scope.statusCard !== undefined && scope.streaming?.mode === undefined) delete streaming.mode;
+    if (previous?.progress || scope.streaming?.progress) {
+      const progress = { ...previous?.progress, ...scope.streaming?.progress };
+      if (scope.statusCardCommentary !== undefined && scope.streaming?.progress?.commentary === undefined) {
+        progress.commentary = scope.statusCardCommentary;
+      }
+      if (scope.statusCardMaxToolRows !== undefined && scope.streaming?.progress?.maxLines === undefined) {
+        progress.maxLines = scope.statusCardMaxToolRows;
+      }
+      streaming.progress = progress;
+    }
+    result.streaming = streaming;
+  }
+  return result;
+}
+
 export function behaviorOverrides(config: BehaviorConfig | undefined, target: {
   direct?: boolean; guildId?: string; channelId: string; metadata?: ChannelMetadata;
   legacyPrivateMention?: boolean; legacyRoomMention?: boolean;
 }): Behavior {
   if (target.direct) {
     // A one-to-one DM never participates in community or private text channel rules.
-    return { ...config?.defaults, ...config?.legacyAccount, ...config?.account, ...config?.dm };
+    return mergeBehavior(config?.defaults, config?.legacyAccount, config?.account, config?.dm);
   }
   const community = behaviorCommunity(config, target.guildId);
   const kind = target.metadata?.kind === "text"
     ? target.metadata.textVisibility === "private" ? "privateText"
       : target.metadata.textVisibility === "visible" ? "text" : undefined
     : target.metadata?.kind;
-  return {
-    ...config?.defaults, ...config?.legacyAccount,
-    ...(target.legacyPrivateMention !== undefined && { requireMention: target.legacyPrivateMention }),
-    ...config?.account, ...community?.behavior,
-    ...(kind && community?.channelClasses?.[kind]),
-    ...(target.metadata?.categoryId && community?.categories?.[target.metadata.categoryId]?.behavior),
-    ...(target.legacyRoomMention !== undefined && { requireMention: target.legacyRoomMention }),
-    ...community?.rooms?.[target.channelId]?.behavior,
-  };
+  return mergeBehavior(
+    config?.defaults, config?.legacyAccount,
+    target.legacyPrivateMention !== undefined ? { requireMention: target.legacyPrivateMention } : undefined,
+    config?.account, community?.behavior,
+    kind ? community?.channelClasses?.[kind] : undefined,
+    target.metadata?.categoryId ? community?.categories?.[target.metadata.categoryId]?.behavior : undefined,
+    target.legacyRoomMention !== undefined ? { requireMention: target.legacyRoomMention } : undefined,
+    community?.rooms?.[target.channelId]?.behavior,
+  );
 }

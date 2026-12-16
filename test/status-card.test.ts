@@ -1,18 +1,32 @@
 import assert from "node:assert/strict";
-import test, { type TestContext } from "node:test";
+import nodeTest, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import type { FluxerStreaming } from "../src/behavior.ts";
 import { createStatusCard } from "../src/status-card.ts";
+import { prepareMessageReactions } from "../src/message-reactions.ts";
+
+let hasSdk = true;
+try {
+  import.meta.resolve("openclaw/plugin-sdk/channel-outbound");
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND") throw error;
+  hasSdk = false;
+}
+const sdk = hasSdk ? await import("openclaw/plugin-sdk/channel-outbound") : undefined;
+const test = hasSdk ? nodeTest : nodeTest.skip;
 
 function fixture(mode: "plain" | "icons" | "detailed" = "plain", opts: {
   commentary?: boolean; summary?: boolean; recap?: boolean; fail?: "create" | "edit" | "delete" | "recap"; toolRowLimit?: number;
+  behavior?: Parameters<typeof createStatusCard>[0]["behavior"];
   deferCreate?: Promise<void>; deferEdit?: Promise<void>;
 } = {}) {
   const operations: { target: string; id: string; text?: string; method: string }[] = [];
   const controller = new AbortController();
   const errors: string[] = [];
   const card = createStatusCard({
-    mode, isCompletePreamble: opts.commentary ? () => true : undefined, summary: opts.summary ?? false, recap: opts.recap ?? false,
-    toolRowLimit: opts.toolRowLimit, target: "22", replyTo: "10",
+    sdk: sdk!, signal: controller.signal, mode, behavior: opts.behavior ?? { statusCardCommentary: opts.commentary },
+    summary: opts.summary ?? false, recap: opts.recap ?? false,
+    toolRowLimit: opts.toolRowLimit ?? 5, target: "22", replyTo: "10",
     toolPresentation: name => ({ label: `Label ${name}`, icon: name === "read" ? "📖" : undefined }),
     onError: event => errors.push(event),
     transport: {
@@ -46,7 +60,7 @@ function fixture(mode: "plain" | "icons" | "detailed" = "plain", opts: {
 }
 
 function mockClock(t: TestContext) {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 100000 });
   let now = 0;
   t.mock.method(performance, "now", () => now);
   return (ms: number) => {
@@ -54,133 +68,6 @@ function mockClock(t: TestContext) {
     t.mock.timers.tick(ms);
   };
 }
-
-test("Working header displays elapsed time and refreshes in place until terminal outcome", async (t) => {
-  const tick = mockClock(t);
-  for (const mode of ["plain", "icons", "detailed"] as const) {
-    const card = fixture(mode, { summary: true, recap: true });
-    assert.ok(!Object.hasOwn(card.options, "onPlanUpdate"));
-    card.start();
-    card.tool("read", "running");
-    await setImmediate();
-    card.tool("read", "failed");
-    card.tool("read", "running"); // late start must not overwrite a terminal outcome
-    card.tool("unfinished", "running", { name: "read" });
-    tick(1250);
-    await setImmediate();
-    const header = (elapsed: string) => (mode === "plain" ? "" : "⏳ ") + "Working · " + elapsed;
-    assert.equal(card.operations[0].text, header("00:00") + "\n\n" +
-      (mode === "plain" ? "Running: Label read" : "📖 ⏳ Label read"));
-    const rows = mode === "plain" ? "Failed: Label read\nRunning: Label read" : "📖 ❌ Label read\n📖 ⏳ Label read";
-    assert.equal(card.operations[1].text, header("00:01") + "\n\n" + rows);
-    tick(9999);
-    await setImmediate();
-    assert.equal(card.operations.length, 2);
-    tick(1);
-    await setImmediate();
-    assert.equal(card.operations[2].text, header("00:11") + "\n\n" + rows);
-    card.end("completed");
-    tick(30000);
-    await setImmediate();
-    assert.equal(card.operations.length, 3);
-    await card.close({ id: "300" });
-    await card.close({ id: "300" });
-    assert.deepEqual(card.operations.map(e => [e.method, e.target, e.id]), [
-      ["POST", "22", "10"], ["PATCH", "22", "99"], ["PATCH", "22", "99"], ["DELETE", "22", "99"], ["RECAP", "22", "300"],
-    ]);
-    assert.match(card.operations[4].text!, /00:11 · (?:Observed tool calls: 2|2 calls)/);
-    assert.match(card.operations[4].text!, /(?:Unknown: |❔ )Label read ×1/);
-    assert.match(card.operations[4].text!, /(?:Failed: |❌ )Label read ×1/);
-  }
-});
-
-test("clock requires a confirmed card and off-screen updates do not accelerate clock writes", async (t) => {
-  const tick = mockClock(t);
-  const deferred = Promise.withResolvers<void>();
-  const card = fixture("plain", { toolRowLimit: 1, deferCreate: deferred.promise });
-  card.start();
-  card.tool("hidden", "running", { hideFromChannelProgress: true });
-  tick(20000);
-  await setImmediate();
-  assert.deepEqual(card.operations, []);
-  card.tool("offscreen", "running");
-  card.tool("read", "running");
-  await setImmediate();
-  tick(2500);
-  card.tool("offscreen", "completed");
-  await setImmediate();
-  assert.deepEqual(card.operations.map(o => o.method), ["POST"]);
-  deferred.resolve();
-  await setImmediate();
-  tick(7499);
-  await setImmediate();
-  assert.equal(card.operations.length, 1);
-  tick(1);
-  await setImmediate();
-  assert.equal(card.operations[1].text, "Working · 00:30\n\nRunning: Label read");
-  // Terminal arrives after the timer callback, before its queued write.
-  tick(10000);
-  card.end("completed");
-  await setImmediate();
-  assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH"]);
-  // A late privacy retraction still clears the row, with a frozen clock.
-  tick(20000);
-  card.tool("read", "completed", { hideFromChannelProgress: true });
-  await setImmediate();
-  assert.equal(card.operations[2].text, "Working · 00:40\n\nSucceeded: Label offscreen");
-  await card.close();
-  tick(20000);
-  await setImmediate();
-  assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "PATCH", "DELETE"]);
-});
-
-test("overlapping calls stay in start order when they finish out of order", async (t) => {
-  const tick = mockClock(t);
-  const card = fixture("plain", { toolRowLimit: 2 });
-  card.start();
-  card.tool("first", "running");
-  await setImmediate();
-  const expectRows = async (...rows: string[]) => {
-    tick(1250);
-    await setImmediate();
-    assert.deepEqual(card.operations.at(-1)!.text!.split("\n").slice(2), rows);
-  };
-  card.tool("second", "running");
-  await expectRows("Running: Label first", "Running: Label second");
-  card.tool("first", "completed");
-  await expectRows("Succeeded: Label first", "Running: Label second");
-  card.tool("third", "running");
-  await expectRows("Running: Label second", "Running: Label third");
-  card.tool("third", "failed");
-  await expectRows("Running: Label second", "Failed: Label third");
-  card.tool("second", "completed");
-  await expectRows("Succeeded: Label second", "Failed: Label third");
-  await card.close();
-});
-
-test("row caps preserve start order for the newest calls; recap counts all distinct observed calls and groups matching outcomes", async (t) => {
-  const tick = mockClock(t);
-  for (const mode of ["plain", "icons", "detailed"] as const) {
-    for (const [cap, capped] of [[undefined, 5], [8, 8]] as const) {
-      const card = fixture(mode, { toolRowLimit: cap, summary: true, recap: true });
-      card.start();
-      card.tool("active", "running");
-      await setImmediate();
-      for (let i = 1; i <= 9; i++) card.tool(String(i), "completed");
-      card.tool("10", "completed", { name: "9" });
-      card.tool("11", "running", { suppressChannelProgress: true });
-      tick(1250);
-      await setImmediate();
-      const live = card.operations[1].text!;
-      assert.deepEqual([...live.matchAll(/Label (\w+)/g)].map(m => m[1]),
-        ["1", "2", "3", "4", "5", "6", "7", "8", "9", "9"].slice(-capped));
-      await card.close({ id: "300" });
-      assert.match(card.operations.at(-1)!.text!, /11 calls|Observed tool calls: 11/);
-      assert.match(card.operations.at(-1)!.text!, /Label 9 ×2/);
-      assert.doesNotMatch(card.operations.at(-1)!.text!, /Label 11/);
-    }
-  }
-});
 
 test("no card before prepared tool work; a queued, replaced, or aborted run cannot post a recap", async (t) => {
   const tick = mockClock(t);
@@ -190,7 +77,10 @@ test("no card before prepared tool work; a queued, replaced, or aborted run cann
     card.start();
     card.tool("read", "running");
     await setImmediate();
-    if (stop === "queue") card.options.onQueuedFollowupAdmitted();
+    if (stop === "queue") {
+      await card.options.onQueuedFollowupAdmitted();
+      await card.options.onQueuedFollowupSettled();
+    }
     if (stop === "different run") card.options.onPreparedAgentRunStart({ runId: "run-2", transcriptStart: null });
     if (stop === "abort") card.controller.abort();
     card.tool("after", "running");
@@ -198,7 +88,7 @@ test("no card before prepared tool work; a queued, replaced, or aborted run cann
     await setImmediate();
     await card.close({ id: "300" });
     assert.deepEqual(card.operations.map(e => e.method), stop === "abort" ? ["POST"] : ["POST", "DELETE"]);
-    assert.equal(card.operations[0].text, "Working · 00:00\n\nRunning: Label read");
+    assert.match(card.operations[0].text!, /Read: running/);
   }
 });
 
@@ -262,177 +152,258 @@ test("ambiguous create, failed edit, failed deletion and failed recap each fail 
   }
 });
 
-test("only detailed mode shows channel-safe progressText and only while the tool is running", async (t) => {
-  const tick = mockClock(t);
-  for (const mode of ["plain", "icons", "detailed"] as const) {
-    const card = fixture(mode, { recap: true });
-    card.start();
-    const privateFields = { title: "private title", meta: "private metadata", summary: "private summary",
-      args: { cmd: "private arguments" }, output: "private output", result: "private result", error: "private error" };
-    card.tool("read", "running", { ...privateFields, progressText: "not a live update" });
-    await setImmediate();
-    card.tool("read", "running", { ...privateFields, phase: "update", progressText: "Checking **source**\npage 2" });
-    tick(1250);
-    await setImmediate();
-    if (mode === "detailed") assert.equal(card.operations[1].text, "⏳ Working · 00:01\n\n📖 ⏳ Label read · Checking \\*\\*source\\*\\* page 2");
-    else assert.equal(card.operations.length, 1);
-    card.tool("read", "completed", { ...privateFields, progressText: "not a live update" });
-    tick(1250);
-    await setImmediate();
-    assert.doesNotMatch(card.operations.at(-1)!.text!, /Checking /);
-    await card.close({ id: "300" });
-    assert.doesNotMatch(card.operations.at(-1)!.text!, /Checking |Elapsed |calls/);
-    for (const { text } of card.operations) assert.doesNotMatch(text ?? "", /private |not a live update/);
-  }
-});
+function native(progress: FluxerStreaming["progress"] = {}) {
+  return fixture("icons", { behavior: { streaming: { mode: "progress", progress } }, summary: true, recap: true });
+}
 
-test("suppressed duplicates do not hide visible tool progress in either order", async () => {
-  for (const suppressedFirst of [true, false]) {
-    const card = fixture("icons", { summary: true });
-    card.start();
-    const duplicate = () => card.tool("read", "running", { itemId: "native-read", suppressChannelProgress: true });
-    if (suppressedFirst) duplicate();
-    card.tool("read", "running");
-    if (!suppressedFirst) duplicate();
-    await setImmediate();
-    assert.match(card.operations[0]?.text ?? "", /📖 ⏳ Label read/);
-    card.tool("read", "completed");
-    await card.close({ id: "300" });
-    assert.match(card.operations.at(-1)?.text ?? "", /1 call$/);
-  }
-});
-
-test("retractions before create and after public detail neither leak nor leave a stale row", async (t) => {
+test("SDK checklists replace in place, keep the current step, and withdraw without consuming tool counts", async t => {
   const tick = mockClock(t);
-  const card = fixture("detailed", { summary: true, recap: true });
+  const card = native({ toolProgress: true, maxLines: 4, label: "Checking" });
+  const plan = card.options.onPlanUpdate;
+  const steps = Array.from({ length: 10 }, (_, i) => ({
+    step: "Step " + i, status: i < 6 ? "completed" as const : i === 6 ? "in_progress" as const : "pending" as const,
+  }));
+  plan({ phase: "update", steps });
   card.start();
-  card.tool("hidden", "running", { phase: "update", progressText: "Never published" });
-  card.tool("hidden", "running", { hideFromChannelProgress: true });
   await setImmediate();
   assert.equal(card.operations.length, 0);
-
-  card.tool("read", "running", { phase: "update", progressText: "Published progress" });
+  card.tool("read", "running");
+  assert.equal(plan({ phase: "update", steps }), false);
   await setImmediate();
-  assert.match(card.operations[0].text!, /Published progress/);
-  card.tool("read", "running", { kind: "status", phase: "update", progressText: "Non-tool update" });
+  assert.match(card.operations[0].text!, /Read[\s\S]+6\/10 done[\s\S]+▸ Step 6/);
   tick(1250);
+  plan({ phase: "update", steps: [{ step: "Revised", status: "completed" }] });
   await setImmediate();
-  assert.equal(card.operations.length, 1);
-  card.tool("read", "running", { kind: "status", hideFromChannelProgress: true, suppressChannelProgress: true });
-  card.tool("read", "running", { phase: "update", progressText: "Cannot resurrect" });
+  assert.match(card.operations[1].text!, /✅ Revised/);
+  assert.doesNotMatch(card.operations[1].text!, /Step 6/);
+  tick(1250);
+  plan({ phase: "update", steps: [] });
   await setImmediate();
-  assert.equal(card.operations[1].text, "⏳ Working · 00:01");
+  assert.doesNotMatch(card.operations[2].text!, /Revised/);
+  assert.match(card.operations[2].text!, /Read/);
+  card.end("completed");
+  plan({ steps });
   await card.close({ id: "300" });
-  assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "DELETE", "RECAP"]);
-  assert.match(card.operations.at(-1)!.text!, /0 calls$/);
+  assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "PATCH", "DELETE", "RECAP"]);
+  assert.match(card.operations[4].text!, /1 call\b/);
+  assert.doesNotMatch(card.operations[4].text!, /Revised|Step/);
 });
 
-test("long escaped details and grouped recap stay within the text limit", async (t) => {
+test("only a native draft's confirmed receipt may transfer to a waiting parent", async t => {
   const tick = mockClock(t);
-  const card = fixture("detailed", { toolRowLimit: 12, summary: true, recap: true });
+  const card = native({ toolProgress: true });
   card.start();
-  for (let i = 0; i < 100; i++) card.tool("name" + i + "_🦞".repeat(50), "running", {
-    phase: "update", progressText: "Progress *🦞".repeat(100),
-  });
+  assert.equal(await card.adopt(() => assert.fail("no receipt")), false);
+  card.tool("read", "running");
   await setImmediate();
-  tick(1250);
+  card.end("completed");
+  let owner!: Parameters<Parameters<typeof card.adopt>[0]>[0];
+  assert.equal(await card.adopt(draft => { owner = draft; return true; }), true);
   await card.close({ id: "300" });
-  const live = card.operations[0].text!;
-  const recap = card.operations.at(-1)!.text!;
-  assert.equal(live.split("\n").length, 14);
-  assert.match(recap, /100 calls/);
-  assert.match(recap, /\n…$/);
-  for (const text of [live, recap]) {
-    assert.ok(text.length <= 1900);
-    assert.ok(text.isWellFormed());
-    assert.doesNotMatch(text, /\\…/);
-  }
+  assert.deepEqual(card.operations.map(o => o.method), ["POST"]);
+  tick(1250);
+  owner.push({ kind: "subagent", itemId: "worker", title: "Research", phase: "start", status: "running" });
+  await setImmediate();
+  assert.match(card.operations[1].text!, /Research/);
+  assert.equal(card.operations[1].id, "99");
+  owner.retire();
+  owner.retire();
+  owner.push({ kind: "tool", name: "late", phase: "start" });
+  tick(5000);
+  await setImmediate();
+  assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "DELETE"]);
 });
 
-test("commentary is opt-in and uses only prepared public preamble text", async () => {
-  for (const commentary of [undefined, false, true]) {
-    const card = fixture("icons", { commentary });
-    const item = card.options.onItemEvent;
-    const note = { kind: "preamble" as const, itemId: "note", progressText: "Hello" };
-    item(note);
+test("a declined handoff preserves normal cleanup and summary", async () => {
+  const card = native({ toolProgress: true });
+  card.start();
+  card.tool("read", "running");
+  await setImmediate();
+  assert.equal(await card.adopt(() => false), false);
+  await card.close({ id: "300" });
+  assert.deepEqual(card.operations.map(o => o.method), ["POST", "DELETE", "RECAP"]);
+});
+
+test("the SDK respects command settings and resolves individual approvals", async t => {
+  const tick = mockClock(t);
+  for (const commandText of ["status", "raw"] as const) {
+    const card = native({ toolProgress: true, commandText });
     card.start();
-    item({ kind: "reasoning", progressText: "private" });
-    item({ ...note, progressText: undefined, title: "not a fallback" });
-    item({ ...note, suppressChannelProgress: true });
+    card.tool("exec", "running", { commandBearing: true, meta: "echo hello", title: "exec echo hello" });
+    const approval = card.options.onApprovalEvent;
+    for (const id of ["one", "two"]) approval({ phase: "requested", approvalId: id, command: "allow-" + id });
     await setImmediate();
-    assert.deepEqual(card.operations, []);
-    assert.equal(item(note), false);
+    const text = card.operations[0].text!;
+    assert.equal(text.includes("echo hello"), commandText === "raw");
+    assert.equal(text.includes("allow-one"), commandText === "raw");
+    assert.equal(text.match(/Approval:/g)?.length, 2);
+    tick(1250);
+    approval({ phase: "resolved", status: "approved", approvalId: "one" });
     await setImmediate();
-    assert.equal(card.operations.length, commentary ? 1 : 0);
-    if (commentary) {
-      assert.match(card.operations[0].text!, /\n💬 Hello$/);
-      assert.equal(card.options.shouldDeliverCommentaryPayloads?.(), false);
-    } else assert.equal(card.options.commentaryProgressEnabled, undefined);
+    assert.equal(card.operations[1].text!.match(/Approval:/g)?.length, 1);
+    tick(1250);
+    approval({ phase: "resolved", status: "denied", approvalId: "two" });
+    await setImmediate();
+    assert.doesNotMatch(card.operations[2].text!, /Approval:/);
     await card.close();
   }
 });
 
-test("latest preamble replaces its predecessor without affecting rows, count, detail or recap", async t => {
+test("compact progress keeps only the current tool and resets the model between turns", async t => {
   const tick = mockClock(t);
+  const card = native();
+  card.setModel("host/selected");
+  card.start();
+  card.tool("read", "running");
+  card.tool("web_search", "running");
+  await setImmediate();
+  tick(2500);
+  await setImmediate();
+  assert.match(card.operations[0].text!, /Model: selected/);
+  assert.match(card.operations[0].text!, /Web Search/i);
+  assert.doesNotMatch(card.operations[0].text!, /Read/);
+  await card.options.onQueuedFollowupAdmitted();
+  card.tool("read", "running");
+  await setImmediate();
+  tick(2500);
+  await setImmediate();
+  assert.equal(card.operations.at(-1)?.method, "POST");
+  assert.match(card.operations.at(-1)!.text!, /Read/);
+  assert.doesNotMatch(card.operations.at(-1)!.text!, /Model:|Web Search/);
+  await card.options.onQueuedFollowupSettled();
+  await card.close();
+});
+
+test("status reactions forward tool starts and compaction to the native draft", async t => {
+  const tick = mockClock(t);
+  const card = native({ toolProgress: true });
+  const start = await prepareMessageReactions({
+    agentId: "test", cfg: {}, behavior: { statusReactions: { enabled: true } }, mentioned: true,
+    message: { scope: "community", channelId: "22", id: "10" } as Parameters<typeof prepareMessageReactions>[0]["message"],
+    transport: { async setOwnReaction() {} } as Parameters<typeof prepareMessageReactions>[0]["transport"],
+    onError: () => assert.fail("unexpected reaction error"),
+  });
+  const reactions = start!(card.options)!;
+  const o = reactions.options;
+  o.onPreparedAgentRunStart({ runId: "one", transcriptStart: null });
+  o.onToolStart({ phase: "start", toolCallId: "one", name: "write", args: { path: "demo", content: "line" } });
+  o.onItemEvent({ kind: "tool", name: "write", phase: "end", toolCallId: "one", status: "completed" });
+  o.onCompactionStart();
+  await setImmediate();
+  assert.match(card.operations[0].text!, /1 files? \+1/);
+  assert.match(card.operations[0].text!, /Compacting context/);
+  tick(1250);
+  o.onCompactionEnd();
+  await setImmediate();
+  assert.doesNotMatch(card.operations.at(-1)!.text!, /Compacting context/);
+  o.onAgentRunTerminalOutcome("completed");
+  reactions.finish("delivered");
+  await card.close();
+});
+
+test("native stats include only successful file mutations and compaction clears on end", async t => {
+  const tick = mockClock(t);
+  const card = native({ toolProgress: true });
+  const o = card.options;
+  card.start();
+  for (const status of ["completed", "failed"]) {
+    o.onToolStart({ phase: "start", toolCallId: status, name: "write", args: { path: status, content: "line" } });
+    card.tool(status, status, { name: "write" });
+  }
+  o.onCompactionStart();
+  o.onCompactionStart();
+  await setImmediate();
+  assert.match(card.operations[0].text!, /1 files? \+1/);
+  assert.equal(card.operations[0].text!.match(/Compacting context/g)?.length, 1);
+  tick(1250);
+  o.onCompactionEnd();
+  o.onCompactionEnd();
+  await setImmediate();
+  assert.doesNotMatch(card.operations.at(-1)!.text!, /Compacting context/);
+  await card.close();
+});
+
+test("narration is opt-in, respects fresh preambles, withdrawal and turn boundaries", async t => {
+  const tick = mockClock(t);
+  const off = native();
+  assert.equal(off.options.onNarrationUpdate, undefined);
+  await off.close();
+  const card = native({ narration: true, toolProgress: true });
+  const o = card.options;
+  assert.equal(o.narrationHideCommandText, true);
+  const life: string[] = [];
+  o.onProgressNarratorLifecycle!({ beginTurn: () => life.push("start"), stopTurn: () => life.push("stop") });
+  card.start();
+  o.onItemEvent({ kind: "preamble", itemId: "intro", phase: "end", progressText: "Assistant" });
+  card.tool("read", "running");
+  o.onNarrationUpdate!({ text: "Narrator" });
+  await setImmediate();
+  assert.match(card.operations[0].text!, /Assistant/);
+  tick(21000);
+  await setImmediate();
+  assert.match(card.operations.at(-1)!.text!, /Narrator/);
+  tick(1250);
+  o.onNarrationUpdate!({ text: "" });
+  await setImmediate();
+  assert.match(card.operations.at(-1)!.text!, /Assistant/);
+  await o.onQueuedFollowupAdmitted();
+  card.tool("search", "running");
+  await setImmediate();
+  assert.doesNotMatch(card.operations.at(-1)!.text!, /Assistant|Narrator|Read/);
+  assert.equal(card.operations.at(-1)!.id, undefined);
+  await o.onQueuedFollowupSettled();
+  assert.deepEqual(life, ["stop", "start", "stop"]);
+  await card.close({ id: "300" });
+  assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "PATCH", "DELETE", "POST", "DELETE"]);
+});
+
+test("legacy modes map to SDK rows and only detailed mode forwards live detail", async () => {
   for (const mode of ["plain", "icons", "detailed"] as const) {
-    const card = fixture(mode, { commentary: true, toolRowLimit: 1, recap: true, summary: true });
+    const card = fixture(mode, { commentary: true, recap: true });
     card.start();
-    const item = card.options.onItemEvent;
-    item({ kind: "preamble", itemId: "a", progressText: "Earlier" });
+    card.options.onItemEvent({ kind: "preamble", phase: "end", itemId: "intro", progressText: "Assistant note" });
+    card.tool("read", "running", { phase: "update", progressText: "Public detail", meta: "legacy metadata" });
     await setImmediate();
-    card.tool("read", "completed");
-    card.tool("search", "running", { phase: "update", progressText: "Public detail" });
-    item({ kind: "preamble", itemId: "b", progressText: "Next\n**step**" });
-    item({ kind: "preamble", itemId: "a", hideFromChannelProgress: true });
-    tick(1250);
-    await setImmediate();
-    const content = card.operations.at(-1)!.text!;
-    assert.ok(content.includes((mode === "plain" ? "Progress: " : "💬 ") + "Next \\*\\*step\\*\\*\n\n"));
-    assert.doesNotMatch(content, /Earlier|Label read/);
-    assert.ok(content.endsWith("Label search" + (mode === "detailed" ? " · Public detail" : "")));
-    card.end("completed");
-    item({ kind: "preamble", progressText: "Late" });
-    tick(1250);
-    await setImmediate();
-    assert.equal(card.operations.length, 2);
-    await card.close({ id: "200" });
-    const recap = card.operations.at(-1)!.text!;
-    assert.match(recap, /2 calls|Observed tool calls: 2/);
-    assert.doesNotMatch(recap, /Earlier|Next|Late|Public detail/);
+    const text = card.operations[0].text!;
+    assert.match(text, /Assistant note/);
+    assert.equal(text.includes("📖"), mode !== "plain");
+    assert.equal(text.includes("Public detail"), mode === "detailed");
+    assert.doesNotMatch(text, /legacy metadata/);
+    await card.close({ id: "300" });
+    assert.doesNotMatch(card.operations.at(-1)!.text!, /Assistant|detail|metadata/);
   }
 });
 
-test("retracted preambles stay hidden and do not update a queued turn", async t => {
+test("hidden and duplicate items never inflate summaries or restore retired rows", async t => {
   const tick = mockClock(t);
-  const card = fixture("icons", { commentary: true });
+  const card = native({ toolProgress: true });
   card.start();
-  const note = { kind: "preamble" as const, itemId: "n", progressText: "Temporary" };
-  card.options.onItemEvent(note);
+  card.tool("read", "running");
+  card.tool("read", "running", { suppressChannelProgress: true });
+  card.tool("write", "running");
+  card.tool("write", "running");
   await setImmediate();
-  card.options.onItemEvent({ ...note, hideFromChannelProgress: true });
-  card.options.onItemEvent(note);
+  assert.match(card.operations[0].text!, /Read/);
   tick(1250);
+  card.tool("read", "running", { hideFromChannelProgress: true });
+  card.tool("read", "running");
   await setImmediate();
-  assert.equal(card.operations[1].text, "⏳ Working · 00:01");
-  card.options.onQueuedFollowupAdmitted();
-  card.options.onItemEvent({ ...note, itemId: "other" });
-  tick(1250);
-  await setImmediate();
-  assert.equal(card.operations.length, 2);
-  await card.close();
+  assert.doesNotMatch(card.operations.at(-1)!.text!, /Read/);
+  await card.close({ id: "300" });
+  assert.match(card.operations.at(-1)!.text!, /1 call\b/);
+  assert.doesNotMatch(card.operations.at(-1)!.text!, /read/);
 });
 
-test("long commentary fits with twelve detailed tool rows", async () => {
-  const card = fixture("detailed", { commentary: true, toolRowLimit: 12 });
+test("oversized SDK drafts fit Fluxer while the recap counts off-screen tools", async () => {
+  const card = native({ toolProgress: true, maxLines: 12, maxLineChars: 500 });
   card.start();
-  card.options.onItemEvent({ kind: "preamble", progressText: "📍*".repeat(300) });
-  for (let i = 0; i < 12; i++) {
-    card.tool(i + "x".repeat(80), "running", { phase: "update", progressText: "z".repeat(100) });
-  }
+  for (let i = 0; i < 100; i++) card.tool("t" + i, "running", {
+    phase: "update", title: "Tool " + i, progressText: "Extra 📚".repeat(90),
+  });
   await setImmediate();
-  const content = card.operations[0].text!;
-  assert.ok(content.length <= 1900);
-  assert.match(content, /…\n\n/);
-  assert.equal(content.split("\n").length, 15);
-  await card.close();
+  assert.ok(card.operations[0].text!.length <= 3900);
+  assert.ok(card.operations[0].text!.isWellFormed());
+  await card.close({ id: "300" });
+  assert.match(card.operations.at(-1)!.text!, /100 calls/);
+  assert.ok(card.operations.at(-1)!.text!.length <= 1900);
 });

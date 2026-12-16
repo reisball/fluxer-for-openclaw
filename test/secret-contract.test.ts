@@ -167,3 +167,28 @@ test("reaction and card commentary settings are valid only inside behavior at ev
     assert.equal(accepts({ behavior }), false, JSON.stringify(behavior));
   }
 });
+
+test("native progress settings agree with the SDK and reject unsupported preview modes", {
+  skip: !hasSdk && "Requires an installed OpenClaw peer SDK",
+}, async () => {
+  const { ChannelStreamingProgressSchema } = await import("openclaw/plugin-sdk/channel-config-schema");
+  const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
+  const accepts = (value: unknown) => validateJsonSchemaValue({ schema, value }).ok;
+  const progress = { label: false, labels: ["Working"], maxLines: 8, maxLineChars: 120,
+    toolProgress: true, commandText: "raw", commentary: true, narration: false };
+  assert.ok(ChannelStreamingProgressSchema.safeParse(progress).success);
+  const streaming = { mode: "progress", progress };
+  const behavior = { streaming, statusCardModel: true };
+  const settings = { streaming, behavior, dm: { behavior }, communities: { "11": {
+    behavior, channelClasses: { text: behavior, privateText: behavior, voice: behavior },
+    categories: { "22": { behavior } }, rooms: { "33": { behavior } },
+  } } };
+  assert.ok(accepts({ ...settings, accounts: { alpha: settings } }));
+  assert.ok(accepts({ streaming: { mode: "off" } }));
+  for (const invalid of [{ mode: "partial" }, { mode: "block" }, { mode: true }, { progress: { maxLines: 0 } },
+    { progress: { commandText: "always" } }, { progress: { narration: "true" } }, { progress: { unknown: true } }]) {
+    assert.equal(accepts({ streaming: invalid }), false);
+    assert.equal(accepts({ accounts: { alpha: { dm: { behavior: { streaming: invalid } } } } }), false);
+  }
+  assert.equal(accepts({ behavior: { statusCardModel: "true" } }), false);
+});

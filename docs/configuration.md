@@ -175,11 +175,12 @@ The bot’s settings are at `channels.fluxer-for-openclaw` for the default bot a
 | `includeReplyContext` | `false` | [Replies and previews](#choose-reply-links-quoted-text-and-status-cards) |
 | `ackReaction`, `ackReactionScope`, `statusReactions.enabled` | OpenClaw message settings | [Automatic message reactions](#automatic-message-reactions) |
 | `toolProgressMessages` | Unset (automatic) | [Live status cards](#live-status-cards) |
-| `statusCardCommentary` | `false` | [Live status cards](#live-status-cards) |
+| `streaming.mode` | `off` | [Live status cards](#live-status-cards) |
+| `statusCardCommentary`, `statusCardModel` | `false`, `false` | [Live status cards](#live-status-cards) |
 | `statusCard`, `statusCardReply`, `statusCardSummary`, `statusCardSummaryPlacement`, `statusCardRecap`, `statusCardMaxToolRows` | `off`, `false`, `true`, `append`, `false`, `5` | [Live status cards](#live-status-cards) |
 | `showVoiceTranscript`, `voiceTranscriptReply`, `captionedFinalText` | `false` | [Voice notes and transcripts](#use-voice-notes-and-transcripts) |
 
-Set `statusCardCommentary` and automatic reaction overrides only in the behavior scopes above, not as flat bot settings. Other fields use the same types and ranges as the matching bot settings. `replyToMode` cannot be reset: once a scope sets it, a more specific scope can choose `off`, `first` or `all` but not the unset default. All other settings, including access filters, DM policy, attachment limits, voice timeouts, `botRequireMention` and `botLoop`, exist only at bot level.
+Set `statusCardCommentary`, `statusCardModel` and automatic reaction overrides only in the behavior scopes above, not as flat bot settings. Other fields use the same types and ranges as the matching bot settings. `replyToMode` cannot be reset: once a scope sets it, a more specific scope can choose `off`, `first` or `all` but not the unset default. All other settings, including access filters, DM policy, attachment limits, voice timeouts, `botRequireMention` and `botLoop`, exist only at bot level.
 
 ### Customize one-to-one DMs
 
@@ -352,7 +353,7 @@ Private text mode ignores per-channel mention settings in its communities. After
 
 ## Choose reply links, quoted text and status cards
 
-Every setting in this section is a [behavior field](#inherit-chat-behavior). Set it in a `behavior` block at any scope, or as a flat bot setting (except `statusCardCommentary`, which is behavior-only). Typing indicators run during dispatch independently of cards. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.
+Every setting in this section is a [behavior field](#inherit-chat-behavior). Set it in a `behavior` block at any scope, or as a flat bot setting (except `statusCardCommentary` and `statusCardModel`, which are behavior-only). Typing indicators run during dispatch independently of cards. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
@@ -366,35 +367,53 @@ Sender filters check the triggering sender. Quoted humans may therefore be outsi
 
 ### Live status cards
 
-To show tool activity and public progress updates, add these settings to a `behavior` block, for example the bot’s. To enable cards only in some places, put them in a [community, class, category or channel scope](#inherit-chat-behavior) instead.
+Set `streaming.mode` to `progress` for one temporary message that OpenClaw updates as the agent works. Cards are off by default. Start with this example on your Fluxer bot to see tool activity, plans and assistant notes.
 
 ```json
 {
+  "streaming": {
+    "mode": "progress",
+    "progress": {
+      "toolProgress": true,
+      "commandText": "status",
+      "commentary": true,
+      "narration": false,
+      "maxLines": 8,
+      "maxLineChars": 120
+    }
+  },
   "behavior": {
-    "statusCard": "detailed",
-    "statusCardMaxToolRows": 3,
-    "statusCardCommentary": true,
+    "statusCardModel": true,
     "statusCardSummaryPlacement": "reply"
   }
 }
 ```
 
-With cards enabled, the plugin requests structured progress in place of default standalone tool updates. A visible tool call or an enabled commentary update starts a temporary **Working** message. The bot edits it in place, refreshing elapsed time about every ten seconds between updates, and tries to delete it when dispatch ends. Time starts at dispatch, after inbound media preparation. A turn without visible tool calls can still have a summary.
+You can also put `streaming` inside any [behavior scope](#inherit-chat-behavior). Each nested field inherits independently. For example, set `"streaming": { "progress": { "commandText": "raw" } }` in `dm.behavior` to show command text in DMs only. Set `"streaming": { "mode": "off" }` in a room's behavior to disable its card and summary. With named bots, top-level `streaming` provides shared defaults.
 
-| Setting | Default | Behavior |
+OpenClaw formats the card from structured events. Depending on the runtime, it can show plan steps, pending approvals, subagent activity, successful file change statistics and context compaction. Approval prompts remain actionable separately. The final answer arrives normally. Fluxer removes the temporary message at the end of the turn. Short turns may finish before a card appears.
+
+| Setting under `streaming.progress` | Default | Behavior |
 | --- | --- | --- |
-| `statusCard` | `off` | `plain` shows tool labels and states as text. `icons` uses compact symbols. `detailed` shows short updates while a tool runs if OpenClaw marks the progress text as public to the channel. |
-| `toolProgressMessages` | Unset (automatic) | Set in a `behavior` block or channel class. When unset, routine standalone tool lines are suppressed while a live card is active. Set `false` to suppress them even without a card, or `true` to permit normal OpenClaw delivery even with a card. Card rows and counts are independent. OpenClaw still delivers exceptions such as approval prompts, user questions, and media. |
-| `statusCardCommentary` | `false` | Show the latest complete assistant progress note under the timer (💬 in `icons` and `detailed`, “Progress:” in `plain`). Use a `behavior` block or channel class. No effect with cards off. |
-| `statusCardReply` | `false` | Set to `true` to link the temporary card to the triggering message without pinging the author. |
-| `statusCardMaxToolRows` | `5` | Show the most recently started calls in start order. Choose an integer from 1 to 12. |
-| `statusCardSummary` | `true` | Show elapsed time and total observed tool calls, including calls beyond the row limit. |
-| `statusCardSummaryPlacement` | `append` | Edit the last confirmed plain-text chunk if the summary fits. Otherwise send a separate reply, as for voice or files. Choose `reply` to always use a separate reply. |
+| `toolProgress` | `false` | Show the current activity, which can include a tool name. Set to `true` for a rolling list of tool calls. |
+| `commandText` | `status` | Show command activity or choose `raw` to include command text supplied by OpenClaw. |
+| `commentary` | `false` | A complete assistant preamble can become the current headline. Set to `true` to interleave notes with progress rows. |
+| `narration` | `false` | Request generated progress updates for visible cards. OpenClaw can make additional model calls and incur usage costs. |
+| `label`, `labels` | SDK defaults | Set a fixed label, use `false` to hide the label or supply a list of alternative labels. |
+| `maxLines`, `maxLineChars` | `8`, `120` | Set the SDK's row and line length limits with positive integers. The complete message still has a 3,900-character limit. |
+
+If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the confirmed card until OpenClaw retires it. If the handoff is unavailable or declined, Fluxer delivers the waiting message normally. An admitted follow-up gets a fresh card without the original message link.
+
+| Fluxer behavior setting | Default | Behavior |
+| --- | --- | --- |
+| `statusCardModel` | `false` | Show the selected model on the card unless the response prefix already contains `{model}` or `{modelFull}`. Set this in a behavior scope. |
+| `toolProgressMessages` | Unset (automatic) | Suppress routine standalone tool lines while a card is active. Set `false` to suppress them even without a card or `true` to allow normal OpenClaw delivery alongside it. |
+| `statusCardReply` | `false` | Link the temporary card to the triggering message without pinging the author. |
+| `statusCardSummary` | `true` | After a confirmed final reply, show elapsed time since dispatch and the number of distinct observed tool calls, including calls beyond the row limit. |
+| `statusCardSummaryPlacement` | `append` | Edit the last confirmed plain-text chunk if the summary fits. Otherwise send a separate reply, as for voice or files. Choose `reply` to always use a separate reply. A failed edit is never retried as a separate post. |
 | `statusCardRecap` | `false` | Include a separate breakdown of calls grouped by tool and outcome. This works even if the summary is off. |
 
-Commentary uses only structured OpenClaw preambles. Each update replaces the previous line (up to 240 characters after formatting), without using a tool row or changing counts, summaries or recaps. No verbose mode is required. With this option on, the card takes over standalone preamble progress even when `toolProgressMessages` allows separate tool lines. Models and runtimes that do not emit preambles show no extra line. Ordinary streamed reply text is unchanged.
-
-Cards exclude hidden calls and never use tool arguments or results as progress text. Anyone who can read the conversation can see public updates. Summaries and recaps require cards to be enabled and a confirmed final reply. A failed summary edit is not retried as a separate post.
+**Existing configurations** can keep `statusCard`. The same OpenClaw renderer handles `plain` without tool icons, `icons` with icons and `detailed` with available tool progress text. The layout has changed and elapsed time now appears in the summary only. Legacy cards enable tool rows by default. `statusCardMaxToolRows` sets their shared row budget (1–12, default 5). `behavior.statusCardCommentary` enables assistant notes. At the same scope, explicit `streaming.mode` and `streaming.progress` fields take precedence over their legacy equivalents.
 
 ## Grant commands and use reaction menus
 
