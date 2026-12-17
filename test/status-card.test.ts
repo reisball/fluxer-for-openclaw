@@ -328,7 +328,7 @@ test("narration is opt-in, respects fresh preambles, withdrawal and turn boundar
   const off = native();
   assert.equal(off.options.onNarrationUpdate, undefined);
   await off.close();
-  const card = native({ narration: true, toolProgress: true });
+  const card = native({ commentary: false, narration: true, toolProgress: true });
   const o = card.options;
   assert.equal(o.narrationHideCommandText, true);
   const life: string[] = [];
@@ -339,6 +339,7 @@ test("narration is opt-in, respects fresh preambles, withdrawal and turn boundar
   o.onNarrationUpdate!({ text: "Narrator" });
   await setImmediate();
   assert.match(card.operations[0].text!, /Assistant/);
+  assert.doesNotMatch(card.operations[0].text!, /Narrator/);
   tick(21000);
   await setImmediate();
   assert.match(card.operations.at(-1)!.text!, /Narrator/);
@@ -869,3 +870,62 @@ test("edited preambles survive SDK rollover and can still be withdrawn", async t
   assert.equal(card.operations.at(-1)?.text, "Working\n\n💬 00:06 · Three");
   await card.close();
 });
+
+for (const mode of ["headline", "list"] as const) {
+  for (const clock of [false, true]) {
+    test(`model changes refresh a delegation-only ${mode} card before any clock tick (clock=${clock})`, async t => {
+      const tick = mockClock(t);
+      const card = fixture({ behavior: {
+        streaming: { mode: "progress", progress: { toolProgress: true } },
+        fluxer: { delegated: true, model: true, clock, status: { mode } },
+      } });
+      card.start();
+      card.setModel("host/first");
+      await setImmediate();
+      assert.equal(card.operations.length, 0);
+      await card.options.onVisibleWorkSessions!([], { createdSessionKey: "child" });
+      await setImmediate();
+      const original = card.operations[0].text!;
+      assert.match(original, /^Model: first\n[\s\S]*👥 1 subtask started$/);
+      tick(1300);
+      card.setModel("host/fallback");
+      await setImmediate();
+      const updated = original.replace("Model: first", "Model: fallback").replace("00:00", "00:01");
+      assert.equal(card.operations.at(-1)?.text, updated);
+      tick(1300);
+      card.setModel(undefined);
+      await setImmediate();
+      assert.equal(card.operations.at(-1)?.text, updated.replace("Model: fallback\n", "").replace("00:01", "00:02"));
+      assert.deepEqual(card.operations.map(o => [o.method, o.id]), [["POST", "10"], ["PATCH", "99"], ["PATCH", "99"]]);
+      await card.close();
+    });
+  }
+}
+
+for (const mode of ["headline", "list"] as const) {
+  test(`interleaved commentary coexists with narration and survives its withdrawal in ${mode}`, async t => {
+    const tick = mockClock(t);
+    const card = fixture({ behavior: {
+      streaming: { mode: "progress", progress: { commentary: true, narration: true, toolProgress: true } },
+      fluxer: { status: { mode } },
+    } });
+    card.start();
+    card.tool("read", "running");
+    card.options.onItemEvent({ kind: "preamble", itemId: "intro", phase: "end", progressText: "Assistant" });
+    card.options.onNarrationUpdate!({ text: "Narrator" });
+    await setImmediate();
+    const first = card.operations[0].text!;
+    assert.match(first, mode === "headline"
+      ? /^Narrator\n\n📖 Read: running\n💬 Assistant$/
+      : /^Working\n\n💬 Assistant\n💬 Narrator\n\n📖 Read: running$/);
+    tick(1300);
+    card.options.onNarrationUpdate!({ text: "" });
+    await setImmediate();
+    const last = card.operations.at(-1)!;
+    assert.equal(last.id, "99");
+    assert.doesNotMatch(last.text!, /Narrator/);
+    assert.match(last.text!, /💬 Assistant/);
+    assert.match(last.text!, /📖 Read: running/);
+    await card.close();
+  });
+}

@@ -246,7 +246,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     },
     setModel(label: string) {
       model = label;
-      if (latest || list?.size) publish(latest);
+      if (hasActivity()) publish(latest);
     },
     end() {
       clearTimeout(clockTimer);

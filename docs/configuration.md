@@ -485,6 +485,12 @@ OpenClaw formats the card from structured events. Depending on the runtime, it c
 | `label`, `labels` | SDK defaults | Set a fixed label, use `false` to hide the label or supply a list of alternative labels. |
 | `maxLines`, `maxLineChars` | `8`, `120` | Set the SDK's row and line length limits with positive integers. The complete message still has a 3,900-character limit. |
 
+In the default `headline` layout, `narration: true` does not always mean “only when the assistant is silent”:
+
+- With `commentary: false`, a fresh assistant note takes priority in the headline. In OpenClaw 2026.12.13, narration can take over after 20 seconds.
+- With `commentary: true`, the SDK can show narration in the headline and assistant notes in the activity rows at the same time. Turn off narration if you only want assistant notes.
+- In the [rolling list](#rolling-status-list), both sources can appear as separate notes. Withdrawing narration does not remove the assistant note.
+
 With the example above, the heading reads `02:14 · 🌌 Checking` after two minutes and fourteen seconds. Set `streaming.progress.label` to replace `Working`, including any emoji you want. Without a custom label the clock adds an hourglass, for example `⏳ 00:04 · Working`. With `label: false`, only the time remains above the activity. Tool icons are independent of this heading. A handoff keeps the elapsed time; a new queued turn starts its own clock. The final summary is independent of the live clock.
 
 If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the confirmed card until OpenClaw retires it. If the handoff is unavailable or declined, Fluxer delivers the waiting message normally. An admitted follow-up gets a fresh card without the original message link.
