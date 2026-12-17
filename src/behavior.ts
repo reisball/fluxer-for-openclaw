@@ -21,7 +21,7 @@ export type Behavior = LegacyBehavior & {
     delegated?: boolean;
     plan?: boolean;
     patchSummary?: boolean;
-    compactTools?: boolean;
+    toolStatusIcons?: boolean;
     clock?: boolean;
     model?: boolean;
     reply?: boolean;

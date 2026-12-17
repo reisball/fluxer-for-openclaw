@@ -1187,10 +1187,10 @@ test("late counts update only the matching patch and keep native statistics inta
   await c.close();
 });
 
-test("compact tools update in place, keep native groups and never assume success", async t => {
+test("tool status icons update in place, keep native groups and never assume success", async t => {
   const tick = mockClock(t);
   const c = fixture({ behavior: { streaming: { mode: "progress", progress: { toolProgress: true } },
-    fluxer: { compactTools: true, clock: true } } });
+    fluxer: { toolStatusIcons: true, clock: true } } });
   c.start();
   c.tool("read", "running");
   await setImmediate();
@@ -1207,10 +1207,10 @@ test("compact tools update in place, keep native groups and never assume success
   await c.close();
 });
 
-test("compact tools decorate only visible SDK rows and unambiguous repeated MCP prefixes", async t => {
+test("tool status icons preserve repeated MCP prefixes and decorate only visible SDK rows", async t => {
   mockClock(t);
   const c = fixture({ behavior: { streaming: { mode: "progress", progress: { toolProgress: true, maxLines: 10 } },
-    fluxer: { compactTools: true } } });
+    fluxer: { toolStatusIcons: true } } });
   c.start();
   c.tool("exec", "running", { meta: "private command" });
   c.tool("secret", "completed", { hideFromChannelProgress: true });
@@ -1223,8 +1223,8 @@ test("compact tools decorate only visible SDK rows and unambiguous repeated MCP 
   await setImmediate();
   const text = c.operations.at(-1)?.text ?? "";
   assert.match(text, /🛠️ ⏳ Exec\n/);
-  assert.match(text, /🧩 ⏳ Catalog: Get Object Context/);
-  assert.match(text, /❌ Catalog: Lookup/);
+  assert.match(text, /🧩 ⏳ Mcp Catalog Catalog Get Object Context/);
+  assert.match(text, /❌ Catalog Catalog Lookup/);
   assert.match(text, /⏸️ Catalog Team Catalog Lookup/);
   assert.match(text, /⏭️ Read/);
   assert.match(text, /⏹️ Read/);
@@ -1232,10 +1232,10 @@ test("compact tools decorate only visible SDK rows and unambiguous repeated MCP 
   await c.close();
 });
 
-test("compact tools preserve plan, patch counts, raw opt-in and answer text", async t => {
+test("tool status icons preserve plan, patch counts, raw opt-in and answer text", async t => {
   const tick = mockClock(t);
   const c = fixture({ behavior: { streaming: { mode: "partial", preview: { toolProgress: true, commandText: "raw" },
-    progress: { label: "Checking", maxLines: 8 } }, fluxer: { compactTools: true, patchSummary: true } } });
+    progress: { label: "Checking", maxLines: 8 } }, fluxer: { toolStatusIcons: true, patchSummary: true } } });
   c.start();
   c.tool("exec", "running", { meta: "echo hello" });
   c.options.onPatchSummary!({ phase: "end", toolCallId: "p", itemId: "patch:p", name: "apply_patch", added: ["private"] });
@@ -1255,12 +1255,12 @@ test("compact tools preserve plan, patch counts, raw opt-in and answer text", as
   await c.close();
 });
 
-test("compact tools respect explicit opt-out, quiet operation visibility and minimal mode", async t => {
+test("tool status icons respect explicit opt-out, quiet operation visibility and minimal mode", async t => {
   const tick = mockClock(t);
   for (const mode of ["off", "quiet", "minimal", "no preview"]) {
     const c = fixture({ behavior: { streaming: { mode: mode === "no preview" ? "partial" : "progress",
       preview: { toolProgress: false }, progress: { toolProgress: mode !== "quiet" } },
-      fluxer: { compactTools: mode !== "off", minimal: mode === "minimal" } } });
+      fluxer: { toolStatusIcons: mode !== "off", minimal: mode === "minimal" } } });
     c.start();
     c.tool("read", "running");
     await setImmediate();
@@ -1273,10 +1273,10 @@ test("compact tools respect explicit opt-out, quiet operation visibility and min
   }
 });
 
-test("long compact rows fit SDK and message limits without changing the recap", async () => {
+test("long rows with status icons fit SDK and message limits without changing the recap", async () => {
   const c = fixture({ recap: true, summary: true, behavior: {
     streaming: { mode: "progress", progress: { toolProgress: true, maxLines: 12, maxLineChars: 400 } },
-    fluxer: { compactTools: true },
+    fluxer: { toolStatusIcons: true },
   } });
   c.start();
   for (let i = 0; i < 12; i++) c.tool("t" + i, "completed", { title: "Long " + i + " 📚".repeat(240) });
