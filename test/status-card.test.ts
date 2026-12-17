@@ -415,7 +415,7 @@ test("the native clock decorates the SDK heading and edits only a live receipt",
   assert.deepEqual(card.operations, []);
   card.tool("read", "running");
   await setImmediate();
-  assert.match(card.operations[0].text!, /^Model: example\n🌌 Nova arbeitet · 00:12\n\n📖 Read/);
+  assert.match(card.operations[0].text!, /^Model: example\n00:12 · 🌌 Nova arbeitet\n\n📖 Read/);
   tick(9999);
   await setImmediate();
   assert.equal(card.operations.length, 1);
@@ -431,10 +431,24 @@ test("the native clock decorates the SDK heading and edits only a live receipt",
   assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "DELETE"]);
 });
 
+test("elapsed time precedes the assistant headline without changing the tool rows", async t => {
+  const tick = mockClock(t);
+  const card = fixture({ behavior: { fluxer: { clock: true }, streaming: {
+    mode: "progress", progress: { toolProgress: true, commentary: false },
+  } } });
+  card.start();
+  tick(4000);
+  card.options.onItemEvent({ kind: "preamble", itemId: "intro", phase: "end", progressText: "Ich prüfe die Konfiguration." });
+  card.tool("read", "running");
+  await setImmediate();
+  assert.match(card.operations[0].text!, /^⏳ 00:04 · Ich prüfe die Konfiguration\.\n\n📖 Read/);
+  await card.close();
+});
+
 test("native clocks default off; labels and icons stay independent", async t => {
   const tick = mockClock(t);
   for (const [create, expected, enabled] of [
-    [() => fixture({ behavior: { fluxer: { clock: true }, streaming: { mode: "progress", progress: { toolProgress: true } } } }), /^⏳ Working · 00:00\n\n📖 Read/, true],
+    [() => fixture({ behavior: { fluxer: { clock: true }, streaming: { mode: "progress", progress: { toolProgress: true } } } }), /^⏳ 00:00 · Working\n\n📖 Read/, true],
     [() => fixture({ behavior: { fluxer: { clock: false }, streaming: { mode: "progress", progress: { toolProgress: true } } } }), /^Working\n\n📖 Read/, false],
     [() => native({ label: "Prüfe", toolProgress: true }), /^Prüfe\n\n📖 Read/, false],
     [() => fixture({ behavior: { fluxer: { clock: true }, streaming: {
