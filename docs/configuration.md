@@ -226,7 +226,7 @@ To turn off automatic reply links in DMs without changing community replies, mer
 
 For each field, the named bot’s `dm.behavior` wins over shared `dm.behavior`, which wins over the bot’s ordinary settings. The default bot uses the shared DM block directly. Omit both DM blocks to keep existing behavior. Private community channels are **not** DMs.
 
-All [behavior fields](#inherit-chat-behavior) except `requireMention` are available. This does not [enable DMs](#admit-one-to-one-dms), grant access or change pairing. `replyToMode` controls automatic text, file and voice replies only: `off`, `first` or `all` follow the [usual rules](#choose-reply-links-quoted-text-and-status-cards). This includes links OpenClaw adds when the `message` tool sends to the current DM without an explicit reply target. Explicit `replyTo` requests, `fluxer.reply`, `voiceTranscriptReply` and incoming quotes (`includeReplyContext`) remain independent.
+All [behavior fields](#inherit-chat-behavior) except `requireMention` are available. This does not [enable DMs](#admit-one-to-one-dms), grant access or change pairing. `replyToMode` controls automatic text, file and voice replies, including command acknowledgements and reaction menus: `off`, `first` or `all` follow the [usual rules](#choose-reply-links-quoted-text-and-status-cards). This includes links OpenClaw adds when the `message` tool sends to the current DM without an explicit reply target. Explicit `replyTo` requests, `fluxer.reply`, `voiceTranscriptReply` and incoming quotes (`includeReplyContext`) remain independent.
 
 ### Example: a project community
 
@@ -817,7 +817,7 @@ For another OpenClaw bot to reply, configure [inbound bot admission and a bindin
 
 Automatic replies use the receiving bot. For explicit OpenClaw `message` actions, select the intended `accountId` and use a numeric channel ID or `fluxer-for-openclaw:<channel-id>` as the target. The plugin checks the destination community and channel against that account’s filters. Inbound sender and mention rules do not limit destinations. It never switches bots to bypass a denial.
 
-**Agent guidance.** In Fluxer, OpenClaw supplies short message tool hints for reply links, Markdown, voice notes, mentions, reactions, stickers, polls and pins. These hints do not enable actions or grant access. In DMs only `send` is available. In a community text channel, `read` retrieves a [poll](#native-polls) by message ID, not chat history.
+**Agent guidance.** In Fluxer, OpenClaw supplies short message tool hints for reply links, DM initiation, optional directory targets, built-in reaction menus, Markdown, voice notes, mentions, reactions, stickers, polls and pins. These hints do not enable actions or grant access. In DMs only `send` is available. In a community text channel, `read` retrieves a [poll](#native-polls) by message ID, not chat history.
 
 ### Explicit outbound user mentions
 
