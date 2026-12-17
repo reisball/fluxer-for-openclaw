@@ -20,6 +20,7 @@
 
 ### Changed
 
+- Identify the input kind, processing stage and safe failure category in [inbound diagnostics](docs/diagnostics.md#identify-a-failed-message). Voice failures now appear at warning level without tracing (#253).
 - Use [`https://fluxer.com` for Fluxer Cloud](docs/migration.md#fluxer-cloud-origin) with Fluxer.js core and ws 3.5.0. Discovery does not follow redirects. Switching from `.app` to `.com` changes the host and keeps DM records separate. Self-hosted origins need no change (#226).
 - Clarify agent guidance for reply links, DM initiation, directory targets and built-in menus (#241). The [topic guides](docs/README.md) include migration steps and distinguish delegated reactions from cross-context sticker sends (#244, #251).
 

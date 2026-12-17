@@ -14,6 +14,20 @@ In the status line, `works` refers to authentication. Only `audit ok` confirms t
 
 Run `openclaw doctor` to review inherited mention rules and `openclaw security audit` to identify broad sender access. Both work offline. See [access warnings and remedies](access-control.md#check-who-can-reach-the-bot).
 
+## Identify a failed message
+
+Look for `inbound_dispatch_failed` in the Gateway log. You do not need to turn on tracing first. For example, a voice message can be transcribed successfully but fail while OpenClaw builds the message context. The relevant JSON fields are:
+
+```text
+{"event":"inbound_dispatch_failed","inputKind":"voice","stage":"context","reason":"timeout"}
+```
+
+- `inputKind` distinguishes voice, attachment, sticker and text input.
+- `stage` identifies where the failure surfaced. Check access and bindings for `admission`, `routing`, `sender` or `command`. The `stop` stage identifies stop-queue failures. Check media handling for `voice_input`, `voice_download`, `voice_transcription` or `attachments`. Later steps include `context`, `preparation`, `dispatch`, `delivery` and `cleanup`.
+- `reason` is a category, not the underlying exception. For example, `timeout` or `network` can help narrow the search. An unrecognized error is `unknown`. The plugin does not include message content, transcripts, platform IDs, paths, URLs or raw error text in these fields.
+
+With tracing off, `inbound_voice_unavailable` is a warning. A missing or unusable recording can produce `unavailable`, a missing or blank transcript produces `empty`, and `busy` means a previous transcription is still running. A separate `reply_delivery_failed` can mean the failure notice itself could not be sent. With tracing on, look for the specific voice event or `dispatch_failed` instead. For example, `voice_admission_failed` indicates that the access recheck after download failed. A failure is not proof that no reply was posted.
+
 ## Trace a missing reply
 
 1. Run `openclaw channels status` and check that the intended bot is enabled, configured and connected. Check [Fluxer permissions and the binding](accounts.md). A log entry of `agent_binding_missing_or_mismatched` points to a missing route or conflicting `agentId`.

@@ -1,3 +1,4 @@
+import { InboundDiagnostic, failureReason, type FailureFields, type FailureReason } from "./inbound-diagnostics.ts";
 import { prepareMessageReactions } from "./message-reactions.ts";
 import { behaviorCommunity, behaviorKeys, behaviorOverrides, mergeBehavior, type BehaviorConfig, type ChannelMetadata } from "./behavior.ts";
 import { untilAborted } from "./abortable-wait.ts";
@@ -434,9 +435,11 @@ export function configurationError(account: Account) {
 }
 
 export function createLogger(ctx: any) {
-  return (level: typeof levels[number], event: string, trace?: { correlation: string; elapsedMs: number }) => {
+  return (level: typeof levels[number], event: string, details?: { correlation?: string; elapsedMs?: number } & Partial<FailureFields>) => {
     if (levels.indexOf(level) < levels.indexOf(ctx.account.logLevel)) return;
-    const line = JSON.stringify({ timestamp: new Date().toISOString(), level, service: channel, ...(trace ?? { accountId: ctx.account.accountId }), event });
+    const line = JSON.stringify({ timestamp: new Date().toISOString(), level, service: channel, ...(details?.correlation
+      ? { correlation: details.correlation, elapsedMs: details.elapsedMs } : { accountId: ctx.account.accountId }),
+      inputKind: details?.inputKind, stage: details?.stage, reason: details?.reason, event });
     ctx.log?.[level]?.(line);
   };
 }
@@ -535,8 +538,8 @@ class ReportedQueueDispatchError extends Error {}
 
 export function createQueue<T extends { id: string } = FluxerMessage>(
   signal: AbortSignal,
-  consume: (message: T) => Promise<void | "retry">,
-  report: (level: "warn" | "error", event: string) => void,
+  consume: (message: T, diagnostic: InboundDiagnostic) => Promise<void | "retry">,
+  report: (level: "warn" | "error", event: string, details?: FailureFields) => void,
   { rememberDropped = false } = {},
 ) {
   const waiting: T[] = [];
@@ -548,13 +551,14 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
     try {
       while (!signal.aborted && waiting.length) {
         const message = waiting.shift()!;
+        const diagnostic = new InboundDiagnostic();
         try {
-          if (await consume(message) === "retry") seen.delete(message.id);
+          if (await consume(message, diagnostic) === "retry") seen.delete(message.id);
         } catch (error) {
           if (signal.aborted || error instanceof ReportedQueueDispatchError) continue;
           if (error instanceof InboundConfigChangedError) {
             if (!error.reported) report("error", "inbound_config_changed");
-          } else report("error", "inbound_dispatch_failed");
+          } else report("error", "inbound_dispatch_failed", diagnostic.fields(failureReason(error)));
         }
       }
     } finally {
@@ -753,7 +757,8 @@ export function createInboundQueue(
   // Explicit DM scopes or identity links can still share a session key.
   type ActiveTurn = { message: FluxerMessage; route: CommandRoute; stop: () => boolean };
   let active: ActiveTurn | undefined;
-  async function consume(message: FluxerMessage, approval = false) {
+  async function consume(message: FluxerMessage, diagnostic: InboundDiagnostic, approval = false) {
+    diagnostic.begin(message, "admission");
     // Pairing approval may have been revoked while this DM waited to run.
     // Recheck with the SDK before media or dispatch; only admission can issue a challenge.
     const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg, approval);
@@ -764,20 +769,21 @@ export function createInboundQueue(
     if (approval) {
       // Don't install a new stop target, reply scope, or status card over the waiting turn.
       return dispatchPreparedInbound(current, transport, message, log, undefined, undefined, undefined,
-        direct, { readConfig: commands?.readConfig, authorize: commands?.authorize }, undefined, isStop, ctx.cfg);
+        direct, { readConfig: commands?.readConfig, authorize: commands?.authorize }, undefined, isStop, ctx.cfg, diagnostic);
     }
     await dispatchPreparedInbound(current, transport, message, log, allowBot, transcriber, toolPresentation, direct, commands,
       (route, stop) => {
         const current = { message, route, stop };
         active = current;
         return () => { if (active === current) active = undefined; };
-      }, isStop, ctx.cfg);
+      }, isStop, ctx.cfg, diagnostic);
   }
   const dispatch = createQueue(transport.signal, consume, log);
   // Cancel this dispatch through its own SDK signal, never through a host-wide session stop.
   const stop = createQueue(transport.signal, async ({ message, target }: {
     id: string; message: FluxerMessage; target?: ActiveTurn;
-  }) => {
+  }, diagnostic) => {
+    diagnostic.begin(message, "stop");
     if (!target) return;
     const matches = () => active === target &&
       target.message.channelId === message.channelId && target.message.scope === message.scope;
@@ -817,9 +823,9 @@ export function createInboundQueue(
   }, log, { rememberDropped: true });
   // A turn can be waiting for its own /approve. Only standalone human
   // decisions may pass it. Core handles parsing, authorization and resolution.
-  const approvals = createQueue(transport.signal, message => consume(message, true),
-    (level, event) => log(level, event === "inbound_queue_full" ? "approval_queue_full" :
-      event === "inbound_dispatch_failed" ? "approval_dispatch_failed" : event));
+  const approvals = createQueue(transport.signal, (message, diagnostic) => consume(message, diagnostic, true),
+    (level, event, details) => log(level, event === "inbound_queue_full" ? "approval_queue_full" :
+      event === "inbound_dispatch_failed" ? "approval_dispatch_failed" : event, details));
   function enqueueAdmitted(message: FluxerMessage, cfg: RoutingConfig, body: string) {
     if (isApprovalDecision(message, cfg, body)) {
       return approvals(message);
@@ -828,23 +834,25 @@ export function createInboundQueue(
   }
   // A slow turn must not let unadmitted DMs consume the community's dispatch
   // capacity. Bound SDK admission/pairing separately from admitted turns.
-  const admitDirect = createQueue(transport.signal, async message => {
+  const admitDirect = createQueue(transport.signal, async (message, diagnostic) => {
+    diagnostic.begin(message, "admission");
     const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
     if (!current) return;
     const direct = await prepareDirectIngress(current, transport, message, log);
     // A full dispatch queue never took ownership. Let a replay retry admission.
     const trigger = direct && inboundTrigger(message, current.account, transport.botId);
     if (trigger && enqueueAdmitted(message, current.cfg, trigger.body) === "full") return "retry";
-  }, level => log(level, level === "warn" ? "dm_admission_queue_full" : "dm_admission_failed"));
+  }, (level, _event, details) => log(level, level === "warn" ? "dm_admission_queue_full" : "dm_admission_failed", details));
   // Unverified chatter must never consume the queue reserved for admitted
   // messages. Reuse the bounded admission pattern without caching permissions.
-  const admitPrivate = createQueue(transport.signal, async message => {
+  const admitPrivate = createQueue(transport.signal, async (message, diagnostic) => {
+    diagnostic.begin(message, "admission");
     const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
     if (!current) return;
     const trigger = await resolveInboundTrigger(message, current.account, transport);
     if (trigger && enqueueAdmitted(message, current.cfg, trigger.body) === "full") return "retry";
-  }, (level, event) => log(level, event === "inbound_queue_full"
-    ? "private_channel_admission_queue_full" : "private_channel_admission_failed"));
+  }, (level, event, details) => log(level, event === "inbound_queue_full"
+    ? "private_channel_admission_queue_full" : "private_channel_admission_failed", details));
   return (message: FluxerMessage) => {
     if (transport.signal.aborted) return;
     const community = message.scope !== "direct";
@@ -894,7 +902,9 @@ async function dispatchPreparedInbound(
   commands?: FluxerCommandIngress,
   registerStop?: (route: CommandRoute, stop: () => boolean) => () => void,
   isStop?: StopDetector, launchCfg: RoutingConfig = ctx.cfg,
+  diagnostic = new InboundDiagnostic().begin(message, "routing"),
 ) {
+  diagnostic.stage = "routing";
   const { account, cfg } = ctx;
   const abortSignal = transport.signal;
   const trigger = await resolveInboundTrigger(message, account, transport);
@@ -914,6 +924,7 @@ async function dispatchPreparedInbound(
     : peer.kind === "channel" && route.sessionKey && !literal && /^\/status$/i.test(trigger.body)
     ? { name: "status" as const, body: "/status", hasArgs: false }
     : peer.kind === "direct" && menu?.hasArgs ? undefined : menu;
+  diagnostic.stage = "sender";
   const commandSyntax = !literal && !!(candidate || /[/!]/.test(trigger.body));
   const sender = await prepareInboundSender(ctx, message.senderId, commands,
     !literal && (commandSyntax || !!cfg.session?.resetTriggers?.length),
@@ -925,6 +936,7 @@ async function dispatchPreparedInbound(
       await couldBeNativeCommand(trigger.body, sender.cfg)));
   let command: { candidate: CommandCandidate; assertAuthorizedCurrent: () => void } | undefined;
   if (candidate) {
+    diagnostic.stage = "command";
     // Core exempts authorized /approve turns from foreground reply ordering.
     // Otherwise an acknowledgement holds the approval queue behind the turn it must unblock.
     const admission = await authorizeTextCommand(ctx, message, candidate, sender, commands?.authorize, peer.kind);
@@ -959,7 +971,7 @@ async function dispatchPreparedInbound(
       turnTransport, message, log, route, trigger, transcriber, toolPresentation, {
       sender, command, suppress: !mayInterpretCommand, isStop,
     }, undefined, undefined, direct?.channelIngress, {
-      turnStop,
+      turnStop, diagnostic,
       // DM reply authority begins only at handoff, never while preparing media.
       onDispatch() {
         const admit = direct ? commands?.onAdmittedDmDispatch : commands?.onAdmittedCommunityDispatch;
@@ -1002,8 +1014,8 @@ async function shouldHoldFinalVoiceText(ctx: any, route: CommandRoute,
 function createTurnTrace(log: ReturnType<typeof createLogger>) {
   const correlation = randomUUID();
   const start = performance.now();
-  return (level: typeof levels[number], event: string) =>
-    log(level, event, { correlation, elapsedMs: Math.floor(performance.now() - start) });
+  return (level: typeof levels[number], event: string, failure?: FailureFields) =>
+    log(level, event, { ...failure, correlation, elapsedMs: Math.floor(performance.now() - start) });
 }
 
 async function dispatchInboundTurn(
@@ -1015,9 +1027,11 @@ async function dispatchInboundTurn(
   }; suppress?: boolean; isStop?: StopDetector },
   expected?: FluxerCommandSession, deps?: CommandDeps,
   channelIngress?: Awaited<ReturnType<typeof resolveStableChannelMessageIngress>>,
-  lifecycle?: { turnStop?: AbortController; onDispatch?: () => () => void },
+  lifecycle?: { diagnostic: InboundDiagnostic; turnStop?: AbortController; onDispatch?: () => () => void },
 ) {
   const { account, channelRuntime: runtime, cfg } = ctx;
+  const diagnostic = lifecycle?.diagnostic ?? new InboundDiagnostic().begin(message, "preparation");
+  diagnostic.stage = "preparation";
   const turnStop = lifecycle?.turnStop;
   const abortSignal = turnStop ? AbortSignal.any([transport.signal, turnStop.signal]) : transport.signal;
   const peer = resolveInboundPeer(message);
@@ -1059,32 +1073,45 @@ async function dispatchInboundTurn(
   };
   let transcript: string | undefined;
   if (message.voiceMessage) {
+    diagnostic.stage = "voice_input";
     let failure = "voice_input_unavailable";
+    let reason: FailureReason = "unavailable";
     try {
       if (cfg.tools?.media?.audio?.enabled !== false && message.voiceMessage.attachment) {
+        diagnostic.stage = "voice_download";
         failure = "voice_download_failed";
         const audio = await transport.downloadVoice(message, abortSignal);
+        if (audio) diagnostic.stage = "admission";
         if (audio && await admissionCurrent()) {
+          diagnostic.stage = "voice_transcription";
           failure = "voice_transcription_failed";
+          reason = "empty";
           transcript = await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber);
         }
       }
     } catch (error) {
       if (error instanceof InboundConfigChangedError) throw error;
+      if (diagnostic.stage === "admission") failure = "voice_admission_failed";
       // Do not expose provider failures, which can contain paths or secrets.
-      if (error instanceof VoiceTranscriptionBusy) failure = "voice_transcription_busy";
+      reason = failureReason(error);
+      if (error instanceof VoiceTranscriptionBusy) {
+        failure = "voice_transcription_busy";
+        reason = "busy";
+      }
     }
+    const voiceFailure = diagnostic.fields(reason);
+    diagnostic.stage = "admission";
     if (!await admissionCurrent()) return;
     if (!transcript) {
-      if (trace) trace("warn", failure);
-      else log("debug", "inbound_voice_unavailable");
+      if (trace) trace("warn", failure, voiceFailure);
+      else log("warn", "inbound_voice_unavailable", voiceFailure);
       try {
         const notice = failure === "voice_transcription_busy"
           ? "Transcription is still busy. Please resend this voice message later or send text."
           : "I couldn’t transcribe this voice message. Please try again or send text.";
         await transport.send(message.channelId, notice, message.id, { signal: abortSignal });
-      } catch {
-        if (!abortSignal.aborted) log("error", "reply_delivery_failed");
+      } catch (error) {
+        if (!abortSignal.aborted) log("error", "reply_delivery_failed", diagnostic.fields(failureReason(error), "delivery"));
       }
       return;
     }
@@ -1095,11 +1122,12 @@ async function dispatchInboundTurn(
           abortSignal.throwIfAborted();
           await transport.send(message.channelId, label + chunk, account.voiceTranscriptReply ? message.id : undefined, { signal: abortSignal });
         }
-      } catch {
-        if (!abortSignal.aborted) log("warn", "inbound_voice_transcript_notice_failed");
+      } catch (error) {
+        if (!abortSignal.aborted) log("warn", "inbound_voice_transcript_notice_failed", diagnostic.fields(failureReason(error), "delivery"));
       }
     }
   }
+  diagnostic.stage = "attachments";
   let stored: StoredAttachment[] = [];
   try {
     const media: { path: string; contentType: string; fileName: string; kind?: "image" }[] = [];
@@ -1133,6 +1161,7 @@ async function dispatchInboundTurn(
     if (abortSignal.aborted || (!transcript && !trigger.body && media.length === 0 && !message.stickers?.length)) return;
     const body = transcript ? `[Fluxer voice message; untrusted transcript]\n${transcript}` : trigger.body ||
       (media.some(item => item.kind !== "image") ? "[file attached]" : media.length ? "[image attached]" : "[sticker]");
+    diagnostic.stage = "context";
     const quote = await resolveReferencedText(message, account, transport.botId);
     if (abortSignal.aborted) return;
     const ctxPayload = await runtime.inbound.buildContext({
@@ -1178,6 +1207,7 @@ async function dispatchInboundTurn(
       },
     });
     if (abortSignal.aborted) return;
+    diagnostic.stage = "preparation";
     // A queued message can change classification after reload or context
     // preparation. Do not send a stop to Core or give it a newer local target.
     const nativeStopAtHandoff = () => {
@@ -1240,7 +1270,7 @@ async function dispatchInboundTurn(
     let lastSentFinalText: { id: string; text: string } | undefined;
     let hasConfirmedPost = false;
     let finalStarted = false;
-    let deliveryError = false;
+    let deliveryError: FailureFields | undefined;
     let reactions: ReturnType<NonNullable<typeof startReactions>>;
     let reactionResult: "failed" | "delivered" | "unknown" = "failed";
     // Core can report an inline rejection itself. Only a later eviction can
@@ -1265,6 +1295,7 @@ async function dispatchInboundTurn(
       if (abortSignal.aborted) return;
       endDispatch = lifecycle?.onDispatch?.();
       reactions = startReactions?.(card?.options);
+      diagnostic.stage = "dispatch";
       const turn = await runtime.inbound.dispatch({
         // Native authorization must see the same snapshot used to prepare the sender.
         cfg: sender.cfg, channel, accountId, route: { agentId: route.agentId, sessionKey: route.sessionKey }, ctxPayload,
@@ -1428,9 +1459,9 @@ async function dispatchInboundTurn(
               }
             },
           } : {}),
-          onError: () => {
-            deliveryError = true;
-            if (!trace) log("error", "reply_delivery_failed");
+          onError: (error: unknown) => {
+            deliveryError = diagnostic.fields(failureReason(error), "delivery");
+            if (!trace) log("error", "reply_delivery_failed", deliveryError);
           },
         },
         assertAuthority: () => {
@@ -1480,12 +1511,12 @@ async function dispatchInboundTurn(
           delivered: number; failedAfterSend: number; failedBeforeSend: number;
         }[];
         const delivered = counts.some(count => count.delivered > 0);
-        const failed = deliveryError || counts.some(count => count.failedBeforeSend > 0 || count.failedAfterSend > 0);
+        const failed = !!deliveryError || counts.some(count => count.failedBeforeSend > 0 || count.failedAfterSend > 0);
         reactionResult = failed ? "failed" : !receipt?.hasPendingDelivery &&
           (receipt?.counts?.final?.delivered ?? 0) > 0 ? "delivered" : "unknown";
-        if (hasConfirmedPost && failed) trace?.("warn", "delivery_partial");
+        if (hasConfirmedPost && failed) trace?.("warn", "delivery_partial", deliveryError);
         else if (receipt?.hasPendingDelivery) trace?.("warn", "delivery_pending");
-        else if (failed) trace?.("error", "delivery_failed");
+        else if (failed) trace?.("error", "delivery_failed", deliveryError ?? diagnostic.fields("unknown", "delivery"));
         else if (!counts.length || (delivered && !hasConfirmedPost)) trace?.("warn", "delivery_receipt_missing");
         else trace?.("info", delivered ? "delivery_confirmed" : "delivery_not_visible");
       }
@@ -1501,7 +1532,8 @@ async function dispatchInboundTurn(
       const cancelled = abortSignal.aborted && error === abortSignal.reason;
       if (!changed && !cancelled) releaseStoredAttachments(stored);
       trace?.(abortSignal.aborted ? "info" : "error", abortSignal.aborted ? "dispatch_cancelled" :
-        changed ? "inbound_config_changed" : "dispatch_failed");
+        changed ? "inbound_config_changed" : "dispatch_failed",
+        abortSignal.aborted || changed ? undefined : diagnostic.fields(failureReason(error)));
       // Approvals use their own queue without installing a stop target.
       if (trace && changed) error.reported = true;
       if (!turnStop?.signal.aborted || !cancelled) {
@@ -1513,7 +1545,10 @@ async function dispatchInboundTurn(
       endDispatch?.();
       abortSignal.removeEventListener("abort", stopTyping);
       stopTyping();
+      const previousStage = diagnostic.stage;
+      diagnostic.stage = "cleanup";
       await card?.close(confirmedFinalReply);
+      diagnostic.stage = previousStage;
     }
     return true;
   } finally {
