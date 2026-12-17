@@ -1,27 +1,46 @@
-# Fluxer for OpenClaw
+<h1 align="center">Fluxer for OpenClaw</h1>
 
-Connect a Fluxer bot to an OpenClaw agent in community channels and one-to-one DMs. A single Gateway can run several bots across Fluxer Cloud and self-hosted instances.
+<p align="center">
+  Connect a Fluxer bot to an OpenClaw agent in community channels and one-to-one DMs.<br>
+  A single Gateway can run several bots across Fluxer Cloud and self-hosted instances.
+</p>
 
-> A personal open-source project that connects Fluxer to OpenClaw. It is maintained independently of both projects.
+<div align="center">
+
+[![Verify on main](https://github.com/reisball/fluxer-for-openclaw/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/reisball/fluxer-for-openclaw/actions/workflows/verify.yml)
+[![Apache License 2.0](https://img.shields.io/badge/license-Apache%202.0-0969da)](LICENSE)
+[![GitHub Releases](https://img.shields.io/badge/GitHub-Releases-4641d9)](https://github.com/reisball/fluxer-for-openclaw/releases)
+
+<blockquote>
+  <p align="center">A personal open-source project that connects Fluxer to OpenClaw. It is maintained independently of both projects.</p>
+</blockquote>
 
 [Installation](#installation) · [Quick start](#quick-start) · [Documentation](docs/README.md) · [Releases](https://github.com/reisball/fluxer-for-openclaw/releases)
 
-## Features
+</div>
 
-- **Accounts and routing** — Assign agents by bot, community or channel. Keep conversations separate across accounts.
-- **Access control** — Limit communities, channels and senders. Require mentions, enable DM pairing or allow specific users.
-- **Replies and progress** — Link replies, include quoted messages and show live progress while an agent works.
-- **Commands** — Start a new session, stop a turn, check status or switch models. [Optional reaction menus](docs/commands.md#reaction-menus) work in community channels and one-to-one DMs.
-- **Files and voice** — Exchange attachments, transcribe voice notes and send spoken replies.
-- **Community tools** — Mention users, react, send stickers, manage pins and create or read polls.
+<a name="features"></a>
 
-## Requirements
+## ✨ Features
+
+🔀 **Accounts and routing** — Assign agents by bot, community or channel. Keep conversations separate across accounts.<br>
+🛡️ **Access control** — Limit communities, channels and senders. Require mentions, enable DM pairing or allow specific users.<br>
+💬 **Replies and progress** — Link replies, include quoted messages and show live progress while an agent works.<br>
+⚡ **Commands** — Start a new session, stop a turn, check status or switch models. [Optional reaction menus](docs/commands.md#reaction-menus) work in community channels and one-to-one DMs.<br>
+🎙️ **Files and voice** — Exchange attachments, transcribe voice notes and send spoken replies.<br>
+🧩 **Community tools** — Mention users, react, send stickers, manage pins and create or read polls.
+
+<a name="requirements"></a>
+
+## 📋 Requirements
 
 - An OpenClaw Gateway with at least one configured agent.
 - Node.js and OpenClaw releases that satisfy the [package requirements](package.json).
 - A Fluxer bot token and permission to view and send messages in a test channel.
 
-## Installation
+<a name="installation"></a>
+
+## 📦 Installation
 
 Install the published plugin from [ClawHub](https://clawhub.ai/reisball/plugins/fluxer-for-openclaw).
 
@@ -33,13 +52,17 @@ If OpenClaw asks for capability consent, review the requested capabilities. If y
 
 <a name="getting-started"></a>
 
-## Quick start
+<a name="quick-start"></a>
+
+## 🚀 Quick start
 
 1. [Create and invite the bot](docs/setup.md#1-create-and-invite-the-bot). Give it **View Channel** and **Send Messages** in one trusted channel.
 2. Set `FLUXER_BOT_TOKEN` in the Gateway environment. [Bind the channel to your agent](docs/setup.md#2-connect-it-to-an-agent).
 3. Run `openclaw config validate`, then start or restart the Gateway and check `openclaw channels status`. Once connected, mention the bot in the test channel. With the example settings it answers a mention or direct reply and ignores a new message without a mention. DMs stay off.
 
-## Documentation
+<a name="documentation"></a>
+
+## 📚 Documentation
 
 [Documentation index](docs/README.md) · [Setup](docs/setup.md) · [Migration](docs/migration.md)
 
@@ -47,7 +70,9 @@ For an installed plugin, use the guides in its `docs/` directory. You can also [
 
 See [streaming and status cards](docs/streaming.md), [exec approvals](docs/approvals.md), [destination lookup](docs/messaging.md#find-a-destination-by-name) and [diagnostics](docs/diagnostics.md).
 
-## Build from source
+<a name="build-from-source"></a>
+
+## 🛠️ Build from source
 
 ```sh
 npm ci --legacy-peer-deps
@@ -60,10 +85,14 @@ npm pack
 
 Continue with the [setup instructions](docs/setup.md).
 
-## Contributing
+<a name="contributing"></a>
+
+## 🤝 Contributing
 
 See [Contributing](https://github.com/reisball/fluxer-for-openclaw/blob/main/CONTRIBUTING.md) for SDK tests and [the changelog](https://github.com/reisball/fluxer-for-openclaw/blob/main/CHANGELOG.md) for release history.
 
-## License
+<a name="license"></a>
+
+## ⚖️ License
 
 [Apache License 2.0](LICENSE)
