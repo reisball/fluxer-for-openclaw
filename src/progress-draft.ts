@@ -22,7 +22,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   let delegation = "";
   let latest = "";
   let answering = false;
-  let unconfirmedAnswerCreate = false;
+  let unconfirmedAnswer: string | undefined;
   let finalized = false;
   let events = Promise.resolve();
   let clearing: Promise<void> | undefined;
@@ -64,7 +64,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
       if (ended || unavailable() || text === lastSent) return;
       // Capture the content type before awaiting a POST: an activity
       // request can still be in flight when the first answer arrives.
-      const creatingAnswer = answering && !messageId;
+      const writingAnswer = answering;
       try {
         if (messageId) {
           await transport.editText(target, messageId, text);
@@ -83,7 +83,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
         scheduleClock();
       } catch (error) {
         // A lost receipt for an activity-only POST cannot duplicate an answer.
-        if (creatingAnswer && !messageId && !(error instanceof SendRejectedError)) unconfirmedAnswerCreate = true;
+        if (writingAnswer && !(error instanceof SendRejectedError)) unconfirmedAnswer = text;
         failed();
       }
     },
@@ -181,21 +181,23 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
       await draft.stopForClear();
       signal.throwIfAborted();
       const id = messageId;
-      if (unconfirmedAnswerCreate) throw new Error("fluxer_preview_create_unconfirmed");
+      // Only a matching snapshot could duplicate this final chunk. A stale
+      // fragment must never prevent delivery of the complete answer.
+      if (!id && unconfirmedAnswer === text) throw new Error("fluxer_preview_create_unconfirmed");
       // Editing an earlier preview after another post would reverse delivery order.
       if (priorPost || !id || broken || reference !== replyTo) {
         await clear();
-        if (messageId && answering) throw new Error("fluxer_preview_cleanup_unconfirmed");
+        if (messageId && (lastSent === text || unconfirmedAnswer === text)) throw new Error("fluxer_preview_cleanup_unconfirmed");
         return;
       }
       try {
         if (text !== lastSent) await transport.editText(target, id, text);
-      } catch {
+      } catch (error) {
         // An unconfirmed PATCH may have landed. Never duplicate a final
         // answer unless the old message was confirmed deleted first.
         failed();
         await clear();
-        if (messageId) throw new Error("fluxer_preview_final_unconfirmed");
+        if (messageId && !(error instanceof SendRejectedError)) throw new Error("fluxer_preview_final_unconfirmed");
         return;
       }
       finalized = true;

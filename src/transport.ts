@@ -547,11 +547,12 @@ export async function createTransport({
         ...(replyToId === undefined ? {} : { message_reference: { channel_id: channelId, message_id: replyToId } }),
       };
     }
+    function checkWriteRejection(status: number, message: string) {
+      if (status === 429) throw new SendRejectedError("fluxer_rate_limited");
+      if (status >= 400 && status < 500 && status !== 408) throw new SendRejectedError(message);
+    }
     function confirmedId(result: Awaited<ReturnType<typeof request>>) {
-      if (result.status === 429) throw new SendRejectedError("fluxer_rate_limited");
-      if (result.status >= 400 && result.status < 500 && result.status !== 408) {
-        throw new SendRejectedError("fluxer_send_unconfirmed");
-      }
+      checkWriteRejection(result.status, "fluxer_send_unconfirmed");
       const messageId = record(result.data)?.id;
       if (!snowflake(messageId)) throw new TransportError("fluxer_send_unconfirmed");
       return messageId;
@@ -817,7 +818,7 @@ export async function createTransport({
         const result = await request(api + Routes.channelMessage(channelId, messageId),
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(3_000)]),
           token, "PATCH", { ...envelope, content: text });
-        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+        checkWriteRejection(result.status, "fluxer_edit_unconfirmed");
         const edited = record(result.data);
         if (result.status !== 200 || edited?.id !== messageId || edited.channel_id !== channelId) {
           throw new TransportError("fluxer_edit_unconfirmed");

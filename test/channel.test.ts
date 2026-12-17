@@ -1346,8 +1346,8 @@ for (const mode of ["partial", "block"]) test(mode + " finalization respects rep
   skip: !hasProgressSdk,
 }, async t => {
   mockDeliverySdk(t);
-  for (const scenario of ["reuse", "long", "edit fails", "both fail", "no preview", "error", "unchanged", "interleaved", "timeout", "rejected"]) {
-    const cfg = { ...config, channels: { [channel]: { ...config.channels[channel], replyToMode: scenario === "interleaved" ? "all" : "first",
+  for (const scenario of ["reuse", "long", "edit fails", "both fail", "no preview", "error", "unchanged", "interleaved", "timeout", "timeout same", "rejected", "edit rejected", "stale"]) {
+    const cfg = { ...config, channels: { [channel]: { ...config.channels[channel], replyToMode: ["interleaved", "stale"].includes(scenario) ? "all" : "first",
       behavior: { streaming: { mode, preview: { toolProgress: false, chunk: { minChars: 1, maxChars: 5 } } }, fluxer: { summary: { enabled: false } } } } } };
     const events: string[] = [];
     let posts = 0;
@@ -1357,17 +1357,18 @@ for (const mode of ["partial", "block"]) test(mode + " finalization respects rep
         assert.equal(ref, posts && scenario === "long" ? undefined : message.id);
         events.push("post:" + text);
         if (scenario === "rejected" && text === "Draft") throw new SendRejectedError("fluxer_rate_limited");
-        if (scenario === "timeout" && text === "Draft") throw new Error("timeout after POST");
+        if (scenario.startsWith("timeout") && text === "Draft") throw new Error("timeout after POST");
         return String(201 + posts++);
       },
       async editText(_target: string, id: string, text: string) {
         assert.equal(id, "201");
         events.push("edit:" + text);
+        if (scenario === "edit rejected") throw new SendRejectedError("fluxer_rate_limited");
         if (scenario === "edit fails" || scenario === "both fail") throw new Error("ambiguous");
       },
       async deleteMessage(_target: string, id: string) {
         events.push("delete:" + id);
-        if (scenario === "both fail") throw new Error("unconfirmed deletion");
+        if (["both fail", "edit rejected", "stale"].includes(scenario)) throw new Error("unconfirmed deletion");
       },
     } as any;
     const ctx = {
@@ -1384,12 +1385,12 @@ for (const mode of ["partial", "block"]) test(mode + " finalization respects rep
               await setImmediate();
             }
             o.onAgentRunTerminalOutcome("completed");
-            if (scenario === "interleaved") {
+            if (["interleaved", "stale"].includes(scenario)) {
               await delivery.deliver({ text: "First", interactive: { buttons: [] } }, { kind: "final" });
             }
-            const text = scenario === "long" ? "x".repeat(3900) + "tail" : scenario === "unchanged" ? "Draft" : "Final";
+            const text = scenario === "long" ? "x".repeat(3900) + "tail" : ["unchanged", "timeout same"].includes(scenario) ? "Draft" : "Final";
             const result = delivery.deliver({ text, isError: scenario === "error" }, { kind: "final" });
-            if (scenario === "timeout") {
+            if (scenario === "timeout same") {
               await assert.rejects(result, /fluxer_preview_create_unconfirmed/);
               return;
             }
@@ -1400,7 +1401,7 @@ for (const mode of ["partial", "block"]) test(mode + " finalization respects rep
             const accepted = await result;
             assert.equal(accepted.receipt.replyToId, message.id);
             assert.deepEqual(accepted.messageIds, scenario === "long" ? ["201", "202"] :
-              scenario === "interleaved" ? ["203"] : ["error", "edit fails"].includes(scenario) ? ["202"] : ["201"]);
+              ["interleaved", "stale"].includes(scenario) ? ["203"] : ["error", "edit fails", "edit rejected"].includes(scenario) ? ["202"] : ["201"]);
             if (scenario === "long") assert.equal(accepted.receipt.parts[1].replyToId, undefined);
             await o.onPartialReply({ text: "late" });
           },
@@ -1417,7 +1418,10 @@ for (const mode of ["partial", "block"]) test(mode + " finalization respects rep
       error: ["post:Draft", "post:Final", "delete:201"],
       unchanged: ["post:Draft"],
       interleaved: ["post:Draft", "post:First", "delete:201", "post:Final"],
-      timeout: ["post:Draft"],
+      timeout: ["post:Draft", "post:Final"],
+      "timeout same": ["post:Draft"],
+      "edit rejected": ["post:Draft", "edit:Final", "delete:201", "post:Final"],
+      stale: ["post:Draft", "post:First", "delete:201", "post:Final"],
       rejected: ["post:Draft", "post:Final"],
     }[scenario], scenario);
   }

@@ -1223,13 +1223,17 @@ test("PATCH rejects rate limits, missing ownership confirmation and permission f
     ["wrong ID", { editResult: { id: "102", channel_id: "20" } }, /edit_unconfirmed/],
     ["rate limit", { editStatus: 429 }, /rate_limited/],
     ["forbidden", { editStatus: 403 }, /edit_unconfirmed/],
+    ["timeout", { editStatus: 408 }, /edit_unconfirmed/],
+    ["server failure", { editStatus: 503 }, /edit_unconfirmed/],
   ] as const) {
     await t.test(title, async t => {
       const { calls, promise } = setup(t, opts);
       await nextTurn();
       Socket.sockets[0].ready();
       const transport = await promise;
-      await assert.rejects(transport.editText("20", "101", "Updated"), error);
+      await assert.rejects(transport.editText("20", "101", "Updated"), (e: unknown) =>
+        e instanceof Error && error.test(e.message) &&
+        (e instanceof SendRejectedError) === (title === "rate limit" || title === "forbidden"));
       assert.equal(calls.filter(c => c.init.method === "PATCH").length, 1);
     });
   }
