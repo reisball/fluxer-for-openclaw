@@ -551,3 +551,16 @@ test("partial finalization waits for the in-flight preview and discards pending 
   await card.close();
   assert.deepEqual(card.operations.map(o => o.text), ["Draft", "Final"]);
 });
+
+test("partial previews never acknowledge a durable reply even when the first chunk stops changing", async () => {
+  const card = fixture("icons", { behavior: { streaming: { mode: "partial" } } });
+  card.start();
+  const text = "x".repeat(4000);
+  await card.options.onPartialReply!({ text });
+  await setImmediate();
+  const delivered = await card.options.onPartialReply!({ text: text + "tail" });
+  card.end("failed");
+  await card.close();
+  assert.deepEqual(card.operations.map(o => o.method), ["POST", "DELETE"]);
+  assert.equal(delivered, false);
+});

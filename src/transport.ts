@@ -116,6 +116,7 @@ interface TransportOptions {
 }
 
 class TransportError extends Error {}
+export class SendRejectedError extends TransportError {}
 class RequestIoError extends TransportError {}
 
 const SNOWFLAKE = /^[0-9]{1,20}$/;
@@ -547,7 +548,10 @@ export async function createTransport({
       };
     }
     function confirmedId(result: Awaited<ReturnType<typeof request>>) {
-      if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+      if (result.status === 429) throw new SendRejectedError("fluxer_rate_limited");
+      if (result.status >= 400 && result.status < 500 && result.status !== 408) {
+        throw new SendRejectedError("fluxer_send_unconfirmed");
+      }
       const messageId = record(result.data)?.id;
       if (!snowflake(messageId)) throw new TransportError("fluxer_send_unconfirmed");
       return messageId;

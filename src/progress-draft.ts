@@ -1,7 +1,7 @@
 import type { ChannelProgressDraftCompositorSnapshot, ChannelStreamingProgressConfig } from "openclaw/plugin-sdk/channel-outbound";
 import { clipLiteral, formatElapsed, type SummaryOptions } from "./status-summary.ts";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
-import { messageTextLimit } from "./transport.ts";
+import { messageTextLimit, SendRejectedError } from "./transport.ts";
 
 export type ProgressSdk = typeof import("openclaw/plugin-sdk/channel-outbound");
 type Compositor = ReturnType<ProgressSdk["createChannelProgressDraftCompositor"]>;
@@ -22,6 +22,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   let model = "";
   let latest = "";
   let answering = false;
+  let unconfirmedAnswerCreate = false;
   let finalized = false;
   let events = Promise.resolve();
   let clearing: Promise<void> | undefined;
@@ -61,6 +62,9 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     isValidMessageId: (id): id is string => typeof id === "string" && !!id,
     async sendOrEditStreamMessage(text) {
       if (ended || unavailable() || text === lastSent) return;
+      // Capture the content type before awaiting a POST: an activity
+      // request can still be in flight when the first answer arrives.
+      const creatingAnswer = answering && !messageId;
       try {
         if (messageId) {
           await transport.editText(target, messageId, text);
@@ -77,8 +81,9 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
           );
         }
         scheduleClock();
-      } catch {
-        // Do not retry an ambiguous create or let a preview failure fail the reply.
+      } catch (error) {
+        // A lost receipt for an activity-only POST cannot duplicate an answer.
+        if (creatingAnswer && !messageId && !(error instanceof SendRejectedError)) unconfirmedAnswerCreate = true;
         failed();
       }
     },
@@ -157,16 +162,19 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
       await events;
       if (ended || unavailable() || retained) return false;
       draft.update(first);
-      return !!messageId && lastSent === first;
+      // Only a finalized message survives close and counts as delivered.
+      return false;
     },
-    async finalize(text: string, reference: string | undefined, signal: AbortSignal) {
+    async finalize(text: string, reference: string | undefined, signal: AbortSignal, priorPost: boolean) {
       if (stopped || retained || finalized) return;
       stop();
       await events;
       await draft.stopForClear();
       signal.throwIfAborted();
       const id = messageId;
-      if (!id || broken || reference !== replyTo) {
+      if (unconfirmedAnswerCreate) throw new Error("fluxer_preview_create_unconfirmed");
+      // Editing an earlier preview after another post would reverse delivery order.
+      if (priorPost || !id || broken || reference !== replyTo) {
         await clear();
         if (messageId && answering) throw new Error("fluxer_preview_cleanup_unconfirmed");
         return;

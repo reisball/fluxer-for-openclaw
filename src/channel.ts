@@ -1251,7 +1251,7 @@ async function dispatchInboundTurn(
                 if (abortSignal.aborted && !track) return;
                 abortSignal.throwIfAborted();
                 const replyToId = replyPlan ? replyPlan.peek() : postReplyToId;
-                const previewId = previewFinal && !firstId ? await card?.finalize(chunk, replyToId) : undefined;
+                const previewId = previewFinal && !firstId ? await card?.finalize(chunk, replyToId, hasConfirmedPost) : undefined;
                 if (!previewId) abortSignal.throwIfAborted();
                 const id = previewId ?? (turnStop
                   ? await transport.send(message.channelId, chunk, replyToId, { signal: abortSignal })

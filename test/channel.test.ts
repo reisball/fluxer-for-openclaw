@@ -7,7 +7,7 @@ import { storeAttachments } from "../src/inbound-attachments.ts";
 import { registerHooks } from "node:module";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { acceptsChannel, configurationError, createInboundQueue, createLogger, createQueue, dispatchInbound, inboundTrigger, listAccountIds, normalizeTarget, resolveAccount, resolveChannelAccount } from "../src/channel.ts";
-import type { FluxerMessage } from "../src/transport.ts";
+import { SendRejectedError, type FluxerMessage } from "../src/transport.ts";
 import { channel } from "../src/identity.ts";
 import { transferClock } from "./fixtures/transfer-clock.ts";
 import { nativeWav } from "./fixtures/voice.ts";
@@ -1361,8 +1361,8 @@ test("partial finalization respects reply references, chunk receipts and deliver
   skip: !hasProgressSdk,
 }, async t => {
   mockDeliverySdk(t);
-  for (const scenario of ["reuse", "long", "edit fails", "both fail", "no preview", "error", "unchanged"]) {
-    const cfg = { ...config, channels: { [channel]: { ...config.channels[channel], replyToMode: "first",
+  for (const scenario of ["reuse", "long", "edit fails", "both fail", "no preview", "error", "unchanged", "interleaved", "timeout", "rejected"]) {
+    const cfg = { ...config, channels: { [channel]: { ...config.channels[channel], replyToMode: scenario === "interleaved" ? "all" : "first",
       streaming: { mode: "partial", preview: { toolProgress: false } }, statusCardSummary: false } } };
     const events: string[] = [];
     let posts = 0;
@@ -1371,6 +1371,8 @@ test("partial finalization respects reply references, chunk receipts and deliver
       async send(_target: string, text: string, ref?: string) {
         assert.equal(ref, posts && scenario === "long" ? undefined : message.id);
         events.push("post:" + text);
+        if (scenario === "rejected" && text === "Draft") throw new SendRejectedError("fluxer_rate_limited");
+        if (scenario === "timeout" && text === "Draft") throw new Error("timeout after POST");
         return String(201 + posts++);
       },
       async editText(_target: string, id: string, text: string) {
@@ -1397,8 +1399,15 @@ test("partial finalization respects reply references, chunk receipts and deliver
               await setImmediate();
             }
             o.onAgentRunTerminalOutcome("completed");
+            if (scenario === "interleaved") {
+              await delivery.deliver({ text: "First", interactive: { buttons: [] } }, { kind: "final" });
+            }
             const text = scenario === "long" ? "x".repeat(3900) + "tail" : scenario === "unchanged" ? "Draft" : "Final";
             const result = delivery.deliver({ text, isError: scenario === "error" }, { kind: "final" });
+            if (scenario === "timeout") {
+              await assert.rejects(result, /fluxer_preview_create_unconfirmed/);
+              return;
+            }
             if (scenario === "both fail") {
               await assert.rejects(result, /fluxer_preview_final_unconfirmed/);
               return;
@@ -1406,7 +1415,7 @@ test("partial finalization respects reply references, chunk receipts and deliver
             const accepted = await result;
             assert.equal(accepted.receipt.replyToId, message.id);
             assert.deepEqual(accepted.messageIds, scenario === "long" ? ["201", "202"] :
-              ["error", "edit fails"].includes(scenario) ? ["202"] : ["201"]);
+              scenario === "interleaved" ? ["203"] : ["error", "edit fails"].includes(scenario) ? ["202"] : ["201"]);
             if (scenario === "long") assert.equal(accepted.receipt.parts[1].replyToId, undefined);
             await o.onPartialReply({ text: "late" });
           },
@@ -1422,6 +1431,9 @@ test("partial finalization respects reply references, chunk receipts and deliver
       "no preview": ["post:Final"],
       error: ["post:Draft", "post:Final", "delete:201"],
       unchanged: ["post:Draft"],
+      interleaved: ["post:Draft", "post:First", "delete:201", "post:Final"],
+      timeout: ["post:Draft"],
+      rejected: ["post:Draft", "post:Final"],
     }[scenario], scenario);
   }
 });

@@ -172,9 +172,9 @@ export function createStatusCard(params: SummaryOptions & {
       const short = name?.split("/").at(-1)?.trim();
       current.setModel(short && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}$/.test(short) ? short : "");
     },
-    async finalize(text: string, reference?: string) {
+    async finalize(text: string, reference?: string, priorPost = false) {
       if (!partial || detached || closed || signal.aborted) return;
-      return current.finalize(text, reference, signal);
+      return current.finalize(text, reference, signal, priorPost);
     },
     async adopt(adopt: AdoptDraft) {
       if (closed || signal.aborted || (!queued && (detached || !runId))) return false;
