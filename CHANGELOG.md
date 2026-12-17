@@ -20,6 +20,8 @@
 
 ### Fixed
 
+- Report messages interrupted by a configuration reload as `inbound_config_changed`. Clean up staged attachments on rejection before session recording and preserve files already handed to OpenClaw (#121).
+
 - Deliver `/approve` confirmations without waiting for the active turn to finish, so subsequent decisions can reach OpenClaw (#212).
 
 - Report confirmed parts of long DM replies to OpenClaw even with status cards off. An interruption between parts now counts as a partial delivery (#176).
