@@ -382,3 +382,37 @@ test("patch counts inherit independently and explicit false wins in DMs and comm
   const inherited = namedAccount({ fluxer: { patchSummary: true } }, { dmPolicy: "pairing" });
   assert.equal(inboundTrigger(dm, inherited, "55")?.behavior?.fluxer?.patchSummary, true);
 });
+
+test("compact tool rows are opt-in and inherit independently of patch counts in DMs and rooms", () => {
+  const unset = namedAccount({ fluxer: { patchSummary: true } }, { dmPolicy: "pairing" });
+  assert.deepEqual(inboundTrigger(dm, unset, "55")?.behavior?.fluxer, { patchSummary: true });
+
+  const off = { behavior: { fluxer: { compactTools: false } } };
+  const bot = namedAccount({ fluxer: { compactTools: true } }, {
+    behavior: { fluxer: { patchSummary: true } },
+    dmPolicy: "pairing", dm: off, requireMention: false,
+    communities: { "11": { rooms: { "33": off } } },
+  });
+  const expected = { compactTools: false, patchSummary: true };
+  assert.deepEqual(inboundTrigger(dm, bot, "55")?.behavior?.fluxer, expected);
+  assert.deepEqual(inboundTrigger(msg, bot, "55")?.behavior?.fluxer, expected);
+  assert.deepEqual(inboundTrigger({ ...msg, channelId: "34" }, bot, "55")?.behavior?.fluxer,
+    { compactTools: true, patchSummary: true });
+});
+
+test("compact tool rows follow account, community, channel class, category and room precedence", () => {
+  const on = { fluxer: { compactTools: true } };
+  const off = { fluxer: { compactTools: false } };
+  const settings = { defaults: on, account: off, communities: { "11": {
+    behavior: on, channelClasses: { text: off },
+    categories: { "22": { behavior: on } }, rooms: { "33": { behavior: off } },
+  } } };
+  const target = { guildId: "11", channelId: "34" };
+  const metadata = { kind: "text", textVisibility: "visible" } as const;
+  const category = { ...metadata, categoryId: "22" };
+  assert.equal(behaviorOverrides(settings, { ...target, direct: true }).fluxer?.compactTools, false);
+  assert.equal(behaviorOverrides(settings, target).fluxer?.compactTools, true);
+  assert.equal(behaviorOverrides(settings, { ...target, metadata }).fluxer?.compactTools, false);
+  assert.equal(behaviorOverrides(settings, { ...target, metadata: category }).fluxer?.compactTools, true);
+  assert.equal(behaviorOverrides(settings, { ...msg, metadata: category }).fluxer?.compactTools, false);
+});

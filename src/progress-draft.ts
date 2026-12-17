@@ -1,5 +1,6 @@
 import type { ChannelProgressDraftCompositorSnapshot, ChannelStreamingProgressConfig } from "openclaw/plugin-sdk/channel-outbound";
 import { clipLiteral, formatElapsed, type SummaryOptions } from "./status-summary.ts";
+import { compactTools } from "./compact-tools.ts";
 import { createStatusList, type StatusOptions } from "./status-list.ts";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
 import { messageTextLimit, SendRejectedError } from "./transport.ts";
@@ -9,7 +10,7 @@ type Compositor = ReturnType<ProgressSdk["createChannelProgressDraftCompositor"]
 type Item = Parameters<Compositor["pushItemEvent"]>[0];
 export type AdoptDraft = (draft: { push: (item: Item) => void; retire: () => void }) => boolean;
 
-export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & { clock: boolean; minimal: boolean; status?: StatusOptions }, progress: ChannelStreamingProgressConfig) {
+export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & { clock: boolean; minimal: boolean; compactTools?: boolean; status?: StatusOptions }, progress: ChannelStreamingProgressConfig) {
   const { target, transport, replyTo } = params;
   const startedAt = performance.now();
   const list = params.status?.mode === "list" && !params.minimal
@@ -122,14 +123,22 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   }
 
   function compose(initialSnapshot?: ChannelProgressDraftCompositorSnapshot) {
+    const entry = { streaming: { mode: "progress" as const, progress: list ? { ...progress, label: false as const } : progress } };
     return sdk.createChannelProgressDraftCompositor({
-      entry: { streaming: { mode: "progress", progress: list ? { ...progress, label: false } : progress } },
+      entry,
+      ...(params.compactTools && {
+        updateOnLineChange: true,
+        // Missing outcomes must not join an SDK run inferred to be completed.
+        buildProgressEventLine: (input, options) => sdk.buildChannelProgressDraftLineForEntry(entry,
+          input.event === "item" && input.itemKind === "tool" && !input.status
+            ? { ...input, status: "unknown" } : input, options),
+      }),
       mode: "progress", active: true, seed: target, preparedItems: true, showWorkStatus: !params.minimal,
       initialSnapshot, toolIcons: true, compactToolRuns: true,
       commentaryLinePrefix: "💬 ",
       commentaryItalics: false, reasoningGate: false,
       shouldStartNow: line => (typeof line === "object" && !!line.toolName && line.kind !== "operation-status"),
-      update: text => publish(text),
+      update: (text, update) => publish(params.compactTools && update?.lines ? compactTools(sdk, progress, text, update.lines) : text),
       deleteCurrent: clearActivity,
     });
   }

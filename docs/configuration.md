@@ -201,7 +201,7 @@ The bot’s settings are at `channels.fluxer-for-openclaw` for the default bot a
 | `fluxer.toolProgressMessages` | Unset (automatic) | [Live status cards](#live-status-cards) |
 | `streaming.mode` | `off` | [Live status cards](#live-status-cards) |
 | `fluxer.status.mode` | `headline` | [Rolling status list](#rolling-status-list) |
-| `fluxer.patchSummary`, `fluxer.clock`, `fluxer.model`, `fluxer.reply`, `fluxer.recap` | `false` | [Live status cards](#live-status-cards) |
+| `fluxer.compactTools`, `fluxer.patchSummary`, `fluxer.clock`, `fluxer.model`, `fluxer.reply`, `fluxer.recap` | `false` | [Live status cards](#live-status-cards) |
 | `fluxer.summary.enabled`, `fluxer.summary.placement` | `true`, `append` | [Live status cards](#live-status-cards) |
 | `showVoiceTranscript`, `voiceTranscriptReply`, `captionedFinalText` | `false` | [Voice notes and transcripts](#use-voice-notes-and-transcripts) |
 
@@ -502,6 +502,18 @@ For example, set `"streaming": { "progress": { "commandText": "raw" } }` in `dm.
 
 OpenClaw formats the card from structured events. Depending on the runtime, it can show plan steps, pending approvals, subagent activity, successful file change statistics and context compaction. Approval prompts remain actionable separately. The final answer arrives normally. Fluxer removes the temporary message at the end of the turn. Short turns may finish before a card appears.
 
+Set `behavior.fluxer.compactTools` to `true` for compact live tool rows. For example, with `streaming.progress.toolProgress: true`:
+
+```text
+📖 ✅ Read ×2
+🛠️ ⏳ Exec
+🧩 ⏳ Catalog: Get Object Context
+```
+
+The second icon means running ⏳, completed ✅, failed ❌, blocked ⏸️, skipped ⏭️, cancelled ⏹️ or unknown ❔. A missing outcome is not success. The SDK may omit outcomes in the quiet current-operation view. For a history of calls and their results, enable rolling tool rows.
+
+OpenClaw still groups and limits the rows. Fluxer decorates visible matches only. Ambiguous rows keep their native rendering. For MCP names, Fluxer removes a repeated server prefix only when the full SDK label matches the server and action. Custom titles and ambiguous names retain their SDK wording. The option does not change command visibility, recaps, answer text or tool routing. Override it with `false` in a DM or room to restore the native format.
+
 Set `behavior.fluxer.patchSummary` to `true` with `streaming.progress.toolProgress: true` to show file counts directly on each successful **Apply Patch** row. Each patch counts its own changes, even when patches touch the same files. The counts omit empty or missing categories and never include paths or contents. It does not change the native cumulative statistics or hide details in other tool rows. Failed patches and tools without a matching structured summary get no counts. Set `patchSummary: false` in a DM or room override to turn it off there.
 
 During a planned restart, OpenClaw can tell Fluxer that it saved the interrupted run. Fluxer then tries once to replace the existing progress card with **💾 Continuation saved for restart.** The clock stops and the note stays in the chat even if the run never resumes. A new card appears only when a new run reports activity. Fluxer leaves answer previews alone and never posts a separate restart message. Older OpenClaw versions without `onRestartResumeSaved` keep the usual cleanup behavior.
@@ -544,6 +556,7 @@ If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the conf
 | Setting under `behavior.fluxer` | Default | Behavior |
 | --- | --- | --- |
 | `minimal` | `false` | Show the latest completed assistant note without a heading, model, clock, tool log, plan, narration or delegation count. Approval requests can still appear. No activity card is needed if neither arrives. |
+| `compactTools` | `false` | Add status icons to live tool rows and shorten unambiguous repeated MCP prefixes. |
 | `patchSummary` | `false` | Show counts inline, e.g. `🩹 Apply Patch: 2 modified, 1 added`, when tool rows are enabled. Minimal mode hides it. |
 | `plan` | `true` | Show plan steps and their explanation when available. Set `false` to hide both. Minimal mode always hides plans. |
 | `delegated` | `false` | Count distinct visible subtasks started, not currently running, when OpenClaw reports them. The counter shows no task labels, links or session keys. Follow-ups start fresh. |
