@@ -652,6 +652,8 @@ Before approving a DM-only user, set [`commands.ownerAllowFrom`](#grant-commands
 
 The plugin remembers established human conversations across restarts. Users with older conversations must send an admitted DM after upgrading to a version with this feature. Bot DMs permit replies during the turn only. Channel-ID sends never create DMs.
 
+**Upgrading existing DM records.** Keep the original `origin` spelling for the first start after upgrading. Fluxer moves the old directory to the normalized scope for the same account and bot if that destination does not exist. Hostname case, a trailing slash and an explicit default port then share the same records. Distinct origins, accounts and bots stay separate. If both directories exist, Fluxer uses the normalized one, leaves the old one untouched and logs `established_dm_migration_skipped`. If a move fails or the old spelling is unknown, have the person send another admitted DM to re-establish a missing conversation.
+
 Later delivery requires a current matching binding, DM policy (including any pairing approval) and verified participant. A `message` tool request must come from the participant’s own DM on the same account, agent and scoped session. Host-native actions without a tool or requester context can also deliver. A deferred final answer needs an account-and-peer session, though a sole default bot also accepts a bound `per-channel-peer` session.
 
 During an active DM turn, only its authorized reply can be prepared. An overlapping send may stop between parts. Already delivered parts remain visible.

@@ -362,7 +362,7 @@ export const plugin = {
         const run = transport;
         menus = createFluxerReactionMenus(ctx, run, log);
         const dmReplies = createDmReplyAuthority(ctx.account, run.signal,
-          resolveStable, establishedDms(ctx.account, run.botId),
+          resolveStable, establishedDms(ctx.account, run.botId, () => log("warn", "established_dm_migration_skipped")),
           () => log("warn", "established_dm_state_write_failed"));
         state.dmReplies = dmReplies;
         enqueue = createInboundQueue({ ...ctx, isDiagnosticFlagEnabled }, run, log, isStop, allowBot, statusToolPresentation, {

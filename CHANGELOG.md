@@ -20,6 +20,8 @@
 
 ### Fixed
 
+- Keep established DM records across equivalent server address spellings. [Upgrade with the original address](docs/configuration.md#return-to-an-existing-dm) before changing it (#122).
+
 - Deliver `/approve` confirmations without waiting for the active turn to finish, so subsequent decisions can reach OpenClaw (#212).
 
 - Report confirmed parts of long DM replies to OpenClaw even with status cards off. An interruption between parts now counts as a partial delivery (#176).
