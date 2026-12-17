@@ -34,6 +34,7 @@ npm install --prefix "$sdk_dir" --ignore-scripts --no-save --no-package-lock ope
 export OPENCLAW_SDK_ROOT="$sdk_dir/node_modules/openclaw"
 ln -s "$OPENCLAW_SDK_ROOT" node_modules/openclaw
 npm run typecheck
+npm run verify:docs
 npm test
 npm run verify:package
 node scripts/smoke-installed-package.mjs
@@ -47,6 +48,16 @@ adapter with mocked Fluxer I/O and installs it into a disposable profile.
 The packaged smoke tests exercise native host paths even when there is no public plugin SDK equivalent.
 The test-only resolver in `test/fixtures/sdk-bindings.mjs` finds the named host export in the installed
 SDK's bundled chunks; missing or ambiguous bindings fail the lane. The published plugin does not use this resolver.
+
+### Documentation checks
+
+Run `npm run verify:docs` with the stable SDK linked. CI runs the same check on stable and the daily `latest` job.
+It checks repository links, heading anchors, JSON examples, configuration field names and published version links.
+
+- Use a plain `json` fence for channel fragments and full setups containing `channels.fluxer-for-openclaw`. The SDK validates the channel settings against the plugin manifest.
+- Use `json openclaw`, `json binding` or `json message` for global settings, a single binding or a message action. These get syntax and basic shape checks.
+- Explain each new field in inline code in a guide. Add new guides to [the index](docs/README.md) and the package file list in `scripts/verify-package.mjs`.
+- When publishing, date the release in [the changelog](CHANGELOG.md) and update the version labels and tagged links in both READMEs. Keep old configuration bookmarks in [the reference](docs/configuration.md).
 
 ### CI and SDK updates
 

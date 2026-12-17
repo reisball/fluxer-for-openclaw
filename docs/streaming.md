@@ -1,0 +1,191 @@
+# Streaming and live status cards
+
+[Development documentation](README.md) · [Published version](README.md#published-version)
+
+[Partial answers](#partial-answers) · [Block previews](#block-previews) · [Progress cards](#progress-cards) · [Fluxer options](#fluxer-options) · [Rolling status list](#rolling-status-list)
+
+> **Upgrading from 0.3.11?** These settings replace the old `statusCard*` options. Read the [migration steps](migration.md#migrate-status-cards-from-03x) before updating the plugin.
+
+Set `behavior.streaming.mode` on the bot or a [more specific scope](behavior.md#behavior-precedence). Put Fluxer options in `behavior.fluxer`.
+
+| Mode | What appears in chat |
+| --- | --- |
+| `off` (default) | The final reply without previews, cards, summaries or recaps |
+| `partial` | One editable preview that grows with the answer |
+| `block` | One editable preview updated at text boundaries |
+| `progress` | A temporary activity card followed by the answer |
+
+All fields are optional and [inherit independently](behavior.md#behavior-precedence), including nested fields. For example, a room can set `fluxer.summary.placement` to `reply` without changing the inherited `fluxer.summary.enabled`. Use the root `behavior` block for shared defaults across named bots.
+
+## Partial answers
+
+The same message first shows activity, then the growing answer, and finally the confirmed text. The initial preview is silent: editing it does not send a new notification.
+
+```json
+{
+  "behavior": {
+    "streaming": {
+      "mode": "partial",
+      "preview": { "toolProgress": true, "commandText": "status" }
+    }
+  }
+}
+```
+
+Both `partial` and `block` use `streaming.preview`. Set `toolProgress` to `false` for text only (default: `true`). With activity enabled, `commandText` shows command status by default (`status`). Choose `raw` to include command text supplied by OpenClaw. Everyone who can read the conversation can see that text. The preview never inherits `streaming.progress.commandText`: even if progress cards use `raw`, previews use `status` unless a behavior scope sets `streaming.preview.commandText` explicitly.
+
+The preview uses the normal reply reference, not `fluxer.reply`, because Fluxer cannot change it later. The clock, model and activity rows disappear when text takes over. Long replies reuse the preview for the first chunk and post the remaining chunks normally. Media, errors and replies without a usable preview use normal delivery. If another part of the reply has already been posted, the older preview is retired and the next part is posted in order. A preview is not a delivery receipt. A missing preview receipt or failed cleanup can leave a stale fragment visible. If the fragment differs from the final chunk, the plugin still sends the complete answer normally. This also applies when Fluxer explicitly rejects the final edit (for example, HTTP 403 or 429). If the same final text may already have landed and removal cannot be confirmed, the plugin reports a delivery failure rather than posting a duplicate. Summary and recap settings still apply after confirmed delivery.
+
+## Block previews
+
+In `block` mode the bot updates one editable preview at text boundaries.
+
+```json
+{
+  "behavior": {
+    "streaming": {
+      "mode": "block",
+      "preview": {
+        "toolProgress": true,
+        "chunk": { "minChars": 200, "maxChars": 800, "breakPreference": "paragraph" }
+      }
+    },
+    "fluxer": { "delegated": true }
+  }
+}
+```
+
+Use `streaming.preview.chunk` to tune block updates. The default targets for `minChars` and `maxChars` are 200 and 800 characters. Set `breakPreference` to `paragraph`, `newline` or `sentence`. OpenClaw can combine updates or send a short answer directly. The preview covers the first message and the final reply uses normal message limits. These settings have no effect in `partial` mode.
+
+## Progress cards
+
+Set `behavior.streaming.mode` to `progress` for one temporary message that OpenClaw updates as the agent works. Start with this example on your Fluxer bot to see tool activity, plans and assistant notes.
+
+```json
+{
+  "behavior": {
+    "streaming": {
+      "mode": "progress",
+      "progress": {
+        "label": "🌌 Checking",
+        "toolProgress": true,
+        "commandText": "status",
+        "commentary": true,
+        "narration": false,
+        "maxLines": 8,
+        "maxLineChars": 120
+      }
+    },
+    "fluxer": {
+      "clock": true,
+      "model": true,
+      "summary": { "placement": "reply" }
+    }
+  }
+}
+```
+
+For example, set `"streaming": { "progress": { "commandText": "raw" } }` in `dm.behavior` to show command text on progress cards in DMs only. Set `"streaming": { "mode": "off" }` in a room's behavior to disable its card and summary.
+
+OpenClaw formats the card from structured events. Depending on the runtime, it can show plan steps, pending approvals, subagent activity, successful file change statistics and context compaction. Approval prompts remain actionable separately. The final answer arrives normally. Fluxer removes the temporary message at the end of the turn. Short turns may finish before a card appears.
+
+Set `behavior.fluxer.compactTools` to `true` for compact live tool rows. For example, with `streaming.progress.toolProgress: true`:
+
+```text
+📖 ✅ Read ×2
+🛠️ ⏳ Exec
+🧩 ⏳ Catalog: Get Object Context
+```
+
+The second icon means running ⏳, completed ✅, failed ❌, blocked ⏸️, skipped ⏭️, cancelled ⏹️ or unknown ❔. A missing outcome is not success. The SDK may omit outcomes in the quiet current-operation view. For a history of calls and their results, enable rolling tool rows.
+
+OpenClaw still groups and limits the rows. Fluxer decorates visible matches only. Ambiguous rows keep their native rendering. For MCP names, Fluxer removes a repeated server prefix only when the full SDK label matches the server and action. Custom titles and ambiguous names retain their SDK wording. The option does not change command visibility, recaps, answer text or tool routing. Override it with `false` in a DM or room to restore the native format.
+
+Set `behavior.fluxer.patchSummary` to `true` with `streaming.progress.toolProgress: true` to show file counts directly on each successful **Apply Patch** row. Each patch counts its own changes, even when patches touch the same files. The counts omit empty or missing categories and never include paths or contents. It does not change the native cumulative statistics or hide details in other tool rows. Failed patches and tools without a matching structured summary get no counts. Set `patchSummary: false` in a DM or room override to turn it off there.
+
+During a planned restart, OpenClaw can tell Fluxer that it saved the interrupted run. Fluxer then tries once to replace the existing progress card with **💾 Continuation saved for restart.** The clock stops and the note stays in the chat even if the run never resumes. A new card appears only when a new run reports activity. Fluxer leaves answer previews alone and never posts a separate restart message. Older OpenClaw versions without `onRestartResumeSaved` keep the usual cleanup behavior.
+
+To keep tool activity visible and hide the checklist and its explanation, use this bot configuration. The DM override restores the plan for direct messages.
+
+```json
+{
+  "behavior": {
+    "streaming": { "mode": "progress", "progress": { "toolProgress": true } },
+    "fluxer": { "plan": false }
+  },
+  "dm": { "behavior": { "fluxer": { "plan": true } } }
+}
+```
+
+The card shows a checklist only when OpenClaw supplies structured steps through `onPlanUpdate`. A Markdown-only `progress_card` update can supply an explanation without steps. The setting affects the card in both layouts and leaves standalone tool messages unchanged.
+
+| Setting under `streaming.progress` | Default | Behavior |
+| --- | --- | --- |
+| `toolProgress` | `false` | Show the current activity, which can include a tool name. Set to `true` for a rolling list of tool calls. |
+| `commandText` | `status` | Show command activity or choose `raw` to include command text supplied by OpenClaw. |
+| `commentary` | `false` | A complete assistant preamble can become the current headline. Set to `true` to interleave notes with progress rows. |
+| `narration` | `false` | Request generated progress updates for visible cards. OpenClaw can make additional model calls and incur usage costs. |
+| `label`, `labels` | SDK defaults | Set a fixed label, use `false` to hide the label or supply a list of alternative labels. |
+| `maxLines`, `maxLineChars` | `8`, `120` | Set the SDK's row and line length limits with positive integers. The complete message still has a 3,900-character limit. |
+
+In the default `headline` layout, `narration: true` does not always mean “only when the assistant is silent”:
+
+- With `commentary: false`, a fresh assistant note takes priority in the headline. The SDK decides when narration can take over. In OpenClaw 2026.12.13 this was observed after 20 seconds.
+- With `commentary: true`, the SDK can show narration in the headline and assistant notes in the activity rows at the same time. Turn off narration if you only want assistant notes.
+- In the [rolling list](#rolling-status-list), both sources can appear as separate notes. Withdrawing narration does not remove the assistant note.
+
+With the example above, the heading reads `02:14 · 🌌 Checking` after two minutes and fourteen seconds. Set `streaming.progress.label` to replace `Working`, including any emoji you want. Without a custom label the clock adds an hourglass, for example `⏳ 00:04 · Working`. With `label: false`, only the time remains above the activity. Tool icons are independent of this heading. A handoff keeps the elapsed time; a new queued turn starts its own clock. The final summary is independent of the live clock.
+
+If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the confirmed card until OpenClaw retires it. If the handoff is unavailable or declined, Fluxer delivers the waiting message normally. An admitted follow-up gets a fresh card without the original message link.
+
+## Fluxer options
+
+| Setting under `behavior.fluxer` | Default | Behavior |
+| --- | --- | --- |
+| `minimal` | `false` | Show the latest completed assistant note without a heading, model, clock, tool log, plan, narration or delegation count. Approval requests can still appear. No activity card is needed if neither arrives. |
+| `compactTools` | `false` | Add status icons to live tool rows and shorten unambiguous repeated MCP prefixes. |
+| `patchSummary` | `false` | Show counts inline, e.g. `🩹 Apply Patch: 2 modified, 1 added`, when tool rows are enabled. Minimal mode hides it. |
+| `plan` | `true` | Show plan steps and their explanation when available. Set `false` to hide both. Minimal mode always hides plans. |
+| `delegated` | `false` | Count distinct visible subtasks started, not currently running, when OpenClaw reports them. The counter shows no task labels, links or session keys. Follow-ups start fresh. |
+| `status.mode` | `headline` | Keep native status placement or choose [a separate list](#rolling-status-list) within the same card. |
+| `clock` | `false` | Show elapsed time on the visible card. During quiet periods the same message refreshes every ten seconds. |
+| `model` | `false` | Show the selected model on the card unless the response prefix already contains `{model}` or `{modelFull}`. Set this in a behavior scope. |
+| `toolProgressMessages` | Unset (automatic) | Suppress routine standalone tool lines while a card is active. Set `false` to suppress them even without a card or `true` to allow normal OpenClaw delivery alongside it. |
+| `reply` | `false` | Link the temporary `progress` card to the triggering message without pinging the author. |
+| `summary.enabled` | `true` | After a confirmed final reply, show elapsed time since dispatch and the number of distinct observed tool calls, including calls beyond the row limit. |
+| `summary.placement` | `append` | Edit the last confirmed plain-text chunk if the summary fits. Otherwise send a separate reply, as for voice or files. Choose `reply` to always use a separate reply. A failed edit is never retried as a separate post. |
+| `recap` | `false` | Include a separate breakdown of calls grouped by tool and outcome. This works even if the summary is off. |
+
+For a quiet setup use `"behavior": { "streaming": { "mode": "progress" }, "fluxer": { "minimal": true, "summary": { "enabled": false } } }`. Minimal mode takes precedence over other activity details. In either answer preview mode, `preview.toolProgress: false` disables all activity, including minimal notes and the delegation count.
+
+Summaries and recaps require a confirmed final reply in `progress`, `block` or `partial` mode. The `toolProgressMessages` setting controls standalone messages independently of tool rows in a card or preview.
+
+## Rolling status list
+
+Leave `behavior.fluxer.status.mode` unset or choose `headline` for the existing SDK layout, including interleaved comments when enabled. Choose `list` to keep the title in place and show recent notes above the tools and checklist:
+
+```json
+{
+  "behavior": {
+    "streaming": { "mode": "progress", "progress": { "toolProgress": true, "commentary": true } },
+    "fluxer": {
+      "clock": true,
+      "status": { "mode": "list", "maxLines": 3, "icon": "💬", "timestamp": "elapsed" }
+    }
+  }
+}
+```
+
+```text
+⏳ 00:42 · Working
+
+💬 00:04 · Checking the configuration.
+💬 00:38 · Running the tests.
+
+🛠️ Exec: running
+```
+
+- `streaming.progress.label` and `labels` still select the native title. With `label: false`, an enabled clock stays on its own line. List timestamps work even without the clock.
+- `status.maxLines` is 1–10 (default 3), separate from `streaming.progress.maxLines`. Older notes give way to newer notes and to native details at the message limit. Each note uses the SDK's configured character limit for its text.
+- `status.icon` accepts an emoji (default 💬) or `false`. Set `status.timestamp` to `off` (default), `elapsed` since the draft started or `time` for the gateway's local 24-hour time.
+- Completed assistant notes go to the list instead of the headline or tool rows. Plan explanations and enabled narration update their own entries. This option does not enable narration. The list survives a successful card handoff, not a new queued turn. Minimal mode and disabled activity previews take precedence; answer text replaces the list in partial and block modes.

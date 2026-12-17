@@ -1,6 +1,10 @@
 # Connect your first Fluxer bot
 
-Start with the [plugin installed](../README.md#getting-started), an existing OpenClaw agent and a test channel for trusted users. This example lets any human in that channel reach the agent and its tools by mentioning the bot. DMs stay off.
+[Development documentation](README.md) · [Published version](README.md#published-version)
+
+This setup targets the [development build](../README.md#build-from-source). For the published plugin, follow the [versioned setup](README.md#published-version).
+
+Start with the plugin installed, an existing OpenClaw agent and a test channel for trusted users. This example lets any human in that channel reach the agent and its tools by mentioning the bot. DMs stay off.
 
 ## 1. Create and invite the bot
 
@@ -17,7 +21,7 @@ Set `FLUXER_BOT_TOKEN` to the saved bot token in the Gateway’s protected envir
 
 - Replace `234567890123456781` with the test **channel ID**, keeping the quotes.
 - Replace both occurrences of `example-agent` with your **OpenClaw agent ID**.
-- For self-hosted Fluxer, replace `https://fluxer.com` with your [instance origin](configuration.md#common-settings).
+- For self-hosted Fluxer, replace `https://fluxer.com` with your [instance origin](accounts.md#common-settings).
 
 ```json
 {
@@ -48,4 +52,4 @@ The binding routes this bot to the agent. The channel setting `agentId` checks t
 
 Apply the configuration and run `openclaw channels status`. Once the account is connected, select the bot from Fluxer’s mention picker and send **@bot Hello!** in the test channel. Expect a reply there. A plain **Hello!** sent as a new message should be ignored.
 
-If the bot stays silent, [trace the missing reply](configuration.md#trace-a-missing-reply). Before adding channels, review [who can reach the agent](configuration.md#limit-community-access-and-mentions). For more bots, DMs and reply options, see the [configuration reference](configuration.md).
+If the bot stays silent, run `openclaw channels status --probe` to [check authentication and channel permissions](diagnostics.md#account-status-and-permissions), then [trace the missing reply](diagnostics.md#trace-a-missing-reply). Before adding channels, review [who can reach the agent](access-control.md). For more bots, DMs and reply options, see the [documentation index](README.md).
