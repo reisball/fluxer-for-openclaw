@@ -5,6 +5,53 @@ import type { Behavior } from "./behavior.ts";
 import { createProgressDraft, type AdoptDraft, type ProgressSdk } from "./progress-draft.ts";
 import { createStatusSummary, type ConfirmedFinalReply, type SummaryOptions } from "./status-summary.ts";
 
+type Patch = Parameters<NonNullable<GetReplyOptions["onPatchSummary"]>>[0];
+type Item = Parameters<NonNullable<GetReplyOptions["onItemEvent"]>>[0];
+
+// The patch callback has no success bit. Join by call ID in either order,
+// ranking by first successful completion rather than summary arrival.
+function trackPatches(draft: ReturnType<typeof createProgressDraft>) {
+  type Call = { order?: number; text?: string; excluded?: boolean };
+  const calls = new Map<string, Call>();
+  const row = "fluxer:last-patch";
+  let sequence = 0;
+  let shown = 0;
+  function update(id: string, change: (call: Call) => void) {
+    const call = calls.get(id) ?? {};
+    calls.set(id, call);
+    change(call);
+    if (call.excluded) {
+      if (call.order === shown) draft.enqueue(c => c.pushItemEvent({ itemId: row, hideFromChannelProgress: true }));
+      return;
+    }
+    const { order, text } = call;
+    if (!order || order <= shown || !text) return;
+    shown = order;
+    draft.enqueue(c => c.pushToolProgress({
+      id: row, kind: "patch", label: "Last patch", text, prefix: false,
+    }, { startImmediately: true }));
+  }
+  return {
+    patch(event: Patch) {
+      if (event.phase !== "end" || !event.toolCallId) return;
+      const parts = [];
+      for (const kind of ["modified", "added", "deleted"] as const) {
+        const paths = event[kind];
+        if (Array.isArray(paths) && paths.length) parts.push(new Set(paths).size + " " + kind);
+      }
+      if (parts.length) update(event.toolCallId, call => { call.text ??= "Last patch: " + parts.join(", "); });
+    },
+    item(id: string, item: Item) {
+      const hidden = item.hideFromChannelProgress || item.suppressChannelProgress;
+      if (!hidden && item.phase !== "end") return;
+      update(id, call => {
+        if (hidden || item.status !== "completed") call.excluded = true;
+        else call.order ??= ++sequence;
+      });
+    },
+  };
+}
+
 export function createStatusCard(params: SummaryOptions & {
   sdk: ProgressSdk;
   behavior?: Behavior;
@@ -35,6 +82,8 @@ export function createStatusCard(params: SummaryOptions & {
   const summary = createStatusSummary(params);
   const draftOptions = { ...params, minimal, status: showDetails ? behavior?.fluxer?.status : undefined, clock: !minimal && behavior?.fluxer?.clock === true };
   let current = createProgressDraft(sdk, draftOptions, progress);
+  const track = showDetails && progress.toolProgress === true && behavior?.fluxer?.patchSummary === true;
+  let patches = track ? trackPatches(current) : undefined;
   let runId: string | undefined;
   let endedAt: number | undefined;
   let detached = false;
@@ -99,6 +148,7 @@ export function createStatusCard(params: SummaryOptions & {
       if (!current.retained) await current.clear();
       if (closed || signal.aborted) return;
       current = createProgressDraft(sdk, { ...draftOptions, replyTo: undefined }, progress);
+      patches = track ? trackPatches(current) : undefined;
       queued = true;
       runId = undefined;
       endedAt = undefined;
@@ -140,10 +190,18 @@ export function createStatusCard(params: SummaryOptions & {
       // With preparedItems, raw tool starts only stage the SDK's diff stats.
       return showDetails && active() && current.enqueue(c => c.pushToolEvent(payload));
     },
+    ...(track && {
+      onPatchSummary(event: Patch) {
+        if (active()) patches?.patch(event);
+      },
+    }),
     onItemEvent(item) {
       if (!active()) return false;
       const id = item.toolCallId || (item.itemId?.startsWith("tool:") ? item.itemId.slice(5) : undefined);
       const itemId = id && (item.kind === "tool" || item.hideFromChannelProgress) ? "tool:" + id : item.itemId;
+      if (id && (item.hideFromChannelProgress || (item.kind === "tool" && item.suppressChannelProgress))) {
+        patches?.item(id, item);
+      }
       const eligible = showDetails || (showActivity && item.kind === "preamble");
       if (item.hideFromChannelProgress) {
         if (itemId) hidden.add(itemId);
@@ -160,7 +218,9 @@ export function createStatusCard(params: SummaryOptions & {
       if (item.kind === "tool" && id) {
         const name = queued ? item.name : summary.observe(id, item);
         if (!showDetails) return false;
-        return current.enqueue(c => c.pushItemEvent({ ...item, itemId, name: name ?? item.name }));
+        current.enqueue(c => c.pushItemEvent({ ...item, itemId, name: name ?? item.name }));
+        patches?.item(id, item);
+        return false;
       }
       return eligible && current.enqueue(c => c.pushItemEvent(item));
     },

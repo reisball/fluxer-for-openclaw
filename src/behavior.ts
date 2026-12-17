@@ -20,6 +20,7 @@ export type Behavior = LegacyBehavior & {
     minimal?: boolean;
     delegated?: boolean;
     plan?: boolean;
+    patchSummary?: boolean;
     clock?: boolean;
     model?: boolean;
     reply?: boolean;
