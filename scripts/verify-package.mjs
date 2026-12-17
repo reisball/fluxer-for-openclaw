@@ -98,19 +98,51 @@ try {
   assert.ok(cfg.uiHints.showVoiceTranscript.label && cfg.uiHints.showVoiceTranscript.help);
   assert.deepEqual(cfg.schema.properties.voiceTranscriptReply, { type: "boolean", default: false });
   assert.ok(cfg.uiHints.voiceTranscriptReply.label && cfg.uiHints.voiceTranscriptReply.help);
-  assert.deepEqual(cfg.schema.properties.statusCard, {
-    type: "string", enum: ["off", "plain", "icons", "detailed"], default: "off",
+  const { streaming, fluxer, statusReactions } = dmFields;
+  for (const key of ["streaming", "fluxer", "toolProgressMessages"]) {
+    assert.ok(!Object.hasOwn(legacyFields, key), key);
+  }
+  assert.ok(!Object.hasOwn(dmFields, "toolProgressMessages"));
+  assert.doesNotMatch(JSON.stringify(cfg), /statusCard/);
+  assert.deepEqual(streaming.properties.mode.enum, ["off", "progress", "partial", "block"]);
+  assert.deepEqual(streaming.properties.preview, {
+    type: "object", additionalProperties: false, properties: {
+      toolProgress: { type: "boolean" }, commandText: { type: "string", enum: ["status", "raw"] },
+      chunk: { type: "object", additionalProperties: false, properties: {
+        minChars: { type: "integer", minimum: 1 }, maxChars: { type: "integer", minimum: 1 },
+        breakPreference: { type: "string", enum: ["paragraph", "newline", "sentence"] },
+      } },
+    },
   });
-  assert.deepEqual(cfg.schema.properties.statusCardReply, { type: "boolean", default: false });
-  assert.ok(cfg.uiHints.statusCardReply.label && cfg.uiHints.statusCardReply.help);
-  assert.deepEqual(cfg.schema.properties.statusCardSummary, { type: "boolean", default: true });
-  assert.deepEqual(cfg.schema.properties.statusCardSummaryPlacement, {
-    type: "string", enum: ["reply", "append"], default: "append",
+  assert.deepEqual(fluxer, {
+    type: "object", additionalProperties: false, properties: {
+      minimal: { type: "boolean" }, delegated: { type: "boolean" },
+      clock: { type: "boolean" }, model: { type: "boolean" }, reply: { type: "boolean" },
+      recap: { type: "boolean" }, toolProgressMessages: { type: "boolean" },
+      summary: { type: "object", additionalProperties: false, properties: {
+        enabled: { type: "boolean" }, placement: { type: "string", enum: ["append", "reply"] },
+      } },
+    },
   });
-  assert.ok(cfg.uiHints.statusCardSummaryPlacement.help);
-  assert.deepEqual(cfg.schema.properties.statusCardRecap, { type: "boolean", default: false });
-  assert.deepEqual(cfg.schema.properties.statusCardMaxToolRows, { type: "integer", minimum: 1, maximum: 12, default: 5 });
-  assert.ok(cfg.uiHints.statusCard.help && cfg.uiHints.statusCardSummary.help && cfg.uiHints.statusCardRecap.help && cfg.uiHints.statusCardMaxToolRows.help);
+  const overrides = (keys, field) => ({
+    type: "object", additionalProperties: false, properties: Object.fromEntries(keys.map(key => [key, field])),
+  });
+  assert.deepEqual(statusReactions, {
+    type: "object", additionalProperties: false, properties: {
+      enabled: { type: "boolean" },
+      emojis: overrides(["queued", "thinking", "tool", "coding", "web", "deploy", "build", "concierge",
+        "done", "error", "stallSoft", "stallHard", "compacting"], { type: "string", pattern: "\\S" }),
+      timing: overrides(["debounceMs", "stallSoftMs", "stallHardMs", "doneHoldMs", "errorHoldMs"],
+        { type: "integer", minimum: 0, maximum: 2147483647 }),
+    },
+  });
+  for (const key of ["streaming.mode", "streaming.preview.toolProgress", "streaming.preview.commandText",
+    "streaming.preview.chunk.minChars", "streaming.preview.chunk.maxChars", "streaming.preview.chunk.breakPreference",
+    "statusReactions.enabled", "statusReactions.emojis", "statusReactions.timing", "fluxer.minimal", "fluxer.delegated",
+    "streaming.progress.commandText", "fluxer.clock", "fluxer.model", "fluxer.reply", "fluxer.recap",
+    "fluxer.toolProgressMessages", "fluxer.summary.enabled", "fluxer.summary.placement"]) {
+    assert.ok(cfg.uiHints["behavior." + key]?.help, key);
+  }
   assert.deepEqual(cfg.schema.properties.inboundAttachments, {
     type: "object", additionalProperties: false, properties: {
       maxCount: { type: "integer", minimum: 1, maximum: 50, default: 50 },
@@ -133,6 +165,8 @@ try {
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/media-understanding-runtime/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/outbound-media/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/channel-outbound/);
+  assert.match(read("dist/index.js"), /createChannelProgressDraftCompositor/);
+  assert.match(read("dist/index.js"), /createFinalizableDraftLifecycle/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/media-store/);
   if (process.env.OPENCLAW_SDK_ROOT) {
     execFileSync("tar", ["-xf", archive, "-C", temp]);

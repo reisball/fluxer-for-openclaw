@@ -174,12 +174,13 @@ The bot’s settings are at `channels.fluxer-for-openclaw` for the default bot a
 | `linkPreview` | `true` | [Replies and previews](#choose-reply-links-quoted-text-and-status-cards) |
 | `includeReplyContext` | `false` | [Replies and previews](#choose-reply-links-quoted-text-and-status-cards) |
 | `ackReaction`, `ackReactionScope`, `statusReactions.enabled` | OpenClaw message settings | [Automatic message reactions](#automatic-message-reactions) |
-| `toolProgressMessages` | Unset (automatic) | [Live status cards](#live-status-cards) |
-| `statusCardCommentary` | `false` | [Live status cards](#live-status-cards) |
-| `statusCard`, `statusCardReply`, `statusCardSummary`, `statusCardSummaryPlacement`, `statusCardRecap`, `statusCardMaxToolRows` | `off`, `false`, `true`, `append`, `false`, `5` | [Live status cards](#live-status-cards) |
+| `fluxer.toolProgressMessages` | Unset (automatic) | [Live status cards](#live-status-cards) |
+| `streaming.mode` | `off` | [Live status cards](#live-status-cards) |
+| `fluxer.clock`, `fluxer.model`, `fluxer.reply`, `fluxer.recap` | `false` | [Live status cards](#live-status-cards) |
+| `fluxer.summary.enabled`, `fluxer.summary.placement` | `true`, `append` | [Live status cards](#live-status-cards) |
 | `showVoiceTranscript`, `voiceTranscriptReply`, `captionedFinalText` | `false` | [Voice notes and transcripts](#use-voice-notes-and-transcripts) |
 
-Set `statusCardCommentary` and automatic reaction overrides only in the behavior scopes above, not as flat bot settings. Other fields use the same types and ranges as the matching bot settings. `replyToMode` cannot be reset: once a scope sets it, a more specific scope can choose `off`, `first` or `all` but not the unset default. All other settings, including access filters, DM policy, attachment limits, voice timeouts, `botRequireMention` and `botLoop`, exist only at bot level.
+Set `streaming`, `fluxer` and automatic reaction overrides only in the behavior scopes above, not as flat bot settings. Other fields use the same types and ranges as the matching bot settings. `replyToMode` cannot be reset: once a scope sets it, a more specific scope can choose `off`, `first` or `all` but not the unset default. All other settings, including access filters, DM policy, attachment limits, voice timeouts, `botRequireMention` and `botLoop`, exist only at bot level.
 
 ### Customize one-to-one DMs
 
@@ -188,7 +189,7 @@ To turn off automatic reply links in DMs without changing community replies, mer
 ```json
 {
   "dm": {
-    "behavior": { "replyToMode": "off", "linkPreview": false, "statusCard": "icons" }
+    "behavior": { "replyToMode": "off", "linkPreview": false, "streaming": { "mode": "progress" } }
   },
   "accounts": {
     "support": {
@@ -200,7 +201,7 @@ To turn off automatic reply links in DMs without changing community replies, mer
 
 For each field, the named bot’s `dm.behavior` wins over shared `dm.behavior`, which wins over the bot’s ordinary settings. The default bot uses the shared DM block directly. Omit both DM blocks to keep existing behavior. Private community channels are **not** DMs.
 
-All [behavior fields](#inherit-chat-behavior) except `requireMention` are available. This does not [enable DMs](#admit-one-to-one-dms), grant access or change pairing. `replyToMode` controls automatic text, file and voice replies only: `off`, `first` or `all` follow the [usual rules](#choose-reply-links-quoted-text-and-status-cards). This includes links OpenClaw adds when the `message` tool sends to the current DM without an explicit reply target. Explicit `replyTo` requests, `statusCardReply`, `voiceTranscriptReply` and incoming quotes (`includeReplyContext`) remain independent.
+All [behavior fields](#inherit-chat-behavior) except `requireMention` are available. This does not [enable DMs](#admit-one-to-one-dms), grant access or change pairing. `replyToMode` controls automatic text, file and voice replies only: `off`, `first` or `all` follow the [usual rules](#choose-reply-links-quoted-text-and-status-cards). This includes links OpenClaw adds when the `message` tool sends to the current DM without an explicit reply target. Explicit `replyTo` requests, `fluxer.reply`, `voiceTranscriptReply` and incoming quotes (`includeReplyContext`) remain independent.
 
 ### Example: a project community
 
@@ -211,7 +212,7 @@ This configuration runs one named bot, `project`, in the community of a fictiona
   "plugins": { "entries": { "fluxer-for-openclaw": { "enabled": true } } },
   "channels": {
     "fluxer-for-openclaw": {
-      "behavior": { "replyToMode": "first", "statusCard": "plain" },
+      "behavior": { "replyToMode": "first", "streaming": { "mode": "progress" } },
       "accounts": {
         "project": {
           "enabled": true,
@@ -226,14 +227,14 @@ This configuration runs one named bot, `project`, in the community of a fictiona
             "123456789012345678": {
               "behavior": { "includeReplyContext": true },
               "channelClasses": {
-                "privateText": { "requireMention": false, "statusCard": "detailed" },
-                "voice": { "statusCard": "off" }
+                "privateText": { "requireMention": false, "streaming": { "progress": { "toolProgress": true } } },
+                "voice": { "streaming": { "mode": "off" } }
               },
               "categories": {
-                "456789012345678901": { "behavior": { "statusCard": "off", "linkPreview": false } }
+                "456789012345678901": { "behavior": { "streaming": { "mode": "off" }, "linkPreview": false } }
               },
               "rooms": {
-                "234567890123456783": { "behavior": { "requireMention": false, "statusCardRecap": true } }
+                "234567890123456783": { "behavior": { "requireMention": false, "fluxer": { "recap": true } } }
               }
             }
           }
@@ -258,18 +259,18 @@ Read it as three separate layers.
 
 - **Routing.** The community binding sends the community to `project-agent`. The more specific channel binding sends the triage channel `234567890123456783` to `triage-agent`. The account omits `agentId`, so both agents can be bound. DMs stay disabled, so no account-wide binding is needed.
 - **Access.** `guildIds` limits the bot to this community. `channelAllowFrom` limits the triage channel to two listed maintainers. Any other channel the bot can read is open to every human who can post there, so restrict the bot with Fluxer permissions or add a [`channels` map](#limit-community-access-and-mentions).
-- **Behavior.** Shared defaults turn on plain status cards and a link on the first reply. The bot requires mentions. The community adds quoted context. Private text channels drop the mention and show detailed cards. Voice channel chat shows no cards. The release category `456789012345678901` turns off cards and link previews. The triage channel drops the mention and adds a recap.
+- **Behavior.** Shared defaults turn on progress cards and a link on the first reply. The bot requires mentions. The community adds quoted context. Private text channels drop the mention and show a rolling list of tool calls. Voice channel chat shows no cards. The release category `456789012345678901` turns off cards and link previews. The triage channel drops the mention and adds a recap.
 
 Every community channel in the example also gets `replyToMode: "first"` from the shared defaults and `includeReplyContext: true` from the community.
 
-| Message in | `requireMention` | `statusCard` | Other differences | Agent |
+| Message in | `requireMention` | `streaming.mode` | Other differences | Agent |
 | --- | --- | --- | --- | --- |
-| Public text channel `234567890123456781` | `true` from the bot | `plain` from the shared defaults | — | `project-agent` |
-| Private text channel `234567890123456782` | `false` from `privateText` | `detailed` from `privateText` | — | `project-agent` |
+| Public text channel `234567890123456781` | `true` from the bot | `progress` from the shared defaults | — | `project-agent` |
+| Private text channel `234567890123456782` | `false` from `privateText` | `progress` from the shared defaults | `streaming.progress.toolProgress: true` from `privateText` | `project-agent` |
 | Private text channel `234567890123456784` in the release category | `false` from `privateText` | `off` from the category | `linkPreview: false` from the category | `project-agent` |
 | Voice channel chat `234567890123456785` | `true` from the bot | `off` from `voice` | — | `project-agent` |
-| Triage channel `234567890123456783`, a public text channel | `false` from the channel | `plain` from the shared defaults | `statusCardRecap: true`; only the two listed senders | `triage-agent` |
-| Text channel whose visibility cannot be confirmed | `true` from the bot | `plain` from the shared defaults | No class applies | `project-agent` |
+| Triage channel `234567890123456783`, a public text channel | `false` from the channel | `progress` from the shared defaults | `fluxer.recap: true`; only the two listed senders | `triage-agent` |
+| Text channel whose visibility cannot be confirmed | `true` from the bot | `progress` from the shared defaults | No class applies | `project-agent` |
 
 ### Behavior precedence
 
@@ -284,7 +285,7 @@ For each field, the plugin uses the first source in this list that sets it. Path
 | 5 | Community: `communities.<community>.behavior` | All |
 | 6 | Bot: `behavior` | All |
 | 7 | Legacy [private text mode](#private-text-mode): `mentionFreePrivateChannels` | `requireMention`, within its selected communities |
-| 8 | Flat bot settings, such as `statusCard` | All |
+| 8 | Flat bot settings, such as `replyToMode` | Only fields with a flat equivalent |
 | 9 | Shared defaults: `channels.fluxer-for-openclaw.behavior` | All. Named bots only. |
 | 10 | Built-in defaults | All |
 
@@ -317,11 +318,43 @@ Channel classes and categories depend on a channel lookup. The plugin makes it f
 
 ## Compatibility with earlier settings
 
-Configurations written for earlier versions work unchanged. **No migration is required**, and the plugin never rewrites configuration files. Earlier settings keep the positions shown in [Behavior precedence](#behavior-precedence), so a configuration without `behavior`, `dm` or `communities` behaves as it did before.
+### Migrate status cards from 0.3.x
+
+**Breaking change:** remove all `statusCard*` keys and replace `behavior.toolProgressMessages` before upgrading. There are no aliases or automatic rewrites. If you did not use these settings, no migration is needed.
+
+Use the paths below **inside the same behavior scope**, including DM overrides. Channel classes still take the fields directly. Move flat card settings into the same bot’s `behavior` block, keeping any more specific values already there. The root `behavior` block also supplies defaults to named bots, so check their overrides.
+
+| Removed 0.3.x setting | Replacement inside `behavior` |
+| --- | --- |
+| `statusCard: "off"` | `streaming.mode: "off"` |
+| `statusCard: "plain"`, `"icons"` or `"detailed"` | `streaming.mode: "progress"`. All cards use native tool icons. The plain and detailed styles have no separate equivalents. |
+| `statusCardMaxToolRows` | `streaming.progress.maxLines` limits all progress rows, not just tool calls. |
+| `statusCardCommentary` | `streaming.progress.commentary` controls interleaving. A completed note can still appear as the headline when false. |
+| `statusCardReply` | `fluxer.reply` |
+| `statusCardSummary` | `fluxer.summary.enabled` |
+| `statusCardSummaryPlacement` | `fluxer.summary.placement` |
+| `statusCardRecap` | `fluxer.recap` |
+| `toolProgressMessages` | `fluxer.toolProgressMessages` |
+
+**Visibility:** Native activity rows can include tool details such as search terms and paths. `commandText: "status"` hides command text, not all tool metadata. Use `partial` with `preview.toolProgress: false` for answer-only previews or `off` to avoid previews entirely.
+
+To keep the elapsed clock and rolling tool list of an enabled 0.3.x card, turn both on explicitly. This example uses the old five-row limit:
+
+```json
+{
+  "behavior": {
+    "streaming": {
+      "mode": "progress",
+      "progress": { "toolProgress": true, "maxLines": 5 }
+    },
+    "fluxer": { "clock": true }
+  }
+}
+```
 
 ### Flat behavior settings
 
-The [behavior fields](#inherit-chat-behavior) remain valid as flat settings on a bot, such as `"statusCard": "plain"` (row 8). They apply to DMs and every community channel of that bot. A `behavior` block on the same bot outranks them field by field. Fields that the block omits fall through to the flat setting. For named bots, flat settings outrank the shared root `behavior`. The flat `linkPreview` setting also controls [explicit sends](#what-behavior-settings-do-not-change).
+`requireMention`, `replyToMode`, `linkPreview`, `includeReplyContext`, `showVoiceTranscript`, `voiceTranscriptReply` and `captionedFinalText` remain valid as flat settings on a bot (row 8). They apply to DMs and every community channel of that bot. A `behavior` block on the same bot outranks them field by field. Fields that the block omits fall through to the flat setting. For named bots, flat settings outrank the shared root `behavior`. The flat `linkPreview` setting also controls [explicit sends](#what-behavior-settings-do-not-change).
 
 ### Per-channel mention settings
 
@@ -339,11 +372,11 @@ Starting in 0.3.6, to limit the mode to selected communities, set `mentionFreePr
 
 ### Move to behavior blocks
 
-Moving is optional. Make each change in a single configuration edit and test one channel before removing older keys elsewhere.
+Moving the following settings is optional. Make each change in a single configuration edit and test one channel before removing older keys elsewhere.
 
 | Earlier setting | Replacement |
 | --- | --- |
-| A flat behavior setting on a named bot, such as `"statusCard": "plain"` | `"behavior": { "statusCard": "plain" }` on the same bot |
+| A flat behavior setting on a named bot, such as `"replyToMode": "first"` | `"behavior": { "replyToMode": "first" }` on the same bot |
 | A flat behavior setting on the default bot | The same move to `channels.fluxer-for-openclaw.behavior`. That block also becomes the shared default for named bots, so keep the flat setting if they should not inherit it. |
 | `channels.<channel>.requireMention` | `communities.<community>.rooms.<channel>.behavior.requireMention`. Keep `"<channel>": {}` in the `channels` map. |
 | `mentionFreePrivateChannels` with `mentionFreePrivateChannelGuildIds` | For each listed community, set `communities.<community>.behavior.requireMention` to `true` and `channelClasses.privateText.requireMention` to `false`. Then remove both legacy keys. Without a list, the mode covered every allowed community. |
@@ -352,7 +385,7 @@ Private text mode ignores per-channel mention settings in its communities. After
 
 ## Choose reply links, quoted text and status cards
 
-Every setting in this section is a [behavior field](#inherit-chat-behavior). Set it in a `behavior` block at any scope, or as a flat bot setting (except `statusCardCommentary`, which is behavior-only). Typing indicators run during dispatch independently of cards. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.
+Every setting in this section is a [behavior field](#inherit-chat-behavior). The three settings in the table below also work as flat bot settings. [Live status cards](#live-status-cards) use behavior scopes only. Typing indicators run during dispatch independently of cards. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
@@ -366,35 +399,112 @@ Sender filters check the triggering sender. Quoted humans may therefore be outsi
 
 ### Live status cards
 
-To show tool activity and public progress updates, add these settings to a `behavior` block, for example the bot’s. To enable cards only in some places, put them in a [community, class, category or channel scope](#inherit-chat-behavior) instead.
+Set `behavior.streaming.mode` to `partial` for a growing answer, `block` for chunked preview updates or `progress` for a temporary activity card. The default, `off`, disables both and their summaries and recaps. Use `behavior.fluxer` for Fluxer-specific options. Neither `streaming` nor `fluxer` is a flat bot setting.
+
+All fields are optional and [inherit independently](#behavior-precedence), including nested fields. For example, a room can set `fluxer.summary.placement` to `reply` without changing the inherited `fluxer.summary.enabled`. Use the root `behavior` block for shared defaults across named bots.
+
+#### Partial answers
+
+The same message first shows activity, then the growing answer, and finally the confirmed text. The initial preview is silent: editing it does not send a new notification.
 
 ```json
 {
   "behavior": {
-    "statusCard": "detailed",
-    "statusCardMaxToolRows": 3,
-    "statusCardCommentary": true,
-    "statusCardSummaryPlacement": "reply"
+    "streaming": {
+      "mode": "partial",
+      "preview": { "toolProgress": true, "commandText": "status" }
+    }
   }
 }
 ```
 
-With cards enabled, the plugin requests structured progress in place of default standalone tool updates. A visible tool call or an enabled commentary update starts a temporary **Working** message. The bot edits it in place, refreshing elapsed time about every ten seconds between updates, and tries to delete it when dispatch ends. Time starts at dispatch, after inbound media preparation. A turn without visible tool calls can still have a summary.
+Both `partial` and `block` use `streaming.preview`. Set `toolProgress` to `false` for text only (default: `true`). With activity enabled, `commandText` shows command status by default (`status`). Choose `raw` to include command text supplied by OpenClaw. Everyone who can read the conversation can see that text. The preview never inherits `streaming.progress.commandText`: even if progress cards use `raw`, previews use `status` unless a behavior scope sets `streaming.preview.commandText` explicitly.
 
-| Setting | Default | Behavior |
+The preview uses the normal reply reference, not `fluxer.reply`, because Fluxer cannot change it later. The clock, model and activity rows disappear when text takes over. Long replies reuse the preview for the first chunk and post the remaining chunks normally. Media, errors and replies without a usable preview use normal delivery. If another part of the reply has already been posted, the older preview is retired and the next part is posted in order. A preview is not a delivery receipt. A missing preview receipt or failed cleanup can leave a stale fragment visible. If the fragment differs from the final chunk, the plugin still sends the complete answer normally. This also applies when Fluxer explicitly rejects the final edit (for example, HTTP 403 or 429). If the same final text may already have landed and removal cannot be confirmed, the plugin reports a delivery failure rather than posting a duplicate. Summary and recap settings still apply after confirmed delivery.
+
+#### Block previews
+
+Use the same editable answer preview as above, but update it at text boundaries rather than on every available snapshot:
+
+```json
+{
+  "behavior": {
+    "streaming": {
+      "mode": "block",
+      "preview": {
+        "toolProgress": true,
+        "chunk": { "minChars": 200, "maxChars": 800, "breakPreference": "paragraph" }
+      }
+    },
+    "fluxer": { "delegated": true }
+  }
+}
+```
+
+OpenClaw chooses the breakpoints (default targets: 200–800 characters; prefer `paragraph`, `newline` or `sentence`). Updates can coalesce. A short answer may go straight to final delivery. This is not separate delivery of each block: the preview covers the first Fluxer message and the final reply uses normal message limits. The chunk settings do not affect `partial`.
+
+#### Progress cards
+
+Set `behavior.streaming.mode` to `progress` for one temporary message that OpenClaw updates as the agent works. Start with this example on your Fluxer bot to see tool activity, plans and assistant notes.
+
+```json
+{
+  "behavior": {
+    "streaming": {
+      "mode": "progress",
+      "progress": {
+        "label": "🌌 Checking",
+        "toolProgress": true,
+        "commandText": "status",
+        "commentary": true,
+        "narration": false,
+        "maxLines": 8,
+        "maxLineChars": 120
+      }
+    },
+    "fluxer": {
+      "clock": true,
+      "model": true,
+      "summary": { "placement": "reply" }
+    }
+  }
+}
+```
+
+For example, set `"streaming": { "progress": { "commandText": "raw" } }` in `dm.behavior` to show command text on progress cards in DMs only. Set `"streaming": { "mode": "off" }` in a room's behavior to disable its card and summary.
+
+OpenClaw formats the card from structured events. Depending on the runtime, it can show plan steps, pending approvals, subagent activity, successful file change statistics and context compaction. Approval prompts remain actionable separately. The final answer arrives normally. Fluxer removes the temporary message at the end of the turn. Short turns may finish before a card appears.
+
+| Setting under `streaming.progress` | Default | Behavior |
 | --- | --- | --- |
-| `statusCard` | `off` | `plain` shows tool labels and states as text. `icons` uses compact symbols. `detailed` shows short updates while a tool runs if OpenClaw marks the progress text as public to the channel. |
-| `toolProgressMessages` | Unset (automatic) | Set in a `behavior` block or channel class. When unset, routine standalone tool lines are suppressed while a live card is active. Set `false` to suppress them even without a card, or `true` to permit normal OpenClaw delivery even with a card. Card rows and counts are independent. OpenClaw still delivers exceptions such as approval prompts, user questions, and media. |
-| `statusCardCommentary` | `false` | Show the latest complete assistant progress note under the timer (💬 in `icons` and `detailed`, “Progress:” in `plain`). Use a `behavior` block or channel class. No effect with cards off. |
-| `statusCardReply` | `false` | Set to `true` to link the temporary card to the triggering message without pinging the author. |
-| `statusCardMaxToolRows` | `5` | Show the most recently started calls in start order. Choose an integer from 1 to 12. |
-| `statusCardSummary` | `true` | Show elapsed time and total observed tool calls, including calls beyond the row limit. |
-| `statusCardSummaryPlacement` | `append` | Edit the last confirmed plain-text chunk if the summary fits. Otherwise send a separate reply, as for voice or files. Choose `reply` to always use a separate reply. |
-| `statusCardRecap` | `false` | Include a separate breakdown of calls grouped by tool and outcome. This works even if the summary is off. |
+| `toolProgress` | `false` | Show the current activity, which can include a tool name. Set to `true` for a rolling list of tool calls. |
+| `commandText` | `status` | Show command activity or choose `raw` to include command text supplied by OpenClaw. |
+| `commentary` | `false` | A complete assistant preamble can become the current headline. Set to `true` to interleave notes with progress rows. |
+| `narration` | `false` | Request generated progress updates for visible cards. OpenClaw can make additional model calls and incur usage costs. |
+| `label`, `labels` | SDK defaults | Set a fixed label, use `false` to hide the label or supply a list of alternative labels. |
+| `maxLines`, `maxLineChars` | `8`, `120` | Set the SDK's row and line length limits with positive integers. The complete message still has a 3,900-character limit. |
 
-Commentary uses only structured OpenClaw preambles. Each update replaces the previous line (up to 240 characters after formatting), without using a tool row or changing counts, summaries or recaps. No verbose mode is required. With this option on, the card takes over standalone preamble progress even when `toolProgressMessages` allows separate tool lines. Models and runtimes that do not emit preambles show no extra line. Ordinary streamed reply text is unchanged.
+With the example above, the heading reads `02:14 · 🌌 Checking` after two minutes and fourteen seconds. Set `streaming.progress.label` to replace `Working`, including any emoji you want. Without a custom label the clock adds an hourglass, for example `⏳ 00:04 · Working`. With `label: false`, only the time remains above the activity. Tool icons are independent of this heading. A handoff keeps the elapsed time; a new queued turn starts its own clock. The final summary is independent of the live clock.
 
-Cards exclude hidden calls and never use tool arguments or results as progress text. Anyone who can read the conversation can see public updates. Summaries and recaps require cards to be enabled and a confirmed final reply. A failed summary edit is not retried as a separate post.
+If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the confirmed card until OpenClaw retires it. If the handoff is unavailable or declined, Fluxer delivers the waiting message normally. An admitted follow-up gets a fresh card without the original message link.
+
+#### Fluxer options
+
+| Setting under `behavior.fluxer` | Default | Behavior |
+| --- | --- | --- |
+| `minimal` | `false` | Show the latest completed assistant note without a heading, model, clock, tool log, plan, narration or delegation count. Approval requests can still appear. No activity card is needed if neither arrives. |
+| `delegated` | `false` | Count distinct visible subtasks started, not currently running, when OpenClaw reports them. The counter shows no task labels, links or session keys. Follow-ups start fresh. |
+| `clock` | `false` | Show elapsed time on the visible card. During quiet periods the same message refreshes every ten seconds. |
+| `model` | `false` | Show the selected model on the card unless the response prefix already contains `{model}` or `{modelFull}`. Set this in a behavior scope. |
+| `toolProgressMessages` | Unset (automatic) | Suppress routine standalone tool lines while a card is active. Set `false` to suppress them even without a card or `true` to allow normal OpenClaw delivery alongside it. |
+| `reply` | `false` | Link the temporary `progress` card to the triggering message without pinging the author. |
+| `summary.enabled` | `true` | After a confirmed final reply, show elapsed time since dispatch and the number of distinct observed tool calls, including calls beyond the row limit. |
+| `summary.placement` | `append` | Edit the last confirmed plain-text chunk if the summary fits. Otherwise send a separate reply, as for voice or files. Choose `reply` to always use a separate reply. A failed edit is never retried as a separate post. |
+| `recap` | `false` | Include a separate breakdown of calls grouped by tool and outcome. This works even if the summary is off. |
+
+For a quiet setup use `"behavior": { "streaming": { "mode": "progress" }, "fluxer": { "minimal": true, "summary": { "enabled": false } } }`. Minimal mode takes precedence over other activity details. In either answer preview mode, `preview.toolProgress: false` disables all activity, including minimal notes and the delegation count.
+
+Summaries and recaps require a confirmed final reply in `progress`, `block` or `partial` mode. The `toolProgressMessages` setting controls standalone messages independently of tool rows in a card or preview.
 
 ## Grant commands and use reaction menus
 
@@ -570,6 +680,22 @@ Each [behavior override](#inherit-chat-behavior) falls back independently to the
 - `ackReactionScope`: by default, `group-mentions` acknowledges community mentions and recognized replies to the bot, not DMs. Use `group-all` for all admitted community messages, `direct` for one-to-one DMs, `all` for both, or `off` / `none` for neither.
 - `ackReaction`: defaults to the agent’s identity emoji, then 👀. Set `""` to disable both acknowledgement and status reactions in that scope.
 - `statusReactions.enabled`: off by default. With `false`, the static acknowledgement stays on the message. With `true`, OpenClaw controls the emoji and timing for thinking, tools, compaction and completion (✅ or ❌). The bot removes intermediate reactions on completion and attempts to clear them on cancellation.
+
+Customize SDK reaction defaults under `behavior.statusReactions` without changing the tool icons in a card. Omitted values inherit field by field from broader behavior scopes. Only `enabled` falls back to the global `messages.statusReactions` switch.
+
+```json
+{
+  "behavior": {
+    "statusReactions": {
+      "enabled": true,
+      "emojis": { "thinking": "🤔", "coding": "👩‍💻", "done": "🎉" },
+      "timing": { "debounceMs": 700, "stallSoftMs": 15000, "stallHardMs": 60000, "doneHoldMs": 3000, "errorHoldMs": 2500 }
+    }
+  }
+}
+```
+
+Emoji keys: `queued`, `thinking`, `tool`, `coding`, `web`, `deploy`, `build`, `concierge`, `done`, `error`, `stallSoft`, `stallHard`, `compacting`. Use emoji supported by the bot. Times are nonnegative milliseconds for debouncing, inactivity indicators and terminal holds.
 
 Status updates depend on the events OpenClaw emits. Short steps may not appear. Older SDKs may omit the queued follow-up notification. Without a known terminal outcome or confirmed final delivery, the bot keeps the acknowledgement rather than guessing success. [Live status cards](#live-status-cards) and [manual reactions](#react-to-a-community-message) work independently.
 

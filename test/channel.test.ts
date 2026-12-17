@@ -7,7 +7,7 @@ import { storeAttachments } from "../src/inbound-attachments.ts";
 import { registerHooks } from "node:module";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { acceptsChannel, configurationError, createInboundQueue, createLogger, createQueue, dispatchInbound, inboundTrigger, listAccountIds, normalizeTarget, resolveAccount, resolveChannelAccount } from "../src/channel.ts";
-import type { FluxerMessage } from "../src/transport.ts";
+import { SendRejectedError, type FluxerMessage } from "../src/transport.ts";
 import { channel } from "../src/identity.ts";
 import { transferClock } from "./fixtures/transfer-clock.ts";
 import { nativeWav } from "./fixtures/voice.ts";
@@ -409,41 +409,26 @@ test("bots require exact IDs and have an independent mention policy", () => {
   assert.equal(inboundTrigger({ ...bot, senderId: "44" }, { ...admitted, botRequireMention: false }, "44"), undefined);
 });
 
-test("status options default off and reject invalid account settings", () => {
-  assert.equal(account.statusCard, "off");
-  assert.equal(account.statusCardRecap, false);
-  assert.equal(account.statusCardMaxToolRows, 5);
-  const withLimit = (limit: unknown) => resolveAccount({
-    channels: { "fluxer-for-openclaw": { ...config.channels["fluxer-for-openclaw"], statusCardMaxToolRows: limit } },
-  }, { FLUXER_BOT_TOKEN: "fixture-token" });
-  for (const limit of [1, 8, 12]) {
-    assert.equal(withLimit(limit).statusCardMaxToolRows, limit);
-    assert.equal(configurationError(withLimit(limit)), undefined);
+test("no card is enabled by default or by removed account keys", () => {
+  for (const extra of [{}, { statusCard: "icons", statusCardReply: true }]) {
+    const resolved = resolveAccount({
+      channels: { [channel]: { ...config.channels[channel], ...extra } },
+    }, { FLUXER_BOT_TOKEN: "fixture-token" });
+    const behavior = inboundTrigger(message, resolved, "44")?.behavior;
+    assert.equal(behavior?.streaming, undefined);
+    assert.equal(behavior?.fluxer, undefined);
   }
-  for (const limit of [null, "8", 0, 1.5, 13]) {
-    assert.match(configurationError(withLimit(limit))!, /status card tool row limit/);
-  }
-  assert.equal(account.statusCardReply, false);
-  assert.equal(configurationError({ ...account, statusCard: "detailed", statusCardReply: true }), undefined);
-  assert.match(configurationError({ ...account, statusCardReply: null })!, /status card/);
-  assert.match(configurationError({ ...account, statusCard: null })!, /status card/);
-  assert.match(configurationError({ ...account, statusCard: "other" })!, /status card/);
-  assert.equal(account.statusCardSummary, true);
-  assert.equal(account.statusCardSummaryPlacement, "append");
-  for (const placement of ["append", "reply", null, "invalid", true]) {
-    const configured = resolveAccount({
-      channels: { "fluxer-for-openclaw": { ...config.channels["fluxer-for-openclaw"], statusCardSummaryPlacement: placement } },
-    }, { FLUXER_BOT_TOKEN: "fixture.token" });
-    assert.equal(configured.statusCardSummaryPlacement, placement);
-    if (placement === "append" || placement === "reply") assert.equal(configurationError(configured), undefined);
-    else assert.match(configurationError(configured)!, /invalid status card summary placement/);
-  }
-  assert.equal(account.statusCardRecap, false);
-  assert.match(configurationError({ ...account, statusCardSummary: "false" })!, /status card/);
-  assert.match(configurationError({ ...account, statusCardRecap: "true" })!, /status card/);
 });
 
-test("inbound status writes stay bound to their own destination and never block ordinary replies on failure", async t => {
+let hasProgressSdk = true;
+try {
+  import.meta.resolve("openclaw/plugin-sdk/channel-outbound");
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND") throw error;
+  hasProgressSdk = false;
+}
+
+test("inbound status writes stay bound to their own destination and never block ordinary replies on failure", { skip: !hasProgressSdk }, async t => {
   mockDeliverySdk(t);
   const sent: string[][] = [];
   const deleted: string[][] = [];
@@ -457,9 +442,10 @@ test("inbound status writes stay bound to their own destination and never block 
     },
     async deleteMessage(...args: string[]) { deleted.push(args); },
   } as any;
-  const makeContext = (statusCard: string, toolProgressMessages?: boolean) => ({
-    account: { ...account, statusCard, statusCardSummary: false, channelId: undefined,
-      behaviorConfig: { account: { toolProgressMessages } } }, cfg: config,
+  const makeContext = (mode: string, toolProgressMessages?: boolean) => ({
+    account: { ...account, channelId: undefined,
+      behaviorConfig: { account: { streaming: { mode, progress: { toolProgress: true } },
+        fluxer: { toolProgressMessages, summary: { enabled: false } } } } }, cfg: config,
     channelRuntime: {
       routing: { resolveAgentRoute: ({ peer }: any) => ({
         agentId: account.agentId, matchedBy: "binding.peer", sessionKey: "fixture:" + peer.id,
@@ -467,9 +453,9 @@ test("inbound status writes stay bound to their own destination and never block 
       inbound: {
         buildContext: (facts: any) => facts,
         dispatch: async ({ replyOptions, delivery, ctxPayload }: any) => {
-          assert.equal(Boolean(replyOptions.onItemEvent), statusCard !== "off");
+          assert.equal(Boolean(replyOptions.onItemEvent), mode !== "off");
           assert.equal(replyOptions.suppressToolProgressMessages, toolProgressMessages === undefined
-            ? statusCard !== "off" : !toolProgressMessages);
+            ? mode !== "off" : !toolProgressMessages);
           if (replyOptions.onItemEvent) {
             assert.equal(replyOptions.progressRequiresReply, true);
             assert.equal(replyOptions.allowProgressCallbacksWhenSourceDeliverySuppressed, undefined);
@@ -487,7 +473,7 @@ test("inbound status writes stay bound to their own destination and never block 
   const run = (channelId: string, id: string, mode: string, toolProgressMessages?: boolean) =>
     dispatchInbound(makeContext(mode, toolProgressMessages), transport, { ...message, channelId, id },
       (_level, event) => reports.push(event), undefined, undefined, name => ({ label: name }));
-  await Promise.all([run("22", "101", "plain"), run("23", "102", "icons"), run("24", "103", "off")]);
+  await Promise.all([run("22", "101", "progress"), run("23", "102", "progress"), run("24", "103", "off")]);
   assert.deepEqual(sent.filter(e => e[1].startsWith("Reply")).sort(), [
     ["22", "Reply 101", "101"], ["23", "Reply 102", "102"], ["24", "Reply 103", "103"],
   ]);
@@ -497,7 +483,7 @@ test("inbound status writes stay bound to their own destination and never block 
   assert.deepEqual(deleted, [["22", "202"]]);
   assert.equal(reports.filter(e => e === "status_card_delivery_failed").length, 1);
   assert.ok(!reports.includes("reply_delivery_failed"));
-  for (const mode of ["off", "icons"]) {
+  for (const mode of ["off", "progress"]) {
     for (const enabled of [false, true]) await run("22", "104", mode, enabled);
   }
 });
@@ -529,7 +515,7 @@ function mockMultipartDeliverySdk(t: { after: (fn: () => void) => void }) {
   return wavUrl;
 }
 
-test("summary follows the last SDK-confirmed final and only includes enabled sections", async t => {
+test("summary follows the last SDK-confirmed final and only includes enabled sections", { skip: !hasProgressSdk }, async t => {
   const wavUrl = mockMultipartDeliverySdk(t);
   for (const scenario of [
     "default", "both", "details only", "neither", "no progress", "pending", "queued", "no final", "notice only",
@@ -578,7 +564,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
         },
         async send(_target: string, text: string, replyTo: string, options?: { silent?: boolean }) {
           if (options?.silent) {
-            if (/^(?:⏳ Working ·|✅|🛠️)/.test(text)) {
+            if (/^⏳ [0-9:]+ · Working/.test(text)) {
               assert.equal(replyTo, cardReply ? message.id : undefined);
               actions.push("card");
               return "201";
@@ -604,10 +590,17 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
         },
       } as any;
       const ctx = {
-        account: { ...account, statusCard: "icons", ...(cardReply ? { statusCardReply: true } : {}),
-          statusCardSummary: !["details only", "neither", "append without summary"].includes(scenario),
-          statusCardSummaryPlacement: scenario === "append" ? account.statusCardSummaryPlacement : append ? "append" : "reply",
-          statusCardRecap: ["both", "details only", "append and recap", "append ambiguous edit"].includes(scenario) },
+        account: { ...account, behaviorConfig: { account: {
+          streaming: { mode: "progress", progress: { toolProgress: true } },
+          fluxer: {
+            reply: cardReply, clock: true,
+            summary: {
+              enabled: !["details only", "neither", "append without summary"].includes(scenario),
+              placement: scenario === "append" ? undefined : append ? "append" : "reply",
+            },
+            recap: ["both", "details only", "append and recap", "append ambiguous edit"].includes(scenario),
+          },
+        } } },
         cfg: config,
         channelRuntime: {
           routing: { resolveAgentRoute: () => ({
@@ -623,7 +616,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
                   phase: "end", status: "completed" });
                 await setImmediate();
               }
-              if (scenario === "queued") replyOptions.onQueuedFollowupAdmitted();
+              if (scenario === "queued") await replyOptions.onQueuedFollowupAdmitted();
               replyOptions.onAgentRunTerminalOutcome("completed");
               const deliver = async (kind: string, payload: {
                 text?: string; fixtureNotice?: boolean; mediaUrl?: string; audioAsVoice?: boolean;
@@ -669,7 +662,8 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
       const expectsFinal = !["no final", "notice only", "empty"].includes(scenario);
       if (expectsFinal) {
         await enteredLastSend.promise;
-        assert.ok(!actions.includes("delete card") && !actions.includes("summary") && !actions.includes("edit final"));
+        assert.equal(actions.includes("delete card"), scenario === "queued");
+        assert.ok(!actions.includes("summary") && !actions.includes("edit final"));
         response.resolve();
       }
       if (scenario === "dispatch throws") await assert.rejects(run, /dispatch failure/);
@@ -862,11 +856,11 @@ test("DM behavior controls references across text chunks and voice, and tool pro
   const mediaUrl = mockMultipartDeliverySdk(t);
   const dm = { ...message, scope: "direct" as const, guildId: undefined, channelId: "77", mentionedIds: [] };
   for (const [mode, shared, local, refs, suppress] of [
-    ["unset", { toolProgressMessages: false }, {}, [dm.id, dm.id, dm.id], true],
+    ["unset", { fluxer: { toolProgressMessages: false } }, {}, [dm.id, dm.id, dm.id], true],
     ["off", { replyToMode: "off" }, {}, [undefined, undefined, undefined], false],
     ["first", { replyToMode: "all" }, { replyToMode: "first" }, [dm.id, undefined, undefined], false],
-    ["all", { replyToMode: "off", toolProgressMessages: false },
-      { replyToMode: "all", toolProgressMessages: true }, [dm.id, dm.id, dm.id], false],
+    ["all", { replyToMode: "off", fluxer: { toolProgressMessages: false } },
+      { replyToMode: "all", fluxer: { toolProgressMessages: true } }, [dm.id, dm.id, dm.id], false],
   ] as const) {
     await t.test(mode, async () => {
       const cfg = { channels: { [channel]: {
@@ -1292,4 +1286,143 @@ test("private mention mode can be scoped without changing other community rules"
   assert.equal(inboundTrigger(other, { ...local, requireMention: false }, "44", "pending")?.needsPrivateVisibility, undefined);
   assert.equal(inboundTrigger(plain, { ...local, mentionFreePrivateChannelGuildIds: [] }, "44", "pending"), undefined);
   assert.equal(inboundTrigger(other, { ...local, mentionFreePrivateChannelGuildIds: undefined }, "44", "private")?.requireMention, false);
+});
+
+test("native progress observes fallback without replacing response prefixes or the real final", {
+  skip: !hasProgressSdk,
+}, async t => {
+  mockDeliverySdk(t);
+  for (const prefix of ["{model}", "{provider}"]) {
+    const cfg = { ...config, messages: { responsePrefix: prefix }, channels: { [channel]: {
+      ...config.channels[channel], behavior: { streaming: { mode: "progress", progress: { toolProgress: true } },
+        fluxer: { model: true, summary: { enabled: false }, toolProgressMessages: true } },
+    } } };
+    const events: string[] = [];
+    let retired: (() => void) | undefined;
+    const transport = {
+      signal: new AbortController().signal, botId: "44", async typing() {},
+      async send(_target: string, text: string) { events.push(text); return String(200 + events.length); },
+      async deleteMessage(_target: string, id: string) { events.push("delete " + id); },
+    } as any;
+    const ctx = {
+      cfg, account: resolveAccount(cfg, { FLUXER_BOT_TOKEN: "fixture.token" }),
+      channelRuntime: {
+        routing: { resolveAgentRoute: () => ({ agentId: account.agentId, sessionKey: "fixture", matchedBy: "binding.peer" }) },
+        inbound: {
+          buildContext: (facts: unknown) => facts,
+          async dispatch({ replyOptions: o, dispatcherOptions, delivery }: any) {
+            assert.equal(o.suppressToolProgressMessages, false);
+            o.onModelSelected({ model: "primary", provider: "host" });
+            o.onPreparedAgentRunStart({ runId: "run" });
+            o.onModelSelected({ model: "provider/fallback", provider: "second" });
+            assert.equal(dispatcherOptions.resolveResponsePrefix(), prefix === "{model}" ? "fallback" : "second");
+            o.onItemEvent({ kind: "tool", phase: "start", name: "read", toolCallId: "a", status: "running" });
+            await setImmediate();
+            o.onAgentRunTerminalOutcome("completed");
+            const info = { kind: "final", adoptProgressDraft(draft: { retire: () => void }) {
+              retired = draft.retire;
+              return true;
+            } };
+            const accepted = await delivery.deliver({ text: "waiting" }, info);
+            assert.equal(accepted.visibleReplySent, true);
+            await delivery.deliver({ text: "Exec" }, { kind: "final" });
+          },
+        },
+      },
+    };
+    await dispatchInbound(ctx, transport, message, () => {}, undefined, undefined, name => ({ label: name }));
+    assert.equal(events.length, 2);
+    assert.equal(events[0].includes("Model: fallback"), prefix !== "{model}");
+    assert.doesNotMatch(events[0], /primary|provider\//);
+    assert.equal(events[1], "Exec");
+    assert.ok(retired);
+    retired();
+    await setImmediate();
+    assert.equal(events[2], "delete 201");
+  }
+});
+
+for (const mode of ["partial", "block"]) test(mode + " finalization respects reply references, chunk receipts and delivery failures", {
+  skip: !hasProgressSdk,
+}, async t => {
+  mockDeliverySdk(t);
+  for (const scenario of ["reuse", "long", "edit fails", "both fail", "no preview", "error", "unchanged", "interleaved", "timeout", "timeout same", "rejected", "edit rejected", "stale"]) {
+    const cfg = { ...config, channels: { [channel]: { ...config.channels[channel], replyToMode: ["interleaved", "stale"].includes(scenario) ? "all" : "first",
+      behavior: { streaming: { mode, preview: { toolProgress: false, chunk: { minChars: 1, maxChars: 5 } } }, fluxer: { summary: { enabled: false } } } } } };
+    const events: string[] = [];
+    let posts = 0;
+    const transport = {
+      signal: new AbortController().signal, botId: "44", async typing() {},
+      async send(_target: string, text: string, ref?: string) {
+        assert.equal(ref, posts && scenario === "long" ? undefined : message.id);
+        events.push("post:" + text);
+        if (scenario === "rejected" && text === "Draft") throw new SendRejectedError("fluxer_rate_limited");
+        if (scenario.startsWith("timeout") && text === "Draft") throw new Error("timeout after POST");
+        return String(201 + posts++);
+      },
+      async editText(_target: string, id: string, text: string) {
+        assert.equal(id, "201");
+        events.push("edit:" + text);
+        if (scenario === "edit rejected") throw new SendRejectedError("fluxer_rate_limited");
+        if (scenario === "edit fails" || scenario === "both fail") throw new Error("ambiguous");
+      },
+      async deleteMessage(_target: string, id: string) {
+        events.push("delete:" + id);
+        if (["both fail", "edit rejected", "stale"].includes(scenario)) throw new Error("unconfirmed deletion");
+      },
+    } as any;
+    const ctx = {
+      cfg, account: resolveAccount(cfg, { FLUXER_BOT_TOKEN: "fixture.token" }),
+      channelRuntime: {
+        routing: { resolveAgentRoute: () => ({ agentId: account.agentId, sessionKey: "fixture", matchedBy: "binding.peer" }) },
+        inbound: {
+          buildContext: (facts: unknown) => facts,
+          async dispatch({ replyOptions: o, delivery }: any) {
+            assert.equal(o.disableBlockStreaming, true);
+            o.onPreparedAgentRunStart({ runId: "run" });
+            if (scenario !== "no preview") {
+              await o.onPartialReply({ text: mode === "block" ? "Draft more" : "Draft" });
+              await setImmediate();
+            }
+            o.onAgentRunTerminalOutcome("completed");
+            if (["interleaved", "stale"].includes(scenario)) {
+              await delivery.deliver({ text: "First", interactive: { buttons: [] } }, { kind: "final" });
+            }
+            const text = scenario === "long" ? "x".repeat(3900) + "tail" : ["unchanged", "timeout same"].includes(scenario) ? "Draft" : "Final";
+            const result = delivery.deliver({ text, isError: scenario === "error" }, { kind: "final" });
+            if (scenario === "timeout same") {
+              await assert.rejects(result, /fluxer_preview_create_unconfirmed/);
+              return;
+            }
+            if (scenario === "both fail") {
+              await assert.rejects(result, /fluxer_preview_final_unconfirmed/);
+              return;
+            }
+            const accepted = await result;
+            assert.equal(accepted.receipt.replyToId, message.id);
+            assert.deepEqual(accepted.messageIds, scenario === "long" ? ["201", "202"] :
+              ["interleaved", "stale"].includes(scenario) ? ["203"] : ["error", "edit fails", "edit rejected"].includes(scenario) ? ["202"] : ["201"]);
+            if (scenario === "long") assert.equal(accepted.receipt.parts[1].replyToId, undefined);
+            await o.onPartialReply({ text: "late" });
+          },
+        },
+      },
+    };
+    await dispatchInbound(ctx, transport, message, () => {}, undefined, undefined, name => ({ label: name }));
+    assert.deepEqual(events, {
+      reuse: ["post:Draft", "edit:Final"],
+      long: ["post:Draft", "edit:" + "x".repeat(3900), "post:tail"],
+      "edit fails": ["post:Draft", "edit:Final", "delete:201", "post:Final"],
+      "both fail": ["post:Draft", "edit:Final", "delete:201"],
+      "no preview": ["post:Final"],
+      error: ["post:Draft", "post:Final", "delete:201"],
+      unchanged: ["post:Draft"],
+      interleaved: ["post:Draft", "post:First", "delete:201", "post:Final"],
+      timeout: ["post:Draft", "post:Final"],
+      "timeout same": ["post:Draft"],
+      "edit rejected": ["post:Draft", "edit:Final", "delete:201", "post:Final"],
+      stale: ["post:Draft", "post:First", "delete:201", "post:Final"],
+      rejected: ["post:Draft", "post:Final"],
+    }[scenario], scenario);
+  }
 });

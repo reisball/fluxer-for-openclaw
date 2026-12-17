@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { after, before, test, type TestContext } from "node:test";
 import type { MediaStreamWriter } from "../src/inbound-attachments.ts";
-import { createTransport, explicitMentionUsers, type FluxerMessage, type FluxerReaction } from "../src/transport.ts";
+import { SendRejectedError, createTransport, explicitMentionUsers, type FluxerMessage, type FluxerReaction } from "../src/transport.ts";
 import { dispatchInbound, inboundTrigger, resolveAccount } from "../src/channel.ts";
 import { nativeWav } from "./fixtures/voice.ts";
 
@@ -515,7 +515,7 @@ test("rate limits are surfaced without a potentially duplicate send", async (t) 
   await nextTurn();
   Socket.sockets[0].ready();
   const transport = await promise;
-  await assert.rejects(transport.send("20", "text"), { message: "fluxer_rate_limited" });
+  await assert.rejects(transport.send("20", "text"), (e: unknown) => e instanceof SendRejectedError && e.message === "fluxer_rate_limited");
   assert.equal(calls.filter(({ init }) => init.method === "POST").length, 1);
 });
 
@@ -1223,13 +1223,17 @@ test("PATCH rejects rate limits, missing ownership confirmation and permission f
     ["wrong ID", { editResult: { id: "102", channel_id: "20" } }, /edit_unconfirmed/],
     ["rate limit", { editStatus: 429 }, /rate_limited/],
     ["forbidden", { editStatus: 403 }, /edit_unconfirmed/],
+    ["timeout", { editStatus: 408 }, /edit_unconfirmed/],
+    ["server failure", { editStatus: 503 }, /edit_unconfirmed/],
   ] as const) {
     await t.test(title, async t => {
       const { calls, promise } = setup(t, opts);
       await nextTurn();
       Socket.sockets[0].ready();
       const transport = await promise;
-      await assert.rejects(transport.editText("20", "101", "Updated"), error);
+      await assert.rejects(transport.editText("20", "101", "Updated"), (e: unknown) =>
+        e instanceof Error && error.test(e.message) &&
+        (e instanceof SendRejectedError) === (title === "rate limit" || title === "forbidden"));
       assert.equal(calls.filter(c => c.init.method === "PATCH").length, 1);
     });
   }

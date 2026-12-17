@@ -36,7 +36,7 @@ test("OpenClaw validates standalone enabled named account configs", {
   const guildId = "42";
   const named = { enabled: true, origin, token: "fixture-plaintext",
     guildIds: ["42", "43"], channelAllowFrom: { "44": ["45"] },
-    dmPolicy: "allowlist", allowFrom: ["45"], statusCardReply: true,
+    dmPolicy: "allowlist", allowFrom: ["45"], behavior: { fluxer: { reply: true } },
   };
   const secretRef = { source: "env", provider: "default", id: "FLUXER_SECONDARY_TOKEN" };
   const accepts = (value: unknown) => validateJsonSchemaValue({ schema, value }).ok;
@@ -116,12 +116,12 @@ test("native Fluxer schema accepts scoped behavior and rejects invalid nested va
   } }).ok;
   assert.equal(accepts({ "11": {
     behavior: { requireMention: true },
-    channelClasses: { privateText: { requireMention: false, statusCard: "plain" } },
-    categories: { "22": { behavior: { statusCardSummary: false } } },
-    rooms: { "33": { behavior: { statusCard: "off" } } },
+    channelClasses: { privateText: { requireMention: false, streaming: { mode: "partial" } } },
+    categories: { "22": { behavior: { fluxer: { summary: { enabled: false } } } } },
+    rooms: { "33": { behavior: { fluxer: { summary: { placement: "reply" } } } } },
   } }), true);
   assert.equal(accepts({ wrong: {} }), false);
-  assert.equal(accepts({ "11": { rooms: { "33": { behavior: { statusCard: "invalid" } } } } }), false);
+  assert.equal(accepts({ "11": { rooms: { "33": { behavior: { fluxer: { summary: { placement: "invalid" } } } } } } }), false);
 });
 
 test("DM scopes accept the behavior fields except mention rules, never access or routing options", {
@@ -133,24 +133,26 @@ test("DM scopes accept the behavior fields except mention rules, never access or
   for (const wrap of [(dm: unknown) => ({ dm }), (dm: unknown) => ({ accounts: { alpha: { dm } } })]) {
     const accepts = (dm: unknown) => validateJsonSchemaValue({ schema, value: wrap(dm) }).ok;
     for (const replyToMode of ["off", "first", "all"]) {
-      assert.ok(accepts({ behavior: { replyToMode, statusCard: "icons", toolProgressMessages: false } }));
+      assert.ok(accepts({ behavior: { replyToMode, fluxer: { toolProgressMessages: false } } }));
     }
     assert.ok(accepts({ behavior: {} }));
     assert.equal(accepts({ replyToMode: "off" }), false);
-    for (const behavior of [{ replyToMode: "none" }, { replyToMode: null }, { statusCardMaxToolRows: 13 },
+    for (const behavior of [{ replyToMode: "none" }, { replyToMode: null }, { streaming: { progress: { maxLines: 0 } } },
       { requireMention: false }, { dmPolicy: "open" }, { allowFrom: ["*"] }, { agentId: "other" }]) {
       assert.equal(accepts({ behavior }), false, JSON.stringify(behavior));
     }
   }
 });
 
-test("reaction and card commentary settings are valid only inside behavior at every scope", {
+test("reaction settings are valid only inside behavior at every scope", {
   skip: !hasSdk && "Requires an installed OpenClaw peer SDK",
 }, async () => {
   const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
   const accepts = (value: unknown) => validateJsonSchemaValue({ schema, value }).ok;
   for (const ackReactionScope of ["group-mentions", "group-all", "direct", "all", "off", "none"]) {
-    const behavior = { statusCardCommentary: true, ackReaction: "", ackReactionScope, statusReactions: { enabled: false } };
+    const behavior = { ackReaction: "", ackReactionScope, statusReactions: {
+      emojis: { queued: "👀", done: "✅", compacting: "🗜️" }, timing: { debounceMs: 0, stallHardMs: 5000 },
+    } };
     const settings = { behavior, dm: { behavior }, communities: { "11": {
       behavior, channelClasses: { text: behavior, privateText: behavior, voice: behavior },
       categories: { "22": { behavior } }, rooms: { "33": { behavior } },
@@ -158,12 +160,93 @@ test("reaction and card commentary settings are valid only inside behavior at ev
     assert.ok(accepts({ ...settings, accounts: { alpha: settings } }), ackReactionScope);
   }
   assert.ok(accepts({ behavior: { ackReaction: "👀", statusReactions: { enabled: true } } }));
-  for (const flat of [{ statusCardCommentary: false }, { ackReaction: "👀" }, { ackReactionScope: "all" }, { statusReactions: { enabled: true } }]) {
+  for (const flat of [{ ackReaction: "👀" }, { ackReactionScope: "all" }, { statusReactions: { enabled: true } }]) {
     assert.equal(accepts(flat), false);
     assert.equal(accepts({ accounts: { alpha: flat } }), false);
   }
-  for (const behavior of [{ statusCardCommentary: "true" }, { ackReaction: false }, { ackReactionScope: "always" }, { statusReactions: {} },
+  assert.ok(accepts({ behavior: { statusReactions: {} } }));
+  for (const behavior of [{ ackReaction: false }, { ackReactionScope: "always" },
+    { statusReactions: { emojis: { unknown: "❌" } } }, { statusReactions: { emojis: { done: false } } },
+    { statusReactions: { emojis: { done: "  " } } }, { statusReactions: { timing: { unknown: 10 } } },
+    { statusReactions: { timing: { stallSoftMs: -1 } } }, { statusReactions: { timing: { doneHoldMs: 1.5 } } },
+    { statusReactions: { timing: { errorHoldMs: 2147483648 } } },
     { statusReactions: { enabled: "false" } }, { statusReactions: { enabled: true, extra: true } }]) {
     assert.equal(accepts({ behavior }), false, JSON.stringify(behavior));
+  }
+});
+
+test("all community scopes use the same closed behavior schema", () => {
+  const { behavior, communities } = schema.properties;
+  const community = communities.additionalProperties.properties;
+  assert.equal(behavior.additionalProperties, false);
+  assert.deepEqual(community.behavior, behavior);
+  for (const kind of ["text", "privateText", "voice"]) {
+    assert.deepEqual(community.channelClasses.properties[kind], behavior);
+  }
+  for (const scope of [community.categories, community.rooms]) {
+    assert.deepEqual(scope.additionalProperties.properties.behavior, behavior);
+  }
+});
+
+test("removed settings and flat streaming or Fluxer options are rejected, not aliases", {
+  skip: !hasSdk && "Requires an installed OpenClaw peer SDK",
+}, async () => {
+  const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
+  const accepts = (value: unknown) => validateJsonSchemaValue({ schema, value }).ok;
+  const removed = [
+    { statusCard: "icons" }, { statusCardReply: true }, { statusCardSummary: false },
+    { statusCardSummaryPlacement: "reply" }, { statusCardRecap: true }, { statusCardCommentary: true },
+    { statusCardClock: true }, { statusCardModel: true }, { statusCardMaxToolRows: 5 }, { toolProgressMessages: false },
+  ];
+  for (const flat of [...removed, { streaming: { mode: "progress" } }, { fluxer: { clock: true } }]) {
+    assert.equal(accepts(flat), false, JSON.stringify(flat));
+    assert.equal(accepts({ accounts: { alpha: flat } }), false, JSON.stringify(flat));
+  }
+  for (const behavior of [...removed, { unknown: true }]) {
+    assert.equal(accepts({ behavior }), false, JSON.stringify(behavior));
+    assert.equal(accepts({ accounts: { alpha: { dm: { behavior } } } }), false, JSON.stringify(behavior));
+  }
+});
+
+test("native progress settings agree with the SDK and nested streaming and Fluxer options are strict", {
+  skip: !hasSdk && "Requires an installed OpenClaw peer SDK",
+}, async () => {
+  const { ChannelStreamingProgressSchema, ChannelStreamingPreviewSchema } = await import("openclaw/plugin-sdk/channel-config-schema");
+  const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
+  const accepts = (value: unknown) => validateJsonSchemaValue({ schema, value }).ok;
+  const progress = { label: false, labels: ["Working"], maxLines: 8, maxLineChars: 120,
+    toolProgress: true, commandText: "raw", commentary: true, narration: false };
+  assert.ok(ChannelStreamingProgressSchema.safeParse(progress).success);
+  const preview = { toolProgress: false, commandText: "status",
+    chunk: { minChars: 25, maxChars: 500, breakPreference: "sentence" } };
+  assert.ok(ChannelStreamingPreviewSchema.safeParse(preview).success);
+  const streaming = { mode: "block", preview, progress };
+  const fluxer = { minimal: true, delegated: false, model: true, clock: false, reply: true, recap: false, toolProgressMessages: false,
+    summary: { enabled: false, placement: "append" } };
+  const behavior = { streaming, fluxer };
+  const settings = { behavior, dm: { behavior }, communities: { "11": {
+    behavior, channelClasses: { text: behavior, privateText: behavior, voice: behavior },
+    categories: { "22": { behavior } }, rooms: { "33": { behavior } },
+  } } };
+  assert.ok(accepts({ ...settings, accounts: { alpha: settings } }));
+  assert.ok(accepts({ behavior: { streaming: { mode: "off" }, fluxer: { summary: {} } } }));
+  assert.ok(accepts({ behavior: { streaming: { preview: { commandText: "raw" } } } }));
+  const invalidStreaming = [
+    { preview: { toolProgress: "true" } }, { preview: { commandText: "always" } }, { preview: { unknown: true } },
+    { preview: { chunk: { minChars: 0 } } }, { preview: { chunk: { maxChars: 1.5 } } },
+    { preview: { chunk: { breakPreference: "word" } } }, { preview: { chunk: { unknown: true } } },
+    { mode: "plain" }, { mode: "detailed" }, { mode: true }, { unknown: true },
+    { progress: { maxLines: 0 } }, { progress: { commandText: "always" } },
+    { progress: { narration: "true" } }, { progress: { unknown: true } },
+  ];
+  const invalidFluxer = [
+    { minimal: "false" }, { delegated: 1 },
+    { clock: "true" }, { model: "true" }, { reply: 1 }, { recap: null }, { toolProgressMessages: "auto" },
+    { summary: false }, { summary: { enabled: "false" } }, { summary: { placement: "before" } },
+    { summary: { unknown: true } }, { unknown: true }, { presentation: "plain" },
+  ];
+  for (const invalid of [...invalidStreaming.map(streaming => ({ streaming })), ...invalidFluxer.map(fluxer => ({ fluxer }))]) {
+    assert.equal(accepts({ behavior: invalid }), false, JSON.stringify(invalid));
+    assert.equal(accepts({ accounts: { alpha: { dm: { behavior: invalid } } } }), false, JSON.stringify(invalid));
   }
 });

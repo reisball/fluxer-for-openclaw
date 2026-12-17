@@ -1,16 +1,38 @@
-// Only these legacy options can also be read from flat account settings.
+import type { StatusReactionEmojis, StatusReactionTiming } from "openclaw/plugin-sdk/channel-feedback";
+import type { ChannelPreviewStreamingConfig, ChannelStreamingProgressConfig } from "openclaw/plugin-sdk/channel-outbound";
+
+export type FluxerStreaming = {
+  mode?: "off" | "progress" | "partial" | "block";
+  preview?: ChannelPreviewStreamingConfig["preview"];
+  progress?: ChannelStreamingProgressConfig;
+};
+
+// Fields also accepted on a flat account.
 export const behaviorKeys = [
   "requireMention", "replyToMode", "linkPreview", "includeReplyContext",
-  "toolProgressMessages", "statusCard", "statusCardReply", "statusCardSummary", "statusCardSummaryPlacement",
-  "statusCardRecap", "statusCardMaxToolRows", "showVoiceTranscript", "voiceTranscriptReply", "captionedFinalText",
+  "showVoiceTranscript", "voiceTranscriptReply", "captionedFinalText",
 ] as const;
 
 type LegacyBehavior = Partial<Record<typeof behaviorKeys[number], any>>;
 export type Behavior = LegacyBehavior & {
-  statusCardCommentary?: boolean;
+  streaming?: FluxerStreaming;
+  fluxer?: {
+    minimal?: boolean;
+    delegated?: boolean;
+    clock?: boolean;
+    model?: boolean;
+    reply?: boolean;
+    summary?: { enabled?: boolean; placement?: "append" | "reply" };
+    recap?: boolean;
+    toolProgressMessages?: boolean;
+  };
   ackReaction?: string;
   ackReactionScope?: "group-mentions" | "group-all" | "direct" | "all" | "off" | "none";
-  statusReactions?: { enabled: boolean };
+  statusReactions?: {
+    enabled?: boolean;
+    emojis?: StatusReactionEmojis;
+    timing?: StatusReactionTiming;
+  };
 };
 export type ChannelClass = "text" | "privateText" | "voice";
 export type ChannelMetadata = {
@@ -36,26 +58,59 @@ export function behaviorCommunity(config: BehaviorConfig | undefined, guildId?: 
   return guildId ? config?.communities?.[guildId] : undefined;
 }
 
+// Merge each nested option independently, including explicit false overrides.
+export function mergeBehavior(...scopes: (Behavior | undefined)[]): Behavior {
+  const result: Behavior = {};
+  for (const scope of scopes) {
+    if (!scope) continue;
+    const { streaming, fluxer, statusReactions, ...flat } = scope;
+    Object.assign(result, flat);
+    if (streaming) {
+      const previous = result.streaming;
+      result.streaming = { ...previous, ...streaming };
+      if (streaming.preview) {
+        result.streaming.preview = { ...previous?.preview, ...streaming.preview };
+        if (streaming.preview.chunk) {
+          result.streaming.preview.chunk = { ...previous?.preview?.chunk, ...streaming.preview.chunk };
+        }
+      }
+      if (streaming.progress) result.streaming.progress = { ...previous?.progress, ...streaming.progress };
+    }
+    if (statusReactions) {
+      const previous = result.statusReactions;
+      result.statusReactions = { ...previous, ...statusReactions };
+      if (statusReactions.emojis) result.statusReactions.emojis = { ...previous?.emojis, ...statusReactions.emojis };
+      if (statusReactions.timing) result.statusReactions.timing = { ...previous?.timing, ...statusReactions.timing };
+    }
+    if (fluxer) {
+      const previous = result.fluxer;
+      result.fluxer = { ...previous, ...fluxer };
+      if (fluxer.summary) result.fluxer.summary = { ...previous?.summary, ...fluxer.summary };
+    }
+  }
+  return result;
+}
+
 export function behaviorOverrides(config: BehaviorConfig | undefined, target: {
   direct?: boolean; guildId?: string; channelId: string; metadata?: ChannelMetadata;
   legacyPrivateMention?: boolean; legacyRoomMention?: boolean;
 }): Behavior {
   if (target.direct) {
     // A one-to-one DM never participates in community or private text channel rules.
-    return { ...config?.defaults, ...config?.legacyAccount, ...config?.account, ...config?.dm };
+    return mergeBehavior(config?.defaults, config?.legacyAccount, config?.account, config?.dm);
   }
   const community = behaviorCommunity(config, target.guildId);
   const kind = target.metadata?.kind === "text"
     ? target.metadata.textVisibility === "private" ? "privateText"
       : target.metadata.textVisibility === "visible" ? "text" : undefined
     : target.metadata?.kind;
-  return {
-    ...config?.defaults, ...config?.legacyAccount,
-    ...(target.legacyPrivateMention !== undefined && { requireMention: target.legacyPrivateMention }),
-    ...config?.account, ...community?.behavior,
-    ...(kind && community?.channelClasses?.[kind]),
-    ...(target.metadata?.categoryId && community?.categories?.[target.metadata.categoryId]?.behavior),
-    ...(target.legacyRoomMention !== undefined && { requireMention: target.legacyRoomMention }),
-    ...community?.rooms?.[target.channelId]?.behavior,
-  };
+  return mergeBehavior(
+    config?.defaults, config?.legacyAccount,
+    target.legacyPrivateMention !== undefined ? { requireMention: target.legacyPrivateMention } : undefined,
+    config?.account, community?.behavior,
+    kind ? community?.channelClasses?.[kind] : undefined,
+    target.metadata?.categoryId ? community?.categories?.[target.metadata.categoryId]?.behavior : undefined,
+    target.legacyRoomMention !== undefined ? { requireMention: target.legacyRoomMention } : undefined,
+    community?.rooms?.[target.channelId]?.behavior,
+  );
 }
