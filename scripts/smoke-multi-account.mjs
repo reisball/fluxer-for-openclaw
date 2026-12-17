@@ -499,6 +499,11 @@ try {
       assert.match(hints, /single text message in a community channel/);
       assert.match(hints, /replyTo.*message ID/);
       assert.match(hints, /DMs only `send`/);
+      assert.match(hints, /replyToMode.*automatic links/);
+      assert.match(hints, /current DM.*replyTo.*triggering message/);
+      assert.match(hints, /user:<ID>.*outboundDmRecipients.*without `replyTo` or a thread/);
+      assert.match(hints, /directory is enabled.*#channel.*Community\/#channel.*@username.*ask if ambiguous/);
+      assert.match(hints, /reaction menus.*model.*think.*reasoning.*verbose.*when enabled/);
       assert.match(hints, /Markdown.*3900/);
       assert.match(hints, /media.*asVoice=true/);
       assert.match(hints, /action=react.*messageId.*emoji.*remove=true/);
