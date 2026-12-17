@@ -86,6 +86,7 @@ export function createFluxerReactionMenus(ctx: any, transport: Transport, log: R
     const entry = await readFluxerCommandSession(active, route);
     if (!entry?.sessionId || transport.signal.aborted) return;
     const owner = {
+      scope: prepared.message.scope,
       channelId: source.channelId, userId: source.userId, sessionKey: route.sessionKey,
       sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision,
     };

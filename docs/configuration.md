@@ -636,9 +636,9 @@ Use `default` for the unnamed bot in qualified IDs. The same grant format applie
 | `/reasoning` | Choose how OpenClaw displays reasoning. |
 | `/verbose` | Change the session’s verbosity level. |
 
-**Community menus.** Send `/model`, `/think`, `/reasoning` or `/verbose` without arguments. React to the current menu with 1️⃣–8️⃣ to choose an item, 9️⃣ for the previous page or 🔟 for the next when offered. Each menu message accepts one selection by the requester within two minutes. Access and session checks run again on selection.
+**Community and one-to-one DM menus.** Send `/model`, `/think`, `/reasoning` or `/verbose` without arguments. React to the current menu with 1️⃣–8️⃣ to choose an item, 9️⃣ for the previous page or 🔟 for the next when offered. Each menu message accepts one selection by the requester within two minutes. Access and session checks run again on selection.
 
-DMs use OpenClaw’s native text handling without reaction menus. Explicit values such as `/verbose on` also use text handling. Available options and other native commands depend on OpenClaw and the selected model. A new session, locked model, missing catalog or unknown thinking levels can lead to a text response. Reopen the menu after a catalog change, configuration reload or reset. A reset during selection can apply the change to the new session.
+In a DM, the requester must still have DM access and command permission when reacting. A reaction never starts pairing. Explicit values such as `/verbose on` use native text handling. Available options and other native commands depend on OpenClaw and the selected model. A new session, locked model, missing catalog or unknown thinking levels can lead to a text response. Reopen the menu after a catalog change, configuration reload or reset. A reset during selection can apply the change to the new session.
 
 ### Decide an exec request in Fluxer
 

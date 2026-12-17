@@ -8,6 +8,7 @@
 
 ### Added
 
+- Use reaction menus for `/model`, `/think`, `/reasoning` and `/verbose` in authorized one-to-one DMs (#235).
 - Opt in to [status icons on live tool rows](docs/configuration.md#live-status-cards) with `behavior.fluxer.toolStatusIcons` (#207).
 
 - [Review effective DM and community access](docs/configuration.md#check-who-can-reach-the-bot) in OpenClaw Doctor and security audits, including leftover DM wildcards and incomplete channel sender filters (#188).
