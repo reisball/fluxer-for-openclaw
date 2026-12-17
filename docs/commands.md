@@ -1,0 +1,77 @@
+# Commands and reaction menus
+
+[Documentation](README.md)
+
+Type commands in a conversation where you already have chat access. Mention or reply to the bot where required. Bot messages, voice transcripts and messages with attachments are treated as content. Enable text commands and grant access to trusted users at the **top level** of the OpenClaw configuration.
+
+```json openclaw
+{
+  "commands": {
+    "text": true,
+    "allowFrom": { "fluxer-for-openclaw": ["345678901234567891"] }
+  }
+}
+```
+
+This grants OpenClaw command access beyond the menus. Community and DM allowlists alone do not authorize commands. Use these ID formats for command grants.
+
+| Configured Fluxer origins | `commands.allowFrom["fluxer-for-openclaw"]` entry | Explicit `commands.ownerAllowFrom` entry |
+| --- | --- | --- |
+| One | `345678901234567891` | `fluxer-for-openclaw:345678901234567891` |
+| Several, including disabled accounts | `lab:345678901234567891` | `fluxer-for-openclaw:lab:345678901234567891` |
+
+Use `default` for the unnamed bot in qualified IDs. The same grant format applies to the global `commands.allowFrom["*"]` fallback. A list entry of `"*"` authorizes every otherwise eligible human in scope. Owner checks also apply to ordinary messages. Keep raw IDs for pairing and DM access.
+
+## Session commands
+
+| Command | What it does |
+| --- | --- |
+| `/new` | Start a fresh conversation context through OpenClaw’s session reset handling. |
+| `/status` | Show the current session status without a menu. |
+| `/stop` | Interrupt active media preparation or dispatch in this conversation. Recognized stop phrases such as `stop` and `/stop.` follow the same access checks. They cannot cancel a future turn or another conversation sharing the session. |
+| `/approve <id> <decision>` | [Decide a pending request](approvals.md) in the originating conversation, even while the agent is waiting. |
+| `/model` | Choose a provider and then a model for the session. Check the displayed runtime, billing and sign-in information before selecting. |
+| `/think` | Select a thinking level supported by the current model. |
+| `/reasoning` | Choose how OpenClaw displays reasoning. |
+| `/verbose` | Change the session’s verbosity level. |
+
+## Reaction menus
+
+**Menus are off by default** in community channels and one-to-one DMs. OpenClaw handles commands as text when menus are off or when you supply an argument such as `/verbose on`.
+
+Set `behavior.fluxer.reactionMenus.enabled` to `true` on the Fluxer account to enable all four menus. To keep `/verbose` text-only and allow 60 seconds per page, merge this fragment into the account settings.
+
+```json
+{
+  "behavior": {
+    "fluxer": {
+      "reactionMenus": {
+        "enabled": true,
+        "verbose": false,
+        "timeoutSeconds": 60
+      }
+    }
+  }
+}
+```
+
+Each field inherits independently across [behavior scopes](behavior.md#behavior-precedence). The `model`, `think`, `reasoning` and `verbose` switches default to `true` and take effect only when `enabled` is `true`. For menus only in DMs, leave the account default off and enable `dm.behavior.fluxer.reactionMenus.enabled`.
+
+1. Send `/model`, `/think`, `/reasoning` or `/verbose` without arguments.
+2. React with 1️⃣–8️⃣ to choose an item. Use 9️⃣ for the previous page or 🔟 for the next when offered.
+3. Each menu message accepts one selection from the requester. Each new page or submenu starts its own timer. Set `timeoutSeconds` from 1 to 3600 seconds. The default is 120.
+
+Fluxer checks access and session state again on selection. In a DM, the requester still needs [DM access](direct-messages.md#incoming-dms) and command permission. A reaction never starts pairing.
+
+Available choices depend on OpenClaw and the selected model. A new session, locked model, missing catalog or unknown thinking levels can lead to a text response. Reopen the menu after a catalog change, configuration reload or reset. A reset during selection can apply the change to the new session.
+
+## Command reply links
+
+The effective [`replyToMode`](behavior.md#reply-links-and-quoted-text) applies to immediate `/stop` acknowledgements and reaction menus in channels and DMs. Notices, menu pages and the selection result all belong to one command.
+
+| Mode | Which messages link back? |
+| --- | --- |
+| Unset | The stop acknowledgement links to `/stop`. Menu pages and model results stand alone. Native setting confirmations reply to the selected menu message. |
+| `off` | None. |
+| `first` | Only the first successful post links to the original command. |
+| `all` | Every post links to the original command, including later pages and the result. |

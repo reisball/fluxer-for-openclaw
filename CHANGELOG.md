@@ -4,20 +4,22 @@
 
 ### Breaking changes
 
-- [Reaction menus](docs/configuration.md#grant-commands-and-use-reaction-menus) now default to off. Set `behavior.fluxer.reactionMenus.enabled` to `true` to restore menus. Customize individual commands and the selection timeout in the same scope (#237).
+- [Reaction menus](docs/commands.md#reaction-menus) now default to off. Set `behavior.fluxer.reactionMenus.enabled` to `true` to restore menus. Customize individual commands and the selection timeout in the same scope (#237).
 
-- [Migrate 0.3.x status cards](docs/configuration.md#migrate-status-cards-from-03x) to `behavior.streaming` and `behavior.fluxer` (#198). All `statusCard*` keys and `behavior.toolProgressMessages` are removed without aliases. Use `behavior.fluxer.toolProgressMessages` for standalone tool updates. Streaming is available only in behavior scopes.
+- [Migrate legacy status cards](docs/migration.md#migrate-status-cards) to `behavior.streaming` and `behavior.fluxer` (#198). All `statusCard*` keys and `behavior.toolProgressMessages` are removed without aliases. Use `behavior.fluxer.toolProgressMessages` for standalone tool updates. Streaming is available only in behavior scopes.
 
 ### Added
 
-- Use reaction menus for `/model`, `/think`, `/reasoning` and `/verbose` in authorized one-to-one DMs (#235).
-- Opt in to [status icons on live tool rows](docs/configuration.md#live-status-cards) with `behavior.fluxer.toolStatusIcons` (#207).
+- Browse the [documentation by topic](docs/README.md).
 
-- [Review effective DM and community access](docs/configuration.md#check-who-can-reach-the-bot) in OpenClaw Doctor and security audits, including leftover DM wildcards and incomplete channel sender filters (#188).
+- Use reaction menus for `/model`, `/think`, `/reasoning` and `/verbose` in authorized one-to-one DMs (#235).
+- Opt in to [status icons on live tool rows](docs/streaming.md#fluxer-options) with `behavior.fluxer.toolStatusIcons` (#207).
+
+- [Review effective DM and community access](docs/access-control.md#check-who-can-reach-the-bot) in OpenClaw Doctor and security audits, including leftover DM wildcards and incomplete channel sender filters (#188).
 
 - Opt in to inline file counts for each successful patch on live status cards with `behavior.fluxer.patchSummary` (#180).
 
-- Opt in per account to [find text channels and approved DM recipients by name](docs/configuration.md#find-a-destination-by-name) (#185).
+- Opt in per account to [find text channels and approved DM recipients by name](docs/messaging.md#find-a-destination-by-name) (#185).
 - Run `openclaw channels status --probe` to check Fluxer bot authentication and posting permissions in configured community text channels without sending a test message (#187).
 
 - Account status now explains missing or invalid Fluxer settings and suggests a fix for each affected enabled bot (#186).
@@ -26,7 +28,7 @@
 
 - Set `behavior.fluxer.plan` to `false` to hide plan steps and explanations on status cards. Plans remain visible by default when OpenClaw supplies them (#169).
 
-- Answer OpenClaw exec requests with `/approve` in the originating community channel or DM while the agent waits. [Configure text approvals](docs/configuration.md#decide-an-exec-request-in-fluxer) for command owners (#184).
+- Answer OpenClaw exec requests with `/approve` in the originating community channel or DM while the agent waits. [Configure text approvals](docs/approvals.md) for command owners (#184).
 
 - Optionally show a rolling list of status notes with configurable timestamps and emoji above native progress details. The default headline layout is unchanged (#208).
 
@@ -46,7 +48,7 @@
 
 - Reply to the original message when OpenClaw evicts a previously queued follow-up. Leave immediate rejection notices to OpenClaw (#172).
 
-- Keep established DM records across equivalent server address spellings. [Upgrade with the original address](docs/configuration.md#return-to-an-existing-dm) before changing it (#122).
+- Keep established DM records across equivalent server address spellings. [Upgrade with the original address](docs/direct-messages.md#return-to-an-existing-dm) before changing it (#122).
 
 - Report messages interrupted by a configuration reload as `inbound_config_changed`. Clean up staged attachments on rejection before session recording and preserve files already handed to OpenClaw (#121).
 
@@ -56,7 +58,7 @@
 
 - Refresh the model label after a model switch even when the visible subtask count is the only activity on the card (#181).
 
-## 0.3.11 — Release candidate
+## 0.3.11 — 2026-12-16
 
 ### Added
 

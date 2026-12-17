@@ -1,6 +1,8 @@
 # Connect your first Fluxer bot
 
-Start with the [plugin installed](../README.md#getting-started), an existing OpenClaw agent and a test channel for trusted users. This example lets any human in that channel reach the agent and its tools by mentioning the bot. DMs stay off.
+[Documentation](README.md)
+
+Install the plugin from [ClawHub](../README.md#installation) or [a local archive](#install-from-an-archive). You’ll need an existing OpenClaw agent and a test channel for trusted users. This example lets any human in that channel reach the agent and its tools by mentioning the bot. DMs stay off.
 
 ## 1. Create and invite the bot
 
@@ -17,7 +19,7 @@ Set `FLUXER_BOT_TOKEN` to the saved bot token in the Gateway’s protected envir
 
 - Replace `234567890123456781` with the test **channel ID**, keeping the quotes.
 - Replace both occurrences of `example-agent` with your **OpenClaw agent ID**.
-- For self-hosted Fluxer, replace `https://fluxer.com` with your [instance origin](configuration.md#common-settings).
+- For self-hosted Fluxer, replace `https://fluxer.com` with your [instance origin](accounts.md#common-settings).
 
 ```json
 {
@@ -46,6 +48,20 @@ The binding routes this bot to the agent. The channel setting `agentId` checks t
 
 ## 3. Check the first reply
 
-Apply the configuration and run `openclaw channels status`. Once the account is connected, select the bot from Fluxer’s mention picker and send **@bot Hello!** in the test channel. Expect a reply there. A plain **Hello!** sent as a new message should be ignored.
+Run `openclaw config validate`. If it reports an unknown agent, check both occurrences of the agent ID against your configured agents. Start or restart the Gateway with the token in its environment, then run `openclaw channels status`.
 
-If the bot stays silent, [trace the missing reply](configuration.md#trace-a-missing-reply). Before adding channels, review [who can reach the agent](configuration.md#limit-community-access-and-mentions). For more bots, DMs and reply options, see the [configuration reference](configuration.md).
+Once the account is connected, select the bot from Fluxer’s mention picker and send **@bot Hello!** in the test channel. Expect a reply there. A plain **Hello!** sent as a new message should be ignored.
+
+If the bot stays silent, run `openclaw channels status --probe` to [check authentication and channel permissions](diagnostics.md#account-status-and-permissions), then [trace the missing reply](diagnostics.md#trace-a-missing-reply). Before adding channels, review [who can reach the agent](access-control.md). For more bots, DMs and reply options, see the [documentation index](README.md).
+
+## Install from an archive
+
+Download the plugin `.tgz` from [GitHub Releases](https://github.com/reisball/fluxer-for-openclaw/releases) or [build it locally](../README.md#build-from-source). Replace the path below with the path to your archive.
+
+```sh
+openclaw plugins install ./path/to/plugin.tgz
+```
+
+In a non-interactive shell, OpenClaw may ask you to repeat the command with `--force` to confirm the local source and `--accept-capabilities` to approve the plugin’s capabilities. Review both before proceeding. `--force` can also overwrite an existing installation.
+
+After installation, [create and invite the bot](#1-create-and-invite-the-bot).

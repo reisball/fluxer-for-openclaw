@@ -56,6 +56,9 @@ jobs:
           echo "OPENCLAW_SDK_VERSION=$version" >> "$GITHUB_ENV"
       - run: npm run typecheck
         if: inputs.typecheck
+      - name: Check documentation and configuration examples
+        if: inputs.typecheck
+        run: npm run verify:docs
       - name: Run SDK tests without skips
         env:
           AUDIO: ${{ inputs.audio }}
