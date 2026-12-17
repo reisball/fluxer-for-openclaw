@@ -21,8 +21,8 @@
     "verify:package": "node scripts/verify-package.mjs"
   },
   "dependencies": {
-    "@fluxerjs/core": "3.3.0",
-    "@fluxerjs/ws": "3.1.0",
+    "@fluxerjs/core": "3.5.0",
+    "@fluxerjs/ws": "3.5.0",
     "form-data-encoder": "4.1.0"
   },
   "peerDependencies": {
@@ -31,7 +31,7 @@
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "24.19.5",
-    "esbuild": "0.28.1",
+    "esbuild": "0.28.2",
     "eslint": "10.17.0",
     "globals": "17.15.0",
     "semver": "7.8.6",
