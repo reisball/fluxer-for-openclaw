@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { deliverVoicePayload, inspectVoiceWav, voiceLimitsFromDiscovery, type VoiceLimits } from "../../src/outbound-voice.ts";
 import type { Transport } from "../../src/transport.ts";
-import { nativeToneWav } from "../fixtures/voice.ts";
+import { failVoiceCleanup, nativeToneWav } from "../fixtures/voice.ts";
 
 test("native voice normalization against the installed SDK and FFmpeg", {
   timeout: 45_000,
@@ -99,6 +99,23 @@ test("native voice normalization against the installed SDK and FFmpeg", {
       assert.deepEqual(uploads, []);
     });
   }
+
+  await t.test("voice cleanup failure preserves normalized audio", async t => {
+    const verifyCleanup = failVoiceCleanup(t);
+    const uploads: unknown[] = [];
+    assert.equal(await send("ogg", uploads), "900");
+    assert.equal(uploads.length, 1);
+    assert.equal(inspectVoiceWav((uploads[0] as { bytes: Buffer }).bytes, defaults).duration, 1);
+    verifyCleanup();
+  });
+
+  await t.test("voice cleanup failure preserves the unsupported audio error", async t => {
+    const verifyCleanup = failVoiceCleanup(t);
+    const uploads: unknown[] = [];
+    await assert.rejects(send("vorbis", uploads), /fluxer_voice_unsupported_audio/);
+    assert.deepEqual(uploads, []);
+    verifyCleanup();
+  });
 
   await t.test("cancellation during media conversion never uploads and cleans up", async () => {
     const abort = new AbortController();
