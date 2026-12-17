@@ -1198,6 +1198,7 @@ async function dispatchInboundTurn(
     let lastAcceptedFinalReply: ConfirmedFinalReply | undefined;
     let lastSentFinalText: { id: string; text: string } | undefined;
     let hasConfirmedPost = false;
+    let finalStarted = false;
     let deliveryError = false;
     let reactions: ReturnType<NonNullable<typeof startReactions>>;
     let reactionResult: "failed" | "delivered" | "unknown" = "failed";
@@ -1233,6 +1234,7 @@ async function dispatchInboundTurn(
           durable: false,
           deliver: async (payload: ReplyPayload, info?: { kind: string; adoptProgressDraft?: AdoptDraft }) => {
             if (abortSignal.aborted) return { visibleReplySent: false };
+            if (info?.kind === "final") finalStarted = true;
             const voice = payload.audioAsVoice === true;
             const sources = voice ? [] : attachmentSources(payload);
             if (info?.kind === "final" && info.adoptProgressDraft && card && !voice && !sources.length &&
@@ -1398,6 +1400,17 @@ async function dispatchInboundTurn(
         ...(onModelSelected ? { dispatcherOptions } : { replyPipeline: {} }),
         replyOptions: {
           ...card?.options, ...reactions?.options, abortSignal,
+          ...(card && !answerPreview && {
+            async onRestartResumeSaved(signal: AbortSignal) {
+              if (finalStarted) return;
+              const notice = card.restartSaved(signal);
+              if (!notice) return;
+              stopTyping();
+              reactions?.finish("aborted");
+              reactions = undefined;
+              await notice;
+            },
+          }),
           onFollowupQueueDisposition(reason: string) {
             if (reason !== "queue-cap-old" || !canReportEviction) return;
             canReportEviction = false;

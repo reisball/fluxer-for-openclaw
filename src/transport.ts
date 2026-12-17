@@ -88,7 +88,7 @@ export interface Transport {
   sendPoll(channelId: string, poll: { question: string; content?: string; options: string[]; maxSelections?: number; durationHours?: number }, signal?: AbortSignal, silent?: boolean): Promise<string>;
   sendStickers(channelId: string, ids: string[], signal?: AbortSignal): Promise<string>;
   setOwnReaction(channelId: string, messageId: string, emoji: string, remove: boolean, signal?: AbortSignal): Promise<void>;
-  editText(channelId: string, messageId: string, text: string): Promise<void>;
+  editText(channelId: string, messageId: string, text: string, signal?: AbortSignal): Promise<void>;
   deleteMessage(channelId: string, messageId: string): Promise<void>;
   sendAttachments(channelId: string, attachments: readonly OutboundAttachment[], caption?: string,
     replyToId?: string, options?: SendOptions & { timing?: OutboundAttachmentTiming }): Promise<string>;
@@ -811,12 +811,12 @@ export async function createTransport({
         if (result.status === 429) throw new TransportError("fluxer_rate_limited");
         if (result.status !== 204) throw new TransportError("fluxer_reaction_unconfirmed");
       },
-      async editText(channelId, messageId, text) {
+      async editText(channelId, messageId, text, signal) {
         const envelope = messageEnvelope(channelId);
         if (!snowflake(messageId)) throw new TransportError("fluxer_message_target_invalid");
         validateText(text);
         const result = await request(api + Routes.channelMessage(channelId, messageId),
-          AbortSignal.any([lifetime.signal, AbortSignal.timeout(3_000)]),
+          AbortSignal.any([lifetime.signal, AbortSignal.timeout(3_000), ...(signal ? [signal] : [])]),
           token, "PATCH", { ...envelope, content: text });
         checkWriteRejection(result.status, "fluxer_edit_unconfirmed");
         const edited = record(result.data);

@@ -1202,8 +1202,12 @@ test("native PATCH edits just the confirmed bot message with no mentions or repl
   Socket.sockets[0].ready();
   const transport = await promise;
   const id = await transport.send("20", "First", "10", { silent: true });
-  await transport.editText("20", id, "Updated");
+  const deadline = new AbortController();
+  await transport.editText("20", id, "Updated", deadline.signal);
   const edit = calls.at(-1)!;
+  deadline.abort();
+  assert.equal(edit.init.signal?.aborted, true);
+  assert.equal(transport.signal.aborted, false);
   assert.equal(edit.url, origin + "/api/v1/channels/20/messages/101");
   assert.equal(edit.init.method, "PATCH");
   assert.equal(edit.init.redirect, "error");

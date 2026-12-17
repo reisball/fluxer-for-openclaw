@@ -1288,6 +1288,60 @@ test("private mention mode can be scoped without changing other community rules"
   assert.equal(inboundTrigger(other, { ...local, mentionFreePrivateChannelGuildIds: undefined }, "44", "private")?.requireMention, false);
 });
 
+test("native restart saves stop typing and leave the next run to start its own progress", {
+  skip: !hasProgressSdk,
+}, async t => {
+  mockDeliverySdk(t);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const events: string[] = [];
+  let typing = 0;
+  const transport = {
+    signal: new AbortController().signal, botId: "44", async typing() { typing++; },
+    async send(_target: string, text: string) {
+      events.push(text === "Final" ? text : "progress");
+      return String(200 + events.length);
+    },
+    async editText(_target: string, id: string, text: string, signal: AbortSignal) {
+      assert.equal(signal.aborted, false);
+      events.push(id + " " + text);
+    },
+    async deleteMessage(_target: string, id: string) { events.push("delete " + id); },
+  } as any;
+  const cfg = { ...config, channels: { [channel]: { ...config.channels[channel],
+    behavior: { streaming: { mode: "progress", progress: { toolProgress: true } }, fluxer: { summary: { enabled: false } } },
+  } } };
+  for (const runId of ["original", "resumed"]) {
+    const ctx = {
+      cfg, account: resolveAccount(cfg, { FLUXER_BOT_TOKEN: "fixture.token" }),
+      channelRuntime: {
+        routing: { resolveAgentRoute: () => ({ agentId: account.agentId, sessionKey: "fixture", matchedBy: "binding.peer" }) },
+        inbound: {
+          buildContext: (facts: unknown) => facts,
+          async dispatch({ replyOptions: o, delivery }: any) {
+            o.onPreparedAgentRunStart({ runId });
+            o.onItemEvent({ kind: "tool", phase: "start", name: "read", toolCallId: "a", status: "running" });
+            await setImmediate();
+            const notice = new AbortController();
+            if (runId === "original") {
+              await o.onRestartResumeSaved(notice.signal);
+              notice.abort();
+              t.mock.timers.tick(15000);
+              o.onAgentRunTerminalOutcome("aborted");
+            } else {
+              const final = delivery.deliver({ text: "Final" }, { kind: "final" });
+              await o.onRestartResumeSaved(notice.signal);
+              await final;
+            }
+          },
+        },
+      },
+    };
+    await dispatchInbound(ctx, transport, message, () => {}, undefined, undefined, name => ({ label: name }));
+  }
+  assert.equal(typing, 2);
+  assert.deepEqual(events, ["progress", "201 💾 Continuation saved for restart.", "progress", "Final", "delete 203"]);
+});
+
 test("native progress observes fallback without replacing response prefixes or the real final", {
   skip: !hasProgressSdk,
 }, async t => {
@@ -1379,6 +1433,7 @@ for (const mode of ["partial", "block"]) test(mode + " finalization respects rep
           buildContext: (facts: unknown) => facts,
           async dispatch({ replyOptions: o, delivery }: any) {
             assert.equal(o.disableBlockStreaming, true);
+            assert.equal(o.onRestartResumeSaved, undefined);
             o.onPreparedAgentRunStart({ runId: "run" });
             if (scenario !== "no preview") {
               await o.onPartialReply({ text: mode === "block" ? "Draft more" : "Draft" });

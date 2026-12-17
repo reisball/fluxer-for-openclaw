@@ -478,6 +478,8 @@ For example, set `"streaming": { "progress": { "commandText": "raw" } }` in `dm.
 
 OpenClaw formats the card from structured events. Depending on the runtime, it can show plan steps, pending approvals, subagent activity, successful file change statistics and context compaction. Approval prompts remain actionable separately. The final answer arrives normally. Fluxer removes the temporary message at the end of the turn. Short turns may finish before a card appears.
 
+During a planned restart, OpenClaw can tell Fluxer that it saved the interrupted run. Fluxer then tries once to replace the existing progress card with **💾 Continuation saved for restart.** The clock stops and the note stays in the chat even if the run never resumes. A new card appears only when a new run reports activity. Fluxer leaves answer previews alone and never posts a separate restart message. Older OpenClaw versions without `onRestartResumeSaved` keep the usual cleanup behavior.
+
 To keep tool activity visible and hide the checklist and its explanation, use this bot configuration. The DM override restores the plan for direct messages.
 
 ```json

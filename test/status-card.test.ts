@@ -92,6 +92,92 @@ test("no card before prepared tool work; a queued, replaced, or aborted run cann
   }
 });
 
+test("a saved continuation freezes one visible card even when the run never resumes", async t => {
+  const tick = mockClock(t);
+  const card = fixture({ summary: true, recap: true, behavior: {
+    streaming: { mode: "progress", progress: { toolProgress: true } }, fluxer: { clock: true },
+  } });
+  card.start();
+  card.tool("read", "running");
+  await setImmediate();
+  const notice = new AbortController();
+  await Promise.all([card.restartSaved(notice.signal), card.restartSaved(notice.signal)]);
+  notice.abort();
+  card.tool("read", "completed");
+  card.end("aborted");
+  await card.options.onQueuedFollowupAdmitted();
+  card.tool("later", "running");
+  tick(60_000);
+  await setImmediate();
+  await card.close({ id: "300" });
+  assert.deepEqual(card.operations.map(e => e.method), ["POST", "PATCH"]);
+  assert.deepEqual(card.operations[1], { method: "PATCH", target: "22", id: "99", text: "💾 Continuation saved for restart." });
+  assert.deepEqual(card.errors, []);
+});
+
+test("restart skips missing, cancelled, terminal and transferred cards", async () => {
+  for (const state of ["missing", "cancelled", "terminal", "queued", "adopted"]) {
+    const card = fixture();
+    card.start();
+    if (state !== "missing") card.tool("read", "running");
+    await setImmediate();
+    const notice = new AbortController();
+    if (state === "cancelled") notice.abort();
+    if (state === "terminal") card.end("completed");
+    if (state === "queued") {
+      await card.options.onQueuedFollowupAdmitted();
+      card.tool("write", "running");
+      await setImmediate();
+    }
+    if (state === "adopted") assert.equal(await card.adopt(() => true), true);
+    await card.restartSaved(notice.signal);
+    if (state === "missing") card.tool("late", "running");
+    await setImmediate();
+    await card.close();
+    assert.deepEqual(card.operations.map(e => e.method), state === "missing" ? [] :
+      state === "adopted" ? ["POST"] : state === "queued" ? ["POST", "DELETE", "POST", "DELETE"] : ["POST", "DELETE"], state);
+  }
+});
+
+test("restart respects the shutdown deadline while waiting for an earlier edit", async t => {
+  const tick = mockClock(t);
+  const edit = Promise.withResolvers<void>();
+  const card = fixture({ deferEdit: edit.promise });
+  card.start();
+  card.tool("read", "running");
+  await setImmediate();
+  card.tool("read", "completed");
+  tick(1250);
+  await setImmediate();
+  const notice = new AbortController();
+  const saved = card.restartSaved(notice.signal);
+  await setImmediate();
+  notice.abort();
+  edit.resolve();
+  await saved;
+  await card.close();
+  assert.deepEqual(card.operations.map(e => e.method), ["POST", "PATCH", "DELETE"]);
+  assert.doesNotMatch(card.operations[1].text!, /Continuation/);
+  assert.deepEqual(card.errors, []);
+});
+
+test("cleanup racing a restart edit preserves only a confirmed notice", async () => {
+  for (const fail of [undefined, "edit"] as const) {
+    const edit = Promise.withResolvers<void>();
+    const card = fixture({ deferEdit: edit.promise, fail });
+    card.start();
+    card.tool("read", "running");
+    await setImmediate();
+    const saved = card.restartSaved(new AbortController().signal);
+    await setImmediate();
+    const closing = card.close();
+    edit.resolve();
+    await Promise.all([saved, closing]);
+    assert.deepEqual(card.operations.map(e => e.method), fail ? ["POST", "PATCH", "DELETE"] : ["POST", "PATCH"]);
+    assert.deepEqual(card.errors, fail ? ["status_card_delivery_failed"] : []);
+  }
+});
+
 test("settlement cannot create a card that had not entered transport", async () => {
   const card = fixture({ summary: true });
   card.start();

@@ -192,6 +192,13 @@ export function createStatusCard(params: SummaryOptions & {
 
   return {
     options,
+    restartSaved(noticeSignal: AbortSignal) {
+      if (preview || detached || noticeSignal.aborted || !active()) return;
+      closed = true;
+      detached = true;
+      end();
+      return current.showRestartSaved(AbortSignal.any([signal, noticeSignal]));
+    },
     setModel(name: string | undefined) {
       if (minimal || closed || current.retained || endedAt !== undefined) return;
       const short = name?.split("/").at(-1)?.trim();
