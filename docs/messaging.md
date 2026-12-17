@@ -8,7 +8,7 @@
 
 Automatic replies use the receiving bot. For explicit OpenClaw `message` actions, select the intended `accountId` and use a numeric channel ID or `fluxer-for-openclaw:<channel-id>` as the target. The plugin checks the destination community and channel against that account’s filters. Inbound sender and mention rules do not limit destinations. It never switches bots to bypass a denial.
 
-**Agent guidance.** In Fluxer, OpenClaw supplies short message tool hints for reply links, Markdown, voice notes, mentions, reactions, stickers, polls and pins. These hints do not enable actions or grant access. In DMs only `send` is available. In a community text channel, `read` retrieves a [poll](#native-polls) by message ID, not chat history.
+**Agent guidance.** OpenClaw supplies Fluxer-specific hints for reply links, [starting DMs](direct-messages.md#start-a-dm-by-user-id), [directory targets](#find-a-destination-by-name), [reaction menus](commands.md#reaction-menus), Markdown, voice notes, mentions, reactions, stickers, polls and pins. These hints grant no additional access. In DMs only `send` is available. In a community text channel, `read` retrieves a [poll](#native-polls) by message ID.
 
 ### Explicit outbound user mentions
 
@@ -26,7 +26,7 @@ For example, to reply to one person and ping someone else, set `replyTo` to the 
 }
 ```
 
-Supply 1–100 user IDs. Each must have a matching `<@ID>` tag at the start of the first line, separated by spaces and followed by a space or the end of the message. Omit `replyTo` for a new message. Quoted tags and code examples do not opt in. Role, mass and automatic reply pings stay disabled. DMs, media and text requiring multiple posts cannot use this option.
+Supply 1–100 user IDs as decimal strings from `1` to `9223372036854775807`. Each must have a matching `<@ID>` tag at the start of the first line, separated by spaces and followed by a space or the end of the message. Omit `replyTo` for a new message. Quoted tags and code examples do not opt in. Role, mass and automatic reply pings stay disabled. DMs, media and text requiring multiple posts cannot use this option.
 
 If OpenClaw forces Core delivery or requires queue persistence, it can skip plugin preparation and deliver text without pinging. Prepared mentions are single-use and expire after 30 seconds or a restart.
 

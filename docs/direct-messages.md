@@ -40,7 +40,7 @@ Before approving a DM-only user, set [`commands.ownerAllowFrom`](commands.md) to
 
 | Task | Target and requirements |
 | --- | --- |
-| Reply during an admitted turn | Automatic replies stay in the DM. The `message` tool can send text or attachments through the same bot. Use the triggering ID as `replyTo` for a link. |
+| Reply during an admitted turn | Automatic replies stay in the DM. The `message` tool can send text or attachments through the same bot. Only the triggering message ID is valid as an explicit `replyTo`. Omit it to use [automatic reply links](behavior.md#customize-one-to-one-dms). |
 | Send later to an established human DM | Use `fluxer-for-openclaw:<dm-channel-id>` on the same account. An admitted inbound human DM must have established the conversation first. A session, pairing approval or allowlist entry alone is insufficient. |
 | Return a deferred final answer | The producing session must identify the same bot and participant. Omit the reply reference. A destination session alone, shared identity alias or cross-channel peer key cannot authorize it. |
 

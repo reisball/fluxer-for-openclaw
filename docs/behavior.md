@@ -83,7 +83,9 @@ To turn off automatic reply links in DMs without changing community replies, mer
 
 For each field, the named bot’s `dm.behavior` wins over shared `dm.behavior`, which wins over the bot’s ordinary settings. The default bot uses the shared DM block directly. Omit both DM blocks to keep existing behavior. Private community channels are **not** DMs.
 
-All [behavior fields](#chat-behavior-and-replies) except `requireMention` are available. This does not [enable DMs](direct-messages.md#incoming-dms), grant access or change pairing. The [usual reply rules](#reply-links-and-quoted-text) apply to automatic text, file and voice replies. This includes links OpenClaw adds when the `message` tool sends to the current DM without an explicit reply target. Explicit `replyTo` requests, `fluxer.reply`, `voiceTranscriptReply` and incoming quotes (`includeReplyContext`) remain independent.
+All [behavior fields](#chat-behavior-and-replies) except `requireMention` are available. This does not [enable DMs](direct-messages.md#incoming-dms), grant access or change pairing.
+
+The [usual reply rules](#reply-links-and-quoted-text) apply to automatic text, file and voice replies, including [command acknowledgements and reaction menus](commands.md#command-reply-links). They also apply when OpenClaw adds a link to a `message` send in the current DM. An explicit `replyTo` in that DM can reference only the triggering message. The `fluxer.reply`, `voiceTranscriptReply` and `includeReplyContext` settings remain independent.
 
 ## Reply links and quoted text
 

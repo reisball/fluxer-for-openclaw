@@ -204,7 +204,10 @@ export const plugin = {
   } as const,
   agentPrompt: {
     messageToolHints: () => [
-      "- Fluxer replies: to link a `message` send to a specific post, set `replyTo` to its message ID. Keep IDs as strings. Do not send the same reply twice. In DMs only `send` is available.",
+      "- Fluxer replies: let `replyToMode` handle automatic links. For an explicit link, set `replyTo` to the message ID. Keep IDs as strings. Do not send the same reply twice.",
+      "- In Fluxer DMs only `send` is available. In the current DM, `replyTo` can only reference the triggering message. To start a DM, use `user:<ID>` for a recipient in this account's `outboundDmRecipients`, without `replyTo` or a thread.",
+      "- Fluxer targets: if the respective directory is enabled, use `#channel`, `Community/#channel` or `@username` (same DM rules). Match full names; ask if ambiguous. Check the recipient ID before sending sensitive content.",
+      "- Fluxer handles reaction menus for bare `/model`, `/think`, `/reasoning` and `/verbose` when enabled. Do not simulate menus or selections.",
       "- Fluxer formatting: use Markdown. Keep tables short; long messages split at " + textChunkLimit + " characters.",
       "- Fluxer voice notes: send audio as `media` with `asVoice=true`.",
       "- Fluxer mentions: to ping a user or bot, use `message` with `action=send`. Start with `<@USER_ID>` and include the same ID in `fluxerMentionUserIds`. A tag alone does not ping. Only for a single text message in a community channel, not DMs or media.",
