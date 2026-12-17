@@ -252,6 +252,32 @@ test("Fluxer settings inherit per field, including false and independent summary
     reply: false, recap: true, summary: { enabled: false, placement: "reply" } });
 });
 
+test("reaction menus inherit by field without filling defaults or changing the card model flag", () => {
+  const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
+    behavior: { fluxer: { model: true, reactionMenus: { enabled: true, verbose: false, timeoutSeconds: 30 } } },
+    dm: { behavior: { fluxer: { reactionMenus: { think: false } } } },
+    accounts: { alpha: {
+      behavior: { fluxer: { reactionMenus: { model: false } } },
+      dm: { behavior: { fluxer: { reactionMenus: { verbose: true } } } },
+      communities: { "11": {
+        behavior: { fluxer: { reactionMenus: { reasoning: false } } },
+        channelClasses: { text: { fluxer: { reactionMenus: { timeoutSeconds: 60 } } } },
+        categories: { "22": { behavior: { fluxer: { reactionMenus: { think: true } } } } },
+        rooms: { "33": { behavior: { fluxer: { reactionMenus: { enabled: false, think: false } } } } },
+      } },
+    } },
+  } } }, {}, "alpha");
+  const inRoom = (channelId: string) => behaviorOverrides(account.behaviorConfig, { guildId: "11", channelId,
+    metadata: { kind: "text", textVisibility: "visible", categoryId: "22" } }).fluxer;
+  const inherited = { enabled: true, model: false, verbose: false, reasoning: false, think: true, timeoutSeconds: 60 };
+  assert.deepEqual(inRoom("33"), { model: true, reactionMenus: { ...inherited, enabled: false, think: false } });
+  assert.deepEqual(inRoom("34"), { model: true, reactionMenus: inherited });
+  assert.deepEqual(behaviorOverrides(account.behaviorConfig, { direct: true, channelId: "44" }).fluxer,
+    { model: true, reactionMenus: { enabled: true, model: false, verbose: true, think: false, timeoutSeconds: 30 } });
+  assert.deepEqual(behaviorOverrides({ account: { fluxer: { reactionMenus: { model: true } } } }, { channelId: "33" }),
+    { fluxer: { reactionMenus: { model: true } } });
+});
+
 test("Fluxer status inherits per field and explicit false hides an inherited icon", () => {
   const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
     behavior: { fluxer: { status: { mode: "list", icon: "💬" } } },

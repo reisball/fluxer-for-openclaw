@@ -4,6 +4,8 @@
 
 ### Breaking changes
 
+- [Reaction menus](docs/configuration.md#grant-commands-and-use-reaction-menus) now default to off. Set `behavior.fluxer.reactionMenus.enabled` to `true` to restore menus. Customize individual commands and the selection timeout in the same scope (#237).
+
 - [Migrate 0.3.x status cards](docs/configuration.md#migrate-status-cards-from-03x) to `behavior.streaming` and `behavior.fluxer` (#198). All `statusCard*` keys and `behavior.toolProgressMessages` are removed without aliases. Use `behavior.fluxer.toolProgressMessages` for standalone tool updates. Streaming is available only in behavior scopes.
 
 ### Added

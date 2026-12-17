@@ -32,6 +32,14 @@ export type Behavior = LegacyBehavior & {
       timestamp?: "off" | "elapsed" | "time";
     };
     summary?: { enabled?: boolean; placement?: "append" | "reply" };
+    reactionMenus?: {
+      enabled?: boolean;
+      model?: boolean;
+      think?: boolean;
+      reasoning?: boolean;
+      verbose?: boolean;
+      timeoutSeconds?: number;
+    };
     recap?: boolean;
     toolProgressMessages?: boolean;
   };
@@ -95,6 +103,7 @@ export function mergeBehavior(...scopes: (Behavior | undefined)[]): Behavior {
       const previous = result.fluxer;
       result.fluxer = { ...previous, ...fluxer };
       if (fluxer.status) result.fluxer.status = { ...previous?.status, ...fluxer.status };
+      if (fluxer.reactionMenus) result.fluxer.reactionMenus = { ...previous?.reactionMenus, ...fluxer.reactionMenus };
       if (fluxer.summary) result.fluxer.summary = { ...previous?.summary, ...fluxer.summary };
     }
   }

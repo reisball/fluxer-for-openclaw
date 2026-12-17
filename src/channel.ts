@@ -44,6 +44,7 @@ type CommandDeps = {
   readConfig?: () => RoutingConfig | null | undefined;
 };
 export type FluxerMenuRequest = {
+  timeoutSeconds: number;
   name: FluxerMenuCommand;
   message: FluxerMessage;
   route: CommandRoute;
@@ -922,9 +923,11 @@ async function dispatchPreparedInbound(
       assertAuthorizedCurrent();
       // DM text fallback keeps the original native command handling.
       if (peer.kind === "channel" || candidate.name === "approve") command = { candidate, assertAuthorizedCurrent };
-      if (candidate.name !== "status" && candidate.name !== "approve" && !candidate.hasArgs && await commands?.onMenu?.({
-        name: candidate.name, message, route, assertAuthorizedCurrent,
-      })) return;
+      const menus = trigger.behavior?.fluxer?.reactionMenus;
+      if (menus?.enabled === true && candidate.name !== "status" && candidate.name !== "approve" &&
+          !candidate.hasArgs && menus[candidate.name] !== false && await commands?.onMenu?.({
+            name: candidate.name, message, route, assertAuthorizedCurrent, timeoutSeconds: menus.timeoutSeconds ?? 120,
+          })) return;
     }
   }
   const turnStop = registerStop ? new AbortController() : undefined;

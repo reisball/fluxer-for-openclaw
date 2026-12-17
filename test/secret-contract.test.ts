@@ -175,6 +175,23 @@ test("reaction settings are valid only inside behavior at every scope", {
   }
 });
 
+test("reaction menus accept only scoped boolean options and a bounded integer timeout", {
+  skip: !hasSdk && "Requires an installed OpenClaw peer SDK",
+}, async () => {
+  const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
+  const accepts = (value: unknown) => validateJsonSchemaValue({ schema, value }).ok;
+  const withMenus = (reactionMenus: unknown) => ({ behavior: { fluxer: { reactionMenus } } });
+  assert.ok(accepts(withMenus({})));
+  assert.ok(accepts(withMenus({ enabled: false, model: true, think: false, reasoning: true, verbose: false, timeoutSeconds: 1 })));
+  assert.ok(accepts({ accounts: { alpha: { dm: withMenus({ timeoutSeconds: 3600 }) } } }));
+  assert.equal(accepts({ reactionMenus: {} }), false);
+  assert.equal(accepts({ behavior: { reactionMenus: {} } }), false);
+  for (const invalid of [true, { unknown: true }, { enabled: "true" }, { model: 1 }, { think: "false" },
+    { reasoning: null }, { verbose: 0 }, { timeoutSeconds: 0 }, { timeoutSeconds: 1.5 }, { timeoutSeconds: 3601 }]) {
+    assert.equal(accepts(withMenus(invalid)), false, JSON.stringify(invalid));
+  }
+});
+
 test("all community scopes use the same closed behavior schema", () => {
   const { behavior, communities } = schema.properties;
   const community = communities.additionalProperties.properties;

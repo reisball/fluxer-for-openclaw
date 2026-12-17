@@ -211,7 +211,8 @@ export function createFluxerReactionMenus(ctx: any, transport: Transport, log: R
     async onMenu(request: FluxerMenuRequest) {
       const msg = request.message;
       try {
-        return await controller.open({ channelId: msg.channelId, guildId: msg.guildId, userId: msg.senderId, messageId: msg.id },
+        return await controller.open({ channelId: msg.channelId, guildId: msg.guildId, userId: msg.senderId,
+          messageId: msg.id, timeoutSeconds: request.timeoutSeconds },
           request.name, request);
       } catch (error) {
         if (!(error instanceof CatalogUnavailable)) throw error;
