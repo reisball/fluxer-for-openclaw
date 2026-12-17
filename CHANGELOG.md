@@ -8,7 +8,7 @@
 
 ### Added
 
-- Opt in to file counts for the last successful patch on live status cards with `behavior.fluxer.patchSummary` (#180).
+- Opt in to inline file counts for each successful patch on live status cards with `behavior.fluxer.patchSummary` (#180).
 
 - Opt in per account to [find text channels and approved DM recipients by name](docs/configuration.md#find-a-destination-by-name) (#185).
 - Run `openclaw channels status --probe` to check Fluxer bot authentication and posting permissions in configured community text channels without sending a test message (#187).

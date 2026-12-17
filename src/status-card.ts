@@ -8,46 +8,44 @@ import { createStatusSummary, type ConfirmedFinalReply, type SummaryOptions } fr
 type Patch = Parameters<NonNullable<GetReplyOptions["onPatchSummary"]>>[0];
 type Item = Parameters<NonNullable<GetReplyOptions["onItemEvent"]>>[0];
 
-// The patch callback has no success bit. Join by call ID in either order,
-// ranking by first successful completion rather than summary arrival.
+// A patch summary has no success bit. Join it with the prepared outcome
+// in either order. Keep counts only, never paths, titles or raw summaries.
 function trackPatches(draft: ReturnType<typeof createProgressDraft>) {
-  type Call = { order?: number; text?: string; excluded?: boolean };
+  type Call = { completed?: boolean; text?: string; excluded?: boolean };
   const calls = new Map<string, Call>();
-  const row = "fluxer:last-patch";
-  let sequence = 0;
-  let shown = 0;
-  function update(id: string, change: (call: Call) => void) {
+  function get(id: string): Call {
     const call = calls.get(id) ?? {};
     calls.set(id, call);
-    change(call);
-    if (call.excluded) {
-      if (call.order === shown) draft.enqueue(c => c.pushItemEvent({ itemId: row, hideFromChannelProgress: true }));
-      return;
-    }
-    const { order, text } = call;
-    if (!order || order <= shown || !text) return;
-    shown = order;
-    draft.enqueue(c => c.pushToolProgress({
-      id: row, kind: "patch", label: "Last patch", text, prefix: false,
-    }, { startImmediately: true }));
+    return call;
   }
   return {
     patch(event: Patch) {
-      if (event.phase !== "end" || !event.toolCallId) return;
+      const id = event.toolCallId;
+      if (event.phase !== "end" || !id) return;
+      const call = get(id);
+      if (call.excluded || call.text) return;
       const parts = [];
       for (const kind of ["modified", "added", "deleted"] as const) {
         const paths = event[kind];
         if (Array.isArray(paths) && paths.length) parts.push(new Set(paths).size + " " + kind);
       }
-      if (parts.length) update(event.toolCallId, call => { call.text ??= "Last patch: " + parts.join(", "); });
+      if (!parts.length) return;
+      const progressText = parts.join(", ");
+      call.text = progressText;
+      // When the outcome arrived first, update that same native tool row.
+      if (call.completed) draft.enqueue(c => c.pushItemEvent({
+        itemId: "tool:" + id, toolCallId: id, kind: "tool", name: "apply_patch",
+        phase: "end", status: "completed", progressText,
+      }));
     },
-    item(id: string, item: Item) {
-      const hidden = item.hideFromChannelProgress || item.suppressChannelProgress;
-      if (!hidden && item.phase !== "end") return;
-      update(id, call => {
-        if (hidden || item.status !== "completed") call.excluded = true;
-        else call.order ??= ++sequence;
-      });
+    exclude(id: string) { get(id).excluded = true; },
+    decorate(id: string, item: Item) {
+      if (item.phase !== "end" || item.name !== "apply_patch") return item;
+      const call = get(id);
+      if (item.status !== "completed") call.excluded = true;
+      if (call.excluded) return item;
+      call.completed = true;
+      return call.text ? { ...item, progressText: call.text } : item;
     },
   };
 }
@@ -200,7 +198,7 @@ export function createStatusCard(params: SummaryOptions & {
       const id = item.toolCallId || (item.itemId?.startsWith("tool:") ? item.itemId.slice(5) : undefined);
       const itemId = id && (item.kind === "tool" || item.hideFromChannelProgress) ? "tool:" + id : item.itemId;
       if (id && (item.hideFromChannelProgress || (item.kind === "tool" && item.suppressChannelProgress))) {
-        patches?.item(id, item);
+        patches?.exclude(id);
       }
       const eligible = showDetails || (showActivity && item.kind === "preamble");
       if (item.hideFromChannelProgress) {
@@ -218,9 +216,9 @@ export function createStatusCard(params: SummaryOptions & {
       if (item.kind === "tool" && id) {
         const name = queued ? item.name : summary.observe(id, item);
         if (!showDetails) return false;
-        current.enqueue(c => c.pushItemEvent({ ...item, itemId, name: name ?? item.name }));
-        patches?.item(id, item);
-        return false;
+        const prepared = { ...item, itemId, name: name ?? item.name };
+        const row = patches?.decorate(id, prepared) ?? prepared;
+        return current.enqueue(c => c.pushItemEvent(row));
       }
       return eligible && current.enqueue(c => c.pushItemEvent(item));
     },
