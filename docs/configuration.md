@@ -782,6 +782,8 @@ Customize SDK reaction defaults under `behavior.statusReactions` without changin
 
 Emoji keys: `queued`, `thinking`, `tool`, `coding`, `web`, `deploy`, `build`, `concierge`, `done`, `error`, `stallSoft`, `stallHard`, `compacting`. Use emoji supported by the bot. Times are nonnegative milliseconds for debouncing, inactivity indicators and terminal holds.
 
+**Full session queues.** When OpenClaw reports that a later message displaced an already queued human request (`drop: "old"`), Fluxer replies once to the displaced message. Resend it after the current response finishes. Fluxer leaves immediate rejections to OpenClaw and does not retry the request. Normal waiting and summarization do not trigger this warning. This concerns the OpenClaw session queue, not the local inbound buffer.
+
 Status updates depend on the events OpenClaw emits. Short steps may not appear. Older SDKs may omit the queued follow-up notification. Without a known terminal outcome or confirmed final delivery, the bot keeps the acknowledgement rather than guessing success. [Live status cards](#live-status-cards) and [manual reactions](#react-to-a-community-message) work independently.
 
 **Existing OpenClaw settings** — acknowledge all admitted messages and enable lifecycle updates:

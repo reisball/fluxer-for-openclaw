@@ -1426,3 +1426,50 @@ for (const mode of ["partial", "block"]) test(mode + " finalization respects rep
     }[scenario], scenario);
   }
 });
+
+test("late queue eviction replies once to A, not the sender B who displaced it", async () => {
+  const f = queuedDmFixture();
+  const posts: any[] = [];
+  f.transport.send = async (...args: any[]) => { posts.push(args); return "800"; };
+  let displaced!: (reason: string) => void;
+  f.ctx.channelRuntime.inbound.dispatch = async ({ ctxPayload, replyOptions }: any) => {
+    if (ctxPayload.messageId === "101") displaced = replyOptions.onFollowupQueueDisposition;
+    else {
+      displaced("queue-cap-old");
+      displaced("queue-cap-old");
+    }
+  };
+  f.enqueue(message);
+  await setImmediate();
+  assert.equal(typeof displaced, "function");
+  assert.equal(posts.length, 0);
+  f.enqueue({ ...message, id: "102", senderId: "34" });
+  await setImmediate();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0][0], message.channelId);
+  assert.match(posts[0][1], /queue.*full/i);
+  assert.equal(posts[0][2], message.id);
+  assert.equal(posts[0][3].singleAttempt, true);
+});
+
+test("leave inline and new drops to Core; do not retry failed notices or send after revocation", async () => {
+  for (const scenario of ["inline", "new", "generic", "aborted", "revoked", "failed"]) {
+    const f = queuedDmFixture();
+    let notify!: (reason: string) => void;
+    f.ctx.channelRuntime.inbound.dispatch = async ({ replyOptions }: any) => {
+      notify = replyOptions.onFollowupQueueDisposition;
+      if (scenario === "inline") notify("queue-cap-old");
+    };
+    let attempts = 0;
+    f.transport.send = async () => { attempts++; throw Error("offline"); };
+    f.enqueue(f.dm);
+    await setImmediate();
+    if (scenario === "revoked") f.revoke();
+    if (scenario === "aborted") f.controller.abort();
+    if (scenario !== "inline") notify(scenario === "new" ? "queue-cap-new" : scenario === "generic" ? "queue-cap" : "queue-cap-old");
+    if (scenario === "failed") notify("queue-cap-old");
+    await setImmediate();
+    assert.equal(attempts, scenario === "failed" ? 1 : 0, scenario);
+    assert.equal(f.events.includes("followup_notice_failed"), scenario === "failed");
+  }
+});
