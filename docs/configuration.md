@@ -399,7 +399,7 @@ Sender filters check the triggering sender. Quoted humans may therefore be outsi
 
 ### Live status cards
 
-Set `behavior.streaming.mode` to `partial` for a growing answer or `progress` for a temporary activity card. The default, `off`, disables both and their summaries and recaps. Use `behavior.fluxer` for Fluxer-specific options. Neither `streaming` nor `fluxer` is a flat bot setting.
+Set `behavior.streaming.mode` to `partial` for a growing answer, `block` for chunked preview updates or `progress` for a temporary activity card. The default, `off`, disables both and their summaries and recaps. Use `behavior.fluxer` for Fluxer-specific options. Neither `streaming` nor `fluxer` is a flat bot setting.
 
 All fields are optional and [inherit independently](#behavior-precedence), including nested fields. For example, a room can set `fluxer.summary.placement` to `reply` without changing the inherited `fluxer.summary.enabled`. Use the root `behavior` block for shared defaults across named bots.
 
@@ -418,9 +418,30 @@ The same message first shows activity, then the growing answer, and finally the 
 }
 ```
 
-Only `partial` uses `streaming.preview`. Set `toolProgress` to `false` for text only (default: `true`). With activity enabled, `commandText` shows command status by default (`status`). Choose `raw` to include command text supplied by OpenClaw. Everyone who can read the conversation can see that text. The preview never inherits `streaming.progress.commandText`: even if progress cards use `raw`, previews use `status` unless a behavior scope sets `streaming.preview.commandText` explicitly.
+Both `partial` and `block` use `streaming.preview`. Set `toolProgress` to `false` for text only (default: `true`). With activity enabled, `commandText` shows command status by default (`status`). Choose `raw` to include command text supplied by OpenClaw. Everyone who can read the conversation can see that text. The preview never inherits `streaming.progress.commandText`: even if progress cards use `raw`, previews use `status` unless a behavior scope sets `streaming.preview.commandText` explicitly.
 
 The preview uses the normal reply reference, not `fluxer.reply`, because Fluxer cannot change it later. The clock, model and activity rows disappear when text takes over. Long replies reuse the preview for the first chunk and post the remaining chunks normally. Media, errors and replies without a usable preview use normal delivery. If another part of the reply has already been posted, the older preview is retired and the next part is posted in order. A preview is not a delivery receipt. If creating an answer preview times out without a message ID, the draft may remain visible and the plugin reports a delivery failure instead of posting the same text again. A failed activity-only preview does not prevent normal text delivery. If a final edit fails, Fluxer must confirm removal of the old preview before sending a replacement. An unconfirmed edit and deletion are reported as a delivery failure rather than risking a duplicate. Summary and recap settings still apply after confirmed delivery.
+
+#### Block previews
+
+Use the same editable answer preview as above, but update it at text boundaries rather than on every available snapshot:
+
+```json
+{
+  "behavior": {
+    "streaming": {
+      "mode": "block",
+      "preview": {
+        "toolProgress": true,
+        "chunk": { "minChars": 200, "maxChars": 800, "breakPreference": "paragraph" }
+      }
+    },
+    "fluxer": { "delegated": true }
+  }
+}
+```
+
+OpenClaw chooses the breakpoints (default targets: 200–800 characters; prefer `paragraph`, `newline` or `sentence`). Updates can coalesce. A short answer may go straight to final delivery. This is not separate delivery of each block: the preview covers the first Fluxer message and the final reply uses normal message limits. The chunk settings do not affect `partial`.
 
 #### Progress cards
 
@@ -471,6 +492,8 @@ If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the conf
 
 | Setting under `behavior.fluxer` | Default | Behavior |
 | --- | --- | --- |
+| `minimal` | `false` | Show the latest completed assistant note without a heading, model, clock, tool log, plan, narration or delegation count. Approval requests can still appear. No activity card is needed if neither arrives. |
+| `delegated` | `false` | Count distinct visible subtasks started, not currently running, when OpenClaw reports them. The counter shows no task labels, links or session keys. Follow-ups start fresh. |
 | `clock` | `false` | Show elapsed time on the visible card. During quiet periods the same message refreshes every ten seconds. |
 | `model` | `false` | Show the selected model on the card unless the response prefix already contains `{model}` or `{modelFull}`. Set this in a behavior scope. |
 | `toolProgressMessages` | Unset (automatic) | Suppress routine standalone tool lines while a card is active. Set `false` to suppress them even without a card or `true` to allow normal OpenClaw delivery alongside it. |
@@ -479,7 +502,9 @@ If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the conf
 | `summary.placement` | `append` | Edit the last confirmed plain-text chunk if the summary fits. Otherwise send a separate reply, as for voice or files. Choose `reply` to always use a separate reply. A failed edit is never retried as a separate post. |
 | `recap` | `false` | Include a separate breakdown of calls grouped by tool and outcome. This works even if the summary is off. |
 
-Summaries and recaps require a confirmed final reply in `progress` or `partial` mode. The `toolProgressMessages` setting controls standalone messages independently of tool rows in a card or preview.
+For a quiet setup use `"behavior": { "streaming": { "mode": "progress" }, "fluxer": { "minimal": true, "summary": { "enabled": false } } }`. Minimal mode takes precedence over other activity details. In either answer preview mode, `preview.toolProgress: false` disables all activity, including minimal notes and the delegation count.
+
+Summaries and recaps require a confirmed final reply in `progress`, `block` or `partial` mode. The `toolProgressMessages` setting controls standalone messages independently of tool rows in a card or preview.
 
 ## Grant commands and use reaction menus
 
@@ -650,6 +675,22 @@ Each [behavior override](#inherit-chat-behavior) falls back independently to the
 - `ackReactionScope`: by default, `group-mentions` acknowledges community mentions and recognized replies to the bot, not DMs. Use `group-all` for all admitted community messages, `direct` for one-to-one DMs, `all` for both, or `off` / `none` for neither.
 - `ackReaction`: defaults to the agent’s identity emoji, then 👀. Set `""` to disable both acknowledgement and status reactions in that scope.
 - `statusReactions.enabled`: off by default. With `false`, the static acknowledgement stays on the message. With `true`, OpenClaw controls the emoji and timing for thinking, tools, compaction and completion (✅ or ❌). The bot removes intermediate reactions on completion and attempts to clear them on cancellation.
+
+Customize SDK reaction defaults under `behavior.statusReactions` without changing the tool icons in a card. Omitted values inherit field by field from broader behavior scopes. Only `enabled` falls back to the global `messages.statusReactions` switch.
+
+```json
+{
+  "behavior": {
+    "statusReactions": {
+      "enabled": true,
+      "emojis": { "thinking": "🤔", "coding": "👩‍💻", "done": "🎉" },
+      "timing": { "debounceMs": 700, "stallSoftMs": 15000, "stallHardMs": 60000, "doneHoldMs": 3000, "errorHoldMs": 2500 }
+    }
+  }
+}
+```
+
+Emoji keys: `queued`, `thinking`, `tool`, `coding`, `web`, `deploy`, `build`, `concierge`, `done`, `error`, `stallSoft`, `stallHard`, `compacting`. Use emoji supported by the bot. Times are nonnegative milliseconds for debouncing, inactivity indicators and terminal holds.
 
 Status updates depend on the events OpenClaw emits. Short steps may not appear. Older SDKs may omit the queued follow-up notification. Without a known terminal outcome or confirmed final delivery, the bot keeps the acknowledgement rather than guessing success. [Live status cards](#live-status-cards) and [manual reactions](#react-to-a-community-message) work independently.
 

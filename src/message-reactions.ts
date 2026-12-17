@@ -35,7 +35,8 @@ export async function prepareMessageReactions(params: {
   if (!emoji) return;
   const setReaction = (value: string) => transport.setOwnReaction(message.channelId, message.id, value, false);
   const removeReaction = (value: string) => transport.setOwnReaction(message.channelId, message.id, value, true);
-  if (!(behavior?.statusReactions?.enabled ?? cfg.messages?.statusReactions?.enabled)) {
+  const status = behavior?.statusReactions;
+  if (!(status?.enabled ?? cfg.messages?.statusReactions?.enabled)) {
     return () => {
       sdk.createAckReactionHandle({
         ackReactionValue: emoji, send: () => setReaction(emoji), remove: () => removeReaction(emoji),
@@ -48,6 +49,8 @@ export async function prepareMessageReactions(params: {
   return (card?: CardOptions) => {
     const controller = sdk.createStatusReactionController({
       enabled: true, initialEmoji: emoji, adapter: { setReaction, removeReaction }, onError,
+      // Pass only explicit overrides so SDK tool-specific emoji mappings still apply.
+      emojis: status?.emojis, timing: status?.timing,
     });
     controller.setQueued();
     let outcome: string | undefined;

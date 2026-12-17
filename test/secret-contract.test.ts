@@ -150,7 +150,9 @@ test("reaction settings are valid only inside behavior at every scope", {
   const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
   const accepts = (value: unknown) => validateJsonSchemaValue({ schema, value }).ok;
   for (const ackReactionScope of ["group-mentions", "group-all", "direct", "all", "off", "none"]) {
-    const behavior = { ackReaction: "", ackReactionScope, statusReactions: { enabled: false } };
+    const behavior = { ackReaction: "", ackReactionScope, statusReactions: {
+      emojis: { queued: "👀", done: "✅", compacting: "🗜️" }, timing: { debounceMs: 0, stallHardMs: 5000 },
+    } };
     const settings = { behavior, dm: { behavior }, communities: { "11": {
       behavior, channelClasses: { text: behavior, privateText: behavior, voice: behavior },
       categories: { "22": { behavior } }, rooms: { "33": { behavior } },
@@ -162,7 +164,12 @@ test("reaction settings are valid only inside behavior at every scope", {
     assert.equal(accepts(flat), false);
     assert.equal(accepts({ accounts: { alpha: flat } }), false);
   }
-  for (const behavior of [{ ackReaction: false }, { ackReactionScope: "always" }, { statusReactions: {} },
+  assert.ok(accepts({ behavior: { statusReactions: {} } }));
+  for (const behavior of [{ ackReaction: false }, { ackReactionScope: "always" },
+    { statusReactions: { emojis: { unknown: "❌" } } }, { statusReactions: { emojis: { done: false } } },
+    { statusReactions: { emojis: { done: "  " } } }, { statusReactions: { timing: { unknown: 10 } } },
+    { statusReactions: { timing: { stallSoftMs: -1 } } }, { statusReactions: { timing: { doneHoldMs: 1.5 } } },
+    { statusReactions: { timing: { errorHoldMs: 2147483648 } } },
     { statusReactions: { enabled: "false" } }, { statusReactions: { enabled: true, extra: true } }]) {
     assert.equal(accepts({ behavior }), false, JSON.stringify(behavior));
   }
@@ -204,14 +211,17 @@ test("removed settings and flat streaming or Fluxer options are rejected, not al
 test("native progress settings agree with the SDK and nested streaming and Fluxer options are strict", {
   skip: !hasSdk && "Requires an installed OpenClaw peer SDK",
 }, async () => {
-  const { ChannelStreamingProgressSchema } = await import("openclaw/plugin-sdk/channel-config-schema");
+  const { ChannelStreamingProgressSchema, ChannelStreamingPreviewSchema } = await import("openclaw/plugin-sdk/channel-config-schema");
   const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
   const accepts = (value: unknown) => validateJsonSchemaValue({ schema, value }).ok;
   const progress = { label: false, labels: ["Working"], maxLines: 8, maxLineChars: 120,
     toolProgress: true, commandText: "raw", commentary: true, narration: false };
   assert.ok(ChannelStreamingProgressSchema.safeParse(progress).success);
-  const streaming = { mode: "partial", preview: { toolProgress: false, commandText: "status" }, progress };
-  const fluxer = { model: true, clock: false, reply: true, recap: false, toolProgressMessages: false,
+  const preview = { toolProgress: false, commandText: "status",
+    chunk: { minChars: 25, maxChars: 500, breakPreference: "sentence" } };
+  assert.ok(ChannelStreamingPreviewSchema.safeParse(preview).success);
+  const streaming = { mode: "block", preview, progress };
+  const fluxer = { minimal: true, delegated: false, model: true, clock: false, reply: true, recap: false, toolProgressMessages: false,
     summary: { enabled: false, placement: "append" } };
   const behavior = { streaming, fluxer };
   const settings = { behavior, dm: { behavior }, communities: { "11": {
@@ -223,11 +233,14 @@ test("native progress settings agree with the SDK and nested streaming and Fluxe
   assert.ok(accepts({ behavior: { streaming: { preview: { commandText: "raw" } } } }));
   const invalidStreaming = [
     { preview: { toolProgress: "true" } }, { preview: { commandText: "always" } }, { preview: { unknown: true } },
-    { mode: "block" }, { mode: "plain" }, { mode: "detailed" }, { mode: true }, { unknown: true },
+    { preview: { chunk: { minChars: 0 } } }, { preview: { chunk: { maxChars: 1.5 } } },
+    { preview: { chunk: { breakPreference: "word" } } }, { preview: { chunk: { unknown: true } } },
+    { mode: "plain" }, { mode: "detailed" }, { mode: true }, { unknown: true },
     { progress: { maxLines: 0 } }, { progress: { commandText: "always" } },
     { progress: { narration: "true" } }, { progress: { unknown: true } },
   ];
   const invalidFluxer = [
+    { minimal: "false" }, { delegated: 1 },
     { clock: "true" }, { model: "true" }, { reply: 1 }, { recap: null }, { toolProgressMessages: "auto" },
     { summary: false }, { summary: { enabled: "false" } }, { summary: { placement: "before" } },
     { summary: { unknown: true } }, { unknown: true }, { presentation: "plain" },

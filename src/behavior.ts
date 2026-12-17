@@ -1,8 +1,9 @@
-import type { ChannelStreamingProgressConfig } from "openclaw/plugin-sdk/channel-outbound";
+import type { StatusReactionEmojis, StatusReactionTiming } from "openclaw/plugin-sdk/channel-feedback";
+import type { ChannelPreviewStreamingConfig, ChannelStreamingProgressConfig } from "openclaw/plugin-sdk/channel-outbound";
 
 export type FluxerStreaming = {
-  mode?: "off" | "progress" | "partial";
-  preview?: { toolProgress?: boolean; commandText?: "status" | "raw" };
+  mode?: "off" | "progress" | "partial" | "block";
+  preview?: ChannelPreviewStreamingConfig["preview"];
   progress?: ChannelStreamingProgressConfig;
 };
 
@@ -16,6 +17,8 @@ type LegacyBehavior = Partial<Record<typeof behaviorKeys[number], any>>;
 export type Behavior = LegacyBehavior & {
   streaming?: FluxerStreaming;
   fluxer?: {
+    minimal?: boolean;
+    delegated?: boolean;
     clock?: boolean;
     model?: boolean;
     reply?: boolean;
@@ -25,7 +28,11 @@ export type Behavior = LegacyBehavior & {
   };
   ackReaction?: string;
   ackReactionScope?: "group-mentions" | "group-all" | "direct" | "all" | "off" | "none";
-  statusReactions?: { enabled: boolean };
+  statusReactions?: {
+    enabled?: boolean;
+    emojis?: StatusReactionEmojis;
+    timing?: StatusReactionTiming;
+  };
 };
 export type ChannelClass = "text" | "privateText" | "voice";
 export type ChannelMetadata = {
@@ -56,13 +63,24 @@ export function mergeBehavior(...scopes: (Behavior | undefined)[]): Behavior {
   const result: Behavior = {};
   for (const scope of scopes) {
     if (!scope) continue;
-    const { streaming, fluxer, ...flat } = scope;
+    const { streaming, fluxer, statusReactions, ...flat } = scope;
     Object.assign(result, flat);
     if (streaming) {
       const previous = result.streaming;
       result.streaming = { ...previous, ...streaming };
-      if (streaming.preview) result.streaming.preview = { ...previous?.preview, ...streaming.preview };
+      if (streaming.preview) {
+        result.streaming.preview = { ...previous?.preview, ...streaming.preview };
+        if (streaming.preview.chunk) {
+          result.streaming.preview.chunk = { ...previous?.preview?.chunk, ...streaming.preview.chunk };
+        }
+      }
       if (streaming.progress) result.streaming.progress = { ...previous?.progress, ...streaming.progress };
+    }
+    if (statusReactions) {
+      const previous = result.statusReactions;
+      result.statusReactions = { ...previous, ...statusReactions };
+      if (statusReactions.emojis) result.statusReactions.emojis = { ...previous?.emojis, ...statusReactions.emojis };
+      if (statusReactions.timing) result.statusReactions.timing = { ...previous?.timing, ...statusReactions.timing };
     }
     if (fluxer) {
       const previous = result.fluxer;

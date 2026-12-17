@@ -98,20 +98,25 @@ try {
   assert.ok(cfg.uiHints.showVoiceTranscript.label && cfg.uiHints.showVoiceTranscript.help);
   assert.deepEqual(cfg.schema.properties.voiceTranscriptReply, { type: "boolean", default: false });
   assert.ok(cfg.uiHints.voiceTranscriptReply.label && cfg.uiHints.voiceTranscriptReply.help);
-  const { streaming, fluxer } = dmFields;
+  const { streaming, fluxer, statusReactions } = dmFields;
   for (const key of ["streaming", "fluxer", "toolProgressMessages"]) {
     assert.ok(!Object.hasOwn(legacyFields, key), key);
   }
   assert.ok(!Object.hasOwn(dmFields, "toolProgressMessages"));
   assert.doesNotMatch(JSON.stringify(cfg), /statusCard/);
-  assert.deepEqual(streaming.properties.mode.enum, ["off", "progress", "partial"]);
+  assert.deepEqual(streaming.properties.mode.enum, ["off", "progress", "partial", "block"]);
   assert.deepEqual(streaming.properties.preview, {
     type: "object", additionalProperties: false, properties: {
       toolProgress: { type: "boolean" }, commandText: { type: "string", enum: ["status", "raw"] },
+      chunk: { type: "object", additionalProperties: false, properties: {
+        minChars: { type: "integer", minimum: 1 }, maxChars: { type: "integer", minimum: 1 },
+        breakPreference: { type: "string", enum: ["paragraph", "newline", "sentence"] },
+      } },
     },
   });
   assert.deepEqual(fluxer, {
     type: "object", additionalProperties: false, properties: {
+      minimal: { type: "boolean" }, delegated: { type: "boolean" },
       clock: { type: "boolean" }, model: { type: "boolean" }, reply: { type: "boolean" },
       recap: { type: "boolean" }, toolProgressMessages: { type: "boolean" },
       summary: { type: "object", additionalProperties: false, properties: {
@@ -119,7 +124,21 @@ try {
       } },
     },
   });
+  const overrides = (keys, field) => ({
+    type: "object", additionalProperties: false, properties: Object.fromEntries(keys.map(key => [key, field])),
+  });
+  assert.deepEqual(statusReactions, {
+    type: "object", additionalProperties: false, properties: {
+      enabled: { type: "boolean" },
+      emojis: overrides(["queued", "thinking", "tool", "coding", "web", "deploy", "build", "concierge",
+        "done", "error", "stallSoft", "stallHard", "compacting"], { type: "string", pattern: "\\S" }),
+      timing: overrides(["debounceMs", "stallSoftMs", "stallHardMs", "doneHoldMs", "errorHoldMs"],
+        { type: "integer", minimum: 0, maximum: 2147483647 }),
+    },
+  });
   for (const key of ["streaming.mode", "streaming.preview.toolProgress", "streaming.preview.commandText",
+    "streaming.preview.chunk.minChars", "streaming.preview.chunk.maxChars", "streaming.preview.chunk.breakPreference",
+    "statusReactions.enabled", "statusReactions.emojis", "statusReactions.timing", "fluxer.minimal", "fluxer.delegated",
     "streaming.progress.commandText", "fluxer.clock", "fluxer.model", "fluxer.reply", "fluxer.recap",
     "fluxer.toolProgressMessages", "fluxer.summary.enabled", "fluxer.summary.placement"]) {
     assert.ok(cfg.uiHints["behavior." + key]?.help, key);

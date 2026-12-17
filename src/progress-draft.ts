@@ -8,7 +8,7 @@ type Compositor = ReturnType<ProgressSdk["createChannelProgressDraftCompositor"]
 type Item = Parameters<Compositor["pushItemEvent"]>[0];
 export type AdoptDraft = (draft: { push: (item: Item) => void; retire: () => void }) => boolean;
 
-export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & { clock: boolean }, progress: ChannelStreamingProgressConfig) {
+export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & { clock: boolean; minimal: boolean }, progress: ChannelStreamingProgressConfig) {
   const { target, transport, replyTo } = params;
   const startedAt = performance.now();
   let clockTimer: ReturnType<typeof setTimeout> | undefined;
@@ -19,6 +19,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   let broken = false;
   let retained = false;
   let model = "";
+  let delegation = "";
   let latest = "";
   let answering = false;
   let unconfirmedAnswerCreate = false;
@@ -45,9 +46,9 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   // create a draft merely to show the time or restart a retired message.
   function scheduleClock() {
     clearTimeout(clockTimer);
-    if (!params.clock || answering || ended || unavailable() || !messageId || !latest) return;
+    if (!params.clock || answering || ended || unavailable() || !messageId || (!latest && !delegation)) return;
     clockTimer = setTimeout(() => {
-      if (!ended && !unavailable() && messageId && latest) publish(latest);
+      if (!ended && !unavailable() && messageId && (latest || delegation)) publish(latest);
     }, 10_000);
     clockTimer.unref?.();
   }
@@ -97,8 +98,8 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     if (answering) return;
     latest = text;
     void events.then(() => {
-      if (answering || ended || unavailable() || latest !== text || !text) return;
-      const body = withClock(text);
+      if (answering || ended || unavailable() || latest !== text || (!text && !delegation)) return;
+      const body = withClock([text, delegation].filter(Boolean).join("\n"));
       draft.update(clipLiteral(model ? "Model: " + model + "\n" + body : body, messageTextLimit));
     }).catch(failed);
   }
@@ -106,7 +107,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   function compose(initialSnapshot?: ChannelProgressDraftCompositorSnapshot) {
     return sdk.createChannelProgressDraftCompositor({
       entry: { streaming: { mode: "progress", progress } },
-      mode: "progress", active: true, seed: target, preparedItems: true, showWorkStatus: true,
+      mode: "progress", active: true, seed: target, preparedItems: true, showWorkStatus: !params.minimal,
       initialSnapshot, toolIcons: true, compactToolRuns: true,
       commentaryLinePrefix: "💬 ",
       commentaryItalics: false, reasoningGate: false,
@@ -114,6 +115,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
       update: text => publish(text),
       async deleteCurrent() {
         if (answering) return;
+        if (delegation) return publish("");
         latest = "";
         await draft.clear();
         if (!unavailable()) draft.reset("discard");
@@ -150,9 +152,17 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     enqueue,
     // Partial callbacks carry snapshots, not deltas. Keep the existing SDK
     // stream loop and receipt, but permanently retire the status renderer.
-    async answer(text: string) {
+    async answer(text: string, chunker?: import("openclaw/plugin-sdk/agent-runtime").EmbeddedBlockChunker) {
       if (ended || unavailable() || retained) return false;
-      const first = chunkFluxerMarkdown(text)[0];
+      let first = chunkFluxerMarkdown(text)[0];
+      // Recompute from the bounded first message: snapshots can revise a
+      // previous prefix. Preserve original separators rather than joining
+      // the SDK's independently formatted chunks.
+      if (first && chunker) {
+        chunker.append(first);
+        chunker.drain({ force: false, emit() {} });
+        first = first.slice(0, chunker.consumedLength).trimEnd();
+      }
       if (!first) return false;
       answering = true;
       clearTimeout(clockTimer);
@@ -193,6 +203,10 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     },
     get retained() { return retained; },
     get visible() { return !!messageId && !unavailable(); },
+    setDelegated(count: number) {
+      delegation = "👥 " + count + (count === 1 ? " subtask started" : " subtasks started");
+      publish(latest);
+    },
     setModel(label: string) {
       model = label;
       if (latest) publish(latest);
