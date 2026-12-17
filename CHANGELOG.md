@@ -8,6 +8,7 @@
 
 ### Added
 
+- Opt in per account to [find text channels and approved DM recipients by name](docs/configuration.md#find-a-destination-by-name) (#185).
 - Run `openclaw channels status --probe` to check Fluxer bot authentication and posting permissions in configured community text channels without sending a test message (#187).
 
 - Account status now explains missing or invalid Fluxer settings and suggests a fix for each affected enabled bot (#186).
