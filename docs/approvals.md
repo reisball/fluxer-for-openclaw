@@ -37,4 +37,6 @@ Fluxer requires both command access and command ownership on the originating acc
 
 In addition to the `/approve` acknowledgement, OpenClaw can forward the decision to the original one-to-one DM. The notice contains the decision and request ID. It omits the command text.
 
-Fluxer must have prepared the original session prompt on the same connected account, and the conversation must still be authorized. Restarting that account clears pending associations. A forwarded decision grants no additional DM access. If the request expires, you may receive no separate DM about the timeout.
+Fluxer must have prepared the original session prompt on the same connected account, and the conversation must still be authorized. The decision must arrive before the approval request expires. The separate 15-minute limit for sending the prompt does not shorten that decision window.
+
+Restarting the account clears pending associations. A forwarded decision grants no additional DM access. If the request expires, you may receive no separate DM about the timeout.

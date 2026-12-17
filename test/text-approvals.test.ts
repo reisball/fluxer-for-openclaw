@@ -191,6 +191,45 @@ test("native Fluxer text approvals", {
     assert.throws(() => replies.resolveSend(cfg, "77", undefined, payload));
   });
 
+  await t.test("late DM decisions outlive the prompt send proof but not the request deadline", async t => {
+    const { createDmReplyAuthority } = await import("../src/dm-reply-authority.ts");
+    const replies = createDmReplyAuthority(account, new AbortController().signal, resolveStableChannelMessageIngress,
+      { remember() {}, participant: () => "33" }, () => assert.fail());
+    const start = Date.now();
+    let elapsed = 0;
+    let rollback = 0;
+    t.mock.method(Date, "now", () => start + elapsed - rollback);
+    t.mock.method(performance, "now", () => elapsed);
+    const end = replies.beginTurn({ target: "77", anchor: "101", senderIsBot: false,
+      senderId: "33", requesterId: "33", agentId: "fixture", sessionKey })!;
+    const pending = (key: string, minutes: number) => replies.prepareApproval(key, "77", sessionKey,
+      start + minutes * 60_000, () => ({ text: "prompt" }));
+    const result = (key: string) => replies.prepareApprovalResult(key, "77", sessionKey, { text: "decision" });
+    const prompt = pending(id, 30)!;
+    assert.ok(prompt);
+    assert.ok(pending("expired", 5));
+    assert.ok(pending("boundary", 30));
+    assert.ok(pending("rollback", 30));
+    elapsed = 16 * 60_000;
+    assert.throws(() => replies.resolveSend(cfg, "77", undefined, prompt));
+    // Another insertion also runs proof expiry cleanup.
+    assert.ok(pending("other", 35));
+    end();
+    assert.equal(result("expired"), null);
+    const decision = result(id);
+    assert.ok(decision);
+    assert.equal(result(id), null);
+    const proof = replies.resolveSend(cfg, "77", undefined, decision)!;
+    await proof.checkPolicy();
+    proof.assertCurrent();
+    elapsed = 30 * 60_000;
+    assert.equal(result("boundary"), null);
+    rollback = elapsed;
+    assert.equal(result("rollback"), null);
+    elapsed = 31 * 60_000;
+    assert.throws(proof.assertCurrent);
+  });
+
   await t.test("a later active DM turn must match the original human, requester and route", async () => {
     const { createDmReplyAuthority } = await import("../src/dm-reply-authority.ts");
     const replies = createDmReplyAuthority(account, new AbortController().signal, resolveStableChannelMessageIngress,

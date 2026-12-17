@@ -91,6 +91,6 @@ Use `message` with `action: "react"`. Supply a string `messageId` or omit it to 
 }
 ```
 
-Use Unicode (including joined emoji) or a custom emoji as `name:id`, `<:name:id>` or `<a:name:id>`. The normalized value must be 1–64 characters. Set `"remove": true` to remove only this bot’s matching reaction. Delegated actions stay in the current conversation and account. Incoming reactions do not reach the agent as messages.
+Use Unicode (including joined emoji) or a custom emoji as `name:id`, `<:name:id>` or `<a:name:id>`. The normalized value must be 1–64 characters. Set `"remove": true` to remove only this bot’s matching reaction. OpenClaw limits delegated reactions to the current conversation and bot account. The target must also pass the bot’s community and channel filters. Incoming reactions do not reach the agent as messages.
 
 Check **Read Message History** in Fluxer and **Add Reactions** when adding a new emoji to a message. The [same-community fix](https://github.com/fluxerapp/fluxer/pull/3649) allows local custom emoji without `USE_EXTERNAL_EMOJIS`. Cross-community emoji may be unavailable. The plugin reports rate limits without retrying.

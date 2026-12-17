@@ -4,10 +4,10 @@ import { dirname } from "node:path";
 import test from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { createQueue, dispatchInbound, inboundTrigger, resolveAccount, textChunkLimit } from "../src/channel.ts";
-import { downloadVoice, MAX_VOICE_BYTES, normalizeVoiceAttachment, type VoiceTranscriber } from "../src/inbound-voice.ts";
+import { downloadVoice, MAX_VOICE_BYTES, normalizeVoiceAttachment, transcribeVoice, type VoiceTranscriber } from "../src/inbound-voice.ts";
 import type { FluxerMessage, Transport } from "../src/transport.ts";
 import { transferClock } from "./fixtures/transfer-clock.ts";
-import { mp4SoundContainer, nativeWav } from "./fixtures/voice.ts";
+import { failVoiceCleanup, mp4SoundContainer, nativeWav } from "./fixtures/voice.ts";
 
 const origin = "https://fluxer.example";
 const endpoints = { mediaOrigins: [origin], apiBases: [origin + "/api"], api: origin + "/api/v1" };
@@ -229,6 +229,21 @@ test("voice policy rejection precedes every download and transcription", async (
     assert.deepEqual(p.dispatched, []);
   }
 });
+
+for (const outcome of ["success", "failure"]) {
+  test(`voice cleanup failure preserves transcription ${outcome}`, async t => {
+    const verifyCleanup = failVoiceCleanup(t);
+    const primary = new Error("transcriber failed");
+    const result = transcribeVoice("test", { format: "wav", bytes: wav }, {},
+      { agentId: "voice-agent", sessionKey: "test" }, "channel", new AbortController().signal, async () => {
+        if (outcome === "failure") throw primary;
+        return { text: "voice received" };
+      });
+    if (outcome === "failure") await assert.rejects(result, error => error === primary);
+    else assert.equal(await result, "voice received");
+    verifyCleanup();
+  });
+}
 
 test("duplicate gateway delivery dispatches one labeled, non-command transcript to the bound session", async () => {
   const p = pipeline({ mention: true });

@@ -93,6 +93,8 @@ Use the `message` tool with one to three existing sticker IDs from the target co
 }
 ```
 
+Sending stickers to another conversation requires OpenClaw’s cross-context policy to allow it. The selected bot’s community and channel filters still apply. [Delegated reactions](reactions.md#react-to-a-community-message) stay in the current conversation.
+
 Fluxer controls sticker access. External stickers may require global expressions and the external-sticker permission. This action cannot upload or create stickers.
 
 Incoming community stickers supply untrusted metadata (ID, name and animated flag when present) without downloading images. A sticker-only message appears as `[sticker]` if sender and mention rules admit it. Stickers alongside text leave that text unchanged.
@@ -125,6 +127,8 @@ Writes require **Pin Messages**. Restrict who can ask the bot to act using [send
 ## Native polls
 
 An agent can use the OpenClaw `message` tool with `action: "poll"` to create a standalone poll in an allowed community text channel. DMs, threads and reply targets are excluded.
+
+Use the channel ID or, with [channel lookup](#find-a-destination-by-name) enabled, a unique channel name. If OpenClaw supplies a resolved ID alongside the name, Fluxer checks that both identify the same channel. Conflicting destinations stop the send.
 
 For a scoped self-hosted setup:
 

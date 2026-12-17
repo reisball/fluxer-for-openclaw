@@ -1,3 +1,35 @@
+import assert from "node:assert/strict";
+import type { RmOptions } from "node:fs";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { basename } from "node:path";
+import type { TestContext } from "node:test";
+
+export function failVoiceCleanup(t: TestContext) {
+  const remove = fs.rm;
+  const attempts: RmOptions[] = [];
+  const mock = t.mock.method(fs, "rm", async (dir: string, options: RmOptions) => {
+    // Remove the real fixture first so even failing tests leave no audio behind.
+    await remove(dir, options);
+    if (typeof dir === "string" && /^fluxer(-for-openclaw)?-voice-/.test(basename(dir))) {
+      attempts.push(options);
+      throw new Error("could not remove /private/audio/fixture");
+    }
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const warning = t.mock.method(process, "emitWarning", () => {});
+  return () => {
+    assert.deepEqual(attempts, [{ recursive: true, force: true, maxRetries: 3 }]);
+    assert.deepEqual(warning.mock.calls.map(call => call.arguments), [
+      ["Could not remove Fluxer voice temporary directory", { code: "FLUXER_VOICE_CLEANUP_FAILED" }],
+    ]);
+  };
+}
+
 export function nativeWav(seconds = 1) {
   const bytes = Buffer.alloc(44 + 8000 * 2 * seconds);
   bytes.write("RIFF", 0);
