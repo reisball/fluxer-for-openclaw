@@ -39,7 +39,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     const time = formatElapsed(performance.now() - startedAt);
     const icon = progress.label || progress.labels?.length ? "" : "⏳ ";
     if (progress.label === false) return icon + time + "\n\n" + text;
-    return icon + text.replace(/^[^\n]*/, heading => heading + " · " + time);
+    return icon + time + " · " + text;
   }
 
   // Clock ticks use the same throttled edit path as content updates. Never
