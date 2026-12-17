@@ -26,6 +26,7 @@ type Turn = {
 type Proof = Pick<Turn, "target" | "senderId" | "agentId" | "sessionKey"> & {
   turn?: Turn;
   final?: true;
+  approvalExpiresAt?: number;
   requesterId?: string;
   replyToId?: string;
   expiresAt: number;
@@ -108,6 +109,16 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     return copyReplyPayloadMetadata(payload, { ...payload, channelData: { ...payload.channelData, [proofKey]: key } });
   }
 
+  // Only the SDK approval renderer can bind a forwarded session prompt to
+  // the admitted turn. An arbitrary outbound payload cannot claim this grant.
+  function prepareApproval(target: string, sessionKey: string, expiresAt: number, render: () => ReplyPayload) {
+    const turn = activeFor(target);
+    if (!turn || turn.senderIsBot || turn.sessionKey !== sessionKey || signal.aborted ||
+        !Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null;
+    return attachProof(render(), { turn, target, sessionKey, agentId: turn.agentId,
+      senderId: turn.senderId, requesterId: turn.requesterId, approvalExpiresAt: expiresAt });
+  }
+
   // Only called by the native final-reply producer hook. Adapter sessionKey
   // can instead describe the destination transcript and is never authority.
   async function prepareFinal(cfg: Config, target: string, sessionKey: string, payload: ReplyPayload) {
@@ -149,7 +160,9 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     const assertProof = () => {
       if (signal.aborted || proofs.get(key as string) !== proof || performance.now() >= proof.expiresAt ||
           target !== proof.target || (replyToId ?? undefined) !== proof.replyToId ||
-          (turn?.senderIsBot && active.get(turn.anchor) !== turn) || (!turn && activeFor(target))) throw dmSendDenied();
+          (proof.approvalExpiresAt != null && Date.now() >= proof.approvalExpiresAt) ||
+          (turn && (turn.senderIsBot || proof.approvalExpiresAt != null) && active.get(turn.anchor) !== turn) ||
+          (!turn && activeFor(target))) throw dmSendDenied();
     };
     assertProof();
     const readConfig = () => getRuntimeConfigSnapshot() ?? config;
@@ -193,5 +206,5 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     };
   }
   return { beginTurn, participant: (target: string) => activeFor(target)?.senderId ?? established.participant(target),
-    prepareFinal, prepareSendPayload, resolveSend };
+    prepareFinal, prepareApproval, prepareSendPayload, resolveSend };
 }

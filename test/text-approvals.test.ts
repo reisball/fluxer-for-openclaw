@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { nativeFixture } from "./fixtures/sdk-bindings.mjs";
+import { createInboundQueue, loadFluxerStopDetector, resolveAccount } from "../src/channel.ts";
+import { channel } from "../src/identity.ts";
+import type { FluxerMessage, Transport } from "../src/transport.ts";
+
+let sdkRoot: string | undefined;
+try {
+  sdkRoot = fileURLToPath(new URL("../../", import.meta.resolve("openclaw/plugin-sdk/channel-inbound")));
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND") throw error;
+}
+
+test("native Fluxer text approvals", {
+  skip: !sdkRoot && !process.env.OPENCLAW_SDK_ROOT && "Requires an installed OpenClaw peer SDK",
+  timeout: 30_000,
+}, async t => {
+  assert.ok(sdkRoot);
+  const dir = await mkdtemp(join(tmpdir(), "fluxer-approval-"));
+  const env = {
+    OPENCLAW_STATE_DIR: dir, OPENCLAW_CONFIG_PATH: join(dir, "openclaw.json"), FLUXER_BOT_TOKEN: "fixture",
+  };
+  const previous = { ...process.env };
+  Object.assign(process.env, env);
+  t.after(async () => {
+    for (const key of Object.keys(env)) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+    await rm(dir, { recursive: true, force: true });
+  });
+  const cfg = {
+    channels: { [channel]: { enabled: true, origin: "https://fluxer.invalid", agentId: "fixture",
+      requireMention: true, dmPolicy: "allowlist", allowFrom: ["33"] } },
+    agents: { list: [{ id: "fixture", default: true, workspace: dir }] },
+    bindings: [{ agentId: "fixture", match: { channel, accountId: "default" } }],
+    commands: { text: true, allowFrom: { [channel]: ["33", "34"] }, ownerAllowFrom: [channel + ":33"] },
+    logging: { file: join(dir, "fixture.log") },
+  };
+  await writeFile(env.OPENCLAW_CONFIG_PATH, JSON.stringify(cfg));
+  const bind = await nativeFixture(sdkRoot);
+  const { version } = JSON.parse(await readFile(join(sdkRoot, "package.json"), "utf8"));
+  const legacy = version === "2026.11.12";
+  const setRegistry = await bind("runtime", "setActivePluginRegistry");
+  const empty = await bind("registry-empty", "createEmptyPluginRegistry");
+  const withGateway = await bind("approval-gateway-runtime-context", "withGatewayNativeApprovalRuntime");
+  const { plugin } = await import("../src/index.ts");
+  const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
+  const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import("openclaw/plugin-sdk/channel-inbound");
+  const { resolveStableChannelMessageIngress } = await import("openclaw/plugin-sdk/channel-ingress-runtime");
+  const { resolveAgentRoute } = await import("openclaw/plugin-sdk/routing");
+  const { chunkText } = await import("openclaw/plugin-sdk/reply-runtime");
+  const registry = empty();
+  registry.channels.push({ pluginId: channel, plugin, source: "fixture" });
+  setRegistry(registry, "fluxer-approvals");
+  setRuntimeConfigSnapshot(cfg);
+  t.after(() => { clearRuntimeConfigSnapshot(); setRegistry(empty(), "reset"); });
+  const account = resolveAccount(cfg);
+  const isStop = await loadFluxerStopDetector();
+  const id = "12345678-2222-4444-8888-0123456789ab";
+  const sessionKey = "agent:fixture:" + channel + ":default:direct:33";
+  const request = {
+    id, createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000,
+    request: { command: "echo fixture", host: "gateway", agentId: "fixture", sessionKey,
+      turnSourceChannel: channel, turnSourceAccountId: "default", turnSourceTo: channel + ":77",
+      allowedDecisions: ["allow-once", "deny"] as const },
+  };
+  const authorize = plugin.approvalCapability.authorizeActorActionAsync!;
+  await t.test("reviewer needs command and owner grants and a matching request origin", async () => {
+    const actor = { cfg, senderId: "33", accountId: "default", conversationId: "77",
+      action: "approve" as const, approvalKind: "exec" as const, request };
+    assert.equal((await authorize(actor)).authorized, true);
+    for (const change of [
+      { senderId: "34" }, { senderId: "35" }, { conversationId: undefined }, { conversationId: "22" },
+      { cfg: { ...cfg, commands: { ...cfg.commands, text: false } } },
+      { cfg: { ...cfg, commands: { ...cfg.commands, allowFrom: { [channel]: ["34"] } } } },
+      ...[{ turnSourceChannel: "other" }, { turnSourceAccountId: "other" }, { turnSourceTo: undefined },
+        { turnSourceThreadId: "77" }].map(origin => ({ request: { ...request, request: { ...request.request, ...origin } } })),
+    ]) assert.equal((await authorize({ ...actor, ...change })).authorized, false);
+  });
+
+  for (const dm of [false, true]) await t.test(dm ? "active DM" : "active community", { timeout: 10_000 }, async () => {
+    const target = dm ? "77" : "22";
+    const decision = dm ? "allow-once" : "deny";
+    const start = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const handled = Promise.withResolvers<void>();
+    const drained = Promise.withResolvers<void>();
+    const seen: string[] = [];
+    const calls: unknown[] = [];
+    const posts: string[] = [];
+    const scopes: string[] = [];
+    const ctx = { cfg, account, channelRuntime: {
+      routing: { resolveAgentRoute }, text: { chunkText },
+      inbound: {
+        ingress: { resolveStable: resolveStableChannelMessageIngress }, buildContext: buildChannelInboundEventContext,
+        async dispatch(input: Parameters<typeof dispatchChannelInboundTurn>[0]) {
+          const message = input.ctxPayload.MessageSid;
+          seen.push(message);
+          if (message === "101") { start.resolve(); return release.promise; }
+          if (message === "102") { drained.resolve(); return; }
+          const result = await dispatchChannelInboundTurn(input);
+          handled.resolve();
+          return result;
+        },
+      },
+    } };
+    const transport = {
+      botId: "44", signal: new AbortController().signal, async typing() {},
+      async send(to: string, text: string) { assert.equal(to, target); posts.push(text); return "701"; },
+    } as Transport;
+    const admit = ({ anchor }: { anchor: string }) => { scopes.push(anchor); return undefined; };
+    const enqueue = createInboundQueue(ctx, transport, (level, event) => {
+      if (level === "error") handled.reject(new Error(event));
+    }, isStop, undefined, undefined, { onAdmittedCommunityDispatch: admit, onAdmittedDmDispatch: admit });
+    const msg = (mid: string, text: string): FluxerMessage => ({
+      id: mid, channelId: target, senderId: "33", senderIsBot: false,
+      ...dm ? { scope: "direct", mentionedIds: [], text } :
+        { guildId: "11", mentionedIds: ["44"], text: "<@44> " + text },
+    });
+    await withGateway({ async request(method: string, params: unknown) {
+      calls.push({ method, params });
+      return { ok: true };
+    } }, async () => {
+      enqueue(msg("101", "working"));
+      await start.promise;
+      enqueue(msg("102", "ordinary follow-up"));
+      const approval = msg("103", "/approve " + id + " " + decision);
+      if (dm) enqueue({ ...approval, id: "104", senderId: "35" });
+      else enqueue({ ...approval, id: "104", mentionedIds: [], text: "/approve " + id + " deny" });
+      enqueue(approval);
+      enqueue(approval);
+      try {
+        await handled.promise;
+        assert.deepEqual(seen, ["101", "103"]);
+        assert.deepEqual(scopes, ["101"]);
+        assert.deepEqual(calls, legacy ? [] : [{ method: "exec.approval.resolve",
+          params: { id, decision, reviewer: { channel, accountId: "default", senderId: "33", conversationId: channel + ":" + target } } }]);
+        assert.equal(posts.length, 1);
+        assert.match(posts[0], legacy ? /Review it in OpenClaw/ : /submitted/);
+      } finally { release.resolve(); }
+      await drained.promise;
+      assert.deepEqual(seen, ["101", "103", "102"]);
+    });
+  });
+
+  await t.test("only the current DM turn can receive its own forwarded exec prompt", async () => {
+    const { createDmReplyAuthority } = await import("../src/dm-reply-authority.ts");
+    const { fluxerApprovals } = await import("../src/approvals.ts");
+    const replies = createDmReplyAuthority(account, new AbortController().signal, resolveStableChannelMessageIngress,
+      { remember() {}, participant: () => "33" }, () => assert.fail());
+    const render = fluxerApprovals(() => replies).render!.exec!.buildPendingPayload!;
+    const target = { source: "session" as const, channel, accountId: "default", to: "77" };
+    const input = { cfg, target, request, nowMs: Date.now() };
+    assert.equal(render(input), null);
+    const end = replies.beginTurn({ target: "77", anchor: "101", senderIsBot: false,
+      senderId: "33", requesterId: "33", agentId: "fixture", sessionKey })!;
+    assert.equal(render({ ...input, target: { ...target, source: "target" } }), null);
+    assert.equal(render({ ...input, request: { ...request, expiresAtMs: Date.now() - 1 } }), null);
+    assert.equal(render({ ...input, request: { ...request, request: { ...request.request, sessionKey: "other" } } }), null);
+    const payload = render(input)!;
+    assert.ok(payload.text?.includes("/approve " + id + " allow-once"));
+    assert.ok(payload.text?.includes("/approve " + id + " deny"));
+    assert.ok(!payload.text?.includes("/approve " + id + " allow-always"));
+    const proof = replies.resolveSend(cfg, "77", undefined, payload)!;
+    await proof.checkPolicy();
+    proof.assertCurrent();
+    assert.throws(() => replies.resolveSend(cfg, "78", undefined, payload));
+    end();
+    assert.throws(proof.assertCurrent);
+    assert.throws(() => replies.resolveSend(cfg, "77", undefined, payload));
+  });
+});
