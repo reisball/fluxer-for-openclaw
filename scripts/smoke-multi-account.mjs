@@ -567,21 +567,31 @@ try {
             ["beta", "20", "Choose a day", 4100]);
           assert.equal(post.fields.poll.allow_multiselect, false);
         }
+        // The host can retain the original spelling in target alongside the resolved to.
+        for (const target of ["#general", "Lab/#general", " 20 "]) {
+          const before = posts.length;
+          await runner({ target });
+          assert.deepEqual(posts.slice(before).map(post => post.target), ["20"]);
+        }
         // Call the adapter directly: host normalization can hide conflicting destination aliases.
         const directPoll = destination => plugin.actions.handleAction({
           channel, cfg, action: "poll", accountId: "beta",
           params: { pollQuestion: pollArgs.pollQuestion, pollOption: pollArgs.pollOption, ...destination },
         });
         for (const destination of [
-          { target: "20", to: "21" }, { to: "20", channelId: "21" }, { to: "20" }, { channelId: "20" },
+          { target: "20", to: channel + ":20" }, { to: "20", channelId: "20" }, { to: "20" }, { channelId: "20" },
         ]) {
           const before = posts.length;
           await directPoll(destination);
           assert.deepEqual(posts.slice(before).map(post => post.target), ["20"]);
         }
         const beforeDeniedPoll = posts.length;
-        await assert.rejects(directPoll({ target: "23", to: "20" }), /allowed community/);
-        await assert.rejects(directPoll({ target: "", to: "20" }), /outside configured channel/);
+        for (const destination of [
+          { target: "20", to: "21" }, { to: "20", channelId: "21" }, { target: "23", to: "20" },
+          { target: "#general", to: "21" }, { target: "#missing", to: "20" }, { target: "20", to: "" },
+        ]) await assert.rejects(directPoll(destination), /poll destination/);
+        await assert.rejects(directPoll({ target: "23" }), /allowed community/);
+        await assert.rejects(directPoll({ target: "", to: "20" }), /poll destination/);
         assert.equal(posts.length, beforeDeniedPoll, "A fallback alias must not bypass destination checks");
         const react = (params, overrides = {}) => dispatch({ ...ctx, ...overrides, params: { target: "20", ...params } });
         assert.ok((await discoveredActions("channel")).includes("sticker"));

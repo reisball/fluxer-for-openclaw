@@ -549,6 +549,21 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
   return { ...last, ...("receipt" in accepted ? { receipt: accepted.receipt } : {}) };
 }
 
+async function pollDestination({ cfg, accountId, params }: ChannelMessageActionContext) {
+  // The host can keep the requested name in target and put its resolved ID in to.
+  // Direct adapter calls have no such guarantee. Never silently choose between IDs.
+  const id = (value: unknown) => normalizeTarget(typeof value === "string" ? value.trim() : value);
+  let target = id(params.target ?? params.to ?? params.channelId);
+  if (!target && typeof params.target === "string" && params.to != null) {
+    const named = await resolveNamedTarget({ cfg, accountId, input: params.target.trim(), preferredKind: "group" });
+    target = id(named?.to);
+  }
+  if (!isId(target) || [params.to, params.channelId].some(value => value != null && id(value) !== target)) {
+    throw new Error("Invalid or conflicting Fluxer poll destination");
+  }
+  return target;
+}
+
 async function handlePollAction(ctx: ChannelMessageActionContext) {
   const { params } = ctx;
   let outbound;
@@ -571,7 +586,7 @@ async function handlePollAction(ctx: ChannelMessageActionContext) {
     const durationHours = readPositiveIntegerParam(params, "pollDurationHours") ?? undefined;
     const poll = { question, options, maxSelections, durationHours };
     validatePoll({ ...poll, content });
-    outbound = { cfg: ctx.cfg, accountId: ctx.accountId, to: params.target ?? params.to ?? params.channelId,
+    outbound = { cfg: ctx.cfg, accountId: ctx.accountId, to: await pollDestination(ctx),
       poll, content, signal: ctx.abortSignal, assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
       silent: readBooleanParam(params, "silent") };
   } catch (error) {
