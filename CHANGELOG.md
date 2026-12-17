@@ -33,6 +33,8 @@
 
 ### Fixed
 
+- Support [Fluxer Cloud discovery](docs/setup.md#2-connect-it-to-an-agent) at `https://fluxer.com` with Fluxer.js core and ws 3.5.0. Previous split hosts remain scoped to `https://fluxer.app`; discovery redirects are not followed (#226).
+
 - Reply to the original message when OpenClaw evicts a previously queued follow-up. Leave immediate rejection notices to OpenClaw (#172).
 
 - Keep established DM records across equivalent server address spellings. [Upgrade with the original address](docs/configuration.md#return-to-an-existing-dm) before changing it (#122).

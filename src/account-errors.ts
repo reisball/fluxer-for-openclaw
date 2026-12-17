@@ -7,7 +7,7 @@ function problem(message: string, fix: string) {
 export const configurationProblems = {
   missingOrigin: problem("origin is required", "Set origin to the HTTPS origin of the Fluxer instance."),
   origin: problem("origin must be an HTTPS origin without credentials or path",
-    "Use an HTTPS origin such as https://fluxer.app without credentials, path, query or fragment."),
+    "Use an HTTPS origin such as https://fluxer.com without credentials, path, query or fragment."),
   guildId: problem("guildId is invalid",
     "Set guildId to a single community ID as a decimal string."),
   guildIds: problem("guildIds must be an array of community IDs",
