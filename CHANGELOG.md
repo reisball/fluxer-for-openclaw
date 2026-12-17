@@ -8,6 +8,8 @@
 
 ### Added
 
+- Configure status reaction emojis and timing, update one answer preview in blocks, or opt into minimal commentary and visible subtask counts (#200, #179).
+
 - Stream answers in place with `behavior.streaming.mode: partial` (#196). Use `behavior.streaming.preview` to hide tool activity or show raw commands. Previews default to command status independently of progress cards.
 - Use OpenClaw progress drafts with `behavior.streaming.mode: progress`. Configure tool activity, command display, commentary (#167), narration and row limits per conversation scope. Cards use native tool icons and can show plans, approvals, file change statistics, subagent activity and context compaction when supplied by OpenClaw.
 - Enable the elapsed clock and selected model with `behavior.fluxer.clock` and `behavior.fluxer.model`. Customize the heading with `behavior.streaming.progress.label` (#194).

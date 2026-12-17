@@ -1125,12 +1125,12 @@ async function dispatchInboundTurn(
     assertCommandCurrent();
     const behavior = trigger.behavior;
     const mode = behavior?.streaming?.mode;
-    const partial = mode === "partial";
+    const answerPreview = mode === "partial" || mode === "block";
     const extensions = behavior?.fluxer;
     const summary = extensions?.summary?.enabled ?? true;
     const summaryPlacement = extensions?.summary?.placement ?? "append";
     const recap = extensions?.recap === true;
-    const sdk = toolPresentation && (mode === "progress" || partial)
+    const sdk = toolPresentation && (mode === "progress" || answerPreview)
       ? await import("openclaw/plugin-sdk/channel-outbound") : undefined;
     const captionFinal = account.captionedFinalText === true;
     const holdFinalText = captionFinal && !command &&
@@ -1151,7 +1151,7 @@ async function dispatchInboundTurn(
       summary, summaryPlacement, recap, transport,
       target: message.channelId, toolPresentation,
       // Fluxer cannot change the reply reference on a later edit.
-      replyTo: partial ? (replyPlan ? replyPlan.peek() : message.id) : extensions?.reply ? message.id : undefined,
+      replyTo: answerPreview ? (replyPlan ? replyPlan.peek() : message.id) : extensions?.reply ? message.id : undefined,
       onError: event => log("warn", event),
     }) : undefined;
     const stopTyping = startTyping(transport, message.channelId, log);
@@ -1190,12 +1190,12 @@ async function dispatchInboundTurn(
               hasConfirmedPost = true;
               return { visibleReplySent: true };
             }
-            const previewFinal = partial && card && info?.kind === "final" && !voice && !sources.length &&
+            const previewFinal = answerPreview && card && info?.kind === "final" && !voice && !sources.length &&
               !payload.isError && !payload.interactive && !payload.presentation && !payload.channelData?.askUser &&
               !!payload.text?.trim() && (await import("openclaw/plugin-sdk/reply-payload")).isReplyPayloadTerminalContent(payload);
             const trackFinal = wantsRecap && info?.kind === "final";
             if (trackFinal) lastSentFinalText = undefined;
-            const track = partial || peer.kind === "channel" || voice || sources.length > 0 || trackFinal;
+            const track = answerPreview || peer.kind === "channel" || voice || sources.length > 0 || trackFinal;
             const sdk = track ? await import("openclaw/plugin-sdk/channel-inbound") : undefined;
             let finalTextChunk: typeof lastSentFinalText;
             const results: { messageId: string; replyToId?: string }[] = [];
@@ -1342,7 +1342,7 @@ async function dispatchInboundTurn(
         ...(onModelSelected ? { dispatcherOptions } : { replyPipeline: {} }),
         replyOptions: {
           ...card?.options, ...reactions?.options, abortSignal,
-          ...(partial && holdFinalText ? { onPartialReply: undefined } : {}),
+          ...(answerPreview && holdFinalText ? { onPartialReply: undefined } : {}),
           ...(onModelSelected && {
             onModelSelected(selection: Parameters<typeof onModelSelected>[0]) {
               onModelSelected(selection);
@@ -1350,7 +1350,7 @@ async function dispatchInboundTurn(
             },
           }),
           suppressToolProgressMessages: !(extensions?.toolProgressMessages ?? !card),
-          ...(holdFinalText || partial ? { disableBlockStreaming: true } : {}),
+          ...(holdFinalText || answerPreview ? { disableBlockStreaming: true } : {}),
         },
         record: { onRecordError: () => log("warn", "session_record_failed") },
       });

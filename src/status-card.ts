@@ -1,4 +1,6 @@
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
+import { channel } from "./identity.ts";
+import { messageTextLimit } from "./transport.ts";
 import type { Behavior } from "./behavior.ts";
 import { createProgressDraft, type AdoptDraft, type ProgressSdk } from "./progress-draft.ts";
 import { createStatusSummary, type ConfirmedFinalReply, type SummaryOptions } from "./status-summary.ts";
@@ -9,21 +11,29 @@ export function createStatusCard(params: SummaryOptions & {
   signal: AbortSignal;
 }) {
   const { sdk, behavior, signal } = params;
-  const partial = behavior?.streaming?.mode === "partial";
-  const showActivity = !partial || sdk.resolveChannelStreamingPreviewToolProgress(behavior, true, "partial");
+  const mode = behavior?.streaming?.mode;
+  const preview = mode === "partial" || mode === "block";
+  const minimal = behavior?.fluxer?.minimal === true;
+  const showActivity = !preview || sdk.resolveChannelStreamingPreviewToolProgress(behavior, true, mode);
+  const showDetails = showActivity && !minimal;
+  const chunking = mode === "block" ? sdk.resolveChannelDraftStreamingChunking(
+    { channels: { [channel]: { streaming: behavior?.streaming } } },
+    channel, undefined, { fallbackLimit: messageTextLimit },
+  ) : undefined;
   const progress = {
     ...behavior?.streaming?.progress,
-    ...(partial && {
+    ...(preview && {
       toolProgress: showActivity,
       commandText: sdk.resolveChannelStreamingPreviewCommandText({ streaming: { preview: behavior?.streaming?.preview } }),
     }),
+    ...(minimal && { label: false as const, labels: [], maxLines: 1, toolProgress: false, commentary: true }),
   };
   const entry = { streaming: { mode: "progress" as const, progress } };
   const commentary = sdk.resolveChannelStreamingProgressCommentary(entry);
-  const narration = showActivity && sdk.resolveChannelStreamingProgressNarration(entry, false);
+  const narration = showDetails && sdk.resolveChannelStreamingProgressNarration(entry, false);
   const rawCommands = sdk.resolveChannelStreamingPreviewCommandText(entry) === "raw";
   const summary = createStatusSummary(params);
-  const draftOptions = { ...params, clock: behavior?.fluxer?.clock === true };
+  const draftOptions = { ...params, minimal, clock: !minimal && behavior?.fluxer?.clock === true };
   let current = createProgressDraft(sdk, draftOptions, progress);
   let runId: string | undefined;
   let endedAt: number | undefined;
@@ -32,6 +42,7 @@ export function createStatusCard(params: SummaryOptions & {
   let closed = false;
   let closing: Promise<void> | undefined;
   let narrator: { beginTurn(): void; stopTurn(): void } | undefined;
+  const visibleChildren = new Set<string>();
   const hidden = new Set<string>();
   const active = () => !closed && !signal.aborted && !current.retained && endedAt === undefined &&
     (queued || (!!runId && !detached));
@@ -90,6 +101,7 @@ export function createStatusCard(params: SummaryOptions & {
       runId = undefined;
       endedAt = undefined;
       hidden.clear();
+      visibleChildren.clear();
       narrator?.beginTurn();
     },
     async onQueuedFollowupSettled() {
@@ -98,7 +110,17 @@ export function createStatusCard(params: SummaryOptions & {
       end();
       if (!current.retained) await current.clear();
     },
-    ...(partial && {
+    ...(showDetails && behavior?.fluxer?.delegated && {
+      async onVisibleWorkSessions(sessions, creation) {
+        if (!active()) return;
+        const before = visibleChildren.size;
+        // Creation may have no URL. Settlement can repeat the same child.
+        if (creation?.createdSessionKey) visibleChildren.add(creation.createdSessionKey);
+        for (const session of sessions) if (session.sessionKey) visibleChildren.add(session.sessionKey);
+        if (visibleChildren.size !== before) current.setDelegated(visibleChildren.size);
+      },
+    }),
+    ...(preview && {
       async onPartialReply(payload: { text?: string; mediaUrls?: string[] }) {
         if (!active() || !payload.text?.trim() || payload.mediaUrls?.length) return false;
         const draft = current;
@@ -107,32 +129,39 @@ export function createStatusCard(params: SummaryOptions & {
         if (!active() || current !== draft || isSilentReplyText(payload.text) ||
             SILENT_REPLY_TOKEN.startsWith(payload.text.trim().toUpperCase()) ||
             isReasoningReplyPayload(payload) || !isReplyPayloadTerminalContent(payload)) return false;
-        return draft.answer(payload.text);
+        const chunker = chunking ? new (await import("openclaw/plugin-sdk/agent-runtime")).EmbeddedBlockChunker(chunking) : undefined;
+        if (!active() || current !== draft) return false;
+        return draft.answer(payload.text, chunker);
       },
     }),
     onToolStart(payload) {
       // With preparedItems, raw tool starts only stage the SDK's diff stats.
-      return showActivity && active() && current.enqueue(c => c.pushToolEvent(payload));
+      return showDetails && active() && current.enqueue(c => c.pushToolEvent(payload));
     },
     onItemEvent(item) {
       if (!active()) return false;
       const id = item.toolCallId || (item.itemId?.startsWith("tool:") ? item.itemId.slice(5) : undefined);
       const itemId = id && (item.kind === "tool" || item.hideFromChannelProgress) ? "tool:" + id : item.itemId;
+      const eligible = showDetails || (showActivity && item.kind === "preamble");
       if (item.hideFromChannelProgress) {
         if (itemId) hidden.add(itemId);
         if (id && !queued) summary.observe(id, item);
-        return showActivity && current.enqueue(c => c.pushItemEvent({ ...item, itemId }));
+        // The SDK routes completed preambles before its normal hide check.
+        // Retract by identity only; never re-submit the hidden display text.
+        return eligible && !!itemId && current.enqueue(c => item.kind === "preamble"
+          ? commentary ? c.pushCommentaryProgress("", { itemId }) : c.pushPreambleHeadline("", { itemId })
+          : c.pushItemEvent({ itemId, hideFromChannelProgress: true }));
       }
       if (item.suppressChannelProgress || (itemId && hidden.has(itemId))) return false;
       if (item.kind === "tool" && id) {
         const name = queued ? item.name : summary.observe(id, item);
-        if (!showActivity) return false;
+        if (!showDetails) return false;
         return current.enqueue(c => c.pushItemEvent({ ...item, itemId, name: name ?? item.name }));
       }
-      return showActivity && current.enqueue(c => c.pushItemEvent(item));
+      return eligible && current.enqueue(c => c.pushItemEvent(item));
     },
     onPlanUpdate({ phase, steps, explanation, explanationFormat }) {
-      if (!showActivity || !active() || (phase && phase !== "update")) return false;
+      if (!showDetails || !active() || (phase && phase !== "update")) return false;
       return current.enqueue(c => c.pushPlanProgress(steps, { explanation, explanationFormat }));
     },
     onApprovalEvent(payload) {
@@ -141,13 +170,13 @@ export function createStatusCard(params: SummaryOptions & {
         { phase: payload.phase, approvalId: payload.approvalId }));
     },
     onCompactionStart() {
-      return showActivity && active() && current.enqueue(c => c.pushToolProgress({
+      return showDetails && active() && current.enqueue(c => c.pushToolProgress({
         id: "fluxer:compaction", kind: "operation-status", label: "Compacting context",
         text: "Compacting context", icon: "🧹", prefix: false,
       }, { startImmediately: true }));
     },
     onCompactionEnd() {
-      return showActivity && active() && current.enqueue(c => c.pushItemEvent({
+      return showDetails && active() && current.enqueue(c => c.pushItemEvent({
         itemId: "fluxer:compaction", hideFromChannelProgress: true,
       }));
     },
@@ -156,16 +185,16 @@ export function createStatusCard(params: SummaryOptions & {
   return {
     options,
     setModel(name: string | undefined) {
-      if (closed || current.retained || endedAt !== undefined) return;
+      if (minimal || closed || current.retained || endedAt !== undefined) return;
       const short = name?.split("/").at(-1)?.trim();
       current.setModel(short && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}$/.test(short) ? short : "");
     },
     async finalize(text: string, reference?: string, priorPost = false) {
-      if (!partial || detached || closed || signal.aborted) return;
+      if (!preview || detached || closed || signal.aborted) return;
       return current.finalize(text, reference, signal, priorPost);
     },
     async adopt(adopt: AdoptDraft) {
-      if (closed || signal.aborted || (!queued && (detached || !runId))) return false;
+      if (minimal || closed || signal.aborted || (!queued && (detached || !runId))) return false;
       try {
         return await current.adopt(adopt);
       } catch {

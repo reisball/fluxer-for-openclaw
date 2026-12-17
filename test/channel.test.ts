@@ -1342,13 +1342,13 @@ test("native progress observes fallback without replacing response prefixes or t
   }
 });
 
-test("partial finalization respects reply references, chunk receipts and delivery failures", {
+for (const mode of ["partial", "block"]) test(mode + " finalization respects reply references, chunk receipts and delivery failures", {
   skip: !hasProgressSdk,
 }, async t => {
   mockDeliverySdk(t);
   for (const scenario of ["reuse", "long", "edit fails", "both fail", "no preview", "error", "unchanged", "interleaved", "timeout", "rejected"]) {
     const cfg = { ...config, channels: { [channel]: { ...config.channels[channel], replyToMode: scenario === "interleaved" ? "all" : "first",
-      behavior: { streaming: { mode: "partial", preview: { toolProgress: false } }, fluxer: { summary: { enabled: false } } } } } };
+      behavior: { streaming: { mode, preview: { toolProgress: false, chunk: { minChars: 1, maxChars: 5 } } }, fluxer: { summary: { enabled: false } } } } } };
     const events: string[] = [];
     let posts = 0;
     const transport = {
@@ -1380,7 +1380,7 @@ test("partial finalization respects reply references, chunk receipts and deliver
             assert.equal(o.disableBlockStreaming, true);
             o.onPreparedAgentRunStart({ runId: "run" });
             if (scenario !== "no preview") {
-              await o.onPartialReply({ text: "Draft" });
+              await o.onPartialReply({ text: mode === "block" ? "Draft more" : "Draft" });
               await setImmediate();
             }
             o.onAgentRunTerminalOutcome("completed");

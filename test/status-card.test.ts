@@ -559,3 +559,88 @@ test("partial previews never acknowledge a durable reply even when the first chu
   assert.deepEqual(card.operations.map(o => o.method), ["POST", "DELETE"]);
   assert.equal(delivered, false);
 });
+
+test("block previews keep the first receipt and original paragraphs; incomplete text waits for final", async t => {
+  const tick = mockClock(t);
+  const card = fixture({ behavior: { streaming: { mode: "block", preview: {
+    toolProgress: false, chunk: { minChars: 4, maxChars: 18, breakPreference: "paragraph" },
+  } } } });
+  card.start();
+  card.tool("read", "running");
+  const reply = (text: string) => card.options.onPartialReply!({ text });
+  await reply("abc");
+  await setImmediate();
+  assert.deepEqual(card.operations, []);
+  await reply("First paragraph\n\nunfinished");
+  await setImmediate();
+  assert.equal(card.operations[0].text, "First paragraph");
+  tick(1250);
+  await reply("First paragraph\n\nNext paragraph\n\nunfinished");
+  await setImmediate();
+  assert.equal(card.operations.at(-1)?.text, "First paragraph\n\nNext paragraph");
+  const final = "Corrected answer";
+  assert.equal(await card.finalize(final, "10"), "99");
+  await card.close();
+  assert.equal(card.operations.at(-1)?.text, final);
+  assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "PATCH"]);
+});
+
+test("visible work counts creation without URL once, excludes metadata and resets for follow-ups", async t => {
+  const tick = mockClock(t);
+  const card = fixture({ behavior: { streaming: { mode: "progress", progress: { toolProgress: true } }, fluxer: { delegated: true } } });
+  const report = card.options.onVisibleWorkSessions!;
+  const child = { sessionKey: "private-key", label: "private-label", url: "https://private.example" };
+  await report([child]);
+  card.start();
+  card.tool("read", "running");
+  await report([], { createdSessionKey: child.sessionKey });
+  await report([child]);
+  await setImmediate();
+  assert.match(card.operations[0].text!, /Read: running/);
+  assert.match(card.operations[0].text!, /👥 1 subtask started/);
+  tick(1250);
+  await report([child], { createdSessionKey: "second" });
+  await setImmediate();
+  assert.match(card.operations.at(-1)!.text!, /👥 2 subtasks started/);
+  await card.options.onQueuedFollowupAdmitted();
+  await report([], { createdSessionKey: "third" });
+  await setImmediate();
+  assert.equal(card.operations.at(-1)!.text, "👥 1 subtask started");
+  await card.options.onQueuedFollowupSettled();
+  await card.close();
+  assert.equal(card.operations.at(-1)?.method, "DELETE");
+  assert.doesNotMatch(JSON.stringify(card.operations), /private|second|third/);
+  for (const behavior of [{ streaming: { mode: "progress" } }, {
+    streaming: { mode: "partial", preview: { toolProgress: false } }, fluxer: { delegated: true },
+  }] as const) {
+    const off = fixture({ behavior });
+    assert.equal(off.options.onVisibleWorkSessions, undefined);
+    await off.close();
+  }
+});
+
+test("minimal uses only the latest public preamble, without model, clock, plan or tool details", async t => {
+  const tick = mockClock(t);
+  const card = fixture({ behavior: { streaming: { mode: "progress", progress: {
+    label: "Custom", toolProgress: true, narration: true,
+  } }, fluxer: { minimal: true, clock: true, model: true, delegated: true } } });
+  card.start();
+  card.setModel("test");
+  const o = card.options;
+  assert.equal(o.onVisibleWorkSessions, undefined);
+  assert.equal(o.onNarrationUpdate, undefined);
+  card.tool("read", "running");
+  o.onCompactionStart();
+  o.onPlanUpdate({ steps: [{ step: "Plan", status: "pending" }] });
+  o.onItemEvent({ kind: "preamble", itemId: "hidden", phase: "end", progressText: "secret", hideFromChannelProgress: true });
+  await setImmediate();
+  assert.deepEqual(card.operations, []);
+  for (const text of ["Checking", "Done"]) {
+    o.onItemEvent({ kind: "preamble", itemId: text, phase: "end", progressText: text });
+    await setImmediate();
+    assert.equal(card.operations.at(-1)?.text, "💬 " + text);
+    tick(1250);
+  }
+  await card.close();
+  assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "DELETE"]);
+});

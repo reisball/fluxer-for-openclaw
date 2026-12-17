@@ -65,6 +65,46 @@ test("global, identity and behavior emoji, explicit disable and rejected reactio
   assert.deepEqual(ack.events, ["+💜", "error"]);
 });
 
+test("status overrides inherit global enablement and leave unspecified SDK defaults intact", { skip }, async t => {
+  const { DEFAULT_EMOJIS } = await import("openclaw/plugin-sdk/channel-feedback");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const overrides = {
+    ackReaction: "💚",
+    statusReactions: {
+      emojis: { queued: "📥", web: "🔎", done: "🎉" },
+      timing: { debounceMs: 20, stallSoftMs: 100 },
+    },
+  };
+  const ack = await fixture({ behavior: overrides });
+  assert.equal(ack.status, undefined);
+  assert.deepEqual(ack.events, ["+💚"]);
+
+  const { events, status } = await fixture({
+    cfg: { messages: { statusReactions: { enabled: true } } }, behavior: overrides,
+  });
+  assert.ok(status);
+  assert.deepEqual(events, ["+📥"]);
+  status.options.onPreparedAgentRunStart({ runId: "one" });
+  t.mock.timers.tick(19);
+  await setImmediate();
+  assert.deepEqual(events, ["+📥"]);
+  t.mock.timers.tick(1);
+  await setImmediate();
+  assert.equal(events.at(-1), "+" + DEFAULT_EMOJIS.thinking);
+  status.options.onToolStart({ name: "web_search" });
+  t.mock.timers.tick(20);
+  await setImmediate();
+  assert.equal(events.at(-1), "+🔎");
+  t.mock.timers.tick(80);
+  await setImmediate();
+  assert.equal(events.at(-1), "+" + DEFAULT_EMOJIS.stallSoft);
+  status.finish("delivered");
+  await setImmediate();
+  assert.equal(events.filter(e => e.startsWith("+")).at(-1), "+🎉");
+  assert.deepEqual(events.filter(e => e.startsWith("-")).sort(),
+    ["-📥", "-" + DEFAULT_EMOJIS.thinking, "-🔎", "-" + DEFAULT_EMOJIS.stallSoft].sort());
+});
+
 const behavior = { statusReactions: { enabled: true } };
 test("native status controller observes tools and compaction without claiming progress", { skip }, async t => {
   const { DEFAULT_TIMING, DEFAULT_EMOJIS, resolveToolEmoji } = await import("openclaw/plugin-sdk/channel-feedback");

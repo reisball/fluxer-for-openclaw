@@ -271,3 +271,50 @@ test("partial preview fields inherit independently of progress command text and 
   assert.deepEqual(preview("11", "34"), { mode: "partial", progress, preview: { toolProgress: true, commandText: "raw" } });
   assert.deepEqual(preview("12", "33"), { mode: "partial", progress, preview: { toolProgress: false } });
 });
+
+test("block previews, display flags and reactions inherit per field in rooms and DMs", () => {
+  const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
+    behavior: {
+      streaming: { mode: "block", preview: { chunk: { minChars: 50, breakPreference: "paragraph" } } },
+      fluxer: { minimal: true, delegated: true },
+      statusReactions: { enabled: true, emojis: { done: "✅" }, timing: { debounceMs: 200 } },
+    },
+    dm: { behavior: {
+      streaming: { preview: { chunk: { minChars: 100 } } },
+      statusReactions: { emojis: { done: "🏁" }, timing: { debounceMs: 0 } },
+    } },
+    accounts: { alpha: {
+      dmPolicy: "pairing",
+      behavior: {
+        streaming: { preview: { toolProgress: false, chunk: { maxChars: 400 } } },
+        statusReactions: { emojis: { thinking: "🤔" }, timing: { doneHoldMs: 500 } },
+      },
+      dm: { behavior: {
+        streaming: { preview: { chunk: { breakPreference: "sentence" } } },
+        statusReactions: { emojis: { thinking: "💡" }, timing: { doneHoldMs: 0 } },
+      } },
+      communities: { "11": {
+        behavior: { fluxer: { minimal: false }, statusReactions: { enabled: false } },
+        rooms: { "33": { behavior: {
+          streaming: { preview: { chunk: { breakPreference: "newline" } } },
+          fluxer: { delegated: false },
+          statusReactions: { emojis: { done: "👍" }, timing: { debounceMs: 0 } },
+        } } },
+      } },
+    } },
+  } } }, {}, "alpha");
+  assert.deepEqual(behaviorOverrides(account.behaviorConfig, { guildId: "11", channelId: "33" }), {
+    streaming: { mode: "block", preview: { toolProgress: false,
+      chunk: { minChars: 50, maxChars: 400, breakPreference: "newline" } } },
+    fluxer: { minimal: false, delegated: false },
+    statusReactions: { enabled: false, emojis: { thinking: "🤔", done: "👍" },
+      timing: { debounceMs: 0, doneHoldMs: 500 } },
+  });
+  assert.deepEqual(inboundTrigger(dm, account, "55")?.behavior, {
+    streaming: { mode: "block", preview: { toolProgress: false,
+      chunk: { minChars: 100, maxChars: 400, breakPreference: "sentence" } } },
+    fluxer: { minimal: true, delegated: true },
+    statusReactions: { enabled: true, emojis: { thinking: "💡", done: "🏁" },
+      timing: { debounceMs: 0, doneHoldMs: 0 } },
+  });
+});
