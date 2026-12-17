@@ -855,6 +855,8 @@ Tracing is off by default. Remove the flag to stop it. Keep the bot’s `logLeve
 
 Match `dispatch_started` to the outcome by `correlation`. The trace omits message content and platform IDs. `elapsedMs` measures time since turn preparation.
 
+An `inbound_config_changed` error means Fluxer stopped a prepared message because its configuration or account scope changed. This event also appears with tracing off and can occur before `dispatch_started`. Fluxer does not retry the old route or send a notice to it. Check the current bot, binding and permissions, then check the conversation and session before asking the sender to resend. OpenClaw may already have recorded the message.
+
 | Event | Meaning |
 | --- | --- |
 | `delivery_confirmed` | Fluxer confirmed a post and OpenClaw settled delivery. |

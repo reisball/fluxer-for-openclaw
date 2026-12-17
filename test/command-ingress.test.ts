@@ -475,6 +475,122 @@ test("DM handoff rejects a cleared snapshot and admission rejects invalid refres
   assert.equal(dispatched.length, 0);
 });
 
+test("queued reload failures identify the rejected turn and respect attachment ownership", { timeout: 10000 }, async t => {
+  withFixtureToken(t);
+  const { mkdtemp, writeFile, rm, readFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { storeAttachments } = await import("../src/inbound-attachments.ts");
+  const dir = await mkdtemp(join(tmpdir(), "fluxer-reload-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const origin = "https://fluxer.example";
+  const file = { id: "77", kind: "file" as const, fileName: "note.txt", size: 1,
+    contentType: "text/plain", url: origin + "/attachments/22/77/note.txt" };
+  t.mock.method(globalThis, "fetch", async () => new Response("a"));
+
+  for (const stage of ["preparation", "before record", "after record", "other failure", "stop"]) {
+    for (const trace of [false, true]) {
+      await t.test(stage + (trace ? " with trace" : " without trace"), async () => {
+        const path = join(dir, stage + "-" + trace);
+        const initial = { channels: { [channel]: { ...cfg.channels[channel], enabled: true, origin, dmPolicy: "pairing" } } };
+        let live = initial;
+        const { ctx, transport, deps } = harness(initial);
+        const direct = stage === "before record" || stage === "after record";
+        const incoming = direct ? { ...message, scope: "direct" as const, guildId: undefined, mentionedIds: [] } : message;
+        const errors: string[] = [], sends: string[] = [], accepted: string[] = [];
+        const rejected = Promise.withResolvers<void>(), next = Promise.withResolvers<void>();
+        let staged = false;
+        let started: string | undefined, failed: string | undefined;
+        Object.assign(ctx, { isDiagnosticFlagEnabled: () => trace });
+        Object.assign(ctx.channelRuntime.inbound, { ingress: { resolveStable: async () => ({ ingress: { admission: "dispatch" } }) } });
+        transport.send = async (_target, text) => {
+          sends.push(text);
+          if (text === "Stop requested.") rejected.resolve();
+          return "999";
+        };
+        transport.storeAttachments = async (_message, signal) => {
+          const result = await storeAttachments([file], [origin], "22", signal!, async stream => {
+            for await (const _ of stream) { /* consume */ }
+            await writeFile(path, "a");
+            return { id: "77", path, size: 1, contentType: "text/plain" };
+          });
+          staged = result.stored.length === 1;
+          if (stage === "preparation") {
+            live = structuredClone(initial);
+            live.channels[channel].enabled = false;
+          }
+          return result;
+        };
+        ctx.channelRuntime.inbound.dispatch = async input => {
+          if (input.ctxPayload.messageId === message.id) {
+            if (stage === "other failure") throw new Error("Fluxer command configuration changed; send a new request.");
+            if (stage === "stop") {
+              enqueue({ ...incoming, id: "103", text: "/stop" });
+              await rejected.promise;
+            }
+            if (stage === "after record") {
+              input.assertAuthority();
+              await input.afterRecord();
+            }
+            live = structuredClone(initial);
+            if (stage === "before record") live.channels[channel].origin = "https://other.invalid";
+          }
+          input.assertAuthority();
+          accepted.push(input.ctxPayload.messageId);
+          if (input.ctxPayload.messageId === "102") next.resolve();
+        };
+        const enqueue = createInboundQueue(ctx, transport, (level, event, details) => {
+          if (event === "dispatch_started" && !started) started = details?.correlation;
+          if (level !== "error" && event !== "dispatch_cancelled") return;
+          errors.push(event);
+          failed = details?.correlation;
+          rejected.resolve();
+        }, text => text === "/stop", undefined, undefined, { ...deps, readConfig: () => live });
+        const turn = { ...incoming, text: "caption", inboundAttachments: { attachments: [file], failures: new Set() } };
+        enqueue(turn);
+        await rejected.promise;
+        live = structuredClone(initial);
+        enqueue(turn); // A rejected turn must not run again on gateway replay.
+        enqueue({ ...incoming, id: "102", text: "next" });
+        await next.promise;
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(staged, true);
+        assert.deepEqual(accepted, ["102"]);
+        assert.deepEqual(sends, stage === "stop" ? ["Stop requested."] : []);
+        if (stage === "stop") assert.deepEqual(errors, trace ? ["dispatch_cancelled"] : []);
+        else if (stage === "other failure") assert.deepEqual(errors, [trace ? "dispatch_failed" : "inbound_dispatch_failed"]);
+        else assert.deepEqual(errors, ["inbound_config_changed"]);
+        if (trace && stage !== "preparation") {
+          assert.ok(started);
+          assert.equal(failed, started);
+        }
+        if (stage === "after record" || stage === "other failure") assert.equal(await readFile(path, "utf8"), "a");
+        else await assert.rejects(readFile(path), { code: "ENOENT" });
+      });
+    }
+  }
+});
+
+test("the approval queue reports a changed snapshot once without a stop target", async t => {
+  withFixtureToken(t);
+  for (const trace of [false, true]) {
+    let live = { channels: { [channel]: { ...cfg.channels[channel], enabled: true, origin: "https://first.invalid" } } };
+    const { ctx, transport, deps } = harness(live);
+    Object.assign(ctx, { isDiagnosticFlagEnabled: () => trace });
+    const errors: string[] = [];
+    ctx.channelRuntime.inbound.dispatch = async input => {
+      live = structuredClone(live);
+      input.assertAuthority();
+      errors.push("unexpected approval");
+    };
+    const enqueue = createInboundQueue(ctx, transport, (level, event) => {
+      if (level === "error") errors.push(event);
+    }, () => false, undefined, undefined, { ...deps, readConfig: () => live });
+    enqueue({ ...message, text: "/approve abc123 deny" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(errors, ["inbound_config_changed"]);
+  }
+});
+
 test("inbound handoff cannot dispatch a late-classified stop", { timeout: 5000 }, async t => {
   withFixtureToken(t);
   const initial = { channels: { [channel]: { enabled: true, origin: "https://first.invalid", guildId: "11", agentId: "example" } } };
