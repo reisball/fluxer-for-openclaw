@@ -31,16 +31,6 @@ openclaw plugins install clawhub:@reisball/fluxer-for-openclaw
 
 If OpenClaw asks for capability consent, review the requested capabilities. If you agree, repeat the same command with `--accept-capabilities`.
 
-### Install from an archive
-
-Download the plugin `.tgz` from [GitHub Releases](https://github.com/reisball/fluxer-for-openclaw/releases) or [build it locally](#build-from-source). Replace the path below with the archive you trust.
-
-```sh
-openclaw plugins install ./path/to/plugin.tgz
-```
-
-In a non-interactive shell, OpenClaw may ask you to repeat the command with `--force` to confirm the local source and `--accept-capabilities` to approve the plugin’s capabilities. Review both before proceeding. `--force` can also overwrite an existing installation.
-
 <a name="getting-started"></a>
 
 ## Quick start
@@ -57,10 +47,6 @@ For an installed plugin, use the guides in its `docs/` directory. You can also [
 
 See [streaming and status cards](docs/streaming.md), [exec approvals](docs/approvals.md), [destination lookup](docs/messaging.md#find-a-destination-by-name) and [diagnostics](docs/diagnostics.md).
 
-## Compatibility
-
-CI tests the minimum and stable SDKs on pull requests, with additional [compatibility checks](https://github.com/reisball/fluxer-for-openclaw/blob/main/CONTRIBUTING.md#ci-and-sdk-updates) on `main` and daily builds.
-
 ## Build from source
 
 ```sh
@@ -72,7 +58,7 @@ npm run verify:package
 npm pack
 ```
 
-[Install the generated archive](#install-from-an-archive) and follow the [setup instructions](docs/setup.md).
+Continue with the [setup instructions](docs/setup.md).
 
 ## Contributing
 
