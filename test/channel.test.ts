@@ -1356,3 +1356,72 @@ test("native progress observes fallback without replacing response prefixes or t
     assert.equal(events[2], "delete 201");
   }
 });
+
+test("partial finalization respects reply references, chunk receipts and delivery failures", {
+  skip: !hasProgressSdk,
+}, async t => {
+  mockDeliverySdk(t);
+  for (const scenario of ["reuse", "long", "edit fails", "both fail", "no preview", "error", "unchanged"]) {
+    const cfg = { ...config, channels: { [channel]: { ...config.channels[channel], replyToMode: "first",
+      streaming: { mode: "partial", preview: { toolProgress: false } }, statusCardSummary: false } } };
+    const events: string[] = [];
+    let posts = 0;
+    const transport = {
+      signal: new AbortController().signal, botId: "44", async typing() {},
+      async send(_target: string, text: string, ref?: string) {
+        assert.equal(ref, posts && scenario === "long" ? undefined : message.id);
+        events.push("post:" + text);
+        return String(201 + posts++);
+      },
+      async editText(_target: string, id: string, text: string) {
+        assert.equal(id, "201");
+        events.push("edit:" + text);
+        if (scenario === "edit fails" || scenario === "both fail") throw new Error("ambiguous");
+      },
+      async deleteMessage(_target: string, id: string) {
+        events.push("delete:" + id);
+        if (scenario === "both fail") throw new Error("unconfirmed deletion");
+      },
+    } as any;
+    const ctx = {
+      cfg, account: resolveAccount(cfg, { FLUXER_BOT_TOKEN: "fixture.token" }),
+      channelRuntime: {
+        routing: { resolveAgentRoute: () => ({ agentId: account.agentId, sessionKey: "fixture", matchedBy: "binding.peer" }) },
+        inbound: {
+          buildContext: (facts: unknown) => facts,
+          async dispatch({ replyOptions: o, delivery }: any) {
+            assert.equal(o.disableBlockStreaming, true);
+            o.onPreparedAgentRunStart({ runId: "run" });
+            if (scenario !== "no preview") {
+              await o.onPartialReply({ text: "Draft" });
+              await setImmediate();
+            }
+            o.onAgentRunTerminalOutcome("completed");
+            const text = scenario === "long" ? "x".repeat(3900) + "tail" : scenario === "unchanged" ? "Draft" : "Final";
+            const result = delivery.deliver({ text, isError: scenario === "error" }, { kind: "final" });
+            if (scenario === "both fail") {
+              await assert.rejects(result, /fluxer_preview_final_unconfirmed/);
+              return;
+            }
+            const accepted = await result;
+            assert.equal(accepted.receipt.replyToId, message.id);
+            assert.deepEqual(accepted.messageIds, scenario === "long" ? ["201", "202"] :
+              ["error", "edit fails"].includes(scenario) ? ["202"] : ["201"]);
+            if (scenario === "long") assert.equal(accepted.receipt.parts[1].replyToId, undefined);
+            await o.onPartialReply({ text: "late" });
+          },
+        },
+      },
+    };
+    await dispatchInbound(ctx, transport, message, () => {}, undefined, undefined, name => ({ label: name }));
+    assert.deepEqual(events, {
+      reuse: ["post:Draft", "edit:Final"],
+      long: ["post:Draft", "edit:" + "x".repeat(3900), "post:tail"],
+      "edit fails": ["post:Draft", "edit:Final", "delete:201", "post:Final"],
+      "both fail": ["post:Draft", "edit:Final", "delete:201"],
+      "no preview": ["post:Final"],
+      error: ["post:Draft", "post:Final", "delete:201"],
+      unchanged: ["post:Draft"],
+    }[scenario], scenario);
+  }
+});

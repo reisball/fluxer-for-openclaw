@@ -367,6 +367,19 @@ Sender filters check the triggering sender. Quoted humans may therefore be outsi
 
 ### Live status cards
 
+Choose `partial` to read the answer while it is being written. The same message first shows activity, then the growing answer, and finally the confirmed text. The initial preview is silent: editing it does not send a new notification. Set `streaming.preview.toolProgress` to `false` for text only (default: `true`). This option applies only to `partial`.
+
+```json
+{
+  "streaming": {
+    "mode": "partial",
+    "preview": { "toolProgress": true }
+  }
+}
+```
+
+The preview uses the normal reply reference, not `statusCardReply`, because Fluxer cannot change it later. The clock, model and activity rows disappear when text takes over. Long replies reuse the preview for the first chunk and post the remaining chunks normally. Media, errors and replies without a usable preview use normal delivery. If a final edit fails, Fluxer must confirm removal of the old preview before sending a replacement. An unconfirmed edit and deletion are reported as a delivery failure rather than risking a duplicate. Summary and recap settings still apply after confirmed delivery.
+
 Set `streaming.mode` to `progress` for one temporary message that OpenClaw updates as the agent works. Cards are off by default. Start with this example on your Fluxer bot to see tool activity, plans and assistant notes.
 
 ```json

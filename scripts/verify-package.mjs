@@ -99,7 +99,9 @@ try {
   assert.deepEqual(cfg.schema.properties.voiceTranscriptReply, { type: "boolean", default: false });
   assert.ok(cfg.uiHints.voiceTranscriptReply.label && cfg.uiHints.voiceTranscriptReply.help);
   assert.deepEqual(legacyFields.streaming, legacyFields.behavior.properties.streaming);
-  assert.deepEqual(legacyFields.streaming.properties.mode.enum, ["off", "progress"]);
+  assert.deepEqual(legacyFields.streaming.properties.mode.enum, ["off", "progress", "partial"]);
+  assert.deepEqual(legacyFields.streaming.properties.preview.properties.toolProgress, { type: "boolean" });
+  assert.ok(cfg.uiHints["streaming.preview.toolProgress"].help);
   assert.deepEqual(legacyFields.behavior.properties.statusCardModel, { type: "boolean" });
   assert.ok(cfg.uiHints["streaming.mode"].help && cfg.uiHints["streaming.progress.commandText"].help);
   assert.deepEqual(cfg.schema.properties.statusCard, {
