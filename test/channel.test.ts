@@ -1179,7 +1179,14 @@ test("community delivery traces require opt-in and confirmed posts, and respect 
     assert.equal(correlationIds.has(id), false);
     correlationIds.add(id);
     for (const row of traces) {
-      assert.deepEqual(Object.keys(row).sort(), ["correlation", "elapsedMs", "event", "level", "service", "timestamp"]);
+      const failure = ["delivery_failed", "delivery_partial", "voice_download_failed"].includes(row.event);
+      assert.deepEqual(Object.keys(row).sort(), ["correlation", "elapsedMs", "event", "level", "service", "timestamp",
+        ...(failure ? ["inputKind", "stage", "reason"] : [])].sort());
+      if (failure) {
+        assert.equal(row.reason, "unknown");
+        assert.equal(row.stage, mode === "voice" ? "voice_download" : "delivery");
+        assert.equal(row.inputKind, mode === "voice" ? "voice" : "text");
+      }
       assert.equal(row.correlation, id);
       assert.ok(Number.isInteger(row.elapsedMs) && row.elapsedMs >= traces[0].elapsedMs);
     }

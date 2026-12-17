@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Identify the input kind, processing stage and safe failure category in [inbound diagnostics](docs/diagnostics.md#identify-a-failed-message). Voice failures now appear at warning level without tracing (#253).
+
 ### Breaking changes
 
 - [Reaction menus](docs/commands.md#reaction-menus) now default to off. Set `behavior.fluxer.reactionMenus.enabled` to `true` to restore menus. Customize individual commands and the selection timeout in the same scope (#237).
