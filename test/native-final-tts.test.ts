@@ -96,7 +96,7 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
         channels: { [channel]: { accounts: { fixture: {
           enabled: true, origin: "https://fixture.fluxer.invalid", token: "fixture-token",
           guildId: "30", requireMention: false,
-          ...(scenario.appendSummary ? { statusCard: "plain" } : { replyToMode: "all" }),
+          ...(scenario.appendSummary ? { behavior: { streaming: { mode: "progress" } } } : { replyToMode: "all" }),
           ...(scenario.caption === undefined ? {} : { captionedFinalText: scenario.caption }),
         } } } },
         plugins: { allow: [providerId, channel], entries: { [providerId]: { enabled: true } } },
@@ -204,7 +204,7 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
           assert.equal(edits.length, 1);
           assert.equal(edits[0].target, "20");
           assert.equal(edits[0].id, "202");
-          assert.match(edits[0].content, /^b\n\nElapsed since dispatch: /);
+          assert.match(edits[0].content, /^b\n\n⏱️ /);
           assert.equal(posts.length, 2);
         });
       } else assert.deepEqual(posts, scenario.uploadUnconfirmed || (scenario.voiceDisabled && !scenario.caption) ? []

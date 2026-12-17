@@ -2,13 +2,15 @@
 
 ## Unreleased
 
+### Breaking changes
+
+- [Migrate 0.3.x status cards](docs/configuration.md#migrate-status-cards-from-03x) to `behavior.streaming` and `behavior.fluxer` (#198). All `statusCard*` keys and `behavior.toolProgressMessages` are removed without aliases. Use `behavior.fluxer.toolProgressMessages` for standalone tool updates. Streaming is available only in behavior scopes.
+
 ### Added
 
-- Stream answers in place with `streaming.mode: partial`. Show tool activity in the same preview or disable it with `streaming.preview.toolProgress: false` (#196).
-
-- Use OpenClaw progress drafts for Fluxer status cards. Enable `streaming.mode` with `progress` and configure tool activity, command display, commentary (#167), narration and row limits per conversation scope. Use `behavior.statusCardModel` to show the selected model.
-- Show plan updates, approvals, file change statistics, subagent activity and context compaction when supplied by OpenClaw. Existing `statusCard` settings use the same renderer.
-- Enable a live elapsed clock with `behavior.statusCardClock` and customize the heading with `streaming.progress.label`. Legacy cards keep the clock by default (#194).
+- Stream answers in place with `behavior.streaming.mode: partial` (#196). Use `behavior.streaming.preview` to hide tool activity or show raw commands. Previews default to command status independently of progress cards.
+- Use OpenClaw progress drafts with `behavior.streaming.mode: progress`. Configure tool activity, command display, commentary (#167), narration and row limits per conversation scope. Cards use native tool icons and can show plans, approvals, file change statistics, subagent activity and context compaction when supplied by OpenClaw.
+- Enable the elapsed clock and selected model with `behavior.fluxer.clock` and `behavior.fluxer.model`. Customize the heading with `behavior.streaming.progress.label` (#194).
 
 ## 0.3.10 — Release candidate
 

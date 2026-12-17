@@ -17,7 +17,7 @@ import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } f
 import { OutboundAttachmentError } from "./outbound-attachment-error.ts";
 import { createStatusCard } from "./status-card.ts";
 import type { AdoptDraft } from "./progress-draft.ts";
-import { statusCardModes, statusCardSummaryPlacements, statusCardToolRows, type ConfirmedFinalReply, type StatusToolPresentation } from "./status-summary.ts";
+import { type ConfirmedFinalReply, type StatusToolPresentation } from "./status-summary.ts";
 import { channel, targetPrefix, accountId, isNamedAccountId } from "./identity.ts";
 
 type CommandAuth = typeof import("openclaw/plugin-sdk/command-auth-native").resolveCommandAuthorizationAsync;
@@ -293,7 +293,7 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
     .map(key => [key, raw[key]]));
   return {
     behaviorConfig: {
-      defaults: named ? mergeBehavior(root?.streaming && { streaming: root.streaming }, root?.behavior) : undefined,
+      defaults: named ? root?.behavior : undefined,
       legacyAccount, account: raw?.behavior,
       dm: named ? mergeBehavior(root?.dm?.behavior, raw?.dm?.behavior) : raw?.dm?.behavior,
       communities: raw?.communities,
@@ -325,12 +325,6 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
     showVoiceTranscript: raw?.showVoiceTranscript === true,
     voiceTranscriptReply: raw?.voiceTranscriptReply === true,
     linkPreview: raw?.linkPreview === undefined ? true : raw.linkPreview,
-    statusCard: raw?.statusCard === undefined ? "off" : raw.statusCard,
-    statusCardReply: raw?.statusCardReply === undefined ? false : raw.statusCardReply,
-    statusCardSummary: raw?.statusCardSummary === undefined ? true : raw.statusCardSummary,
-    statusCardSummaryPlacement: raw?.statusCardSummaryPlacement === undefined ? "append" : raw.statusCardSummaryPlacement,
-    statusCardRecap: raw?.statusCardRecap === undefined ? false : raw.statusCardRecap,
-    statusCardMaxToolRows: raw?.statusCardMaxToolRows === undefined ? statusCardToolRows.default : raw.statusCardMaxToolRows,
     agentId: raw?.agentId,
     logLevel: levels.includes(raw?.logLevel) ? raw.logLevel : "info",
     token: named ? (typeof raw?.token === "string" ? raw.token.trim() : undefined) : env.FLUXER_BOT_TOKEN?.trim(),
@@ -389,17 +383,6 @@ export function configurationError(account: Account) {
     return "agentId must name the intended OpenClaw agent";
   }
   if (typeof account.linkPreview !== "boolean") return "linkPreview must be a boolean";
-  if (!statusCardModes.includes(account.statusCard) || typeof account.statusCardSummary !== "boolean" ||
-      typeof account.statusCardRecap !== "boolean" || typeof account.statusCardReply !== "boolean") {
-    return "invalid status card mode, reply, summary or recap";
-  }
-  if (!statusCardSummaryPlacements.includes(account.statusCardSummaryPlacement)) {
-    return "invalid status card summary placement";
-  }
-  if (!Number.isInteger(account.statusCardMaxToolRows) || account.statusCardMaxToolRows < statusCardToolRows.minimum ||
-      account.statusCardMaxToolRows > statusCardToolRows.maximum) {
-    return "invalid status card tool row limit";
-  }
   if (account.replyToMode !== undefined && !["off", "first", "all"].includes(account.replyToMode)) {
     return "invalid replyToMode";
   }
@@ -1143,8 +1126,11 @@ async function dispatchInboundTurn(
     const behavior = trigger.behavior;
     const mode = behavior?.streaming?.mode;
     const partial = mode === "partial";
-    const cardMode = mode === "off" ? "off" : mode === "progress" || partial ? "icons" : account.statusCard;
-    const sdk = toolPresentation && (cardMode === "plain" || cardMode === "icons" || cardMode === "detailed")
+    const extensions = behavior?.fluxer;
+    const summary = extensions?.summary?.enabled ?? true;
+    const summaryPlacement = extensions?.summary?.placement ?? "append";
+    const recap = extensions?.recap === true;
+    const sdk = toolPresentation && (mode === "progress" || partial)
       ? await import("openclaw/plugin-sdk/channel-outbound") : undefined;
     const captionFinal = account.captionedFinalText === true;
     const holdFinalText = captionFinal && !command &&
@@ -1157,22 +1143,20 @@ async function dispatchInboundTurn(
     assertCommandCurrent();
     // An explicit model callback replaces Core's prefix observer. Compose the
     // SDK pipeline so {model}, {provider} and fallback prefixes still work.
-    const { onModelSelected, ...dispatcherOptions } = sdk && behavior?.statusCardModel
+    const { onModelSelected, ...dispatcherOptions } = sdk && extensions?.model
       ? sdk.createChannelMessageReplyPipeline({ cfg: sender.cfg, channel, accountId, agentId: route.agentId })
       : { onModelSelected: undefined, responsePrefix: undefined };
     const card = sdk && toolPresentation ? createStatusCard({
       sdk, behavior, signal: abortSignal,
-      mode: cardMode, summary: account.statusCardSummary, summaryPlacement: account.statusCardSummaryPlacement,
-      recap: account.statusCardRecap === true, transport,
+      summary, summaryPlacement, recap, transport,
       target: message.channelId, toolPresentation,
       // Fluxer cannot change the reply reference on a later edit.
-      replyTo: partial ? (replyPlan ? replyPlan.peek() : message.id) : account.statusCardReply ? message.id : undefined,
-      toolRowLimit: account.statusCardMaxToolRows,
+      replyTo: partial ? (replyPlan ? replyPlan.peek() : message.id) : extensions?.reply ? message.id : undefined,
       onError: event => log("warn", event),
     }) : undefined;
     const stopTyping = startTyping(transport, message.channelId, log);
-    const wantsRecap = !!card && (account.statusCardSummary || account.statusCardRecap);
-    const appendSummary = !!card && account.statusCardSummary && account.statusCardSummaryPlacement === "append";
+    const wantsRecap = !!card && (summary || recap);
+    const appendSummary = !!card && summary && summaryPlacement === "append";
     let confirmedFinalReply: ConfirmedFinalReply | undefined;
     let lastAcceptedFinalReply: ConfirmedFinalReply | undefined;
     let lastSentFinalText: { id: string; text: string } | undefined;
@@ -1365,7 +1349,7 @@ async function dispatchInboundTurn(
               if (!/\{model(?:full)?\}/i.test(dispatcherOptions.responsePrefix ?? "")) card?.setModel(selection.model);
             },
           }),
-          suppressToolProgressMessages: !(trigger.behavior?.toolProgressMessages ?? !card),
+          suppressToolProgressMessages: !(extensions?.toolProgressMessages ?? !card),
           ...(holdFinalText || partial ? { disableBlockStreaming: true } : {}),
         },
         record: { onRecordError: () => log("warn", "session_record_failed") },
