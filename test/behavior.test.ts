@@ -5,21 +5,21 @@ import { inboundTrigger, resolveAccount, resolveInboundTrigger } from "../src/ch
 
 const config = {
   defaults: { linkPreview: true, replyToMode: "off" },
-  account: { statusCard: "plain" },
+  account: { streaming: { mode: "partial" } },
   communities: { "11": {
     behavior: { requireMention: true },
     channelClasses: { privateText: { requireMention: false }, text: { replyToMode: "first" }, voice: { linkPreview: false } },
-    categories: { "22": { behavior: { statusCard: "icons" } } },
-    rooms: { "33": { behavior: { statusCard: "off" } } },
+    categories: { "22": { behavior: { streaming: { mode: "progress" } } } },
+    rooms: { "33": { behavior: { streaming: { mode: "off" } } } },
   } },
 } as const;
 
 test("inherits each setting across type, category and room independently", () => {
   const target = { guildId: "11", channelId: "33", metadata: { kind: "text" as const, categoryId: "22" } };
   assert.deepEqual(behaviorOverrides(config, { ...target, metadata: { ...target.metadata, textVisibility: "private" } }), {
-    linkPreview: true, replyToMode: "off", statusCard: "off", requireMention: false,
+    linkPreview: true, replyToMode: "off", streaming: { mode: "off" }, requireMention: false,
   });
-  assert.equal(behaviorOverrides(config, { ...target, channelId: "34" }).statusCard, "icons");
+  assert.equal(behaviorOverrides(config, { ...target, channelId: "34" }).streaming?.mode, "progress");
   assert.equal(behaviorOverrides(config, { ...target, metadata: { kind: "voice" } }).linkPreview, false);
   assert.equal(behaviorOverrides(config, { ...target, metadata: undefined }).requireMention, true);
   assert.equal(behaviorOverrides(config, { ...target, guildId: undefined }).requireMention, undefined);
@@ -47,21 +47,20 @@ function namedAccount(defaults: object, settings: object) {
 }
 
 test("more specific legacy keys beat plugin defaults, but new keys win at the same scope", () => {
-  const account = namedAccount({ statusCard: "off", linkPreview: true, requireMention: true }, {
-    statusCard: "detailed", linkPreview: false, channels: { "33": { requireMention: false } },
+  const account = namedAccount({ linkPreview: true, requireMention: true }, {
+    linkPreview: false, channels: { "33": { requireMention: false } },
     communities: { "11": { behavior: { requireMention: true } } },
   });
   const result = inboundTrigger(msg, account, "55");
   assert.equal(result?.requireMention, false);
-  assert.equal(result?.behavior?.statusCard, "detailed");
   assert.equal(result?.behavior?.linkPreview, false);
-  const updated = namedAccount({ statusCard: "off", requireMention: true }, {
-    statusCard: "detailed", channels: { "33": { requireMention: false } },
-    behavior: { statusCard: "plain" },
+  const updated = namedAccount({ linkPreview: true, requireMention: true }, {
+    linkPreview: false, channels: { "33": { requireMention: false } },
+    behavior: { linkPreview: true },
     communities: { "11": { rooms: { "33": { behavior: { requireMention: true } } } } },
   });
   assert.equal(inboundTrigger(msg, updated, "55"), undefined);
-  assert.equal(inboundTrigger({ ...msg, mentionedIds: ["55"] }, updated, "55")?.behavior?.statusCard, "plain");
+  assert.equal(inboundTrigger({ ...msg, mentionedIds: ["55"] }, updated, "55")?.behavior?.linkPreview, true);
 });
 
 test("global mention defaults do not disable the named bot's legacy scoped private opt-in", async () => {
@@ -88,10 +87,10 @@ test("confirmed private text has the same class regardless of mention and unrela
   for (const mentionFreePrivateChannels of [false, true]) {
     const account = namedAccount({}, {
       requireMention: false, mentionFreePrivateChannels, mentionFreePrivateChannelGuildIds: ["12"],
-      communities: { "11": { channelClasses: { text: { statusCard: "icons" } } } },
+      communities: { "11": { channelClasses: { text: { streaming: { mode: "progress" } } } } },
     });
     for (const mentionedIds of [[], ["55"]]) {
-      assert.equal((await resolveInboundTrigger({ ...msg, mentionedIds }, account, transport))?.behavior?.statusCard, undefined);
+      assert.equal((await resolveInboundTrigger({ ...msg, mentionedIds }, account, transport))?.behavior?.streaming, undefined);
     }
   }
   assert.deepEqual(calls, [true, true, true, true]);
@@ -100,9 +99,9 @@ test("confirmed private text has the same class regardless of mention and unrela
 test("failed metadata ignores class and category but preserves explicit room settings", async () => {
   const account = namedAccount({}, {
     communities: { "11": {
-      behavior: { requireMention: true, statusCard: "off" },
+      behavior: { requireMention: true, streaming: { mode: "off" } },
       channelClasses: { privateText: { requireMention: false }, text: { requireMention: false } },
-      categories: { "22": { behavior: { statusCard: "icons" } } },
+      categories: { "22": { behavior: { streaming: { mode: "progress" } } } },
       rooms: { "33": { behavior: { linkPreview: false } } },
     } },
   });
@@ -113,23 +112,24 @@ test("failed metadata ignores class and category but preserves explicit room set
   assert.equal(await resolveInboundTrigger(msg, account, transport), undefined);
   const mentioned = { ...msg, mentionedIds: ["55"] };
   assert.deepEqual((await resolveInboundTrigger(mentioned, account, transport))?.behavior,
-    { requireMention: true, statusCard: "off", linkPreview: false });
+    { requireMention: true, streaming: { mode: "off" }, linkPreview: false });
 });
 
 test("explicit room tool progress overrides inherited false", () => {
-  const account = namedAccount({ toolProgressMessages: false }, {
+  const account = namedAccount({ fluxer: { toolProgressMessages: false } }, {
     requireMention: false,
-    communities: { "11": { rooms: { "33": { behavior: { toolProgressMessages: true } } } } },
+    communities: { "11": { rooms: { "33": { behavior: { fluxer: { toolProgressMessages: true } } } } } },
   });
-  assert.equal(inboundTrigger(msg, account, "55")?.behavior?.toolProgressMessages, true);
-  assert.equal(inboundTrigger({ ...msg, channelId: "34" }, account, "55")?.behavior?.toolProgressMessages, false);
+  assert.equal(inboundTrigger(msg, account, "55")?.behavior?.fluxer?.toolProgressMessages, true);
+  assert.equal(inboundTrigger({ ...msg, channelId: "34" }, account, "55")?.behavior?.fluxer?.toolProgressMessages, false);
 });
 
 const dm = { ...msg, scope: "direct" as const, guildId: undefined };
 const sharedDm = {
-  replyToMode: "off", linkPreview: false, includeReplyContext: true, toolProgressMessages: false,
-  statusCard: "icons", statusCardReply: true, statusCardSummary: false, statusCardSummaryPlacement: "reply",
-  statusCardRecap: true, statusCardCommentary: true, statusCardMaxToolRows: 2, showVoiceTranscript: true, voiceTranscriptReply: false,
+  replyToMode: "off", linkPreview: false, includeReplyContext: true,
+  streaming: { mode: "progress", progress: { commentary: true, maxLines: 2 } },
+  fluxer: { reply: true, summary: { enabled: false, placement: "reply" }, recap: true, toolProgressMessages: false },
+  showVoiceTranscript: true, voiceTranscriptReply: false,
   captionedFinalText: true,
 };
 
@@ -154,15 +154,15 @@ test("shared DM behavior applies to default and named bots without enabling DMs 
 
 test("DM fields fall back independently from account DM to shared DM to existing bot behavior", () => {
   const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
-    behavior: { linkPreview: true, statusCard: "off" },
+    behavior: { linkPreview: true, streaming: { mode: "off" } },
     dm: { behavior: { replyToMode: "off", linkPreview: false, showVoiceTranscript: true } },
     accounts: { alpha: {
-      dmPolicy: "pairing", statusCard: "plain", includeReplyContext: true,
-      behavior: { replyToMode: "all", linkPreview: true, statusCard: "icons" },
+      dmPolicy: "pairing", includeReplyContext: true,
+      behavior: { replyToMode: "all", linkPreview: true, streaming: { mode: "progress" } },
       dm: { behavior: { replyToMode: "first", showVoiceTranscript: false } },
     } },
   } } }, {}, "alpha");
-  const ordinary = { replyToMode: "all", linkPreview: true, statusCard: "icons", includeReplyContext: true };
+  const ordinary = { replyToMode: "all", linkPreview: true, streaming: { mode: "progress" }, includeReplyContext: true };
   assert.deepEqual(inboundTrigger(dm, account, "55")?.behavior,
     { ...ordinary, replyToMode: "first", linkPreview: false, showVoiceTranscript: false });
   assert.deepEqual(inboundTrigger({ ...msg, mentionedIds: ["55"] }, account, "55")?.behavior, ordinary);
@@ -201,55 +201,73 @@ test("shared and account DM reactions override bot behavior without affecting co
   assert.deepEqual(inboundTrigger({ ...msg, mentionedIds: ["55"] }, account, "55")?.behavior, ordinary);
 });
 
-test("card commentary is independently inherited and can be disabled per room and DM", () => {
-  const account = namedAccount({ statusCardCommentary: true, statusCard: "icons" }, {
-    dmPolicy: "pairing", dm: { behavior: { statusCardCommentary: false } },
-    communities: { "11": { rooms: { "33": { behavior: { statusCardCommentary: false } } } } },
-  });
-  assert.equal(inboundTrigger(msg, account, "55")?.behavior?.statusCardCommentary, false);
-  assert.equal(inboundTrigger({ ...msg, channelId: "34" }, account, "55")?.behavior?.statusCardCommentary, true);
-  assert.equal(inboundTrigger(dm, account, "55")?.behavior?.statusCardCommentary, false);
+test("Fluxer settings inherit per field, including false and independent summary placement", () => {
+  const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
+    behavior: { fluxer: { clock: true, model: true, summary: { enabled: true, placement: "append" } } },
+    dm: { behavior: { fluxer: { summary: { placement: "reply" } } } },
+    accounts: { alpha: {
+      behavior: { fluxer: { reply: true, recap: true } },
+      dmPolicy: "pairing", dm: { behavior: { fluxer: { reply: false, summary: { enabled: false } } } },
+      communities: { "11": {
+        behavior: { fluxer: { clock: false } },
+        channelClasses: { text: { fluxer: { model: false } } },
+        categories: { "22": { behavior: { fluxer: { summary: { enabled: false } } } } },
+        rooms: { "33": { behavior: { fluxer: { recap: false, summary: { placement: "reply" } } } } },
+      } },
+    } },
+  } } }, {}, "alpha");
+  const inRoom = (channelId: string) => behaviorOverrides(account.behaviorConfig, { guildId: "11", channelId,
+    metadata: { kind: "text", textVisibility: "visible", categoryId: "22" } }).fluxer;
+  assert.deepEqual(inRoom("33"), { clock: false, model: false, reply: true, recap: false,
+    summary: { enabled: false, placement: "reply" } });
+  assert.deepEqual(inRoom("34"), { clock: false, model: false, reply: true, recap: true,
+    summary: { enabled: false, placement: "append" } });
+  assert.deepEqual(inboundTrigger(dm, account, "55")?.behavior?.fluxer, { clock: true, model: true,
+    reply: false, recap: true, summary: { enabled: false, placement: "reply" } });
 });
 
 test("streaming inherits by field across bot, community, class, category, room and DM", () => {
   const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
-    streaming: { mode: "progress", progress: { commandText: "raw", narration: true, maxLines: 6 } },
-    behavior: { statusCardClock: true, statusCardModel: true, streaming: { progress: { commentary: true } } },
+    behavior: { streaming: { mode: "progress", progress: {
+      commandText: "raw", narration: true, maxLines: 6, commentary: true,
+    } } },
     dm: { behavior: { streaming: { progress: { commandText: "status" } } } },
     accounts: { alpha: {
-      streaming: { progress: { maxLines: 12 } }, dmPolicy: "pairing",
-      dm: { behavior: { statusCardClock: false, statusCardModel: false, streaming: { progress: { narration: false } } } },
+      behavior: { streaming: { progress: { maxLines: 12 } } }, dmPolicy: "pairing",
+      dm: { behavior: { streaming: { progress: { narration: false, commentary: false } } } },
       communities: { "11": {
         behavior: { streaming: { progress: { maxLineChars: 80 } } },
         channelClasses: { text: { streaming: { progress: { commandText: "status" } } } },
         categories: { "22": { behavior: { streaming: { progress: { commentary: false } } } } },
-        rooms: { "33": { behavior: { streaming: { mode: "off" } } },
-          "34": { behavior: { statusCard: "off" } } },
+        rooms: { "33": { behavior: { streaming: { mode: "off" } } } },
       } },
     } },
   } } }, {}, "alpha");
   const inRoom = (channelId: string) => behaviorOverrides(account.behaviorConfig, { guildId: "11", channelId,
     metadata: { kind: "text", textVisibility: "visible", categoryId: "22" } });
-  assert.equal(inRoom("33").streaming?.mode, "off");
-  assert.equal(inRoom("34").streaming?.mode, undefined);
-  assert.equal(inRoom("34").statusCard, "off");
-  assert.deepEqual(inRoom("35"), { statusCardClock: true, statusCardModel: true, streaming: { mode: "progress", progress: {
-    commentary: false, maxLineChars: 80, commandText: "status", narration: true, maxLines: 12,
-  } } });
-  assert.deepEqual(inboundTrigger(dm, account, "55")?.behavior, { statusCardClock: false, statusCardModel: false, streaming: {
-    mode: "progress", progress: { commentary: true, maxLines: 12, commandText: "status", narration: false },
+  const progress = { commentary: false, maxLineChars: 80, commandText: "status", narration: true, maxLines: 12 };
+  assert.deepEqual(inRoom("33"), { streaming: { mode: "off", progress } });
+  assert.deepEqual(inRoom("34"), { streaming: { mode: "progress", progress } });
+  assert.deepEqual(inboundTrigger(dm, account, "55")?.behavior, { streaming: {
+    mode: "progress", progress: { commentary: false, maxLines: 12, commandText: "status", narration: false },
   } });
 });
 
-test("partial preview activity inherits independently of mode and progress labels", () => {
-  const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
-    streaming: { mode: "partial", preview: { toolProgress: false }, progress: { label: "Checking" } },
-    accounts: { alpha: { streaming: { preview: {} }, communities: { "11": {
-      rooms: { "33": { behavior: { streaming: { preview: { toolProgress: true } } } } },
-    } } } },
-  } } }, {}, "alpha");
-  for (const channelId of ["33", "34"]) {
-    assert.deepEqual(behaviorOverrides(account.behaviorConfig, { guildId: "11", channelId }).streaming,
-      { mode: "partial", preview: { toolProgress: channelId === "33" }, progress: { label: "Checking" } });
-  }
+test("partial preview fields inherit independently of progress command text and activity", () => {
+  const progress = { label: "Checking", commandText: "raw", toolProgress: true };
+  const account = namedAccount({ streaming: { mode: "partial", progress } }, {
+    behavior: { streaming: { preview: { toolProgress: false } } },
+    communities: { "11": {
+      behavior: { streaming: { preview: { commandText: "raw" } } },
+      rooms: {
+        "33": { behavior: { streaming: { preview: { commandText: "status" } } } },
+        "34": { behavior: { streaming: { preview: { toolProgress: true } } } },
+      },
+    } },
+  });
+  const preview = (guildId: string, channelId: string) =>
+    behaviorOverrides(account.behaviorConfig, { guildId, channelId }).streaming;
+  assert.deepEqual(preview("11", "33"), { mode: "partial", progress, preview: { toolProgress: false, commandText: "status" } });
+  assert.deepEqual(preview("11", "34"), { mode: "partial", progress, preview: { toolProgress: true, commandText: "raw" } });
+  assert.deepEqual(preview("12", "33"), { mode: "partial", progress, preview: { toolProgress: false } });
 });

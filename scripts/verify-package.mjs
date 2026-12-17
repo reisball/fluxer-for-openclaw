@@ -98,25 +98,32 @@ try {
   assert.ok(cfg.uiHints.showVoiceTranscript.label && cfg.uiHints.showVoiceTranscript.help);
   assert.deepEqual(cfg.schema.properties.voiceTranscriptReply, { type: "boolean", default: false });
   assert.ok(cfg.uiHints.voiceTranscriptReply.label && cfg.uiHints.voiceTranscriptReply.help);
-  assert.deepEqual(legacyFields.streaming, legacyFields.behavior.properties.streaming);
-  assert.deepEqual(legacyFields.streaming.properties.mode.enum, ["off", "progress", "partial"]);
-  assert.deepEqual(legacyFields.streaming.properties.preview.properties.toolProgress, { type: "boolean" });
-  assert.ok(cfg.uiHints["streaming.preview.toolProgress"].help);
-  assert.deepEqual(legacyFields.behavior.properties.statusCardModel, { type: "boolean" });
-  assert.ok(cfg.uiHints["streaming.mode"].help && cfg.uiHints["streaming.progress.commandText"].help);
-  assert.deepEqual(cfg.schema.properties.statusCard, {
-    type: "string", enum: ["off", "plain", "icons", "detailed"], default: "off",
+  const { streaming, fluxer } = dmFields;
+  for (const key of ["streaming", "fluxer", "toolProgressMessages"]) {
+    assert.ok(!Object.hasOwn(legacyFields, key), key);
+  }
+  assert.ok(!Object.hasOwn(dmFields, "toolProgressMessages"));
+  assert.doesNotMatch(JSON.stringify(cfg), /statusCard/);
+  assert.deepEqual(streaming.properties.mode.enum, ["off", "progress", "partial"]);
+  assert.deepEqual(streaming.properties.preview, {
+    type: "object", additionalProperties: false, properties: {
+      toolProgress: { type: "boolean" }, commandText: { type: "string", enum: ["status", "raw"] },
+    },
   });
-  assert.deepEqual(cfg.schema.properties.statusCardReply, { type: "boolean", default: false });
-  assert.ok(cfg.uiHints.statusCardReply.label && cfg.uiHints.statusCardReply.help);
-  assert.deepEqual(cfg.schema.properties.statusCardSummary, { type: "boolean", default: true });
-  assert.deepEqual(cfg.schema.properties.statusCardSummaryPlacement, {
-    type: "string", enum: ["reply", "append"], default: "append",
+  assert.deepEqual(fluxer, {
+    type: "object", additionalProperties: false, properties: {
+      clock: { type: "boolean" }, model: { type: "boolean" }, reply: { type: "boolean" },
+      recap: { type: "boolean" }, toolProgressMessages: { type: "boolean" },
+      summary: { type: "object", additionalProperties: false, properties: {
+        enabled: { type: "boolean" }, placement: { type: "string", enum: ["append", "reply"] },
+      } },
+    },
   });
-  assert.ok(cfg.uiHints.statusCardSummaryPlacement.help);
-  assert.deepEqual(cfg.schema.properties.statusCardRecap, { type: "boolean", default: false });
-  assert.deepEqual(cfg.schema.properties.statusCardMaxToolRows, { type: "integer", minimum: 1, maximum: 12, default: 5 });
-  assert.ok(cfg.uiHints.statusCard.help && cfg.uiHints.statusCardSummary.help && cfg.uiHints.statusCardRecap.help && cfg.uiHints.statusCardMaxToolRows.help);
+  for (const key of ["streaming.mode", "streaming.preview.toolProgress", "streaming.preview.commandText",
+    "streaming.progress.commandText", "fluxer.clock", "fluxer.model", "fluxer.reply", "fluxer.recap",
+    "fluxer.toolProgressMessages", "fluxer.summary.enabled", "fluxer.summary.placement"]) {
+    assert.ok(cfg.uiHints["behavior." + key]?.help, key);
+  }
   assert.deepEqual(cfg.schema.properties.inboundAttachments, {
     type: "object", additionalProperties: false, properties: {
       maxCount: { type: "integer", minimum: 1, maximum: 50, default: 50 },

@@ -399,12 +399,9 @@ let status = {};
 const inbound = Promise.withResolvers();
 const resolved = plugin.config.resolveAccount(cfg);
 assert.equal(resolved.showVoiceTranscript, false);
-assert.equal(resolved.statusCard, "off");
-assert.equal(resolved.statusCardSummary, true);
-assert.equal(resolved.statusCardSummaryPlacement, "append");
-resolved.statusCardSummaryPlacement = "reply";
-assert.equal(resolved.statusCardRecap, false);
-assert.equal(resolved.statusCardMaxToolRows, 5);
+assert.equal(resolved.behaviorConfig.account?.streaming, undefined);
+assert.equal(resolved.behaviorConfig.account?.fluxer, undefined);
+
 const started = plugin.gateway.startAccount({
   cfg, accountId: "default", account: resolved, abortSignal: controller.signal,
   getStatus: () => status, setStatus: (s) => { status = s; },
@@ -437,17 +434,15 @@ const started = plugin.gateway.startAccount({
         }
         if (ctxPayload.MessageSid === "11" || ctxPayload.MessageSid === "12") {
           replyOptions.onPreparedAgentRunStart({ runId: "fixture", transcriptStart: null });
-          if (ctxPayload.MessageSid === "11") {
-            assert.equal(replyOptions.commentaryProgressEnabled, true);
-            assert.equal(replyOptions.shouldDeliverCommentaryPayloads(), false);
-          } else {
-            assert.equal(replyOptions.shouldDeliverCommentaryPayloads, undefined);
-          }
+          assert.equal(replyOptions.commentaryProgressEnabled, ctxPayload.MessageSid === "11");
+          assert.equal(replyOptions.shouldDeliverCommentaryPayloads(), false);
           assert.equal(replyOptions.onItemEvent({ kind: "preamble", itemId: "note",
             phase: "end", progressText: "Checking public references" }), false);
           replyOptions.onItemEvent({ kind: "preamble", itemId: "later", phase: "update", progressText: "Partial text" });
+          replyOptions.onItemEvent({ kind: "tool", toolCallId: "hidden", phase: "start", name: "web_search",
+            status: "running", hideFromChannelProgress: true, meta: "private search arguments" });
           replyOptions.onItemEvent({ kind: "tool", toolCallId: "alpha", phase: "update", name: "web_search",
-            status: "running", ...(ctxPayload.MessageSid === "12" ? { progressText: "Checking sources", meta: "private search arguments" } : {}) });
+            status: "running", ...(ctxPayload.MessageSid === "12" ? { progressText: "Checking sources", meta: "public example query" } : {}) });
           for (let i = 0; i < 7; i++) {
             replyOptions.onItemEvent({ kind: "tool", toolCallId: "extra-" + i,
               phase: "start", name: "web_search", status: "running" });
@@ -809,9 +804,8 @@ try {
   // and delivery observer. Only progress and model reply production are faked.
   resolved.behaviorConfig.account = {
     streaming: { mode: "progress", progress: { commentary: true, toolProgress: true, maxLines: 10 } },
+    fluxer: { recap: true, summary: { placement: "reply" } },
   };
-  resolved.statusCardRecap = true;
-  resolved.statusCardMaxToolRows = 8;
   cfg.messages = { ackReaction: "💜", statusReactions: { enabled: true } };
   socket.message("11");
   await waitFor(() => posts.length === 10 && deletes.length === 1);
@@ -843,18 +837,20 @@ try {
   assert.deepEqual(summary.allowed_mentions, { parse: [], replied_user: false });
 
   assert.doesNotMatch(summary.content, /Checking public references/);
-  delete resolved.behaviorConfig.account;
-  resolved.statusCard = "detailed";
-  resolved.statusCardReply = true;
-  resolved.statusCardSummaryPlacement = "append";
+  resolved.behaviorConfig.account = {
+    streaming: { mode: "progress", progress: { commentary: false, toolProgress: true, maxLines: 10 } },
+    fluxer: { reply: true, recap: true },
+  };
   socket.message("12");
   await waitFor(() => posts.length === 14 && deletes.length === 2 && edits.length === 1);
   assert.deepEqual(traffic.slice(11), ["POST 110", "POST 111", "POST 112", "DELETE 110", "PATCH 112", "POST 113"]);
-  const detailed = JSON.parse(posts[10]);
-  assert.equal(detailed.message_reference.message_id, "12");
-  assert.deepEqual(detailed.allowed_mentions, { parse: [], replied_user: false });
-  assert.match(detailed.content, /🔎 Web Search: Checking sources/);
-  assert.doesNotMatch(detailed.content, /private search arguments|Checking public references/);
+  const linkedCard = JSON.parse(posts[10]);
+  assert.equal(linkedCard.message_reference.message_id, "12");
+  assert.deepEqual(linkedCard.allowed_mentions, { parse: [], replied_user: false });
+  // With commentary off the SDK uses a completed preamble as the headline.
+  assert.match(linkedCard.content, /^Checking public references/);
+  assert.match(linkedCard.content, /🔎 Web Search: public example query/);
+  assert.doesNotMatch(linkedCard.content, /private search arguments|Partial text|💬/);
   assert.equal(JSON.parse(posts[11]).content, firstFinalChunk);
   assert.equal(JSON.parse(posts[12]).content, "reply");
   assert.match(edits[0].content, /^reply\n\n⏱️ [0-9:]+ · 8 calls$/);
@@ -865,7 +861,7 @@ try {
   assert.doesNotMatch(separateRecap.content, /⏱️/);
 
   failVoice = false;
-  resolved.statusCard = "off";
+  delete resolved.behaviorConfig.account;
   const assertImage = async (position, reply, caption, names = ["image-1.png"], flags = 4) => {
     const form = posts[position];
     assert.ok(form instanceof FormData);
@@ -1485,8 +1481,10 @@ for (const [mode, accountId] of [
   const withQuote = mode !== undefined;
   const withCard = mode === "first";
   const settings = { ...cfg.channels[channel], replyToMode: mode,
-    includeReplyContext: withQuote, statusCard: withCard ? "plain" : "off", statusCardSummary: false,
-    statusCardReply: named, statusCardRecap: withCard, botAllowFrom: ["57"],
+    includeReplyContext: withQuote, behavior: {
+      streaming: { mode: withCard ? "progress" : "off", progress: { toolProgress: true } },
+      fluxer: { reply: named, recap: withCard, summary: { enabled: false } },
+    }, botAllowFrom: ["57"],
   };
   const modeConfig = {
     ...cfg, channels: { [channel]: named

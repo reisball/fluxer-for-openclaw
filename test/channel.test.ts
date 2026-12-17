@@ -409,38 +409,15 @@ test("bots require exact IDs and have an independent mention policy", () => {
   assert.equal(inboundTrigger({ ...bot, senderId: "44" }, { ...admitted, botRequireMention: false }, "44"), undefined);
 });
 
-test("status options default off and reject invalid account settings", () => {
-  assert.equal(account.statusCard, "off");
-  assert.equal(account.statusCardRecap, false);
-  assert.equal(account.statusCardMaxToolRows, 5);
-  const withLimit = (limit: unknown) => resolveAccount({
-    channels: { "fluxer-for-openclaw": { ...config.channels["fluxer-for-openclaw"], statusCardMaxToolRows: limit } },
-  }, { FLUXER_BOT_TOKEN: "fixture-token" });
-  for (const limit of [1, 8, 12]) {
-    assert.equal(withLimit(limit).statusCardMaxToolRows, limit);
-    assert.equal(configurationError(withLimit(limit)), undefined);
+test("no card is enabled by default or by removed account keys", () => {
+  for (const extra of [{}, { statusCard: "icons", statusCardReply: true }]) {
+    const resolved = resolveAccount({
+      channels: { [channel]: { ...config.channels[channel], ...extra } },
+    }, { FLUXER_BOT_TOKEN: "fixture-token" });
+    const behavior = inboundTrigger(message, resolved, "44")?.behavior;
+    assert.equal(behavior?.streaming, undefined);
+    assert.equal(behavior?.fluxer, undefined);
   }
-  for (const limit of [null, "8", 0, 1.5, 13]) {
-    assert.match(configurationError(withLimit(limit))!, /status card tool row limit/);
-  }
-  assert.equal(account.statusCardReply, false);
-  assert.equal(configurationError({ ...account, statusCard: "detailed", statusCardReply: true }), undefined);
-  assert.match(configurationError({ ...account, statusCardReply: null })!, /status card/);
-  assert.match(configurationError({ ...account, statusCard: null })!, /status card/);
-  assert.match(configurationError({ ...account, statusCard: "other" })!, /status card/);
-  assert.equal(account.statusCardSummary, true);
-  assert.equal(account.statusCardSummaryPlacement, "append");
-  for (const placement of ["append", "reply", null, "invalid", true]) {
-    const configured = resolveAccount({
-      channels: { "fluxer-for-openclaw": { ...config.channels["fluxer-for-openclaw"], statusCardSummaryPlacement: placement } },
-    }, { FLUXER_BOT_TOKEN: "fixture.token" });
-    assert.equal(configured.statusCardSummaryPlacement, placement);
-    if (placement === "append" || placement === "reply") assert.equal(configurationError(configured), undefined);
-    else assert.match(configurationError(configured)!, /invalid status card summary placement/);
-  }
-  assert.equal(account.statusCardRecap, false);
-  assert.match(configurationError({ ...account, statusCardSummary: "false" })!, /status card/);
-  assert.match(configurationError({ ...account, statusCardRecap: "true" })!, /status card/);
 });
 
 let hasProgressSdk = true;
@@ -465,9 +442,10 @@ test("inbound status writes stay bound to their own destination and never block 
     },
     async deleteMessage(...args: string[]) { deleted.push(args); },
   } as any;
-  const makeContext = (statusCard: string, toolProgressMessages?: boolean) => ({
-    account: { ...account, statusCard, statusCardSummary: false, channelId: undefined,
-      behaviorConfig: { account: { toolProgressMessages } } }, cfg: config,
+  const makeContext = (mode: string, toolProgressMessages?: boolean) => ({
+    account: { ...account, channelId: undefined,
+      behaviorConfig: { account: { streaming: { mode, progress: { toolProgress: true } },
+        fluxer: { toolProgressMessages, summary: { enabled: false } } } } }, cfg: config,
     channelRuntime: {
       routing: { resolveAgentRoute: ({ peer }: any) => ({
         agentId: account.agentId, matchedBy: "binding.peer", sessionKey: "fixture:" + peer.id,
@@ -475,9 +453,9 @@ test("inbound status writes stay bound to their own destination and never block 
       inbound: {
         buildContext: (facts: any) => facts,
         dispatch: async ({ replyOptions, delivery, ctxPayload }: any) => {
-          assert.equal(Boolean(replyOptions.onItemEvent), statusCard !== "off");
+          assert.equal(Boolean(replyOptions.onItemEvent), mode !== "off");
           assert.equal(replyOptions.suppressToolProgressMessages, toolProgressMessages === undefined
-            ? statusCard !== "off" : !toolProgressMessages);
+            ? mode !== "off" : !toolProgressMessages);
           if (replyOptions.onItemEvent) {
             assert.equal(replyOptions.progressRequiresReply, true);
             assert.equal(replyOptions.allowProgressCallbacksWhenSourceDeliverySuppressed, undefined);
@@ -495,7 +473,7 @@ test("inbound status writes stay bound to their own destination and never block 
   const run = (channelId: string, id: string, mode: string, toolProgressMessages?: boolean) =>
     dispatchInbound(makeContext(mode, toolProgressMessages), transport, { ...message, channelId, id },
       (_level, event) => reports.push(event), undefined, undefined, name => ({ label: name }));
-  await Promise.all([run("22", "101", "plain"), run("23", "102", "icons"), run("24", "103", "off")]);
+  await Promise.all([run("22", "101", "progress"), run("23", "102", "progress"), run("24", "103", "off")]);
   assert.deepEqual(sent.filter(e => e[1].startsWith("Reply")).sort(), [
     ["22", "Reply 101", "101"], ["23", "Reply 102", "102"], ["24", "Reply 103", "103"],
   ]);
@@ -505,7 +483,7 @@ test("inbound status writes stay bound to their own destination and never block 
   assert.deepEqual(deleted, [["22", "202"]]);
   assert.equal(reports.filter(e => e === "status_card_delivery_failed").length, 1);
   assert.ok(!reports.includes("reply_delivery_failed"));
-  for (const mode of ["off", "icons"]) {
+  for (const mode of ["off", "progress"]) {
     for (const enabled of [false, true]) await run("22", "104", mode, enabled);
   }
 });
@@ -612,10 +590,17 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
         },
       } as any;
       const ctx = {
-        account: { ...account, statusCard: "icons", ...(cardReply ? { statusCardReply: true } : {}),
-          statusCardSummary: !["details only", "neither", "append without summary"].includes(scenario),
-          statusCardSummaryPlacement: scenario === "append" ? account.statusCardSummaryPlacement : append ? "append" : "reply",
-          statusCardRecap: ["both", "details only", "append and recap", "append ambiguous edit"].includes(scenario) },
+        account: { ...account, behaviorConfig: { account: {
+          streaming: { mode: "progress", progress: { toolProgress: true } },
+          fluxer: {
+            reply: cardReply, clock: true,
+            summary: {
+              enabled: !["details only", "neither", "append without summary"].includes(scenario),
+              placement: scenario === "append" ? undefined : append ? "append" : "reply",
+            },
+            recap: ["both", "details only", "append and recap", "append ambiguous edit"].includes(scenario),
+          },
+        } } },
         cfg: config,
         channelRuntime: {
           routing: { resolveAgentRoute: () => ({
@@ -871,11 +856,11 @@ test("DM behavior controls references across text chunks and voice, and tool pro
   const mediaUrl = mockMultipartDeliverySdk(t);
   const dm = { ...message, scope: "direct" as const, guildId: undefined, channelId: "77", mentionedIds: [] };
   for (const [mode, shared, local, refs, suppress] of [
-    ["unset", { toolProgressMessages: false }, {}, [dm.id, dm.id, dm.id], true],
+    ["unset", { fluxer: { toolProgressMessages: false } }, {}, [dm.id, dm.id, dm.id], true],
     ["off", { replyToMode: "off" }, {}, [undefined, undefined, undefined], false],
     ["first", { replyToMode: "all" }, { replyToMode: "first" }, [dm.id, undefined, undefined], false],
-    ["all", { replyToMode: "off", toolProgressMessages: false },
-      { replyToMode: "all", toolProgressMessages: true }, [dm.id, dm.id, dm.id], false],
+    ["all", { replyToMode: "off", fluxer: { toolProgressMessages: false } },
+      { replyToMode: "all", fluxer: { toolProgressMessages: true } }, [dm.id, dm.id, dm.id], false],
   ] as const) {
     await t.test(mode, async () => {
       const cfg = { channels: { [channel]: {
@@ -1309,8 +1294,8 @@ test("native progress observes fallback without replacing response prefixes or t
   mockDeliverySdk(t);
   for (const prefix of ["{model}", "{provider}"]) {
     const cfg = { ...config, messages: { responsePrefix: prefix }, channels: { [channel]: {
-      ...config.channels[channel], streaming: { mode: "progress", progress: { toolProgress: true } },
-      behavior: { statusCardModel: true, statusCardSummary: false, toolProgressMessages: true },
+      ...config.channels[channel], behavior: { streaming: { mode: "progress", progress: { toolProgress: true } },
+        fluxer: { model: true, summary: { enabled: false }, toolProgressMessages: true } },
     } } };
     const events: string[] = [];
     let retired: (() => void) | undefined;
@@ -1363,7 +1348,7 @@ test("partial finalization respects reply references, chunk receipts and deliver
   mockDeliverySdk(t);
   for (const scenario of ["reuse", "long", "edit fails", "both fail", "no preview", "error", "unchanged", "interleaved", "timeout", "rejected"]) {
     const cfg = { ...config, channels: { [channel]: { ...config.channels[channel], replyToMode: scenario === "interleaved" ? "all" : "first",
-      streaming: { mode: "partial", preview: { toolProgress: false } }, statusCardSummary: false } } };
+      behavior: { streaming: { mode: "partial", preview: { toolProgress: false } }, fluxer: { summary: { enabled: false } } } } } };
     const events: string[] = [];
     let posts = 0;
     const transport = {

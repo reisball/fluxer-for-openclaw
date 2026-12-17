@@ -1,10 +1,6 @@
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { messageTextLimit, type Transport } from "./transport.ts";
 
-export const statusCardModes = ["off", "plain", "icons", "detailed"] as const;
-export const statusCardSummaryPlacements = ["reply", "append"] as const;
-export const statusCardToolRows = { default: 5, minimum: 1, maximum: 12 } as const;
-type StatusCardMode = typeof statusCardModes[number];
 type Item = Parameters<NonNullable<GetReplyOptions["onItemEvent"]>>[0];
 type ToolStatus = "Running" | "Succeeded" | "Failed" | "Blocked" | "Skipped" | "Cancelled" | "Unknown";
 export type ConfirmedFinalReply = { id: string; text?: string };
@@ -53,9 +49,8 @@ function readToolStatus(item: Item): ToolStatus | undefined {
 }
 
 export type SummaryOptions = {
-  mode: Exclude<StatusCardMode, "off">;
   summary: boolean;
-  summaryPlacement?: typeof statusCardSummaryPlacements[number];
+  summaryPlacement?: "append" | "reply";
   recap: boolean;
   transport: Pick<Transport, "send" | "editText" | "deleteMessage" | "signal">;
   target: string;
@@ -65,19 +60,16 @@ export type SummaryOptions = {
 };
 
 export function createStatusSummary(params: SummaryOptions) {
-  const { mode, summary, recap, transport, target } = params;
+  const { summary, recap, transport, target } = params;
   const startedAt = performance.now();
   const tools = new Map<string, ToolRow>();
-  const icons = mode !== "plain";
-  const renderTool = (row: ToolRow, status = row.status) => icons
-    ? `${row.icon ?? "🛠️"} ${toolIcons[status]} ${row.label}`
-    : `${status}: ${row.label}`;
+  const renderTool = (row: ToolRow, status = row.status) =>
+    `${row.icon ?? "🛠️"} ${toolIcons[status]} ${row.label}`;
 
   function renderSummary(endedAt: number) {
     if (!summary) return "";
     const elapsed = formatElapsed(endedAt - startedAt);
-    return icons ? `⏱️ ${elapsed} · ${tools.size} ${tools.size === 1 ? "call" : "calls"}`
-      : `Elapsed since dispatch: ${elapsed} · Observed tool calls: ${tools.size}`;
+    return `⏱️ ${elapsed} · ${tools.size} ${tools.size === 1 ? "call" : "calls"}`;
   }
 
   function renderRecap(summaryText: string) {
@@ -89,7 +81,7 @@ export function createStatusSummary(params: SummaryOptions) {
         groups.set(key, (groups.get(key) ?? 0) + 1);
       }
       if (lines.length) lines.push("");
-      lines.push(icons ? "📋 Tool recap" : "Tool recap");
+      lines.push("📋 Tool recap");
       let length = lines.join("\n").length;
       for (const [label, count] of groups) {
         const line = `${label} ×${count}`;

@@ -8,8 +8,7 @@ type Compositor = ReturnType<ProgressSdk["createChannelProgressDraftCompositor"]
 type Item = Parameters<Compositor["pushItemEvent"]>[0];
 export type AdoptDraft = (draft: { push: (item: Item) => void; retire: () => void }) => boolean;
 
-export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & { clock: boolean }, progress: ChannelStreamingProgressConfig,
-  legacy: boolean) {
+export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & { clock: boolean }, progress: ChannelStreamingProgressConfig) {
   const { target, transport, replyTo } = params;
   const startedAt = performance.now();
   let clockTimer: ReturnType<typeof setTimeout> | undefined;
@@ -37,7 +36,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   function withClock(text: string) {
     if (!params.clock) return text;
     const time = formatElapsed(performance.now() - startedAt);
-    const icon = params.mode === "plain" || progress.label || progress.labels?.length ? "" : "⏳ ";
+    const icon = progress.label || progress.labels?.length ? "" : "⏳ ";
     if (progress.label === false) return icon + time + "\n\n" + text;
     return icon + text.replace(/^[^\n]*/, heading => heading + " · " + time);
   }
@@ -108,10 +107,10 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     return sdk.createChannelProgressDraftCompositor({
       entry: { streaming: { mode: "progress", progress } },
       mode: "progress", active: true, seed: target, preparedItems: true, showWorkStatus: true,
-      initialSnapshot, toolIcons: params.mode !== "plain", compactToolRuns: !legacy,
-      commentaryLinePrefix: params.mode === "plain" ? "Progress: " : "💬 ",
+      initialSnapshot, toolIcons: true, compactToolRuns: true,
+      commentaryLinePrefix: "💬 ",
       commentaryItalics: false, reasoningGate: false,
-      shouldStartNow: line => legacy || (typeof line === "object" && !!line.toolName && line.kind !== "operation-status"),
+      shouldStartNow: line => (typeof line === "object" && !!line.toolName && line.kind !== "operation-status"),
       update: text => publish(text),
       async deleteCurrent() {
         if (answering) return;

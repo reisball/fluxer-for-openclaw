@@ -6,27 +6,25 @@ import { createStatusSummary, type ConfirmedFinalReply, type SummaryOptions } fr
 export function createStatusCard(params: SummaryOptions & {
   sdk: ProgressSdk;
   behavior?: Behavior;
-  toolRowLimit: number;
   signal: AbortSignal;
 }) {
   const { sdk, behavior, signal } = params;
   const partial = behavior?.streaming?.mode === "partial";
-  const legacy = !partial && behavior?.streaming?.mode !== "progress";
   const showActivity = !partial || sdk.resolveChannelStreamingPreviewToolProgress(behavior, true, "partial");
   const progress = {
-    ...(legacy && { toolProgress: true, maxLines: params.toolRowLimit }),
-    ...(behavior?.statusCardMaxToolRows !== undefined && { maxLines: behavior.statusCardMaxToolRows }),
-    ...(behavior?.statusCardCommentary !== undefined && { commentary: behavior.statusCardCommentary }),
     ...behavior?.streaming?.progress,
-    ...(partial && { toolProgress: showActivity }),
+    ...(partial && {
+      toolProgress: showActivity,
+      commandText: sdk.resolveChannelStreamingPreviewCommandText({ streaming: { preview: behavior?.streaming?.preview } }),
+    }),
   };
   const entry = { streaming: { mode: "progress" as const, progress } };
   const commentary = sdk.resolveChannelStreamingProgressCommentary(entry);
   const narration = showActivity && sdk.resolveChannelStreamingProgressNarration(entry, false);
   const rawCommands = sdk.resolveChannelStreamingPreviewCommandText(entry) === "raw";
   const summary = createStatusSummary(params);
-  const draftOptions = { ...params, clock: behavior?.statusCardClock ?? legacy };
-  let current = createProgressDraft(sdk, draftOptions, progress, legacy);
+  const draftOptions = { ...params, clock: behavior?.fluxer?.clock === true };
+  let current = createProgressDraft(sdk, draftOptions, progress);
   let runId: string | undefined;
   let endedAt: number | undefined;
   let detached = false;
@@ -51,12 +49,10 @@ export function createStatusCard(params: SummaryOptions & {
     progressRequiresReply: true,
     preserveProgressCallbackStartOrder: true,
     allowToolLifecycleWhenProgressHidden: true,
-    ...((!legacy || commentary) && {
-      commentaryProgressEnabled: commentary,
-      progressPreambleEnabled: true,
-      commentaryPayloadsEnabled: true,
-      shouldDeliverCommentaryPayloads: () => false,
-    }),
+    commentaryProgressEnabled: commentary,
+    progressPreambleEnabled: true,
+    commentaryPayloadsEnabled: true,
+    shouldDeliverCommentaryPayloads: () => false,
     ...(narration && {
       narrationHideCommandText: !rawCommands,
       isProgressDraftVisible: () => active() && current.visible,
@@ -89,7 +85,7 @@ export function createStatusCard(params: SummaryOptions & {
       end();
       if (!current.retained) await current.clear();
       if (closed || signal.aborted) return;
-      current = createProgressDraft(sdk, { ...draftOptions, replyTo: undefined }, progress, legacy);
+      current = createProgressDraft(sdk, { ...draftOptions, replyTo: undefined }, progress);
       queued = true;
       runId = undefined;
       endedAt = undefined;
@@ -128,17 +124,9 @@ export function createStatusCard(params: SummaryOptions & {
         return showActivity && current.enqueue(c => c.pushItemEvent({ ...item, itemId }));
       }
       if (item.suppressChannelProgress || (itemId && hidden.has(itemId))) return false;
-      if (item.kind === "preamble" && legacy && !commentary) return false;
       if (item.kind === "tool" && id) {
         const name = queued ? item.name : summary.observe(id, item);
         if (!showActivity) return false;
-        if (!queued && !name && legacy) return false;
-        if (legacy && !rawCommands) {
-          // Existing plain/icons installations only requested tool names.
-          const detail = params.mode === "detailed" && item.phase === "update" ? item.progressText : undefined;
-          return current.enqueue(c => c.pushItemEvent({ kind: "tool", name, itemId, toolCallId: id,
-            phase: item.phase, status: item.status, meta: detail }));
-        }
         return current.enqueue(c => c.pushItemEvent({ ...item, itemId, name: name ?? item.name }));
       }
       return showActivity && current.enqueue(c => c.pushItemEvent(item));
@@ -155,7 +143,7 @@ export function createStatusCard(params: SummaryOptions & {
     onCompactionStart() {
       return showActivity && active() && current.enqueue(c => c.pushToolProgress({
         id: "fluxer:compaction", kind: "operation-status", label: "Compacting context",
-        text: "Compacting context", icon: params.mode === "plain" ? undefined : "🧹", prefix: false,
+        text: "Compacting context", icon: "🧹", prefix: false,
       }, { startImmediately: true }));
     },
     onCompactionEnd() {

@@ -2,24 +2,27 @@ import type { ChannelStreamingProgressConfig } from "openclaw/plugin-sdk/channel
 
 export type FluxerStreaming = {
   mode?: "off" | "progress" | "partial";
-  preview?: { toolProgress?: boolean };
+  preview?: { toolProgress?: boolean; commandText?: "status" | "raw" };
   progress?: ChannelStreamingProgressConfig;
 };
 
 // Fields also accepted on a flat account.
 export const behaviorKeys = [
   "requireMention", "replyToMode", "linkPreview", "includeReplyContext",
-  "streaming", "toolProgressMessages", "statusCard", "statusCardReply", "statusCardSummary", "statusCardSummaryPlacement",
-  "statusCardRecap", "statusCardMaxToolRows", "showVoiceTranscript", "voiceTranscriptReply", "captionedFinalText",
+  "showVoiceTranscript", "voiceTranscriptReply", "captionedFinalText",
 ] as const;
 
-type LegacyBehavior = Partial<Record<Exclude<typeof behaviorKeys[number], "streaming">, any>> & {
-  streaming?: FluxerStreaming;
-};
+type LegacyBehavior = Partial<Record<typeof behaviorKeys[number], any>>;
 export type Behavior = LegacyBehavior & {
-  statusCardCommentary?: boolean;
-  statusCardClock?: boolean;
-  statusCardModel?: boolean;
+  streaming?: FluxerStreaming;
+  fluxer?: {
+    clock?: boolean;
+    model?: boolean;
+    reply?: boolean;
+    summary?: { enabled?: boolean; placement?: "append" | "reply" };
+    recap?: boolean;
+    toolProgressMessages?: boolean;
+  };
   ackReaction?: string;
   ackReactionScope?: "group-mentions" | "group-all" | "direct" | "all" | "off" | "none";
   statusReactions?: { enabled: boolean };
@@ -48,31 +51,24 @@ export function behaviorCommunity(config: BehaviorConfig | undefined, guildId?: 
   return guildId ? config?.communities?.[guildId] : undefined;
 }
 
-// Streaming is nested, but each field follows the same scope precedence as
-// the flat settings. A room can disable a parent card using either spelling.
+// Merge each nested option independently, including explicit false overrides.
 export function mergeBehavior(...scopes: (Behavior | undefined)[]): Behavior {
   const result: Behavior = {};
   for (const scope of scopes) {
     if (!scope) continue;
-    const previous = result.streaming;
-    Object.assign(result, scope);
-    if (!previous && !scope.streaming) continue;
-    const streaming = { ...previous, ...scope.streaming };
-    if (scope.statusCard !== undefined && scope.streaming?.mode === undefined) delete streaming.mode;
-    if (previous?.preview || scope.streaming?.preview) {
-      streaming.preview = { ...previous?.preview, ...scope.streaming?.preview };
+    const { streaming, fluxer, ...flat } = scope;
+    Object.assign(result, flat);
+    if (streaming) {
+      const previous = result.streaming;
+      result.streaming = { ...previous, ...streaming };
+      if (streaming.preview) result.streaming.preview = { ...previous?.preview, ...streaming.preview };
+      if (streaming.progress) result.streaming.progress = { ...previous?.progress, ...streaming.progress };
     }
-    if (previous?.progress || scope.streaming?.progress) {
-      const progress = { ...previous?.progress, ...scope.streaming?.progress };
-      if (scope.statusCardCommentary !== undefined && scope.streaming?.progress?.commentary === undefined) {
-        progress.commentary = scope.statusCardCommentary;
-      }
-      if (scope.statusCardMaxToolRows !== undefined && scope.streaming?.progress?.maxLines === undefined) {
-        progress.maxLines = scope.statusCardMaxToolRows;
-      }
-      streaming.progress = progress;
+    if (fluxer) {
+      const previous = result.fluxer;
+      result.fluxer = { ...previous, ...fluxer };
+      if (fluxer.summary) result.fluxer.summary = { ...previous?.summary, ...fluxer.summary };
     }
-    result.streaming = streaming;
   }
   return result;
 }

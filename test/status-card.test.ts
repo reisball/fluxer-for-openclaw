@@ -15,8 +15,8 @@ try {
 const sdk = hasSdk ? await import("openclaw/plugin-sdk/channel-outbound") : undefined;
 const test = hasSdk ? nodeTest : nodeTest.skip;
 
-function fixture(mode: "plain" | "icons" | "detailed" = "plain", opts: {
-  commentary?: boolean; summary?: boolean; recap?: boolean; fail?: "create" | "edit" | "delete" | "recap"; toolRowLimit?: number;
+function fixture(opts: {
+  summary?: boolean; recap?: boolean; fail?: "create" | "edit" | "delete" | "recap";
   behavior?: Parameters<typeof createStatusCard>[0]["behavior"];
   deferCreate?: Promise<void>; deferEdit?: Promise<void>;
 } = {}) {
@@ -24,16 +24,16 @@ function fixture(mode: "plain" | "icons" | "detailed" = "plain", opts: {
   const controller = new AbortController();
   const errors: string[] = [];
   const card = createStatusCard({
-    sdk: sdk!, signal: controller.signal, mode, behavior: opts.behavior ?? { statusCardCommentary: opts.commentary },
+    sdk: sdk!, signal: controller.signal, behavior: opts.behavior ?? { streaming: { mode: "progress", progress: { toolProgress: true } } },
     summary: opts.summary ?? false, recap: opts.recap ?? false,
-    toolRowLimit: opts.toolRowLimit ?? 5, target: "22", replyTo: "10",
+    target: "22", replyTo: "10",
     toolPresentation: name => ({ label: `Label ${name}`, icon: name === "read" ? "📖" : undefined }),
     onError: event => errors.push(event),
     transport: {
       signal: controller.signal,
       async send(target, text, replyTo, options) {
         assert.equal(options?.silent, true);
-        const recap = /Elapsed|calls|Tool recap/.test(text);
+        const recap = /⏱️|Tool recap/.test(text);
         operations.push({ target, text, id: replyTo!, method: recap ? "RECAP" : "POST" });
         if (!recap) await opts.deferCreate;
         if (opts.fail === (recap ? "recap" : "create")) throw new Error("unconfirmed message");
@@ -72,7 +72,7 @@ function mockClock(t: TestContext) {
 test("no card before prepared tool work; a queued, replaced, or aborted run cannot post a recap", async (t) => {
   const tick = mockClock(t);
   for (const stop of ["queue", "different run", "abort"] as const) {
-    const card = fixture("plain", { summary: true, recap: true });
+    const card = fixture({ summary: true, recap: true });
     card.tool("before", "running");
     card.start();
     card.tool("read", "running");
@@ -93,7 +93,7 @@ test("no card before prepared tool work; a queued, replaced, or aborted run cann
 });
 
 test("settlement cannot create a card that had not entered transport", async () => {
-  const card = fixture("plain", { summary: true });
+  const card = fixture({ summary: true });
   card.start();
   card.tool("read", "running");
   await card.close();
@@ -104,7 +104,7 @@ test("late create receipt and in-flight edit each serialize before exact deletio
   const tick = mockClock(t);
   for (const mode of ["create", "edit"] as const) {
     const deferred = Promise.withResolvers<void>();
-    const card = fixture("plain", { summary: true,
+    const card = fixture({ summary: true,
       deferCreate: mode === "create" ? deferred.promise : undefined,
       deferEdit: mode === "edit" ? deferred.promise : undefined });
     card.start();
@@ -131,7 +131,7 @@ test("late create receipt and in-flight edit each serialize before exact deletio
 test("ambiguous create, failed edit, failed deletion and failed recap each fail once without retries", async (t) => {
   const tick = mockClock(t);
   for (const fail of ["create", "edit", "delete", "recap"] as const) {
-    const card = fixture("plain", { fail, summary: true });
+    const card = fixture({ fail, summary: true });
     card.start();
     card.tool("read", "running");
     await setImmediate();
@@ -153,7 +153,7 @@ test("ambiguous create, failed edit, failed deletion and failed recap each fail 
 });
 
 function native(progress: FluxerStreaming["progress"] = {}) {
-  return fixture("icons", { behavior: { streaming: { mode: "progress", progress } }, summary: true, recap: true });
+  return fixture({ behavior: { streaming: { mode: "progress", progress } }, summary: true, recap: true });
 }
 
 test("SDK checklists replace in place, keep the current step, and withdraw without consuming tool counts", async t => {
@@ -357,20 +357,16 @@ test("narration is opt-in, respects fresh preambles, withdrawal and turn boundar
   assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "PATCH", "DELETE", "POST", "DELETE"]);
 });
 
-test("legacy modes map to SDK rows and only detailed mode forwards live detail", async () => {
-  for (const mode of ["plain", "icons", "detailed"] as const) {
-    const card = fixture(mode, { commentary: true, recap: true });
+test("partial uses its own command policy, defaulting to status even with raw progress", async () => {
+  for (const commandText of [undefined, "status", "raw"] as const) {
+    const card = fixture({ behavior: { streaming: {
+      mode: "partial", preview: { commandText }, progress: { commandText: commandText === "raw" ? "status" : "raw" },
+    } } });
     card.start();
-    card.options.onItemEvent({ kind: "preamble", phase: "end", itemId: "intro", progressText: "Assistant note" });
-    card.tool("read", "running", { phase: "update", progressText: "Public detail", meta: "legacy metadata" });
+    card.tool("exec", "running", { commandBearing: true, meta: "echo hello", title: "exec echo hello" });
     await setImmediate();
-    const text = card.operations[0].text!;
-    assert.match(text, /Assistant note/);
-    assert.equal(text.includes("📖"), mode !== "plain");
-    assert.equal(text.includes("Public detail"), mode === "detailed");
-    assert.doesNotMatch(text, /legacy metadata/);
-    await card.close({ id: "300" });
-    assert.doesNotMatch(card.operations.at(-1)!.text!, /Assistant|detail|metadata/);
+    assert.equal(card.operations[0].text!.includes("echo hello"), commandText === "raw");
+    await card.close();
   }
 });
 
@@ -410,7 +406,7 @@ test("oversized SDK drafts fit Fluxer while the recap counts off-screen tools", 
 
 test("the native clock decorates the SDK heading and edits only a live receipt", async t => {
   const tick = mockClock(t);
-  const card = fixture("icons", { behavior: { statusCardClock: true,
+  const card = fixture({ behavior: { fluxer: { clock: true },
     streaming: { mode: "progress", progress: { label: "🌌 Nova arbeitet", toolProgress: true } } } });
   card.start();
   card.setModel("host/example");
@@ -435,14 +431,13 @@ test("the native clock decorates the SDK heading and edits only a live receipt",
   assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "DELETE"]);
 });
 
-test("legacy clocks default on, native clocks off; labels and icons stay independent", async t => {
+test("native clocks default off; labels and icons stay independent", async t => {
   const tick = mockClock(t);
   for (const [create, expected, enabled] of [
-    [() => fixture("plain"), /^Working · 00:00\n\n• Read/, true],
-    [() => fixture("icons"), /^⏳ Working · 00:00\n\n📖 Read/, true],
-    [() => fixture("icons", { behavior: { statusCardClock: false } }), /^Working\n\n📖 Read/, false],
+    [() => fixture({ behavior: { fluxer: { clock: true }, streaming: { mode: "progress", progress: { toolProgress: true } } } }), /^⏳ Working · 00:00\n\n📖 Read/, true],
+    [() => fixture({ behavior: { fluxer: { clock: false }, streaming: { mode: "progress", progress: { toolProgress: true } } } }), /^Working\n\n📖 Read/, false],
     [() => native({ label: "Prüfe", toolProgress: true }), /^Prüfe\n\n📖 Read/, false],
-    [() => fixture("icons", { behavior: { statusCardClock: true, streaming: {
+    [() => fixture({ behavior: { fluxer: { clock: true }, streaming: {
       mode: "progress", progress: { label: false, toolProgress: true } } } }), /^⏳ 00:00\n\n📖 Read/, true],
   ] as const) {
     const card = create();
@@ -464,7 +459,7 @@ test("legacy clocks default on, native clocks off; labels and icons stay indepen
 test("a retained clock continues from dispatch; a queued turn starts over", async t => {
   const tick = mockClock(t);
   for (const transfer of [true, false]) {
-    const card = fixture("icons", { behavior: { statusCardClock: true, streaming: { mode: "progress", progress: { toolProgress: true } } } });
+    const card = fixture({ behavior: { fluxer: { clock: true }, streaming: { mode: "progress", progress: { toolProgress: true } } } });
     card.start();
     card.tool("read", "running");
     await setImmediate();
@@ -495,7 +490,7 @@ test("a retained clock continues from dispatch; a queued turn starts over", asyn
 
 test("partial streams answer snapshots into the activity receipt, never reverting to the clock or tools", async t => {
   const tick = mockClock(t);
-  const card = fixture("icons", { behavior: { streaming: { mode: "partial" }, statusCardClock: true } });
+  const card = fixture({ behavior: { streaming: { mode: "partial" }, fluxer: { clock: true } } });
   card.start();
   card.tool("read", "running");
   await setImmediate();
@@ -520,7 +515,7 @@ test("partial streams answer snapshots into the activity receipt, never revertin
 });
 
 test("partial text-only previews ignore progress and silent or reasoning payloads; abort removes the draft", async () => {
-  const card = fixture("icons", { behavior: { streaming: { mode: "partial", preview: { toolProgress: false } } } });
+  const card = fixture({ behavior: { streaming: { mode: "partial", preview: { toolProgress: false } } } });
   card.start();
   card.tool("read", "running");
   card.options.onCompactionStart();
@@ -537,7 +532,7 @@ test("partial text-only previews ignore progress and silent or reasoning payload
 
 test("partial finalization waits for the in-flight preview and discards pending snapshots", async () => {
   const receipt = Promise.withResolvers<void>();
-  const card = fixture("icons", { behavior: { streaming: { mode: "partial" } }, deferCreate: receipt.promise });
+  const card = fixture({ behavior: { streaming: { mode: "partial" } }, deferCreate: receipt.promise });
   card.start();
   await card.options.onPartialReply!({ text: "Draft" });
   await setImmediate();
@@ -553,7 +548,7 @@ test("partial finalization waits for the in-flight preview and discards pending 
 });
 
 test("partial previews never acknowledge a durable reply even when the first chunk stops changing", async () => {
-  const card = fixture("icons", { behavior: { streaming: { mode: "partial" } } });
+  const card = fixture({ behavior: { streaming: { mode: "partial" } } });
   card.start();
   const text = "x".repeat(4000);
   await card.options.onPartialReply!({ text });
