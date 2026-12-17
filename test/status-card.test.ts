@@ -796,12 +796,42 @@ test("list retracts an in-flight note and does not restore it during handoff", a
   owner.retire();
 });
 
-test("explicit headline matches default; minimal and disabled previews override list mode", async () => {
-  for (const mode of ["headline", "minimal", "off"] as const) {
+test("changed narration moves to the newest position before list eviction", async t => {
+  const tick = mockClock(t);
+  const card = fixture({ behavior: {
+    streaming: { mode: "progress", progress: { narration: true, toolProgress: true } },
+    fluxer: { status: { mode: "list", maxLines: 2, timestamp: "elapsed" } },
+  } });
+  card.start();
+  const o = card.options;
+  o.onNarrationUpdate!({ text: "Starting" });
+  await setImmediate();
+  tick(2000);
+  o.onItemEvent({ kind: "preamble", itemId: "p1", phase: "end", progressText: "Checking config" });
+  await setImmediate();
+  tick(2000);
+  o.onNarrationUpdate!({ text: "Running tests" });
+  await setImmediate();
+  const updated = card.operations.at(-1)?.text;
+  tick(2000);
+  o.onItemEvent({ kind: "preamble", itemId: "p2", phase: "end", progressText: "Next note" });
+  await setImmediate();
+  const next = card.operations.at(-1)?.text;
+  await card.close();
+  assert.deepEqual([updated, next], [
+    "Working\n\n💬 00:02 · Checking config\n💬 00:04 · Running tests",
+    "Working\n\n💬 00:04 · Running tests\n💬 00:06 · Next note",
+  ]);
+});
+
+test("explicit headline matches default; minimal and disabled previews override list mode", async t => {
+  mockClock(t);
+  let baseline: ReturnType<typeof fixture>["operations"] | undefined;
+  for (const mode of ["default", "headline", "minimal", "off"] as const) {
     const card = fixture({ behavior: {
       streaming: { mode: mode === "off" ? "partial" : "progress", preview: { toolProgress: false },
         progress: { toolProgress: true, commentary: false } },
-      fluxer: { status: { mode: mode === "headline" ? "headline" : "list", icon: "💡", timestamp: "time" },
+      fluxer: { status: mode === "default" ? undefined : { mode: mode === "headline" ? "headline" : "list", icon: "💡", timestamp: "time" },
         minimal: mode === "minimal", clock: true },
     } });
     card.start();
@@ -812,5 +842,7 @@ test("explicit headline matches default; minimal and disabled previews override 
     else if (mode === "minimal") assert.equal(card.operations[0].text, "💬 Hello");
     else assert.match(card.operations[0].text!, /^⏳ 00:00 · Hello\n\n📖 Read/);
     await card.close();
+    if (mode === "default") baseline = card.operations;
+    if (mode === "headline") assert.deepEqual(card.operations, baseline);
   }
 });

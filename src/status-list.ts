@@ -28,6 +28,7 @@ export function createStatusList(sdk: ProgressSdk, options: NonNullable<StatusOp
     const time = timestamp === "elapsed" ? formatElapsed(performance.now() - startedAt) :
       timestamp === "time" ? new Date().toTimeString().slice(0, 5) : "";
     const line = (icon ? icon + " " : "") + (time ? time + " · " : "") + clipLiteral(text, limit);
+    rows.delete(id); // Reinsert changed notes in timestamp order; Map.set alone keeps the old position.
     rows.set(id, { text, line });
     if (rows.size > maxLines) rows.delete(rows.keys().next().value!);
   }
