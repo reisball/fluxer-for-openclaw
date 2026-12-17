@@ -28,6 +28,7 @@ type Proof = Pick<Turn, "target" | "senderId" | "agentId" | "sessionKey"> & {
   final?: true;
   pendingApprovalId?: string;
   approvalExpiresAt?: number;
+  approvalDeadline?: number;
   requesterId?: string;
   replyToId?: string;
   expiresAt: number;
@@ -101,9 +102,16 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
       requesterId: ctx.requesterSenderId ?? undefined, replyToId: replyToId ?? undefined });
   };
 
+  // Keep the request binding until the host deadline, not the authority to
+  // send the prompt. A result still needs its own fresh delivery proof.
+  function pending(proof: Proof, now: number) {
+    return proof.pendingApprovalId && proof.approvalExpiresAt != null && proof.approvalDeadline != null &&
+      now < proof.approvalDeadline && Date.now() < proof.approvalExpiresAt;
+  }
+
   function attachProof(payload: ReplyPayload, proof: Omit<Proof, "expiresAt">) {
     const now = performance.now();
-    for (const [key, proof] of proofs) if (now >= proof.expiresAt) proofs.delete(key);
+    for (const [key, proof] of proofs) if (now >= proof.expiresAt && !pending(proof, now)) proofs.delete(key);
     if (proofs.size >= maxProofs) proofs.delete(proofs.keys().next().value!);
     const key = randomBytes(32).toString("base64url");
     proofs.set(key, { ...proof, expiresAt: now + proofLifetimeMs });
@@ -117,7 +125,8 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     if (!turn || turn.senderIsBot || turn.sessionKey !== sessionKey || signal.aborted ||
         !Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null;
     return attachProof(render(), { turn, target, sessionKey, agentId: turn.agentId,
-      senderId: turn.senderId, requesterId: turn.requesterId, pendingApprovalId: id, approvalExpiresAt: expiresAt });
+      senderId: turn.senderId, requesterId: turn.requesterId, pendingApprovalId: id, approvalExpiresAt: expiresAt,
+      approvalDeadline: performance.now() + (expiresAt - Date.now()) });
   }
 
   // The host can settle after the originating turn ends. Only a previously
@@ -130,7 +139,7 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
       if (proof.pendingApprovalId !== id || proof.target !== target) continue;
       const turn = proof.turn;
       if (!turn || (sessionKey != null && turn.sessionKey !== sessionKey) ||
-          performance.now() >= proof.expiresAt || !proof.approvalExpiresAt || Date.now() >= proof.approvalExpiresAt) return null;
+          !pending(proof, performance.now())) return null;
       const current = activeFor(target);
       // A regular follow-up can already be active by the time the host
       // forwards the decision. Bind only to the same admitted human and route.

@@ -1,10 +1,11 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunMediaUnderstandingFileParams, RunMediaUnderstandingFileResult } from "openclaw/plugin-sdk/media-understanding-runtime";
 import { channel } from "./identity.ts";
 import { inboundTransferDeadline } from "./attachment-limits.ts";
 import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
+import { cleanupVoiceDirectory } from "./voice-cleanup.ts";
 
 export const MAX_VOICE_BYTES = 10 * 1024 * 1024;
 const TRANSCRIPTION_TIMEOUT_MS = 60_000;
@@ -251,6 +252,6 @@ export async function transcribeVoice(
     const transcript = result?.text?.slice(0, MAX_TRANSCRIPT_CHARS).replace(/[\p{Cc}\p{Cf}]/gu, " ").trim();
     return transcript || undefined;
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await cleanupVoiceDirectory(dir);
   }
 }

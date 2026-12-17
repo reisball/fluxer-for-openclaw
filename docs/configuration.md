@@ -688,7 +688,7 @@ Everyone who can read the destination can see the forwarded command and its deta
 
 Send one of the offered commands as a standalone text message, for example `/approve <id> allow-once` or `/approve <id> deny`. Use the ID from the prompt. Wait for the decision confirmation without sending `/stop`: stopping cancels the waiting turn. A submission confirms the decision, not successful command execution. Mention or reply to the bot where required. Only use `allow-always` when OpenClaw offers it and you intend to persist the grant. OpenClaw handles expiry and rejects repeated decisions.
 
-In a DM, the forwarded decision notice is separate from the command acknowledgement. It includes the decision and request ID, not the command. It requires the original session prompt on the same connected account and a still-authorized conversation. Restarting the account discards that binding. OpenClaw 2026.12.14 sends timeout notices as plain text without a channel rendering hook; do not rely on a separate DM for expiry.
+In a DM, the forwarded decision notice is separate from the command acknowledgement. It includes the decision and request ID, not the command. It requires the original session prompt on the same connected account and a still-authorized conversation. The decision must arrive before the approval request expires. The separate 15-minute limit for sending the prompt does not shorten that decision window. Restarting the account discards that binding. OpenClaw 2026.12.14 sends timeout notices as plain text without a channel rendering hook; do not rely on a separate DM for expiry.
 
 Fluxer requires both command access and command ownership on the originating account and conversation. Forwarding a prompt elsewhere gives no authority there. Direct session forwarding requires a matching, active DM turn. If the host omits the conversation ID (observed on 2026.11.12 and 2026.11.33), review the request in OpenClaw. Same-chat decisions were tested on 2026.12.11, 2026.12.12-beta.3, 2026.12.13 and 2026.12.14.
 
@@ -962,7 +962,7 @@ Use `message` with `action: "react"`. Supply a string `messageId` or omit it to 
 }
 ```
 
-Use Unicode (including joined emoji) or a custom emoji as `name:id`, `<:name:id>` or `<a:name:id>`. The normalized value must be 1–64 characters. Set `"remove": true` to remove only this bot’s matching reaction. Delegated actions stay in the current conversation and account. Incoming reactions do not reach the agent as messages.
+Use Unicode (including joined emoji) or a custom emoji as `name:id`, `<:name:id>` or `<a:name:id>`. The normalized value must be 1–64 characters. Set `"remove": true` to remove only this bot’s matching reaction. OpenClaw limits delegated reactions to the current conversation and bot account. The target must also pass the bot’s community and channel filters. Incoming reactions do not reach the agent as messages.
 
 Check **Read Message History** in Fluxer and **Add Reactions** when adding a new emoji to a message. The [same-community fix](https://github.com/fluxerapp/fluxer/pull/3649) allows local custom emoji without `USE_EXTERNAL_EMOJIS`. Cross-community emoji may be unavailable. The plugin reports rate limits without retrying.
 
@@ -976,6 +976,8 @@ Use the `message` tool with one to three existing sticker IDs from the target co
   "target": "234567890123456781", "stickerId": ["567890123456789123"]
 }
 ```
+
+Unlike delegated reactions, sticker sends follow OpenClaw’s cross-context policy. Sending to another conversation requires that policy to allow it. The selected bot’s community and channel filters still apply.
 
 Fluxer controls sticker access. External stickers may require global expressions and the external-sticker permission. This action cannot upload or create stickers.
 
