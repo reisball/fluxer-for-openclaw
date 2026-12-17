@@ -32,6 +32,10 @@ The mention rule is the only behavior setting that affects admission. It can hol
 
 Run `openclaw channels status` to check enabled bots. For each bot with a configuration error, Fluxer reports the first problem and suggests a fix. A missing default token points to `FLUXER_BOT_TOKEN` in the Gateway environment. A named bot needs its own resolved `token`. Disabled bots produce no configuration warnings. This local check makes no requests to Fluxer and cannot tell whether the server will accept a token.
 
+Use `openclaw channels status --probe` to check the bot identity over HTTPS and inspect posting permissions for community text channels listed in `channelId` or `channels`. The identity check can pass even when the bot cannot post. Fluxer reads the bot's membership, roles and [channel permission overrides](https://docs.fluxer.com/http-api/permissions/) without sending a test message or opening a new Gateway connection. A positive result covers the permissions checked at that moment. It does not guarantee delivery.
+
+In the status line, `works` refers to authentication. Only `audit ok` confirms that all listed channels passed the permission check. Add `--json` to see each channel's result in `audit.channels`. **Denied** means the bot lacks permission to view or send, or has an active communication timeout. **Unchecked** means the check could not establish the result, for example after a 403, missing role data or a rate limit. Threads and other channel types stay unchecked. Without explicit targets, the probe checks identity only. All requests for one bot share a time limit.
+
 Enable the plugin at `plugins.entries.fluxer-for-openclaw.enabled`. Put bot settings under **`channels.fluxer-for-openclaw`** for the default bot, or **`channels.fluxer-for-openclaw.accounts.<id>`** for a named bot. Named bots do not inherit the default bot's credentials, access filters, `communities` or flat settings. The one exception is the `behavior` block at `channels.fluxer-for-openclaw.behavior`, which also supplies [shared defaults](#behavior-precedence) to every named bot. Top-level `bindings`, `commands` and `diagnostics` sit alongside `channels`.
 
 | Setting | Default or requirement | Use |
@@ -707,6 +711,11 @@ accounts do not inherit them.
   never add contacts. Lookup does not open a DM; sending follows the
   [same rules as a user ID](#start-a-dm-by-user-id). Usernames can change
   or collide. Check the recipient ID, especially for sensitive messages.
+
+Enabling a directory also makes its names available to routed agents via
+`conversations_list`. OpenClaw can retain those labels in its conversation
+registry after you disable lookup. A "No match" result from `channels resolve`
+does not invalidate an explicit ID for sending.
 
 List destinations without a query, or use `channels resolve` for exact
 lookups (quote names beginning with `#` in the shell):

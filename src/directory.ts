@@ -1,15 +1,16 @@
-import { ChannelType, GuildOperations, OverwriteType, PermissionFlags, Routes } from "@fluxerjs/core";
+import { ChannelType, GuildOperations, PermissionFlags, Routes } from "@fluxerjs/core";
 import {
   acceptsChannel, acceptsCommunity, configurationError, isId, listAccountIds,
   normalizeTarget, resolveChannelAccount, type Account,
 } from "./channel.ts";
 import { targetPrefix } from "./identity.ts";
-import { directoryReader, permissionBits } from "./transport.ts";
+import { orderedOverwrites } from "./channel-permissions.ts";
+import { createStatusReader, permissionBits } from "./transport.ts";
 
 type Kind = "user" | "group";
 type Entry = { kind: Kind; id: string; name: string; handle: string };
 type Context = { cfg: unknown; accountId?: string | null };
-type Read = Awaited<ReturnType<typeof directoryReader>>;
+type Read = (route: string) => Promise<unknown>;
 type Row = Record<string, unknown>;
 
 // A partial search could turn two matches into one. Abort the whole lookup
@@ -58,22 +59,9 @@ function writable(guild: Row, member: Row, channel: Row) {
   if (guild.owner_id === self) return true;
   let bits = permissionBits(guild.permissions) ?? unavailable();
   if (bits & PermissionFlags.Administrator) return true;
-  const stages = Array.from({ length: 3 }, () => ({ allow: 0n, deny: 0n }));
-  for (const entry of rows(channel.permission_overwrites)) {
-    if (!isId(entry.id)) unavailable();
-    let stage;
-    if (entry.type === OverwriteType.Role) {
-      if (entry.id === guild.id) stage = stages[0];
-      else if (roles.includes(entry.id)) stage = stages[1];
-    } else if (entry.type === OverwriteType.Member) {
-      if (entry.id === self) stage = stages[2];
-    } else unavailable();
-    if (stage) {
-      stage.allow |= permissionBits(entry.allow) ?? unavailable();
-      stage.deny |= permissionBits(entry.deny) ?? unavailable();
-    }
-  }
-  for (const { allow, deny } of stages) bits = (bits & ~deny) | allow;
+  const rules = orderedOverwrites(channel.permission_overwrites, guild.id as string, self, new Set(roles));
+  if (!rules) unavailable();
+  for (const rule of rules) bits = (bits & ~BigInt(rule.deny)) | BigInt(rule.allow);
   const required = PermissionFlags.ViewChannel | PermissionFlags.SendMessages;
   return (bits & required) === required;
 }
@@ -111,7 +99,13 @@ async function entries(ctx: Context, kind: Kind): Promise<Entry[]> {
   if (kind === "user" ? !account.directory.dms || !account.outboundDmRecipients.length
     : !account.directory.channels) return [];
   try {
-    const read = await directoryReader(account.origin, account.token!);
+    const request = createStatusReader(account.origin, account.token!);
+    const signal = AbortSignal.timeout(15_000);
+    const read: Read = async route => {
+      const result = await request(route, signal);
+      if (result.status !== 200) unavailable();
+      return result.data;
+    };
     return kind === "user" ? await peers(read, account.outboundDmRecipients) : await groups(read, account);
   } catch {
     unavailable();

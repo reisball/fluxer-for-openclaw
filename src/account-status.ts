@@ -3,6 +3,7 @@ import {
   buildComputedAccountStatusSnapshot, collectIssuesForEnabledAccounts, standardNotConfiguredIssue,
 } from "openclaw/plugin-sdk/status-helpers";
 import { configurationProblems } from "./account-errors.ts";
+import { auditAccount, probeAccount, probeIssues, type Audit, type Probe } from "./account-probe.ts";
 import { configurationError, type Account } from "./channel.ts";
 import { accountId, channel } from "./identity.ts";
 
@@ -18,20 +19,23 @@ export function describeAccount(account: Account) {
 
 export const accountStatus = {
   defaultRuntime: { accountId, running: false, connected: false },
-  buildAccountSnapshot({ account, runtime }) {
+  probeAccount,
+  auditAccount,
+  buildAccountSnapshot({ account, runtime, probe, audit }) {
     const description = describeAccount(account);
     const snapshot = buildComputedAccountStatusSnapshot({
-      ...description, runtime: description.enabled && description.configured ? runtime : undefined,
+      ...description, probe, runtime: description.enabled && description.configured ? runtime : undefined,
     });
     // The SDK helper supplies a generic state reason. Keep the specific one
     // for callers that inspect the adapter directly, before Core applies config.
-    return { ...snapshot, ...description };
+    return { ...snapshot, ...description, ...(audit && { audit }) };
   },
   collectStatusIssues(accounts) {
     return collectIssuesForEnabledAccounts({
       accounts,
       readAccount: account => account,
       collectIssues({ account, accountId, issues }) {
+        if (account.configured === true) return probeIssues(account, accountId, issues);
         if (account.configured !== false) return;
         const problem = problems.find(item => item.message === account.stateReason);
         if (!problem) return;
@@ -41,4 +45,4 @@ export const accountStatus = {
       },
     });
   },
-} satisfies NonNullable<ChannelPlugin<Account>["status"]>;
+} satisfies NonNullable<ChannelPlugin<Account, Probe, Audit | undefined>["status"]>;
