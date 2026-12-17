@@ -20,6 +20,8 @@
 
 ### Fixed
 
+- Report confirmed parts of long DM replies to OpenClaw even with status cards off. An interruption between parts now counts as a partial delivery (#176).
+
 - Refresh the model label after a model switch even when the visible subtask count is the only activity on the card (#181).
 
 ## 0.3.11 — Release candidate
