@@ -697,12 +697,16 @@ accounts do not inherit them.
   bot within its configured community and channel filters. **This is the
   bot's view, not the requesting person's.** OpenClaw does not pass a sender
   ID to the directory. Narrow the account's `channels` before enabling this
-  if private names should not be discoverable.
+  if private names should not be discoverable. Without filters, any community
+  that adds the bot can supply the only matching name, including after a
+  rename. Restrict lookup to trusted `guildId`, `guildIds` or `channels` IDs.
+  Community names are not unique.
 - **DMs:** use `@alice` for the Fluxer username, not a display name. Only
   IDs in this account's `outboundDmRecipients` are considered, excluding
   the bot itself. Pairing, incoming messages and established conversations
   never add contacts. Lookup does not open a DM; sending follows the
-  [same rules as a user ID](#start-a-dm-by-user-id).
+  [same rules as a user ID](#start-a-dm-by-user-id). Usernames can change
+  or collide. Check the recipient ID, especially for sensitive messages.
 
 List destinations without a query, or use `channels resolve` for exact
 lookups (quote names beginning with `#` in the shell):
@@ -719,7 +723,10 @@ The plugin does not offer partial directory queries: OpenClaw can cache
 them and use substring matches for delivery. Name resolution instead reads
 current data and fails if the lookup cannot finish. Numeric channel IDs
 and `user:<id>` targets still work without directory access. Resolving a
-name grants no extra send permissions.
+name grants no extra send permissions. Use the prefixes shown above for
+sending, even when the CLI can infer the kind from a bare name. Live lookups
+read each eligible community or recipient within a shared 15-second budget.
+For large directories or rate limits, use explicit IDs instead.
 
 ## Start a DM by user ID
 

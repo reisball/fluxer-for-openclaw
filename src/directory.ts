@@ -100,7 +100,7 @@ async function groups(read: Read, account: Account): Promise<Entry[]> {
         result.push({ kind: "group", id: channel.id, name, handle: label(guild.name) + "/#" + name });
       }
     }
-    if (page.length < 200) return result;
+    if (!page.length) return result;
   }
 }
 
@@ -128,7 +128,14 @@ function list(kind: Kind) {
     return all.slice(0, ctx.limit ?? all.length);
   };
 }
-export const directory = { listGroups: list("group"), listPeers: list("user") };
+// Plain listings also feed cross-context send markers. Those must never
+// depend on live lookups or disclose a source name in another conversation.
+export const directory = {
+  listGroups: async () => [],
+  listPeers: async () => [],
+  listGroupsLive: list("group"),
+  listPeersLive: list("user"),
+};
 
 function native(input: string) {
   const trimmed = input.trim();

@@ -16,6 +16,7 @@ function setup(t: any) {
     "/users/@me": { id: "90" },
     "/users/45": { id: "45", username: "alice" },
     "/users/46": { id: "46", username: "alice" },
+    "/users/@me/guilds?limit=200&after=2": [],
     "/users/@me/guilds?limit=200": [guild, { ...guild, id: "2", name: "Two" }],
   };
   for (const id of ["1", "2"]) {
@@ -45,8 +46,8 @@ function setup(t: any) {
 test("directory is off by default, per account and kind; explicit IDs bypass lookup", async t => {
   const { ctx, account, calls, resolve } = setup(t);
   delete (account as any).directory;
-  assert.deepEqual(await directory.listPeers(ctx), []);
-  assert.deepEqual(await directory.listGroups(ctx), []);
+  assert.deepEqual(await directory.listPeersLive(ctx), []);
+  assert.deepEqual(await directory.listGroupsLive(ctx), []);
   assert.equal(await resolve("22"), null);
   assert.equal(await resolve(channel + ":user:45"), null);
   assert.equal(await resolve("#general", "unknown"), null);
@@ -61,7 +62,7 @@ test("DM usernames come only from outbound recipients; no self, display names, h
   account.directory.channels = false;
   data["/users/45"].global_name = "Eve";
   assert.equal(await resolve("#general"), null);
-  assert.deepEqual(await directory.listPeers(ctx), [{ kind: "user", name: "alice", handle: "@alice", id: "user:45" }]);
+  assert.deepEqual(await directory.listPeersLive(ctx), [{ kind: "user", name: "alice", handle: "@alice", id: "user:45" }]);
   assert.equal((await resolve("@ALICE"))?.to, "user:45");
   assert.equal(await resolve("@ali"), null);
   assert.equal(await resolve("@eve"), null);
@@ -81,21 +82,21 @@ test("exact qualified groups; denied names neither leak nor create ambiguity", a
   await assert.rejects(resolve("#general"), /Ambiguous/);
   assert.equal((await resolve("One/#general"))?.to, "10");
   assert.equal((await resolve(channel + ":Two/#GENERAL"))?.to, "20");
-  assert.equal((await directory.listGroups({ ...ctx, limit: 1 })).length, 1);
+  assert.equal((await directory.listGroupsLive({ ...ctx, limit: 1 })).length, 1);
   const batch = await resolver.resolveTargets({ ...ctx, kind: "group", inputs: ["general", "One/#general", "missing"] });
   assert.deepEqual(batch.map(x => x.id), [undefined, "10", undefined]);
   first.permission_overwrites = [{ type: 1, id: "90", allow: "0", deny: "2048" }];
   assert.equal((await resolve("#general"))?.to, "20");
   assert.equal(await resolve("One/#general"), null);
   Object.assign(account, { channels: { "10": {} } });
-  assert.deepEqual(await directory.listGroups(ctx), []);
+  assert.deepEqual(await directory.listGroupsLive(ctx), []);
   assert.ok(!calls.includes("/users/45"));
 });
 
 test("channel overwrite precedence, timeout, disabled operations and missing permissions", async t => {
   const { ctx, data, first, guild, account } = setup(t);
   Object.assign(account, { guildId: "1" });
-  const check = async (count: number) => assert.equal((await directory.listGroups(ctx)).length, count);
+  const check = async (count: number) => assert.equal((await directory.listGroupsLive(ctx)).length, count);
   const overwrite = (id: string, allow: string, deny: string) => ({ id, allow, deny, type: id === "90" ? 1 : 0 });
   first.permission_overwrites = [overwrite("11", "2048", "0"), overwrite("12", "0", "2048"), overwrite("1", "0", "2048")];
   await check(1);
@@ -144,4 +145,32 @@ test("native resolver never uses partial or cached matches for sends", { skip: !
   assert.equal((await run("@alice")).target.to, "user:45");
   data["/users/45"].username = "bob";
   assert.equal((await run("@alice")).ok, false);
+});
+
+test("short pages do not hide ambiguous community channel names", async t => {
+  const { data, resolve } = setup(t);
+  const path = "/users/@me/guilds?limit=200";
+  const second = data[path].pop();
+  data[path + "&after=1"] = [second];
+  await assert.rejects(resolve("#general"), /Ambiguous/);
+});
+
+test("host cross-context display never reads the live directory or exposes names", { skip: !process.env.OPENCLAW_SDK_ROOT }, async t => {
+  const bind = await nativeFixture(process.env.OPENCLAW_SDK_ROOT);
+  const display = await bind("target-resolver", "lookupDirectoryDisplay");
+  const activate = await bind("runtime", "setActivePluginRegistry");
+  const registry = (await bind("registry-empty", "createEmptyPluginRegistry"))();
+  const { ctx, calls, data } = setup(t);
+  delete data["/users/@me/guilds?limit=200"];
+  const plugin = { id: channel, meta: { label: "Fluxer" }, directory, messaging: { normalizeTarget } };
+  registry.channels.push({ pluginId: channel, plugin, source: "fixture" });
+  activate(registry, "fluxer-directory");
+  try {
+    for (const targetId of ["10", "user:45"]) {
+      assert.equal(await display({ ...ctx, channel, targetId }), undefined);
+    }
+    assert.deepEqual(calls, []);
+  } finally {
+    activate((await bind("registry-empty", "createEmptyPluginRegistry"))(), "fluxer-empty");
+  }
 });

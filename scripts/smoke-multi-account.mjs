@@ -135,7 +135,7 @@ globalThis.fetch = async (url, init) => {
   }
   assert.match(authorization, /^Bot /);
   const { accountId } = requireBot(authorization.slice(4));
-  if (pathname === "/api/v1/users/@me/guilds") return Response.json([{ id: guildId, name: "Lab", permissions: "3072" }]);
+  if (pathname === "/api/v1/users/@me/guilds") return Response.json(new URL(url).searchParams.has("after") ? [] : [{ id: guildId, name: "Lab", permissions: "3072" }]);
   if (pathname === "/api/v1/guilds/30/members/@me") return Response.json({ user: { id: "91" }, roles: [] });
   if (pathname === "/api/v1/guilds/30/channels") return Response.json([
     { id: "20", name: "general", guild_id: guildId, type: 0, permission_overwrites: [] },
