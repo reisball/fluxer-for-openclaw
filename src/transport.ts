@@ -325,7 +325,7 @@ function validatedDiscovery(value: unknown, origin: string) {
 }
 
 // Fluxer serializes permission masks as decimal strings.
-function permissionBits(value: unknown): bigint | undefined {
+export function permissionBits(value: unknown): bigint | undefined {
   return typeof value === "string" && /^[0-9]{1,39}$/.test(value) ? BigInt(value) : undefined;
 }
 
@@ -393,6 +393,20 @@ async function request(url: string, signal: AbortSignal, token?: string, method 
     if (error instanceof SyntaxError) throw new TransportError("fluxer_request_failed");
     throw new RequestIoError("fluxer_request_failed");
   }
+}
+
+// Directory reads also run in the CLI without a connected Gateway. Share
+// discovery validation and never follow redirects with the bot credential.
+export async function directoryReader(origin: string, token: string) {
+  const signal = AbortSignal.timeout(15_000);
+  const base = new URL(origin).origin;
+  const discovery = await request(base + INSTANCE_DISCOVERY_PATH, signal);
+  const { apiBase } = validatedDiscovery(discovery.data, base);
+  return async (route: string) => {
+    const result = await request(apiBase + "/v1" + route, signal, token);
+    if (result.status !== 200) throw new TransportError("Fluxer directory unavailable");
+    return result.data;
+  };
 }
 
 export async function createTransport({

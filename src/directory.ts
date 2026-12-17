@@ -1,0 +1,172 @@
+import { ChannelType, GuildOperations, OverwriteType, PermissionFlags, Routes } from "@fluxerjs/core";
+import {
+  acceptsChannel, acceptsCommunity, configurationError, isId, listAccountIds,
+  normalizeTarget, resolveChannelAccount, type Account,
+} from "./channel.ts";
+import { targetPrefix } from "./identity.ts";
+import { directoryReader, permissionBits } from "./transport.ts";
+
+type Kind = "user" | "group";
+type Entry = { kind: Kind; id: string; name: string; handle: string };
+type Context = { cfg: unknown; accountId?: string | null };
+type Read = Awaited<ReturnType<typeof directoryReader>>;
+type Row = Record<string, unknown>;
+
+// A partial search could turn two matches into one. Abort the whole lookup
+// rather than returning a prefix on a timeout or incomplete provider data.
+function unavailable(): never {
+  throw new Error("Fluxer directory unavailable; use an explicit ID");
+}
+function row(value: unknown): Row {
+  if (!value || typeof value !== "object" || Array.isArray(value)) unavailable();
+  return value as Row;
+}
+function rows(value: unknown) {
+  if (!Array.isArray(value)) unavailable();
+  return value.map(row);
+}
+function label(value: unknown) {
+  if (typeof value !== "string" || !value.trim()) unavailable();
+  return value;
+}
+
+async function peers(read: Read, recipients: string[]): Promise<Entry[]> {
+  const self = row(await read(Routes.currentUser())).id;
+  if (!isId(self)) unavailable();
+  const result: Entry[] = [];
+  for (const id of new Set(recipients)) {
+    if (id === self) continue;
+    const user = row(await read(Routes.user(id)));
+    if (user.id !== id) unavailable();
+    const name = label(user.username);
+    result.push({ kind: "user", id: "user:" + id, name, handle: "@" + name });
+  }
+  return result;
+}
+
+// Guild permissions already include the bot's roles. Apply channel overrides
+// by precedence, not wire order: everyone, combined roles, member.
+function writable(guild: Row, member: Row, channel: Row) {
+  const self = row(member.user).id;
+  const roles = member.roles;
+  if (!isId(self) || !Array.isArray(roles) || !roles.every(isId)) unavailable();
+  if (member.communication_disabled_until != null) {
+    const until = Date.parse(label(member.communication_disabled_until));
+    if (!Number.isFinite(until)) unavailable();
+    if (until > Date.now()) return false;
+  }
+  if (guild.owner_id === self) return true;
+  let bits = permissionBits(guild.permissions) ?? unavailable();
+  if (bits & PermissionFlags.Administrator) return true;
+  const stages = Array.from({ length: 3 }, () => ({ allow: 0n, deny: 0n }));
+  for (const entry of rows(channel.permission_overwrites)) {
+    if (!isId(entry.id)) unavailable();
+    let stage;
+    if (entry.type === OverwriteType.Role) {
+      if (entry.id === guild.id) stage = stages[0];
+      else if (roles.includes(entry.id)) stage = stages[1];
+    } else if (entry.type === OverwriteType.Member) {
+      if (entry.id === self) stage = stages[2];
+    } else unavailable();
+    if (stage) {
+      stage.allow |= permissionBits(entry.allow) ?? unavailable();
+      stage.deny |= permissionBits(entry.deny) ?? unavailable();
+    }
+  }
+  for (const { allow, deny } of stages) bits = (bits & ~deny) | allow;
+  const required = PermissionFlags.ViewChannel | PermissionFlags.SendMessages;
+  return (bits & required) === required;
+}
+
+async function groups(read: Read, account: Account): Promise<Entry[]> {
+  const result: Entry[] = [];
+  let after: string | undefined;
+  for (;;) {
+    const page = rows(await read(Routes.currentUserGuilds() + "?limit=200" + (after ? "&after=" + after : "")));
+    for (const guild of page) {
+      const id = guild.id;
+      if (!isId(id) || (after && BigInt(id) <= BigInt(after))) unavailable();
+      after = id;
+      if (!acceptsCommunity(account, id)) continue;
+      const disabled = guild.disabled_operations ?? 0;
+      if (typeof disabled !== "number") unavailable();
+      if (disabled & GuildOperations.SendMessage) continue;
+      const member = row(await read(Routes.guildMemberMe(id)));
+      for (const channel of rows(await read(Routes.guildChannels(id)))) {
+        if (channel.type !== ChannelType.GuildText) continue;
+        if (!isId(channel.id) || channel.guild_id !== id) unavailable();
+        if (!acceptsChannel(account, channel.id) || !writable(guild, member, channel)) continue;
+        const name = label(channel.name);
+        result.push({ kind: "group", id: channel.id, name, handle: label(guild.name) + "/#" + name });
+      }
+    }
+    if (page.length < 200) return result;
+  }
+}
+
+async function entries(ctx: Context, kind: Kind): Promise<Entry[]> {
+  const ids = listAccountIds(ctx.cfg);
+  const account = resolveChannelAccount(ctx.cfg, ctx.accountId ?? (ids.length === 1 ? ids[0] : undefined));
+  if (!account.enabled || configurationError(account)) return [];
+  if (kind === "user" ? !account.directory.dms || !account.outboundDmRecipients.length
+    : !account.directory.channels) return [];
+  try {
+    const read = await directoryReader(account.origin, account.token!);
+    return kind === "user" ? await peers(read, account.outboundDmRecipients) : await groups(read, account);
+  } catch {
+    unavailable();
+  }
+}
+
+function list(kind: Kind) {
+  return async (ctx: Context & { query?: string | null; limit?: number | null }) => {
+    // Core caches directory queries and accepts substrings before calling
+    // resolveTarget. Only expose unfiltered listings here. Name lookups use
+    // the uncached resolver below, including on a cached directory miss.
+    if (ctx.query != null) return [];
+    const all = await entries(ctx, kind);
+    return all.slice(0, ctx.limit ?? all.length);
+  };
+}
+export const directory = { listGroups: list("group"), listPeers: list("user") };
+
+function native(input: string) {
+  const trimmed = input.trim();
+  return trimmed.startsWith(targetPrefix) ? trimmed.slice(targetPrefix.length) : trimmed;
+}
+
+function matches(all: Entry[], input: string) {
+  const key = native(input).toLowerCase();
+  return all.filter(({ name, handle, kind }) => {
+    const short = (kind === "user" ? "@" : "#") + name;
+    return short.toLowerCase() === key || handle.toLowerCase() === key;
+  });
+}
+
+export const resolver = {
+  async resolveTargets(ctx: Context & { inputs: string[]; kind: Kind }) {
+    const all = await entries(ctx, ctx.kind);
+    return ctx.inputs.map(input => {
+      const raw = native(input);
+      const id = ctx.kind === "user" && isId(raw) ? "user:" + raw : normalizeTarget(input.trim());
+      const prefix = ctx.kind === "user" ? "@" : "#";
+      const found = id ? all.filter(entry => entry.id === id)
+        : matches(all, raw.startsWith(prefix) || raw.includes("/#") ? raw : prefix + raw);
+      if (found.length !== 1) return { input, resolved: false, note: found.length ? "Ambiguous; use an ID" : "No match" };
+      return { input, resolved: true, id: found[0].id, name: found[0].name };
+    });
+  },
+};
+
+export async function resolveNamedTarget(ctx: Context & { input: string; preferredKind?: string }) {
+  const input = native(ctx.input);
+  if (normalizeTarget(ctx.input) || !input) return null;
+  const user = input.startsWith("@");
+  if (!user && !input.startsWith("#") && !input.includes("/#")) return null;
+  if (ctx.preferredKind && (ctx.preferredKind === "user") !== user) return null;
+  const kind = user ? "user" : "group";
+  const found = matches(await entries(ctx, kind), ctx.input);
+  if (found.length > 1) throw new Error("Ambiguous Fluxer destination; specify a community or an explicit ID");
+  if (!found.length) return null;
+  return { to: found[0].id, kind, display: found[0].handle, source: "directory" as const };
+}

@@ -8,6 +8,8 @@
 
 ### Added
 
+- Opt in per account to [find text channels and approved DM recipients by name](docs/configuration.md#find-a-destination-by-name) (#185).
+
 - When OpenClaw confirms a saved continuation before a restart, Fluxer can leave a note on the existing progress card (#175).
 
 - Set `behavior.fluxer.plan` to `false` to hide plan steps and explanations on status cards. Plans remain visible by default when OpenClaw supplies them (#169).

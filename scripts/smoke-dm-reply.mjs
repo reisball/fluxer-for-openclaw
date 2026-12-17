@@ -132,6 +132,9 @@ globalThis.fetch = async (url, init) => {
   assert.ok(authorization?.startsWith("Bot "));
   const accountId = fixtureAccount(authorization.slice(4));
   if (pathname === "/api/v1/gateway/bot") return Response.json({ url: gateway, shards: 1 });
+  if (pathname === "/api/v1/users/@me") return Response.json({ id: "90" });
+  if (pathname === "/api/v1/users/91") return Response.json({ id: "91", username: "receiver" });
+  if (pathname === "/api/v1/users/42") return Response.json({ id: "42", username: "alice" });
   if (pathname === "/api/v1/users/@me/channels") {
     assert.equal(init.method, "POST");
     const { recipient_id } = await new Response(init.body).json();
@@ -762,7 +765,7 @@ try {
 // not become channel IDs. The receiving bot uses ordinary inbound DM admission.
 const initiationCfg = structuredClone(cfg);
 Object.assign(initiationCfg.channels[channel].accounts.alpha, {
-  outboundDmRecipients: ["91", "42"], dmPolicy: "open", allowFrom: ["*"],
+  directory: { dms: true }, outboundDmRecipients: ["91", "42"], dmPolicy: "open", allowFrom: ["*"],
 });
 Object.assign(initiationCfg.channels[channel].accounts.beta, { allowFrom: ["90"], botAllowFrom: ["90"] });
 setRuntimeConfigSnapshot(initiationCfg);
@@ -784,7 +787,7 @@ try {
     cfg: initiationCfg, action: "send", defaultAccountId: accountId, params: { channel, target, message },
   });
   const count = posts.length;
-  for (const [target, account] of [["user:41", "alpha"], ["user:91", "beta"], ["user:*", "alpha"]]) {
+  for (const [target, account] of [["@ali", "alpha"], ["@alice", "beta"], ["user:41", "alpha"], ["user:91", "beta"], ["user:*", "alpha"]]) {
     await assert.rejects(send(target, "Denied", account));
   }
   assert.deepEqual(opens, [], "inbound open access and another account's permission cannot open a DM");
@@ -807,9 +810,12 @@ try {
   await nativeMessage.execute("fixture-initiate-dm", {
     action: "send", channel, target: "user:91", accountId: "alpha", message: "Same conversation",
   });
+  await nativeMessage.execute("fixture-named-dm", {
+    action: "send", channel, target: "@alice", accountId: "alpha", message: "By username",
+  });
   assert.deepEqual(postsSince(count), [
     ["alpha", "24", "Hello from alpha", undefined], ["alpha", "25", "Different recipient", undefined],
-    ["alpha", "24", "Same conversation", undefined],
+    ["alpha", "24", "Same conversation", undefined], ["alpha", "25", "By username", undefined],
   ]);
   assert.deepEqual([...new Set(opens.map(p => p.recipient_id))], ["91", "42"]);
   // Neither a changed provider participant nor a revocation during the
@@ -829,11 +835,11 @@ try {
   await assert.rejects(plugin.outbound.sendText(testSend), { retryable: false });
   onInitiatedLookup = undefined;
   setRuntimeConfigSnapshot(initiationCfg);
-  assert.equal(posts.length, count + 3);
+  assert.equal(posts.length, count + 4);
   const firstPost = posts[count];
   sockets.get("beta").message(firstMessageId, 1, "90", true, firstPost.target, firstPost.fields.content);
   await waitFor(() => done);
-  assert.deepEqual(postsSince(count + 3), [["beta", "24", "Automatic DM reply", firstMessageId]]);
+  assert.deepEqual(postsSince(count + 4), [["beta", "24", "Automatic DM reply", firstMessageId]]);
   assert.deepEqual(unexpected, []);
 } finally {
   sender.abort.abort();

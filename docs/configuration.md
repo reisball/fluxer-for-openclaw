@@ -9,7 +9,7 @@
 | Vary behavior by community, channel type, category or channel | [Inherit chat behavior](#inherit-chat-behavior) · [Complete example](#example-a-project-community) · [Behavior precedence](#behavior-precedence) |
 | Keep an existing configuration | [Compatibility with earlier settings](#compatibility-with-earlier-settings) |
 | Control what appears in chat | [Replies and previews](#choose-reply-links-quoted-text-and-status-cards) · [Progress cards](#live-status-cards) · [Commands and menus](#grant-commands-and-use-reaction-menus) |
-| Send a message | [Community targets](#send-to-a-community-channel) · [User mentions](#explicit-outbound-user-mentions) · [Existing DMs](#return-to-an-existing-dm) · [New DMs](#start-a-dm-by-user-id) |
+| Send a message | [Destination names](#find-a-destination-by-name) · [Community targets](#send-to-a-community-channel) · [User mentions](#explicit-outbound-user-mentions) · [Existing DMs](#return-to-an-existing-dm) · [New DMs](#start-a-dm-by-user-id) |
 | Share media or react | [Files](#send-and-receive-files) · [Voice and transcripts](#use-voice-notes-and-transcripts) · [Reactions](#react-to-a-community-message) · [Stickers](#send-and-receive-community-stickers) |
 | Manage pinned messages | [List, pin and unpin](#pinned-messages) |
 | Diagnose a problem | [Trace a missing reply](#trace-a-missing-reply) |
@@ -676,6 +676,48 @@ Later delivery requires a current matching binding, DM policy (including any pai
 During an active DM turn, only its authorized reply can be prepared. An overlapping send may stop between parts. Already delivered parts remain visible.
 
 **Retention.** Each record stores the conversation and participant IDs in plaintext, without message content or credentials. Keep the Gateway state and backups private. Records do not expire. Revoking access blocks delivery but leaves the record, so reauthorization can restore delivery. To forget a conversation, stop the account, remove its record under `<stateDir>/fluxer-for-openclaw/established-dms-v1/<scope-hash>/<dm-channel-id>.json` and restart. Keep the scope directory even when empty: deleting it can allow a leftover legacy directory to be migrated again on startup with the old spelling. The scope covers the instance, account and bot. A subsequent admitted human DM establishes the record again.
+
+## Find a destination by name
+
+**Unreleased.** Both switches default to false. Set either or both on the
+sending account (or at the channel root for the default account). Named
+accounts do not inherit them.
+
+```json
+{
+  "directory": { "channels": true, "dms": true },
+  "outboundDmRecipients": ["345678901234567891"]
+}
+```
+
+- **Channels:** use `#general` or `Hinterhof/#general` as the message target.
+  The directory lists community text channels visible and writable by the
+  bot within its configured community and channel filters. **This is the
+  bot's view, not the requesting person's.** OpenClaw does not pass a sender
+  ID to the directory. Narrow the account's `channels` before enabling this
+  if private names should not be discoverable.
+- **DMs:** use `@alice` for the Fluxer username, not a display name. Only
+  IDs in this account's `outboundDmRecipients` are considered, excluding
+  the bot itself. Pairing, incoming messages and established conversations
+  never add contacts. Lookup does not open a DM; sending follows the
+  [same rules as a user ID](#start-a-dm-by-user-id).
+
+List destinations without a query, or use `channels resolve` for exact
+lookups (quote names beginning with `#` in the shell):
+
+```sh
+openclaw directory groups list --channel fluxer-for-openclaw --account lab
+openclaw directory peers list --channel fluxer-for-openclaw --account lab
+openclaw channels resolve --channel fluxer-for-openclaw --account lab '#general' '@alice'
+```
+
+Names ignore case but must match in full. If more than one matches, ask
+which destination was intended. Qualify the community or use the ID.
+The plugin does not offer partial directory queries: OpenClaw can cache
+them and use substring matches for delivery. Name resolution instead reads
+current data and fails if the lookup cannot finish. Numeric channel IDs
+and `user:<id>` targets still work without directory access. Resolving a
+name grants no extra send permissions.
 
 ## Start a DM by user ID
 

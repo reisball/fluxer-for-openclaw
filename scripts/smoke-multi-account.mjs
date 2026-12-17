@@ -36,7 +36,7 @@ const origin = "https://multi.fluxer.invalid";
 const gateway = "wss://multi.fluxer.invalid/ws";
 const guildId = "30";
 const alpha = { enabled: true, origin, behavior: { ackReactionScope: "group-all", ackReaction: "🌌" }, guildIds: [guildId, "31"], token: "fixture-alpha-token" };
-const beta = { enabled: true, linkPreview: false, origin, guildId, token: "fixture-beta-token", agentId: "fixture", requireMention: true,
+const beta = { enabled: true, directory: { channels: true }, linkPreview: false, origin, guildId, token: "fixture-beta-token", agentId: "fixture", requireMention: true,
   channelAllowFrom: { "20": ["40"] }, replyToMode: "off", voiceMediaLoadTimeoutSeconds: 46,
 };
 const cfg = {
@@ -135,6 +135,11 @@ globalThis.fetch = async (url, init) => {
   }
   assert.match(authorization, /^Bot /);
   const { accountId } = requireBot(authorization.slice(4));
+  if (pathname === "/api/v1/users/@me/guilds") return Response.json([{ id: guildId, name: "Lab", permissions: "3072" }]);
+  if (pathname === "/api/v1/guilds/30/members/@me") return Response.json({ user: { id: "91" }, roles: [] });
+  if (pathname === "/api/v1/guilds/30/channels") return Response.json([
+    { id: "20", name: "general", guild_id: guildId, type: 0, permission_overwrites: [] },
+  ]);
   if (pathname === "/api/v1/gateway/bot") {
     registryChecks.push(accountId);
     return Response.json({ url: gateway, shards: accountId === "alpha" ? 2 : 1 });
@@ -648,6 +653,9 @@ try {
           }).find(tool => tool.name === "message");
           assert.ok(message, "Native message tool should be available");
           const params = { action: "send", channel, target: channel + ":20" };
+          await message.execute("fixture-named-channel", { ...params, target: "#general", message: "By name" });
+          assert.deepEqual([posts.at(-1).accountId, posts.at(-1).target, posts.at(-1).fields.content],
+            ["beta", "20", "By name"]);
           for (const [label, selected] of [["explicit", { accountId: "beta" }], ["current", {}]]) {
             const content = "Native " + label + " account send";
             await message.execute("fixture-message-" + label, { ...params, ...selected, message: content });
