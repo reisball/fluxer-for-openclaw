@@ -165,7 +165,7 @@ export function createStatusCard(params: SummaryOptions & {
       return eligible && current.enqueue(c => c.pushItemEvent(item));
     },
     onPlanUpdate({ phase, steps, explanation, explanationFormat }) {
-      if (!showDetails || !active() || (phase && phase !== "update")) return false;
+      if (!showDetails || behavior?.fluxer?.plan === false || !active() || (phase && phase !== "update")) return false;
       if (current.list) {
         current.list.status("plan", explanation, explanationFormat);
         return current.enqueue(c => c.pushPlanProgress(steps));

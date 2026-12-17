@@ -156,6 +156,40 @@ function native(progress: FluxerStreaming["progress"] = {}) {
   return fixture({ behavior: { streaming: { mode: "progress", progress } }, summary: true, recap: true });
 }
 
+for (const mode of ["headline", "list"] as const) {
+  test(`plan: false hides steps and explanations but keeps ${mode} activity`, async t => {
+    const tick = mockClock(t);
+    const card = fixture({ behavior: {
+      streaming: { mode: "progress", progress: { toolProgress: true, commentary: true } },
+      fluxer: { plan: false, status: { mode } },
+    } });
+    card.start();
+    const { onPlanUpdate, onItemEvent } = card.options;
+    assert.equal(onPlanUpdate({ steps: [], explanation: "Explanation only" }), false);
+    await setImmediate();
+    assert.deepEqual(card.operations, []);
+    onItemEvent({ kind: "preamble", itemId: "note", phase: "end", progressText: "Checking" });
+    card.tool("read", "running");
+    await setImmediate();
+    tick(1300);
+    await setImmediate();
+    const visible = card.operations.at(-1)?.text ?? "";
+    assert.match(visible, /Checking/);
+    assert.match(visible, /Read/);
+    const count = card.operations.length;
+    assert.equal(onPlanUpdate({ phase: "update", steps: [{ step: "Build", status: "in_progress" }],
+      explanation: "Planning" }), false);
+    tick(1300);
+    await setImmediate();
+    assert.equal(card.operations.length, count);
+    card.tool("read", "completed");
+    tick(1300);
+    await setImmediate();
+    for (const op of card.operations) assert.doesNotMatch(op.text ?? "", /Build|Planning|Explanation only/);
+    await card.close();
+  });
+}
+
 test("SDK checklists replace in place, keep the current step, and withdraw without consuming tool counts", async t => {
   const tick = mockClock(t);
   const card = native({ toolProgress: true, maxLines: 4, label: "Checking" });
@@ -638,7 +672,7 @@ test("minimal uses only the latest public preamble, without model, clock, plan o
   const tick = mockClock(t);
   const card = fixture({ behavior: { streaming: { mode: "progress", progress: {
     label: "Custom", toolProgress: true, narration: true,
-  } }, fluxer: { minimal: true, clock: true, model: true, delegated: true } } });
+  } }, fluxer: { minimal: true, plan: true, clock: true, model: true, delegated: true } } });
   card.start();
   card.setModel("test");
   const o = card.options;
@@ -722,7 +756,7 @@ test("list applies SDK visibility, edits and withdrawals even with no title or c
 test("list preserves native plans and approvals; narration and history are scoped to a draft", async t => {
   const tick = mockClock(t);
   const card = fixture({ behavior: { streaming: { mode: "progress", progress: { toolProgress: true, narration: true } },
-    fluxer: { status: { mode: "list", icon: "💡", timestamp: "time", maxLines: 2 } } } });
+    fluxer: { plan: true, status: { mode: "list", icon: "💡", timestamp: "time", maxLines: 2 } } } });
   card.start();
   const o = card.options;
   const stamp = new Date().toTimeString().slice(0, 5);

@@ -19,6 +19,7 @@ export type Behavior = LegacyBehavior & {
   fluxer?: {
     minimal?: boolean;
     delegated?: boolean;
+    plan?: boolean;
     clock?: boolean;
     model?: boolean;
     reply?: boolean;

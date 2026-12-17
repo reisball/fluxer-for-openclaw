@@ -221,7 +221,7 @@ test("native progress settings agree with the SDK and nested streaming and Fluxe
     chunk: { minChars: 25, maxChars: 500, breakPreference: "sentence" } };
   assert.ok(ChannelStreamingPreviewSchema.safeParse(preview).success);
   const streaming = { mode: "block", preview, progress };
-  const fluxer = { minimal: true, delegated: false, model: true, clock: false, reply: true, recap: false, toolProgressMessages: false,
+  const fluxer = { minimal: true, plan: false, delegated: false, model: true, clock: false, reply: true, recap: false, toolProgressMessages: false,
     status: { mode: "list", maxLines: 10, icon: "👩🏽‍💻", timestamp: "elapsed" },
     summary: { enabled: false, placement: "append" } };
   const behavior = { streaming, fluxer };
@@ -248,7 +248,7 @@ test("native progress settings agree with the SDK and nested streaming and Fluxe
     ...[false, { unknown: true }, { mode: "progress" }, { timestamp: true }, { timestamp: "always" },
       { maxLines: 0 }, { maxLines: 11 }, { maxLines: 1.5 }, { maxLines: "3" },
       { icon: true }, { icon: "" }, { icon: " " }, { icon: "text" }, { icon: "💬💬" }].map(status => ({ status })),
-    { minimal: "false" }, { delegated: 1 },
+    { minimal: "false" }, { plan: "false" }, { delegated: 1 },
     { clock: "true" }, { model: "true" }, { reply: 1 }, { recap: null }, { toolProgressMessages: "auto" },
     { summary: false }, { summary: { enabled: "false" } }, { summary: { placement: "before" } },
     { summary: { unknown: true } }, { unknown: true }, { presentation: "plain" },

@@ -478,6 +478,20 @@ For example, set `"streaming": { "progress": { "commandText": "raw" } }` in `dm.
 
 OpenClaw formats the card from structured events. Depending on the runtime, it can show plan steps, pending approvals, subagent activity, successful file change statistics and context compaction. Approval prompts remain actionable separately. The final answer arrives normally. Fluxer removes the temporary message at the end of the turn. Short turns may finish before a card appears.
 
+To keep tool activity visible and hide the checklist and its explanation, use this bot configuration. The DM override restores the plan for direct messages.
+
+```json
+{
+  "behavior": {
+    "streaming": { "mode": "progress", "progress": { "toolProgress": true } },
+    "fluxer": { "plan": false }
+  },
+  "dm": { "behavior": { "fluxer": { "plan": true } } }
+}
+```
+
+The card shows a checklist only when OpenClaw supplies structured steps through `onPlanUpdate`. A Markdown-only `progress_card` update can supply an explanation without steps. The setting affects the card in both layouts and leaves standalone tool messages unchanged.
+
 | Setting under `streaming.progress` | Default | Behavior |
 | --- | --- | --- |
 | `toolProgress` | `false` | Show the current activity, which can include a tool name. Set to `true` for a rolling list of tool calls. |
@@ -502,6 +516,7 @@ If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the conf
 | Setting under `behavior.fluxer` | Default | Behavior |
 | --- | --- | --- |
 | `minimal` | `false` | Show the latest completed assistant note without a heading, model, clock, tool log, plan, narration or delegation count. Approval requests can still appear. No activity card is needed if neither arrives. |
+| `plan` | `true` | Show plan steps and their explanation when available. Set `false` to hide both. Minimal mode always hides plans. |
 | `delegated` | `false` | Count distinct visible subtasks started, not currently running, when OpenClaw reports them. The counter shows no task labels, links or session keys. Follow-ups start fresh. |
 | `status.mode` | `headline` | Keep native status placement or choose [a separate list](#rolling-status-list) within the same card. |
 | `clock` | `false` | Show elapsed time on the visible card. During quiet periods the same message refreshes every ten seconds. |

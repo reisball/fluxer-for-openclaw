@@ -8,6 +8,8 @@
 
 ### Added
 
+- Set `behavior.fluxer.plan` to `false` to hide plan steps and explanations on status cards. Plans remain visible by default when OpenClaw supplies them (#169).
+
 - Answer OpenClaw exec requests with `/approve` in the originating community channel or DM while the agent waits. [Configure text approvals](docs/configuration.md#decide-an-exec-request-in-fluxer) for command owners (#184).
 
 - Optionally show a rolling list of status notes with configurable timestamps and emoji above native progress details. The default headline layout is unchanged (#208).

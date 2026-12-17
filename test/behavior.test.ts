@@ -125,6 +125,32 @@ test("explicit room tool progress overrides inherited false", () => {
 });
 
 const dm = { ...msg, scope: "direct" as const, guildId: undefined };
+test("plan visibility inherits independently across accounts, DMs, communities and rooms", () => {
+  const cfg = { channels: { "fluxer-for-openclaw": {
+    behavior: { fluxer: { plan: false, clock: true } },
+    dm: { behavior: { fluxer: { plan: true } } },
+    accounts: {
+      alpha: { dmPolicy: "pairing", behavior: { fluxer: { plan: true } },
+        dm: { behavior: { fluxer: { plan: false } } },
+        communities: { "11": {
+          behavior: { fluxer: { plan: false } },
+          rooms: { "33": { behavior: { fluxer: { plan: true } } } },
+        } },
+      },
+      beta: { dmPolicy: "pairing" },
+    },
+  } } };
+  const alpha = resolveAccount(cfg, {}, "alpha"), beta = resolveAccount(cfg, {}, "beta");
+  const room = (bot: typeof alpha, guildId: string, channelId: string) =>
+    behaviorOverrides(bot.behaviorConfig, { guildId, channelId }).fluxer?.plan;
+  assert.equal(room(beta, "11", "33"), false);
+  assert.equal(room(alpha, "12", "33"), true);
+  assert.equal(room(alpha, "11", "34"), false);
+  assert.equal(room(alpha, "11", "33"), true);
+  assert.deepEqual(inboundTrigger(dm, alpha, "55")?.behavior?.fluxer, { plan: false, clock: true });
+  assert.deepEqual(inboundTrigger(dm, beta, "55")?.behavior?.fluxer, { plan: true, clock: true });
+});
+
 const sharedDm = {
   replyToMode: "off", linkPreview: false, includeReplyContext: true,
   streaming: { mode: "progress", progress: { commentary: true, maxLines: 2 } },
