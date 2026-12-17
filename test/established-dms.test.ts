@@ -90,4 +90,12 @@ test("an upgrade preserves a known raw v1 spelling across subsequent origin chan
   assert.equal(conflict.participant("22"), undefined);
   assert.equal(conflict.participant("23"), "41");
   assert.equal(await readFile(join(dir, "23.json"), "utf8"), '"42"');
+
+  // An empty canonical directory still takes precedence over stale legacy data.
+  await rm(join(root, channel, "established-dms-v1", scope, "23.json"));
+  const empty = establishedDms(account, "90", () => { warnings++; });
+  assert.equal(warnings, 2);
+  assert.equal(empty.participant("22"), undefined);
+  assert.equal(empty.participant("23"), undefined);
+  assert.equal(await readFile(join(dir, "23.json"), "utf8"), '"42"');
 });

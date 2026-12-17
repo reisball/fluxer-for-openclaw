@@ -658,7 +658,7 @@ Later delivery requires a current matching binding, DM policy (including any pai
 
 During an active DM turn, only its authorized reply can be prepared. An overlapping send may stop between parts. Already delivered parts remain visible.
 
-**Retention.** Each record stores the conversation and participant IDs in plaintext, without message content or credentials. Keep the Gateway state and backups private. Records do not expire. Revoking access blocks delivery but leaves the record, so reauthorization can restore delivery. To forget a conversation, stop the account, remove its record under `<stateDir>/fluxer-for-openclaw/established-dms-v1/<scope-hash>/<dm-channel-id>.json` and restart. The scope covers the instance, account and bot. A subsequent admitted human DM establishes the record again.
+**Retention.** Each record stores the conversation and participant IDs in plaintext, without message content or credentials. Keep the Gateway state and backups private. Records do not expire. Revoking access blocks delivery but leaves the record, so reauthorization can restore delivery. To forget a conversation, stop the account, remove its record under `<stateDir>/fluxer-for-openclaw/established-dms-v1/<scope-hash>/<dm-channel-id>.json` and restart. Keep the scope directory even when empty: deleting it can allow a leftover legacy directory to be migrated again on startup with the old spelling. The scope covers the instance, account and bot. A subsequent admitted human DM establishes the record again.
 
 ## Start a DM by user ID
 
@@ -856,6 +856,8 @@ Incoming community stickers supply untrusted metadata (ID, name and animated fla
 Tracing is off by default. Remove the flag to stop it. Keep the bot’s `logLevel` at `info` to see dispatch and confirmed delivery. `warn` retains partial, pending, missing-receipt and voice warnings. `error` keeps terminal failures. Gateway log filtering also applies.
 
 Match `dispatch_started` to the outcome by `correlation`. The trace omits message content and platform IDs. `elapsedMs` measures time since turn preparation.
+
+An `inbound_config_changed` error means Fluxer stopped a prepared message because its configuration or account scope changed. This event also appears with tracing off and can occur before `dispatch_started`. Fluxer does not retry the old route or send a notice to it. Check the current bot, binding and permissions, then check the conversation and session before asking the sender to resend. OpenClaw may already have recorded the message.
 
 | Event | Meaning |
 | --- | --- |

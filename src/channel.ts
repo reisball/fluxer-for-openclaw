@@ -89,6 +89,12 @@ export function accountCommandScope(cfg: RoutingConfig, account: Account) {
   return origins.size > 1 ? "qualified" : "raw";
 }
 
+// Only our live snapshot checks can identify this failure. SDK authorization
+// and transport errors must retain their own handling.
+class InboundConfigChangedError extends Error {
+  reported = false;
+}
+
 async function prepareInboundSender(
   ctx: any, senderId: string, deps?: CommandDeps, potentialCommand = true, preparedCfg?: RoutingConfig, launchCfg: RoutingConfig = ctx.cfg,
 ) {
@@ -113,12 +119,12 @@ async function prepareInboundSender(
       const current = readConfig();
       if (accountCommandScope(current, ctx.account) !== scope ||
           (potentialCommand && textCommandsEnabled && current.commands?.text === false)) {
-        throw new Error("Fluxer command account scope changed; send a new request.");
+        throw new InboundConfigChangedError("Fluxer command account scope changed; send a new request.");
       }
       // Core receives the prepared snapshot, including its command and owner
       // grants. Don't pass that snapshot through a reload at SDK handoff.
       if (current !== cfg) {
-        throw new Error("Fluxer command configuration changed; send a new request.");
+        throw new InboundConfigChangedError("Fluxer command configuration changed; send a new request.");
       }
     },
   };
@@ -513,7 +519,10 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
         try {
           if (await consume(message) === "retry") seen.delete(message.id);
         } catch (error) {
-          if (!signal.aborted && !(error instanceof ReportedQueueDispatchError)) report("error", "inbound_dispatch_failed");
+          if (signal.aborted || error instanceof ReportedQueueDispatchError) continue;
+          if (error instanceof InboundConfigChangedError) {
+            if (!error.reported) report("error", "inbound_config_changed");
+          } else report("error", "inbound_dispatch_failed");
         }
       }
     } finally {
@@ -774,7 +783,8 @@ export function createInboundQueue(
   // A turn can be waiting for its own /approve. Only standalone human
   // decisions may pass it. Core handles parsing, authorization and resolution.
   const approvals = createQueue(transport.signal, message => consume(message, true),
-    (level, event) => log(level, event === "inbound_queue_full" ? "approval_queue_full" : "approval_dispatch_failed"));
+    (level, event) => log(level, event === "inbound_queue_full" ? "approval_queue_full" :
+      event === "inbound_dispatch_failed" ? "approval_dispatch_failed" : event));
   function enqueueAdmitted(message: FluxerMessage, cfg: RoutingConfig, body: string) {
     if (isApprovalDecision(message, cfg, body)) {
       return approvals(message);
@@ -1019,6 +1029,7 @@ async function dispatchInboundTurn(
         }
       }
     } catch (error) {
+      if (error instanceof InboundConfigChangedError) throw error;
       // Do not expose provider failures, which can contain paths or secrets.
       if (error instanceof VoiceTranscriptionBusy) failure = "voice_transcription_busy";
     }
@@ -1196,12 +1207,14 @@ async function dispatchInboundTurn(
       if (trace) trace("info", "dispatch_started");
       else log("debug", "inbound_dispatched");
       if (abortSignal.aborted) return;
-      releaseStoredAttachments(stored);
       endDispatch = lifecycle?.onDispatch?.();
       reactions = startReactions?.(card?.options);
       const turn = await runtime.inbound.dispatch({
         // Native authorization must see the same snapshot used to prepare the sender.
         cfg: sender.cfg, channel, accountId, route: { agentId: route.agentId, sessionKey: route.sessionKey }, ctxPayload,
+        // Core checks authority both before recording and again before dispatch.
+        // Once recorded, the session may reference these files even if dispatch fails.
+        afterRecord: () => releaseStoredAttachments(stored),
         delivery: {
           durable: false,
           deliver: async (payload: ReplyPayload, info?: { kind: string; adoptProgressDraft?: AdoptDraft }) => {
@@ -1383,6 +1396,8 @@ async function dispatchInboundTurn(
         },
         record: { onRecordError: () => log("warn", "session_record_failed") },
       });
+      // Some runtimes complete without a record callback.
+      releaseStoredAttachments(stored);
       // The observer qualifies the content; the SDK's completed dispatch result
       // also rejects a later failed, partial, or transport-pending final.
       const receipt = turn?.dispatchResult?.settledReceipt;
@@ -1406,8 +1421,16 @@ async function dispatchInboundTurn(
         confirmedFinalReply = lastAcceptedFinalReply;
       }
     } catch (error) {
-      trace?.(abortSignal.aborted ? "info" : "error", abortSignal.aborted ? "dispatch_cancelled" : "dispatch_failed");
-      if (!turnStop?.signal.aborted || error !== abortSignal.reason) {
+      // An unknown SDK failure leaves ownership ambiguous. A rejected snapshot
+      // or explicit abort can roll back only files still owned by this turn.
+      const changed = error instanceof InboundConfigChangedError;
+      const cancelled = abortSignal.aborted && error === abortSignal.reason;
+      if (!changed && !cancelled) releaseStoredAttachments(stored);
+      trace?.(abortSignal.aborted ? "info" : "error", abortSignal.aborted ? "dispatch_cancelled" :
+        changed ? "inbound_config_changed" : "dispatch_failed");
+      // Approvals use their own queue without installing a stop target.
+      if (trace && changed) error.reported = true;
+      if (!turnStop?.signal.aborted || !cancelled) {
         if (trace && turnStop) throw new ReportedQueueDispatchError();
         throw error;
       }
