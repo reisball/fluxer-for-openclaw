@@ -178,7 +178,7 @@ test("native progress settings agree with the SDK and reject unsupported preview
     toolProgress: true, commandText: "raw", commentary: true, narration: false };
   assert.ok(ChannelStreamingProgressSchema.safeParse(progress).success);
   const streaming = { mode: "progress", progress };
-  const behavior = { streaming, statusCardModel: true };
+  const behavior = { streaming, statusCardModel: true, statusCardClock: true };
   const settings = { streaming, behavior, dm: { behavior }, communities: { "11": {
     behavior, channelClasses: { text: behavior, privateText: behavior, voice: behavior },
     categories: { "22": { behavior } }, rooms: { "33": { behavior } },
@@ -191,4 +191,5 @@ test("native progress settings agree with the SDK and reject unsupported preview
     assert.equal(accepts({ accounts: { alpha: { dm: { behavior: { streaming: invalid } } } } }), false);
   }
   assert.equal(accepts({ behavior: { statusCardModel: "true" } }), false);
+  assert.equal(accepts({ behavior: { statusCardClock: "true" } }), false);
 });

@@ -14,6 +14,7 @@ type LegacyBehavior = Partial<Record<Exclude<typeof behaviorKeys[number], "strea
 };
 export type Behavior = LegacyBehavior & {
   statusCardCommentary?: boolean;
+  statusCardClock?: boolean;
   statusCardModel?: boolean;
   ackReaction?: string;
   ackReactionScope?: "group-mentions" | "group-all" | "direct" | "all" | "off" | "none";

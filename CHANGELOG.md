@@ -5,7 +5,8 @@
 ### Added
 
 - Use OpenClaw progress drafts for Fluxer status cards. Enable `streaming.mode` with `progress` and configure tool activity, command display, commentary (#167), narration and row limits per conversation scope. Use `behavior.statusCardModel` to show the selected model.
-- Show plan updates, approvals, file change statistics, subagent activity and context compaction when supplied by OpenClaw. Existing `statusCard` settings use the same renderer. Elapsed time now appears in the final summary only.
+- Show plan updates, approvals, file change statistics, subagent activity and context compaction when supplied by OpenClaw. Existing `statusCard` settings use the same renderer.
+- Enable a live elapsed clock with `behavior.statusCardClock` and customize the heading with `streaming.progress.label`. Legacy cards keep the clock by default (#194).
 
 ## 0.3.10 — Release candidate
 

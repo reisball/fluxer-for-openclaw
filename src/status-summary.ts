@@ -33,7 +33,7 @@ export function clipLiteral(escaped: string, limit: number) {
   return clipped + "…";
 }
 
-function formatElapsed(ms: number) {
+export function formatElapsed(ms: number) {
   const seconds = Math.floor(ms / 1000);
   const pad = (n: number) => String(n).padStart(2, "0");
   const hours = Math.floor(seconds / 3600);
