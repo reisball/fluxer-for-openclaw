@@ -58,8 +58,16 @@ export function createStatusList(sdk: ProgressSdk, options: NonNullable<StatusOp
         }
       }
       for (const row of after) {
-        if (typeof row !== "string" && row.id && !before.some(old =>
-          typeof old !== "string" && old.id === row.id && old.text === row.text)) put(row.id, row.text);
+        if (typeof row === "string" || !row.id) continue;
+        const previous = before.find(old => typeof old !== "string" && old.id === row.id);
+        if (previous && typeof previous !== "string" && previous.text === row.text) continue;
+        // SDK edits keep their original slot. Move an edited line to the
+        // tail there too, so both bounded histories evict in the same order.
+        if (previous && row !== after.at(-1)) {
+          await notes.pushItemEvent({ itemId: row.id, hideFromChannelProgress: true });
+          await notes.pushItemEvent(item);
+        }
+        put(row.id, row.text);
       }
     },
     cancel: () => notes.cancel(),

@@ -846,3 +846,26 @@ test("explicit headline matches default; minimal and disabled previews override 
     if (mode === "headline") assert.deepEqual(card.operations, baseline);
   }
 });
+
+test("edited preambles survive SDK rollover and can still be withdrawn", async t => {
+  const tick = mockClock(t);
+  const card = fixture({ behavior: {
+    streaming: { mode: "progress" },
+    fluxer: { status: { mode: "list", maxLines: 2, timestamp: "elapsed" } },
+  } });
+  card.start();
+  async function note(itemId: string, progressText: string, hideFromChannelProgress = false) {
+    card.options.onItemEvent({ kind: "preamble", itemId, phase: "end", progressText, hideFromChannelProgress });
+    await setImmediate();
+    tick(2000);
+    await setImmediate();
+  }
+  await note("p1", "One");
+  await note("p2", "Two");
+  await note("p1", "One revised");
+  await note("p3", "Three");
+  assert.equal(card.operations.at(-1)?.text, "Working\n\n💬 00:04 · One revised\n💬 00:06 · Three");
+  await note("p1", "", true);
+  assert.equal(card.operations.at(-1)?.text, "Working\n\n💬 00:06 · Three");
+  await card.close();
+});
