@@ -58,7 +58,9 @@ function withFixtureToken(t: { after: (fn: () => void) => void }) {
 }
 
 test("only authorized, scoped, text-only bare commands can open menus", async () => {
-  const { ctx, transport, deps, state, dispatched, authorization } = harness();
+  const { ctx, transport, deps, state, dispatched, authorization } = harness({
+    channels: { [channel]: { ...cfg.channels[channel], behavior: { fluxer: { reactionMenus: { enabled: true } } } } },
+  });
   const open: string[] = [];
   deps.onMenu = async ({ name, message: inbound, route: selected }) => {
     assert.equal(inbound.senderId, "33");
@@ -1184,7 +1186,8 @@ test("a voice note after /stop gets linked busy feedback until the stopped provi
 
 test("DM menus require direct admission and command rights on opening and selection", async () => {
   const { ctx, transport, deps, state, dispatched, authorization } = harness({
-    channels: { [channel]: { ...cfg.channels[channel], dmPolicy: "pairing" } },
+    channels: { [channel]: { ...cfg.channels[channel], dmPolicy: "pairing",
+      dm: { behavior: { fluxer: { reactionMenus: { enabled: true } } } } } },
   });
   const direct = { ...message, scope: "direct" as const, guildId: undefined, channelId: "66", mentionedIds: [] };
   state.route = { ...route, sessionKey: "agent:example:fluxer-for-openclaw:direct:33" };
@@ -1233,4 +1236,45 @@ test("DM menus require direct admission and command rights on opening and select
   assert.equal(turn.conversation.kind, "direct");
   assert.equal(turn.route.routeSessionKey, owner.sessionKey);
   assert.equal(turn.command.body, "/verbose on");
+});
+
+test("DM commands stay on native text by default and respect a DM-specific opt-out", async () => {
+  for (const behavior of [undefined, { fluxer: { reactionMenus: { enabled: true } } }]) {
+    const { ctx, transport, deps, dispatched } = harness({
+      channels: { [channel]: { ...cfg.channels[channel], dmPolicy: "allowlist", allowFrom: ["33"], behavior,
+        dm: behavior && { behavior: { fluxer: { reactionMenus: { model: false } } } } } },
+    });
+    Object.assign(ctx.channelRuntime.inbound, { ingress: {
+      resolveStable: async () => ({ ingress: { admission: "dispatch" } }),
+    } });
+    deps.onMenu = async () => assert.fail("disabled DM menu");
+    await dispatchInbound(ctx, transport, { ...message, scope: "direct", guildId: undefined, text: "/model" },
+      log, undefined, undefined, undefined, deps);
+    assert.equal(dispatched.length, 1);
+    assert.equal(dispatched[0].ctxPayload.command, undefined);
+    assert.equal(dispatched[0].ctxPayload.message.rawBody, "/model");
+  }
+});
+
+test("menus are opt-in and disabled commands use native text even with a command grant", async () => {
+  for (const name of ["model", "think", "reasoning", "verbose"]) {
+    for (const reactionMenus of [undefined, { [name]: true }, { enabled: false }, { enabled: true, [name]: false },
+      { enabled: true }, { enabled: true, [name]: true, timeoutSeconds: 37 }]) {
+      const { ctx, transport, deps, dispatched } = harness({
+        channels: { [channel]: { ...cfg.channels[channel], behavior: { fluxer: { reactionMenus } } } },
+      });
+      const opened: number[] = [];
+      deps.onMenu = async request => { opened.push(request.timeoutSeconds); return true; };
+      await dispatchInbound(ctx, transport, { ...message, text: "<@44> /" + name }, log,
+        undefined, undefined, undefined, deps);
+      if (reactionMenus?.enabled && reactionMenus[name] !== false) {
+        assert.deepEqual(opened, [reactionMenus.timeoutSeconds ?? 120]);
+        assert.equal(dispatched.length, 0);
+      } else {
+        assert.deepEqual(opened, []);
+        assert.equal(dispatched.length, 1);
+        assert.equal(dispatched[0].ctxPayload.command.body, "/" + name);
+      }
+    }
+  }
 });

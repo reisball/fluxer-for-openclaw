@@ -3,7 +3,7 @@ import type { FluxerReaction } from "./transport.ts";
 
 export type MenuCommand = "model" | "think" | "reasoning" | "verbose";
 export type MenuStage = { command: MenuCommand; provider?: string };
-export type MenuSource = { channelId: string; userId: string; guildId?: string; messageId: string };
+export type MenuSource = { timeoutSeconds?: number; channelId: string; userId: string; guildId?: string; messageId: string };
 type ResolvedMenu = { owner: MenuOwner; title: string; notice?: string; choices: readonly MenuChoice<string>[]; assertAuthorizedCurrent?: () => void };
 type MenuPage = { source: MenuSource; stage: MenuStage; index: number };
 
@@ -25,7 +25,7 @@ export function createReactionMenuController<Opening>(deps: {
     const rendered = reactionMenuPage(menu.choices, page.index);
     if (!rendered || deps.signal.aborted) return false;
     menu.assertAuthorizedCurrent?.();
-    const slot = registry.reserve();
+    const slot = registry.reserve(source.timeoutSeconds);
     if (!slot) {
       await deps.send(source, "Too many active menus. Try again in a moment.");
       return true;

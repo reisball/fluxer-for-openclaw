@@ -28,7 +28,7 @@ export function reactionMenuPage<T>(choices: readonly MenuChoice<T>[], index = 0
 export function createReactionMenus<T, Context = undefined>(ttlMs = 120_000, now = Date.now) {
   const active = new Map<string, { owner: MenuOwner; actions: ReadonlyMap<string, Selection<T>>; context?: Context; expiresAt: number }>();
   let pending = 0;
-  function reserve() {
+  function reserve(timeoutSeconds?: number) {
     const t = now();
     for (const [id, menu] of active) if (menu.expiresAt <= t) active.delete(id);
     if (active.size + pending >= 256) return;
@@ -44,7 +44,7 @@ export function createReactionMenus<T, Context = undefined>(ttlMs = 120_000, now
       release,
       add(messageId: string, owner: MenuOwner, actions: ReadonlyMap<string, Selection<T>>, context?: Context) {
         if (!release()) return false;
-        active.set(messageId, { owner: { ...owner }, actions, context, expiresAt: now() + ttlMs });
+        active.set(messageId, { owner: { ...owner }, actions, context, expiresAt: now() + (timeoutSeconds === undefined ? ttlMs : timeoutSeconds * 1000) });
         return true;
       },
     };

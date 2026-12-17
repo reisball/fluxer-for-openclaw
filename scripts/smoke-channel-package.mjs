@@ -1670,6 +1670,7 @@ for (const scenario of ["default", "same-origin", "bare", "other-account", "scop
   const allowFrom = scenario === "wildcard" ? { "*": ["*"] } :
     scenario === "bare" ? { "*": [grant] } : { [channel]: [grant] };
   const options = { ...cfg.channels[channel], guildId: undefined, guildIds: ["30", "31"],
+    behavior: { fluxer: { reactionMenus: { enabled: true } } },
     channelAllowFrom: { "20": ["40", "41"] } };
   const named = accountId !== "default";
   const sessionKey = named ? `agent:fixture:${channel}:channel:${accountId}-20` : route.sessionKey;
@@ -1772,7 +1773,8 @@ for (const [accountId, dmPolicy] of [
   ["direct-bot", "allowlist"], ["direct-bot", "pairing"],
 ]) {
   const named = accountId !== "default";
-  const settings = { ...cfg.channels[channel], dmPolicy, allowFrom: ["40"], replyToMode: "all" };
+  const settings = { ...cfg.channels[channel], dmPolicy, allowFrom: ["40"], replyToMode: "all",
+    dm: { behavior: { fluxer: { reactionMenus: { enabled: true } } } } };
   const dmConfig = {
     ...cfg,
     commands: { allowFrom: { [channel]: ["40"] } },

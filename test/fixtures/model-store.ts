@@ -41,7 +41,7 @@ if (process.argv[2] === "reopen") {
     } }, { botId: "99", signal: new AbortController().signal,
       async send(_channel: string, value: string) { posts.push(value); return String(100 + posts.length); },
     } as any, () => {});
-    assert.equal(await menus.onMenu({ name: "model", route, assertAuthorizedCurrent() {},
+    assert.equal(await menus.onMenu({ timeoutSeconds: 120, name: "model", route, assertAuthorizedCurrent() {},
       message: { id: "1", channelId: "20", ...(dm ? { scope: "direct" as const } : { guildId: "10" }), senderId: "30", senderIsBot: false, text: "/model", mentionedIds: [] },
     }), true);
     assert.match(posts[0], /Choose a provider/);

@@ -79,7 +79,7 @@ function fixture() {
     notice, posts, requests, log, setUnavailable: () => { unavailable = true; },
     setRejected: () => { rejected = true; },
     setCurrent: (model: string) => { modelRef = { provider: "anthropic", model }; },
-    open: (name: "model" | "reasoning" | "verbose") => menus.onMenu({ name, route,
+    open: (name: "model" | "reasoning" | "verbose") => menus.onMenu({ timeoutSeconds: 120, name, route,
       message: { id: "1", channelId: "20", guildId: "10", senderId: "30",
         senderIsBot: false, text: "/" + name, mentionedIds: [] }, assertAuthorizedCurrent() {} }),
     react: (messageId: string, emoji = "1️⃣") => menus.react({ messageId, emoji,

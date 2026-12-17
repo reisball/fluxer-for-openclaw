@@ -636,7 +636,28 @@ Use `default` for the unnamed bot in qualified IDs. The same grant format applie
 | `/reasoning` | Choose how OpenClaw displays reasoning. |
 | `/verbose` | Change the session’s verbosity level. |
 
-**Community and one-to-one DM menus.** Send `/model`, `/think`, `/reasoning` or `/verbose` without arguments. React to the current menu with 1️⃣–8️⃣ to choose an item, 9️⃣ for the previous page or 🔟 for the next when offered. Each menu message accepts one selection by the requester within two minutes. Access and session checks run again on selection.
+**Community and one-to-one DM menus are off by default.** To keep using menus after upgrading, set `behavior.fluxer.reactionMenus.enabled` to `true` on the Fluxer account. This enables all four menus unless a command is explicitly disabled. For example, to keep `/verbose` text-only:
+
+```json
+{
+  "behavior": {
+    "fluxer": {
+      "reactionMenus": {
+        "enabled": true,
+        "model": true,
+        "think": true,
+        "reasoning": true,
+        "verbose": false,
+        "timeoutSeconds": 120
+      }
+    }
+  }
+}
+```
+
+Fields inherit independently across behavior scopes. To enable menus only in DMs, set `dm.behavior.fluxer.reactionMenus.enabled` instead. Disabled menus use OpenClaw's native text handling. Menu preferences never grant command access.
+
+Send `/model`, `/think`, `/reasoning` or `/verbose` without arguments. React to the current menu with 1️⃣–8️⃣ to choose an item, 9️⃣ for the previous page or 🔟 for the next when offered. Each menu message accepts one selection by the requester within `timeoutSeconds` (1–3600 seconds, default 120). Each new page or submenu has its own timer. Access and session checks run again on selection.
 
 In a DM, the requester must still have DM access and command permission when reacting. A reaction never starts pairing. Explicit values such as `/verbose on` use native text handling. Available options and other native commands depend on OpenClaw and the selected model. A new session, locked model, missing catalog or unknown thinking levels can lead to a text response. Reopen the menu after a catalog change, configuration reload or reset. A reset during selection can apply the change to the new session.
 
