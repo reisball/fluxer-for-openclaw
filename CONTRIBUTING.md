@@ -28,19 +28,37 @@ CI also runs the packaged adapter against every OpenClaw version in the
 FFmpeg (including `ffprobe`), set `OPENCLAW_SDK_ROOT` to an installed
 `openclaw` package directory for one of the listed versions, and run `npm run verify:package`.
 
-Local unit tests may skip cases that require the optional SDK fixture. In each pinned SDK job, the full unit suite must run without skips.
+Local unit tests may skip cases that require the optional SDK fixture. Every [SDK job](.github/workflows/sdk.yml)
+requires zero skipped tests, verifies the packed plugin and installs it into a disposable profile.
 
 The packaged smoke tests exercise native host paths even when there is no public plugin SDK equivalent.
 The test-only resolver in `test/fixtures/sdk-bindings.mjs` finds the named host export in the installed
 SDK's bundled chunks; missing or ambiguous bindings fail the lane. The published plugin does not use this resolver.
 
+### CI and SDK updates
+
+Pull requests and pushes to `main` run package checks without an SDK alongside tests
+with these pinned OpenClaw releases.
+
+| OpenClaw release | Node.js | Effect on Verify |
+| --- | --- | --- |
+| Minimum supported and Extended Stable | 24 | Required |
+| Stable | 24 and 26 | Required |
+| Beta preview | 24 | Advisory |
+
+[Daily OpenClaw compatibility](.github/workflows/sdk-daily.yml) resolves the npm tags `latest` and
+`beta` at 04:23 UTC and can also be started manually in GitHub Actions. Each job records the exact
+version in its summary. Either failure flags the daily run for investigation without blocking pull requests.
+Use the recorded versions to reproduce failures and refresh the [fixed matrix](.github/workflows/verify.yml).
+The Stable pin is shared by both Node versions. A passing beta preview does not extend the package's peer range.
+
+[Dependabot](.github/dependabot.yml) checks GitHub Actions and npm dependencies weekly.
+Review OpenClaw peer compatibility separately when changing the supported releases.
+
 ### Model persistence and installed-package checks
 
-On Node 24, pin the oldest supported stable SDK, the current stable SDK,
-and the current supported beta or RC. Repeat current stable on Node 26.
-Rotate pins rather than adding a permanent lane for each new build. Keep extra pins
-only for a documented regression. Tested pins do not define the supported version range. To reproduce the two integration checks, start with the dependencies
-installed above and set `OPENCLAW_SDK_ROOT` to an installed matrix SDK:
+To reproduce the two integration checks, start with the dependencies installed above and set
+`OPENCLAW_SDK_ROOT` to an installed matrix SDK:
 
 ```sh
 ln -s "$OPENCLAW_SDK_ROOT" node_modules/openclaw  # if the peer is not already linked

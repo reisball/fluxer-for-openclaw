@@ -1,0 +1,64 @@
+name: OpenClaw SDK
+
+on:
+  workflow_call:
+    inputs:
+      node:
+        type: number
+        required: true
+      sdk:
+        type: string
+        required: true
+      preview:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: ${{ inputs.preview }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node }}
+          cache: npm
+      - run: npm ci --legacy-peer-deps
+      - name: Install FFmpeg for voice conversion tests
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install OpenClaw outside the checkout
+        env:
+          SDK: ${{ inputs.sdk }}
+        run: |
+          version="$SDK"
+          case "$SDK" in
+            latest|beta) version=$(npm view "openclaw@$SDK" version) ;;
+          esac
+          node --input-type=module -e 'import semver from "semver"; if (!semver.valid(process.argv[1])) process.exit(1)' -- "$version"
+          echo "OpenClaw $SDK → $version on $(node --version)" | tee -a "$GITHUB_STEP_SUMMARY"
+          npm install --prefix "$RUNNER_TEMP/fluxer-sdk" --ignore-scripts --no-audit --no-fund --no-package-lock --no-save "openclaw@$version"
+          sdk_root="$RUNNER_TEMP/fluxer-sdk/node_modules/openclaw"
+          ln -s "$sdk_root" node_modules/openclaw
+          echo "OPENCLAW_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          echo "OPENCLAW_SDK_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Run the full suite without skips
+        run: |
+          node --input-type=module -e 'import.meta.resolve("openclaw/plugin-sdk/channel-secret-basic-runtime")'
+          node --test --test-reporter=tap test/*.test.ts | tee "$RUNNER_TEMP/tests.tap"
+          grep -Fxq '# skipped 0' "$RUNNER_TEMP/tests.tap" || { echo "::error::Expected zero skipped SDK tests"; exit 1; }
+      - run: npm run build
+      - run: npm run verify:package
+      - name: Install local tarball and verify native plugin discovery
+        run: node scripts/smoke-installed-package.mjs
+      - name: Flag a failed beta preview
+        if: failure() && inputs.preview
+        run: echo "::warning::The OpenClaw beta preview failed. Review the failing step before extending compatibility."

@@ -32,7 +32,7 @@ test("native Fluxer text approvals", {
       if (previous[key] === undefined) delete process.env[key];
       else process.env[key] = previous[key];
     }
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   });
   const cfg = {
     channels: { [channel]: { enabled: true, origin: "https://fluxer.invalid", agentId: "fixture",
@@ -45,7 +45,8 @@ test("native Fluxer text approvals", {
   await writeFile(env.OPENCLAW_CONFIG_PATH, JSON.stringify(cfg));
   const bind = await nativeFixture(sdkRoot);
   const { version } = JSON.parse(await readFile(join(sdkRoot, "package.json"), "utf8"));
-  const legacy = version === "2026.11.12";
+  // Both November fixtures omit the conversation ID required for a safe decision.
+  const legacy = ["2026.11.12", "2026.11.33"].includes(version);
   const setRegistry = await bind("runtime", "setActivePluginRegistry");
   const empty = await bind("registry-empty", "createEmptyPluginRegistry");
   const withGateway = await bind("approval-gateway-runtime-context", "withGatewayNativeApprovalRuntime");

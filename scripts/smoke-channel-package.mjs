@@ -1043,9 +1043,9 @@ try {
   assert.deepEqual(await readFile(jarFact.path), jarBytes);
   for (const [id, file, bytes, type, suffix] of [
     ["28", inboundDocx, docxBytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", /\.docx$/],
-    // The pinned stable SDK classifies this ZIP by its .jar extension.
-    ["29", mislabeledZip, zipBytes, ...(!["2026.11.12", "2026.12.1-beta.3"].includes(version)
-      ? ["application/java-archive", /\.jar$/] : ["application/zip", /\.zip$/])],
+    // The November SDKs identify this mislabeled ZIP by content. Newer builds use its .jar extension.
+    ["29", mislabeledZip, zipBytes, ...(["2026.11.12", "2026.11.33", "2026.12.1-beta.3"].includes(version)
+      ? ["application/zip", /\.zip$/] : ["application/java-archive", /\.jar$/])],
   ]) {
     socket.message(id, { content: "", attachments: [file] });
     await waitFor(() => dispatchedMessages.includes(id));
