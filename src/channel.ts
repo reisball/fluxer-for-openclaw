@@ -19,6 +19,7 @@ import { createStatusCard } from "./status-card.ts";
 import type { AdoptDraft } from "./progress-draft.ts";
 import { type ConfirmedFinalReply, type StatusToolPresentation } from "./status-summary.ts";
 import { channel, targetPrefix, accountId, isNamedAccountId } from "./identity.ts";
+import { configurationProblems as errors } from "./account-errors.ts";
 
 type CommandAuth = typeof import("openclaw/plugin-sdk/command-auth-native").resolveCommandAuthorizationAsync;
 type ReadSessionEntry = typeof import("openclaw/plugin-sdk/session-store-runtime").getSessionEntryAsync;
@@ -353,64 +354,64 @@ export type Account = ReturnType<typeof resolveAccount>;
 const isIdList = (value: unknown): value is string[] => Array.isArray(value) && value.every(isId);
 
 export function configurationError(account: Account) {
+  if (account.origin == null || account.origin === "") return errors.missingOrigin.message;
   try {
     const parsed = new URL(account.origin);
     if (!/^https:\/\/[^/?#@]+\/?$/i.test(account.origin) ||
         parsed.protocol !== "https:" || parsed.username || parsed.password ||
         parsed.pathname !== "/" || parsed.search || parsed.hash) throw new Error();
   } catch {
-    return "origin must be an HTTPS origin without credentials or path";
+    return errors.origin.message;
   }
-  if (account.guildId !== undefined && !isId(account.guildId)) return "guildId is invalid";
-  if (account.guildIds !== undefined && !isIdList(account.guildIds)) return "guildIds must be an array of community IDs";
+  if (account.guildId !== undefined && !isId(account.guildId)) return errors.guildId.message;
+  if (account.guildIds !== undefined && !isIdList(account.guildIds)) return errors.guildIds.message;
   if (account.mentionFreePrivateChannelGuildIds !== undefined && !isIdList(account.mentionFreePrivateChannelGuildIds)) {
-    return "mentionFreePrivateChannelGuildIds must be an array of community IDs";
+    return errors.mentionFreePrivateChannelGuildIds.message;
   }
   if (!dmPolicies.includes(account.dmPolicy) || !Array.isArray(account.allowFrom) ||
       !account.allowFrom.every((entry: unknown) => isId(entry) || entry === "*")) {
-    return "invalid dmPolicy or allowFrom";
+    return errors.dmPolicy.message;
   }
-  if (account.dmPolicy === "open" && !account.allowFrom.includes("*")) return "open dmPolicy requires allowFrom to include '*'";
-  if (account.dmPolicy === "allowlist" && !account.allowFrom.length) return "allowlist dmPolicy requires allowFrom";
-  if (!isIdList(account.outboundDmRecipients)) return "outboundDmRecipients must be an array of individual user IDs";
-  if (account.channelId !== undefined && !isId(account.channelId)) return "channelId is invalid";
+  if (account.dmPolicy === "open" && !account.allowFrom.includes("*")) return errors.open.message;
+  if (account.dmPolicy === "allowlist" && !account.allowFrom.length) return errors.allowlist.message;
+  if (!isIdList(account.outboundDmRecipients)) return errors.outboundDmRecipients.message;
+  if (account.channelId !== undefined && !isId(account.channelId)) return errors.channelId.message;
   if (account.channels !== undefined && (account.channelId !== undefined || !account.channels ||
       Array.isArray(account.channels) || typeof account.channels !== "object" ||
       !Object.entries(account.channels).every(([id, value]) => isId(id) && value &&
         typeof value === "object" && (value.requireMention === undefined || typeof value.requireMention === "boolean")))) {
-    return "channels must be a channel map and cannot be combined with channelId";
+    return errors.channels.message;
   }
   if (account.channelAllowFrom !== undefined && (!account.channelAllowFrom ||
       Array.isArray(account.channelAllowFrom) || typeof account.channelAllowFrom !== "object" ||
       !Object.entries(account.channelAllowFrom).every(([id, senders]) => isId(id) && isIdList(senders)))) {
-    return "channelAllowFrom must map channel IDs to arrays of sender IDs";
+    return errors.channelAllowFrom.message;
   }
   if (!Array.isArray(account.botAllowFrom) || !account.botAllowFrom.every(isId) ||
       typeof account.botRequireMention !== "boolean" || typeof account.requireMention !== "boolean" ||
       typeof account.mentionFreePrivateChannels !== "boolean") {
-    return "invalid mention or bot policy";
+    return errors.mention.message;
   }
   if ((!account.named || account.agentId !== undefined) &&
       (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId))) {
-    return "agentId must name the intended OpenClaw agent";
+    return errors.agentId.message;
   }
-  if (typeof account.linkPreview !== "boolean") return "linkPreview must be a boolean";
+  if (typeof account.linkPreview !== "boolean") return errors.linkPreview.message;
   if (account.replyToMode !== undefined && !["off", "first", "all"].includes(account.replyToMode)) {
-    return "invalid replyToMode";
+    return errors.replyToMode.message;
   }
-  if (typeof account.includeReplyContext !== "boolean") return "invalid includeReplyContext";
+  if (typeof account.includeReplyContext !== "boolean") return errors.includeReplyContext.message;
   if (!account.inboundAttachmentLimits) {
-    return "invalid inboundAttachments: expected bounded integers and maxFileBytes at most maxTotalBytes";
+    return errors.inboundAttachments.message;
   }
   if (!account.outboundAttachmentSettings) {
-    return "invalid outboundAttachments: expected bounded integers and maxFileBytes at most maxTotalBytes";
+    return errors.outboundAttachments.message;
   }
   if (account.voiceMediaLoadTimeoutSeconds === undefined) {
-    return "invalid voiceMediaLoadTimeoutSeconds: expected a bounded positive integer";
+    return errors.voiceMediaLoadTimeoutSeconds.message;
   }
-  if (typeof account.captionedFinalText !== "boolean") return "invalid captionedFinalText";
-  if (!account.token) return account.named ? "a resolved bot token is required for this account" :
-    "FLUXER_BOT_TOKEN is required in the Gateway environment";
+  if (typeof account.captionedFinalText !== "boolean") return errors.captionedFinalText.message;
+  if (!account.token) return account.named ? errors.namedToken.message : errors.defaultToken.message;
 }
 
 export function createLogger(ctx: any) {

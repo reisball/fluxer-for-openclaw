@@ -30,6 +30,8 @@ The mention rule is the only behavior setting that affects admission. It can hol
 
 ### Common settings
 
+Run `openclaw channels status` to check enabled bots. For each bot with a configuration error, Fluxer reports the first problem and suggests a fix. A missing default token points to `FLUXER_BOT_TOKEN` in the Gateway environment. A named bot needs its own resolved `token`. Disabled bots produce no configuration warnings. This local check makes no requests to Fluxer and cannot tell whether the server will accept a token.
+
 Enable the plugin at `plugins.entries.fluxer-for-openclaw.enabled`. Put bot settings under **`channels.fluxer-for-openclaw`** for the default bot, or **`channels.fluxer-for-openclaw.accounts.<id>`** for a named bot. Named bots do not inherit the default bot's credentials, access filters, `communities` or flat settings. The one exception is the `behavior` block at `channels.fluxer-for-openclaw.behavior`, which also supplies [shared defaults](#behavior-precedence) to every named bot. Top-level `bindings`, `commands` and `diagnostics` sit alongside `channels`.
 
 | Setting | Default or requirement | Use |

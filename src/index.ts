@@ -19,6 +19,7 @@ import { createBotLoopGuard } from "./bot-loop.ts";
 import { assertNoDmReplyMarker, createDmReplyAuthority, dmSendDenied, type PrepareSend } from "./dm-reply-authority.ts";
 import { establishedDms } from "./established-dms.ts";
 import { fluxerApprovals } from "./approvals.ts";
+import { accountStatus, describeAccount } from "./account-status.ts";
 import { createTransport, explicitMentionUsers } from "./transport.ts";
 import type { FluxerMessage, Transport } from "./transport.ts";
 import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
@@ -223,9 +224,8 @@ export const plugin = {
     resolveAccount: resolveChannelAccount,
     isEnabled: (account: Account) => account.enabled,
     isConfigured: (account: Account) => !configurationError(account),
-    describeAccount: (account: Account) => ({
-      accountId: account.accountId, enabled: account.enabled, configured: !configurationError(account),
-    }),
+    unconfiguredReason: (account: Account) => describeAccount(account).stateReason ?? "",
+    describeAccount,
   },
   threading: {
     matchesToolContextTarget({ target, toolContext }) {
@@ -278,12 +278,7 @@ export const plugin = {
       };
     },
   },
-  status: {
-    defaultRuntime: { accountId, running: false, connected: false },
-    buildAccountSnapshot: ({ account, runtime }: any) => ({
-      ...runtime, accountId: account.accountId, enabled: account.enabled, configured: !configurationError(account),
-    }),
-  },
+  status: accountStatus,
   gateway: {
     async startAccount(ctx: any) {
       const problem = configurationError(ctx.account);
