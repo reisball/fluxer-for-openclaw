@@ -657,6 +657,8 @@ Use `default` for the unnamed bot in qualified IDs. The same grant format applie
 
 Fields inherit independently across behavior scopes. To enable menus only in DMs, set `dm.behavior.fluxer.reactionMenus.enabled` instead. Disabled menus use OpenClaw's native text handling. Menu preferences never grant command access.
 
+An explicit `replyToMode` also applies to the immediate `/stop` acknowledgement and reaction menus. Each menu counts as one command, including notices, later pages and the selection result. With `off`, none of those messages link back. With `first`, only the first successful post links to the original command. With `all`, every post links to that command, not the bot's menu. If unset, the stop acknowledgement stays linked, menu pages and model results stay standalone, and native setting confirmations reply to the selected menu message.
+
 Send `/model`, `/think`, `/reasoning` or `/verbose` without arguments. React to the current menu with 1️⃣–8️⃣ to choose an item, 9️⃣ for the previous page or 🔟 for the next when offered. Each menu message accepts one selection by the requester within `timeoutSeconds` (1–3600 seconds, default 120). Each new page or submenu has its own timer. Access and session checks run again on selection.
 
 In a DM, the requester must still have DM access and command permission when reacting. A reaction never starts pairing. Explicit values such as `/verbose on` use native text handling. Available options and other native commands depend on OpenClaw and the selected model. A new session, locked model, missing catalog or unknown thinking levels can lead to a text response. Reopen the menu after a catalog change, configuration reload or reset. A reset during selection can apply the change to the new session.

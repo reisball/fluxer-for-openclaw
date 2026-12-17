@@ -25,7 +25,12 @@ type CommandAuth = typeof import("openclaw/plugin-sdk/command-auth-native").reso
 type ReadSessionEntry = typeof import("openclaw/plugin-sdk/session-store-runtime").getSessionEntryAsync;
 
 export type FluxerMenuCommand = "model" | "think" | "reasoning" | "verbose";
+export type MenuReply = {
+  mode: "off" | "first" | "all";
+  plan: ReturnType<typeof import("openclaw/plugin-sdk/reply-runtime").createReplyReferencePlanner>;
+};
 export type FluxerCommandSession = {
+  menuReply?: MenuReply;
   scope?: "direct";
   channelId: string;
   userId: string;
@@ -44,6 +49,7 @@ type CommandDeps = {
   readConfig?: () => RoutingConfig | null | undefined;
 };
 export type FluxerMenuRequest = {
+  replyToMode?: MenuReply["mode"];
   timeoutSeconds: number;
   name: FluxerMenuCommand;
   message: FluxerMessage;
@@ -284,7 +290,9 @@ export async function dispatchFluxerMenuSelection(
   // preflight, not a lock spanning core's independent session acquisition.
   const { route, message, sender, assertAuthorizedCurrent } = prepared;
   const isStop = deps?.authorize ? undefined : await loadFluxerStopDetector();
-  return await dispatchInboundTurn(ctx, transport, message, log, route,
+  const scoped = expected.menuReply
+    ? { ...ctx, account: { ...ctx.account, replyToMode: expected.menuReply.mode } } : ctx;
+  return await dispatchInboundTurn(scoped, transport, message, log, route,
     { body: candidate.body, mention: false, reply: false, requireMention: false },
     undefined, undefined, { sender, command: { candidate, assertAuthorizedCurrent }, isStop }, expected, deps, prepared.channelIngress) === true;
 }
@@ -799,7 +807,10 @@ export function createInboundQueue(
     if (message.scope === "direct" && !inboundSnapshotContext(ctx, sender.cfg, true)) return;
     if (!target.stop()) return;
     try {
-      await transport.send(message.channelId, "Stop requested.", message.id, { signal: transport.signal });
+      // A stop has one acknowledgement, so first and all both link it.
+      const mode = trigger.behavior?.replyToMode ?? current.account.replyToMode;
+      await transport.send(message.channelId, "Stop requested.", mode === "off" ? undefined : message.id,
+        { signal: transport.signal });
     } catch {
       if (!transport.signal.aborted) log("warn", "stop_acknowledgment_failed");
     }
@@ -927,6 +938,7 @@ async function dispatchPreparedInbound(
       if (menus?.enabled === true && candidate.name !== "status" && candidate.name !== "approve" &&
           !candidate.hasArgs && menus[candidate.name] !== false && await commands?.onMenu?.({
             name: candidate.name, message, route, assertAuthorizedCurrent, timeoutSeconds: menus.timeoutSeconds ?? 120,
+            replyToMode: trigger.behavior?.replyToMode ?? account.replyToMode,
           })) return;
     }
   }
@@ -1178,7 +1190,7 @@ async function dispatchInboundTurn(
         ctxPayload.commandText !== source && isStopText(ctxPayload.commandText));
     };
     if (nativeStopAtHandoff()) return;
-    const replyPlan = await resolveAutomaticReplyPlan(account, message.id);
+    const replyPlan = expected?.menuReply?.plan ?? await resolveAutomaticReplyPlan(account, message.id);
     // Menu selections are synthetic commands, not new user messages.
     const startReactions = expected ? undefined : await prepareMessageReactions({
       cfg, agentId: route.agentId, transport, message, behavior: trigger.behavior,

@@ -38,6 +38,8 @@
 
 ### Fixed
 
+- Honor the effective `replyToMode` for immediate `/stop` acknowledgements, reaction menu pages and selection results in DMs and community channels (#239).
+
 - Bind forwarded exec approval results to the original authorized Fluxer DM without granting general DM access (#233).
 
 - Support [Fluxer Cloud discovery](docs/setup.md#2-connect-it-to-an-agent) at `https://fluxer.com` with Fluxer.js core and ws 3.5.0. Previous split hosts remain scoped to `https://fluxer.app`; discovery redirects are not followed (#226).
