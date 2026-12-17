@@ -1,10 +1,8 @@
 # Connect your first Fluxer bot
 
-[Development documentation](README.md) · [Published version](README.md#published-version)
+[Documentation](README.md)
 
-This setup targets the [development build](../README.md#build-from-source). For the published plugin, follow the [versioned setup](README.md#published-version).
-
-Start with the plugin installed, an existing OpenClaw agent and a test channel for trusted users. This example lets any human in that channel reach the agent and its tools by mentioning the bot. DMs stay off.
+Start with the [plugin installed](../README.md#installation), an existing OpenClaw agent and a test channel for trusted users. This example lets any human in that channel reach the agent and its tools by mentioning the bot. DMs stay off.
 
 ## 1. Create and invite the bot
 

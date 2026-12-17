@@ -1,6 +1,6 @@
 # Chat behavior and replies
 
-[Development documentation](README.md) · [Published version](README.md#published-version)
+[Documentation](README.md)
 
 [Precedence](#behavior-precedence) · [DM overrides](#customize-one-to-one-dms) · [Reply links](#reply-links-and-quoted-text) · [Community example](#example-project-community)
 

@@ -1,6 +1,6 @@
 # Files and voice notes
 
-[Development documentation](README.md) · [Published version](README.md#published-version)
+[Documentation](README.md)
 
 [Send and receive files](#send-and-receive-files) · [Use voice notes and transcripts](#use-voice-notes-and-transcripts)
 

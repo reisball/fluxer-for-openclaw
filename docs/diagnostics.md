@@ -1,6 +1,6 @@
 # Diagnostics and troubleshooting
 
-[Development documentation](README.md) · [Published version](README.md#published-version)
+[Documentation](README.md)
 
 ## Account status and permissions
 

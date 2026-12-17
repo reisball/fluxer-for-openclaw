@@ -1,6 +1,6 @@
 # Community messages and actions
 
-[Development documentation](README.md) · [Published version](README.md#published-version)
+[Documentation](README.md)
 
 [Send to a community channel](#send-to-a-community-channel) · [Find a destination by name](#find-a-destination-by-name) · [Send and receive community stickers](#send-and-receive-community-stickers) · [Pinned messages](#pinned-messages) · [Native polls](#native-polls)
 

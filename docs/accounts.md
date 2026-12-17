@@ -1,6 +1,6 @@
 # Accounts and agent bindings
 
-[Development documentation](README.md) · [Published version](README.md#published-version)
+[Documentation](README.md)
 
 A reply needs a bot that can post, a matching agent binding and a sender who passes the access and mention checks.
 

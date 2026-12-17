@@ -1,6 +1,6 @@
 # Message reactions
 
-[Development documentation](README.md) · [Published version](README.md#published-version)
+[Documentation](README.md)
 
 [Automatic reactions](#automatic-reactions) · [React to a community message](#react-to-a-community-message)
 

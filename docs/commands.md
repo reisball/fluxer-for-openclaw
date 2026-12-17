@@ -1,6 +1,6 @@
 # Commands and reaction menus
 
-[Development documentation](README.md) · [Published version](README.md#published-version)
+[Documentation](README.md)
 
 Type commands in a conversation where you already have chat access. Mention or reply to the bot where required. Bot messages, voice transcripts and messages with attachments are treated as content. Enable text commands and grant access to trusted users at the **top level** of the OpenClaw configuration.
 

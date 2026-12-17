@@ -1,6 +1,6 @@
 # Direct messages
 
-[Development documentation](README.md) · [Published version](README.md#published-version)
+[Documentation](README.md)
 
 [Incoming DMs](#incoming-dms) · [Start a DM by user ID](#start-a-dm-by-user-id)
 
@@ -44,7 +44,7 @@ Before approving a DM-only user, set [`commands.ownerAllowFrom`](commands.md) to
 | Send later to an established human DM | Use `fluxer-for-openclaw:<dm-channel-id>` on the same account. An admitted inbound human DM must have established the conversation first. A session, pairing approval or allowlist entry alone is insufficient. |
 | Return a deferred final answer | The producing session must identify the same bot and participant. Omit the reply reference. A destination session alone, shared identity alias or cross-channel peer key cannot authorize it. |
 
-The plugin remembers established human conversations across restarts. Users with older conversations must send an admitted DM after upgrading to a version with this feature. Bot DMs permit replies during the turn only. Channel-ID sends never create DMs.
+The plugin remembers established human conversations across restarts. If the plugin has no record of an existing conversation, the user must send an admitted DM first. Bot DMs permit replies during the turn only. Channel-ID sends never create DMs.
 
 **Upgrading existing DM records.** Keep the original `origin` spelling for the first start after upgrading. Fluxer moves the old directory to the normalized scope for the same account and bot if that destination does not exist. Hostname case, a trailing slash and an explicit default port then share the same records. Distinct origins, accounts and bots stay separate. If both directories exist, Fluxer uses the normalized one, leaves the old one untouched and logs `established_dm_migration_skipped`. If a move fails or the old spelling is unknown, have the person send another admitted DM to re-establish a missing conversation.
 

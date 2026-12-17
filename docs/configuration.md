@@ -2,9 +2,7 @@
 
 # Configuration reference
 
-For the published plugin, use the [0.3.11 reference](https://github.com/reisball/fluxer-for-openclaw/blob/v0.3.11/docs/configuration.md). See the [documentation index](README.md) for the development version.
-
-The development reference is organized by topic. The links below preserve earlier bookmarks.
+Browse the [documentation index](README.md) or jump directly to a setting below.
 
 ## Accounts and agent bindings
 
@@ -78,7 +76,7 @@ The development reference is organized by topic. The links below preserve earlie
 ## Migrating an existing configuration
 
 - <a name="compatibility-with-earlier-settings"></a>[Compatibility with earlier settings](migration.md)
-- <a name="migrate-status-cards-from-03x"></a>[Migrate status cards from 0.3.x](migration.md#migrate-status-cards-from-03x)
+- <a name="migrate-status-cards-from-03x"></a>[Migrate status cards](migration.md#migrate-status-cards)
 - <a name="flat-behavior-settings"></a>[Flat behavior settings](migration.md#flat-behavior-settings)
 - <a name="per-channel-mention-settings"></a>[Per-channel mention settings](migration.md#per-channel-mention-settings)
 - <a name="private-text-mode"></a>[Private text mode](migration.md#private-text-mode)

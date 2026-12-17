@@ -105,11 +105,5 @@ assert.ok(configs > 0, "No plugin configuration examples found");
 // An unreleased checkout may still use the previous package number.
 const version = read("CHANGELOG.md").match(/^## (\d+\.\d+\.\d+) — \d{4}-\d{2}-\d{2}$/m)?.[1];
 assert.ok(version && semver.gte(pkg.version, version), "Check the latest dated release and package version");
-for (const file of ["README.md", "docs/README.md"]) {
-  assert.ok(read(file).includes("Published version " + version), file + " has a stale release label");
-  for (const page of ["setup", "configuration"]) {
-    const url = repo + "/blob/v" + version + "/docs/" + page + ".md";
-    assert.ok(links.some(link => link.file === file && link.href === url), file + " needs a link to " + url);
-  }
-}
-console.log(`Verified ${internal} internal links, ${examples} JSON examples, ${configs} channel configurations and release ${version}.`);
+
+console.log(`Verified ${internal} internal links, ${examples} JSON examples and ${configs} channel configurations.`);

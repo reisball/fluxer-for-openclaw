@@ -1,22 +1,22 @@
 # Migrating an existing configuration
 
-[Development documentation](README.md) · [Published version](README.md#published-version)
+[Documentation](README.md)
 
-[Migrate status cards from 0.3.x](#migrate-status-cards-from-03x) · [Flat behavior settings](#flat-behavior-settings) · [Per-channel mention settings](#per-channel-mention-settings) · [Private text mode](#private-text-mode) · [Move to behavior blocks](#move-to-behavior-blocks)
-
-Use this page when moving from the [published 0.3.11 configuration](https://github.com/reisball/fluxer-for-openclaw/blob/v0.3.11/docs/configuration.md) to the development version. Keep your existing settings while running 0.3.11.
+[Fluxer Cloud origin](#fluxer-cloud-origin) · [Migrate status cards](#migrate-status-cards) · [Flat behavior settings](#flat-behavior-settings) · [Per-channel mention settings](#per-channel-mention-settings) · [Private text mode](#private-text-mode) · [Move to behavior blocks](#move-to-behavior-blocks)
 
 ## Fluxer Cloud origin
 
-Use `https://fluxer.com` with the development build. If the previous `https://fluxer.app` origin redirects during discovery, update the configured origin explicitly. A change of host creates a separate [record of established DM contacts](direct-messages.md#return-to-an-existing-dm). Self-hosted origins can stay as they are.
+Use `https://fluxer.com` for Fluxer Cloud. If the previous `https://fluxer.app` origin redirects during discovery, update the configured origin explicitly. A change of host creates a separate [record of established DM contacts](direct-messages.md#return-to-an-existing-dm). Self-hosted origins can stay as they are.
 
-## Migrate status cards from 0.3.x
+<a name="migrate-status-cards-from-03x"></a>
 
-Update the plugin and its configuration together. The development build rejects all `statusCard*` keys and `behavior.toolProgressMessages`. There are no aliases or automatic rewrites. Skip this step if you use none of those settings.
+## Migrate status cards
+
+Update the plugin and its configuration together. The plugin rejects all `statusCard*` keys and `behavior.toolProgressMessages`. There are no aliases or automatic rewrites. Skip this step if you use none of those settings.
 
 Use the paths below **inside the same behavior scope**, including DM overrides. Channel classes still take the fields directly. Move flat card settings into the same bot’s `behavior` block, keeping any more specific values already there. The root `behavior` block also supplies defaults to named bots, so check their overrides.
 
-| Removed 0.3.x setting | Replacement inside `behavior` |
+| Previous setting | Replacement inside `behavior` |
 | --- | --- |
 | `statusCard: "off"` | `streaming.mode: "off"` |
 | `statusCard: "plain"`, `"icons"` or `"detailed"` | `streaming.mode: "progress"`. All cards use native tool icons. The plain and detailed styles have no separate equivalents. |
@@ -30,7 +30,7 @@ Use the paths below **inside the same behavior scope**, including DM overrides. 
 
 **Visibility:** Native activity rows can include tool details such as search terms and paths. `commandText: "status"` hides command text, not all tool metadata. Use `partial` with `preview.toolProgress: false` for answer-only previews or `off` to avoid previews entirely.
 
-To keep the elapsed clock and rolling tool list of an enabled 0.3.x card, turn both on explicitly. This example uses the old five-row limit:
+To keep the elapsed clock and rolling tool list, enable both explicitly. This example keeps the previous five-row limit.
 
 ```json
 {

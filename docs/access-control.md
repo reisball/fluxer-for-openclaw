@@ -1,6 +1,6 @@
 # Community access and mentions
 
-[Development documentation](README.md) · [Published version](README.md#published-version)
+[Documentation](README.md)
 
 [Check who can reach the bot](#check-who-can-reach-the-bot) · [When a mention is required](#when-a-mention-is-required) · [Bot loop limits](#bot-loop-limits)
 

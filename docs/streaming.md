@@ -1,10 +1,10 @@
 # Streaming and live status cards
 
-[Development documentation](README.md) · [Published version](README.md#published-version)
+[Documentation](README.md)
 
 [Partial answers](#partial-answers) · [Block previews](#block-previews) · [Progress cards](#progress-cards) · [Fluxer options](#fluxer-options) · [Rolling status list](#rolling-status-list)
 
-> **Upgrading from 0.3.11?** These settings replace the old `statusCard*` options. Read the [migration steps](migration.md#migrate-status-cards-from-03x) before updating the plugin.
+If your configuration uses `statusCard*` settings, follow the [migration steps](migration.md#migrate-status-cards).
 
 Set `behavior.streaming.mode` on the bot or a [more specific scope](behavior.md#behavior-precedence). Put Fluxer options in `behavior.fluxer`.
 
@@ -103,7 +103,7 @@ OpenClaw still groups and limits the rows. Fluxer decorates visible matches only
 
 Set `behavior.fluxer.patchSummary` to `true` with `streaming.progress.toolProgress: true` to show file counts directly on each successful **Apply Patch** row. Each patch counts its own changes, even when patches touch the same files. The counts omit empty or missing categories and never include paths or contents. It does not change the native cumulative statistics or hide details in other tool rows. Failed patches and tools without a matching structured summary get no counts. Set `patchSummary: false` in a DM or room override to turn it off there.
 
-During a planned restart, OpenClaw can tell Fluxer that it saved the interrupted run. Fluxer then tries once to replace the existing progress card with **💾 Continuation saved for restart.** The clock stops and the note stays in the chat even if the run never resumes. A new card appears only when a new run reports activity. Fluxer leaves answer previews alone and never posts a separate restart message. Older OpenClaw versions without `onRestartResumeSaved` keep the usual cleanup behavior.
+During a planned restart, OpenClaw can tell Fluxer that it saved the interrupted run. Fluxer then tries once to replace the existing progress card with **💾 Continuation saved for restart.** The clock stops and the note stays in the chat even if the run never resumes. A new card appears only when a new run reports activity. Fluxer leaves answer previews alone and never posts a separate restart message. If OpenClaw omits `onRestartResumeSaved`, normal cleanup applies.
 
 To keep tool activity visible and hide the checklist and its explanation, use this bot configuration. The DM override restores the plan for direct messages.
 
@@ -130,7 +130,7 @@ The card shows a checklist only when OpenClaw supplies structured steps through 
 
 In the default `headline` layout, `narration: true` does not always mean “only when the assistant is silent”:
 
-- With `commentary: false`, a fresh assistant note takes priority in the headline. The SDK decides when narration can take over. In OpenClaw 2026.12.13 this was observed after 20 seconds.
+- With `commentary: false`, a fresh assistant note takes priority in the headline. The SDK decides when narration can take over.
 - With `commentary: true`, the SDK can show narration in the headline and assistant notes in the activity rows at the same time. Turn off narration if you only want assistant notes.
 - In the [rolling list](#rolling-status-list), both sources can appear as separate notes. Withdrawing narration does not remove the assistant note.
 

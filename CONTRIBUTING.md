@@ -25,12 +25,11 @@ npm run verify:package
 ```
 
 ESLint checks the plugin, tests and scripts. Local tests skip SDK cases until the peer is installed.
-To reproduce the stable job, use the default OpenClaw version from the
-[SDK workflow](.github/workflows/sdk.yml). The following commands assume a POSIX shell and a fresh checkout.
+To reproduce the stable job, set `SDK_VERSION` to the default SDK pin in the [SDK workflow](.github/workflows/sdk.yml). The example uses the latest stable SDK if you omit it. The following commands assume a POSIX shell and a fresh checkout.
 
 ```sh
 sdk_dir=$(mktemp -d)
-npm install --prefix "$sdk_dir" --ignore-scripts --no-save --no-package-lock openclaw@2026.12.14
+npm install --prefix "$sdk_dir" --ignore-scripts --no-save --no-package-lock "openclaw@${SDK_VERSION:-latest}"
 export OPENCLAW_SDK_ROOT="$sdk_dir/node_modules/openclaw"
 ln -s "$OPENCLAW_SDK_ROOT" node_modules/openclaw
 npm run typecheck
@@ -52,21 +51,21 @@ SDK's bundled chunks; missing or ambiguous bindings fail the lane. The published
 ### Documentation checks
 
 Run `npm run verify:docs` with the stable SDK linked. CI runs the same check on stable and the daily `latest` job.
-It checks repository links, heading anchors, JSON examples, configuration field names and published version links.
+It checks repository links, heading anchors, JSON examples and configuration field names.
 
 - Use a plain `json` fence for channel fragments and full setups containing `channels.fluxer-for-openclaw`. The SDK validates the channel settings against the plugin manifest.
 - Use `json openclaw`, `json binding` or `json message` for global settings, a single binding or a message action. These get syntax and basic shape checks.
 - Explain each new field in inline code in a guide. Add new guides to [the index](docs/README.md) and the package file list in `scripts/verify-package.mjs`.
-- When publishing, date the release in [the changelog](CHANGELOG.md) and update the version labels and tagged links in both READMEs. Keep old configuration bookmarks in [the reference](docs/configuration.md).
+- Keep old configuration bookmarks in [the reference](docs/configuration.md).
 
 ### CI and SDK updates
 
 | When | Checks |
 | --- | --- |
-| Pull request | Lint, package checks without a peer, minimum and stable SDKs on Node 24, type checking on stable |
-| Push to `main` | All PR checks plus pinned Extended Stable on Node 24 and stable on Node 26 |
+| Pull request | Lint, package checks without a peer, minimum and stable SDKs, type checking on stable |
+| Push to `main` | All PR checks plus pinned Extended Stable and an additional Node.js run on stable |
 | Audio-related changes | Separate conversion tests and packaged Opus DM delivery on pinned stable |
-| Daily at 04:23 UTC | Current npm tags `latest`, `extended-stable` and `beta` on Node 24, plus type checking and audio conversion on `latest` |
+| Daily at 04:23 UTC | Current npm tags `latest`, `extended-stable` and `beta`, plus type checking and audio conversion on `latest` |
 
 [Daily OpenClaw compatibility](.github/workflows/sdk-daily.yml) can also be started manually.
 Each SDK job records the resolved version in its summary. Use those versions to reproduce failures

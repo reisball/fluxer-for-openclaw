@@ -4,11 +4,11 @@
 
 ### Breaking changes
 
-- [Migrate 0.3.x status cards](docs/migration.md#migrate-status-cards-from-03x) to `behavior.streaming` and `behavior.fluxer` (#198). All `statusCard*` keys and `behavior.toolProgressMessages` are removed without aliases. Use `behavior.fluxer.toolProgressMessages` for standalone tool updates. Streaming is available only in behavior scopes.
+- [Migrate legacy status cards](docs/migration.md#migrate-status-cards) to `behavior.streaming` and `behavior.fluxer` (#198). All `statusCard*` keys and `behavior.toolProgressMessages` are removed without aliases. Use `behavior.fluxer.toolProgressMessages` for standalone tool updates. Streaming is available only in behavior scopes.
 
 ### Added
 
-- Browse the [documentation by topic](docs/README.md) with separate links for the published plugin and development build.
+- Browse the [documentation by topic](docs/README.md).
 
 - Opt in to [compact live tool rows](docs/streaming.md) with `behavior.fluxer.compactTools` for status icons and shorter repeated MCP names (#207).
 
