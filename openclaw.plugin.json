@@ -712,8 +712,8 @@
           "help": "Use a compact commentary view on progress cards."
         },
         "behavior.fluxer.patchSummary": {
-          "label": "Show last patch counts",
-          "help": "Show file counts for the last confirmed patch when tool rows are visible. Leave unset to inherit (off by default)."
+          "label": "Show inline patch counts",
+          "help": "Show file counts on each successful Apply Patch row when tool rows are visible. Leave unset to inherit (off by default)."
         },
         "behavior.fluxer.plan": {
           "label": "Show plan on status cards",

@@ -1064,17 +1064,17 @@ function patchCard(progress = {}) {
   return { ...card, patch, complete, text: () => card.operations.at(-1)?.text ?? "" };
 }
 
-test("last patch counts replace rather than accumulate, in either callback order", async t => {
+test("patch counts stay on each native Apply Patch row, in either callback order", async t => {
   const tick = mockClock(t);
   const c = patchCard();
   c.tool("read", "running");
   c.patch("first", { modified: ["privateA", "privateA", "privateB"], added: ["privateC"] });
   await setImmediate();
-  assert.doesNotMatch(c.text(), /Last patch/);
+  assert.doesNotMatch(c.text(), /Last patch|Apply Patch:/);
   tick(1250);
   c.complete("first");
   await setImmediate();
-  assert.match(c.text(), /Last patch: 2 modified, 1 added/);
+  assert.match(c.text(), /Apply Patch: 2 modified, 1 added/);
   assert.match(c.text(), /Read/);
   tick(1250);
   c.complete("delayed");
@@ -1085,9 +1085,11 @@ test("last patch counts replace rather than accumulate, in either callback order
   c.complete("first");
   c.patch("first", { modified: ["privateA"] });
   await setImmediate();
-  assert.match(c.text(), /Last patch: 1 deleted/);
-  assert.equal(c.text().match(/Last patch/g)?.length, 1);
-  assert.doesNotMatch(c.text(), /modified|added/);
+  assert.match(c.text(), /Apply Patch: 1 deleted/);
+  assert.match(c.text(), /Apply Patch: 2 modified, 1 added/);
+  assert.match(c.text(), /Apply Patch: 1 added/);
+  assert.equal(c.text().match(/Apply Patch:/g)?.length, 3);
+  assert.doesNotMatch(c.text(), /Last patch/);
   assert.ok(c.operations.every(op => !op.text?.includes("private")));
   c.end("completed");
   c.patch("late", { modified: ["private"] });
@@ -1096,7 +1098,7 @@ test("last patch counts replace rather than accumulate, in either callback order
   assert.equal(c.operations.at(-1)?.method, "DELETE");
 });
 
-test("last patch excludes failures, hidden tools and missing identities or categories", async t => {
+test("inline patch counts exclude failures, hidden tools and missing identities or categories", async t => {
   const tick = mockClock(t);
   const c = patchCard();
   for (const status of ["failed", "blocked", "cancelled", "skipped", "unknown"]) {
@@ -1109,16 +1111,17 @@ test("last patch excludes failures, hidden tools and missing identities or categ
   c.complete("empty");
   c.patch("empty", { deleted: [] });
   await setImmediate();
-  assert.doesNotMatch(c.text(), /Last patch|private/);
+  assert.doesNotMatch(c.text(), /Last patch|private|1 added|1 modified/);
   tick(1250);
   c.complete("ok");
   c.patch("ok", { added: ["private"] });
   await setImmediate();
-  assert.match(c.text(), /Last patch: 1 added/);
+  assert.match(c.text(), /Apply Patch: 1 added/);
   tick(1250);
   c.complete("ok", "completed", { hideFromChannelProgress: true });
   await setImmediate();
-  assert.doesNotMatch(c.text(), /Last patch/);
+  assert.doesNotMatch(c.text(), /Last patch|Apply Patch: [0-9]/);
+  assert.match(c.text(), /Apply Patch: failed/);
   await c.close();
 });
 
@@ -1137,16 +1140,16 @@ test("patch summaries respect quiet modes and don't cross follow-up boundaries",
   c.patch("reused", { modified: ["private"] });
   c.tool("read", "running");
   await setImmediate();
-  assert.doesNotMatch(c.text(), /Last patch/);
+  assert.doesNotMatch(c.text(), /Last patch|Apply Patch:/);
   tick(1250);
   c.complete("reused");
   await setImmediate();
-  assert.match(c.text(), /Last patch: 1 modified/);
+  assert.match(c.text(), /Apply Patch: 1 modified/);
   await c.options.onQueuedFollowupSettled();
   await c.close();
 });
 
-test("last patch shares the card length budget with long tool rows", async () => {
+test("inline patch counts share the card length budget with long tool rows", async () => {
   const c = patchCard({ maxLines: 12, maxLineChars: 500 });
   for (let i = 0; i < 20; i++) c.tool("long" + i, "running", {
     phase: "update", title: "Tool " + i, progressText: "Extra 📚".repeat(90),
@@ -1157,5 +1160,29 @@ test("last patch shares the card length budget with long tool rows", async () =>
   assert.ok(c.text().length > 0 && c.text().length <= 3900);
   assert.ok(c.text().isWellFormed());
   assert.doesNotMatch(c.text(), /private/);
+  await c.close();
+});
+
+test("late counts update only the matching patch and keep native statistics intact", async t => {
+  const tick = mockClock(t);
+  const c = patchCard();
+  c.options.onToolStart({ phase: "start", name: "apply_patch", toolCallId: "a",
+    args: { input: "*** Begin Patch\n*** Add File: private.txt\n+hello\n*** End Patch" } });
+  c.complete("a");
+  await setImmediate();
+  const before = c.text();
+  tick(1250);
+  c.patch("a", { added: ["private.txt"] });
+  await setImmediate();
+  assert.match(c.text(), /🩹 Apply Patch: 1 added/);
+  assert.equal(c.text().replace(": 1 added", ""), before);
+  tick(1250);
+  c.tool("other", "completed", { name: "read" });
+  c.patch("other", { deleted: ["private"] });
+  c.patch("b", { modified: ["private"] });
+  c.complete("b");
+  await setImmediate();
+  assert.match(c.text(), /Apply Patch: 1 added[\s\S]*Read[\s\S]*Apply Patch: 1 modified/);
+  assert.doesNotMatch(c.text(), /Last patch|deleted|private/);
   await c.close();
 });
