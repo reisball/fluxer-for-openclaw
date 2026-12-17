@@ -122,7 +122,7 @@ class RequestIoError extends TransportError {}
 const SNOWFLAKE = /^[0-9]{1,20}$/;
 const snowflake = (value: unknown): value is string =>
   typeof value === "string" && SNOWFLAKE.test(value);
-const record = (value: unknown): Record<string, unknown> | undefined =>
+export const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
@@ -325,7 +325,7 @@ function validatedDiscovery(value: unknown, origin: string) {
 }
 
 // Fluxer serializes permission masks as decimal strings.
-function permissionBits(value: unknown): bigint | undefined {
+export function permissionBits(value: unknown): bigint | undefined {
   return typeof value === "string" && /^[0-9]{1,39}$/.test(value) ? BigInt(value) : undefined;
 }
 
@@ -395,14 +395,40 @@ async function request(url: string, signal: AbortSignal, token?: string, method 
   }
 }
 
-export async function createTransport({
-  origin, token, signal, onMessage, onReaction, onReady, onError, inboundAttachmentLimits, linkPreview = true, includeReplyContext, saveMediaStream,
-}: TransportOptions): Promise<Transport> {
+export function validBotToken(token: unknown): token is string {
+  return typeof token === "string" && /^[\x21-\x7e]+$/.test(token);
+}
+
+function validateConnection(origin: string, token: string) {
   const bootstrap = endpoint(origin, "https:");
   if (!bootstrap || !/^https:\/\/[^/]+\/?$/i.test(origin)) {
     throw new TransportError("fluxer_origin_invalid");
   }
-  if (typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)) throw new TransportError("fluxer_token_invalid");
+  if (!validBotToken(token)) throw new TransportError("fluxer_token_invalid");
+  return bootstrap;
+}
+
+// Status checks share startup's discovery and redirect rules without opening
+// a gateway connection or going through outbound delivery's retry policy.
+export function createStatusReader(origin: string, token: string) {
+  const bootstrap = validateConnection(origin, token);
+  let api: string | undefined;
+  return async (path: string, signal: AbortSignal) => {
+    signal.throwIfAborted();
+    if (!api) {
+      const discovery = await request(bootstrap.origin + INSTANCE_DISCOVERY_PATH, signal);
+      if (discovery.status !== 200) return { ...discovery, discovery: true };
+      api = validatedDiscovery(discovery.data, bootstrap.origin).apiBase + "/v1";
+      signal.throwIfAborted();
+    }
+    return request(api + path, signal, token);
+  };
+}
+
+export async function createTransport({
+  origin, token, signal, onMessage, onReaction, onReady, onError, inboundAttachmentLimits, linkPreview = true, includeReplyContext, saveMediaStream,
+}: TransportOptions): Promise<Transport> {
+  const bootstrap = validateConnection(origin, token);
   if (signal.aborted) throw new TransportError("fluxer_startup_aborted");
 
   const lifetime = new AbortController();
