@@ -2,6 +2,8 @@
 
 Connect a Fluxer bot to an OpenClaw agent in community channels and one-to-one DMs. A single Gateway can run several bots across Fluxer Cloud and self-hosted instances.
 
+> A personal open-source project that connects Fluxer to OpenClaw. It is maintained independently of both projects.
+
 [Installation](#installation) · [Quick start](#quick-start) · [Documentation](docs/README.md) · [Releases](https://github.com/reisball/fluxer-for-openclaw/releases)
 
 ## Features
@@ -64,7 +66,7 @@ Install the generated `.tgz` with `openclaw plugins install ./path/to/plugin.tgz
 
 ## Contributing
 
-See [Contributing](https://github.com/reisball/fluxer-for-openclaw/blob/main/CONTRIBUTING.md) for SDK tests and [the changelog](https://github.com/reisball/fluxer-for-openclaw/blob/main/CHANGELOG.md) for release history. This independent community project is maintained separately from Fluxer and OpenClaw.
+See [Contributing](https://github.com/reisball/fluxer-for-openclaw/blob/main/CONTRIBUTING.md) for SDK tests and [the changelog](https://github.com/reisball/fluxer-for-openclaw/blob/main/CHANGELOG.md) for release history.
 
 ## License
 
