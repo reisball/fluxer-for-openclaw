@@ -33,7 +33,10 @@ The bot’s settings are at `channels.fluxer-for-openclaw` for the default bot a
 | `fluxer.plan` | `true` | [Plan steps and explanations](streaming.md#fluxer-options) |
 | `fluxer.minimal`, `fluxer.delegated` | `false` | [Activity and subtask counts](streaming.md#fluxer-options) |
 | `fluxer.status.mode` | `headline` | [Rolling status list](streaming.md#rolling-status-list) |
-| `fluxer.compactTools`, `fluxer.patchSummary`, `fluxer.clock`, `fluxer.model`, `fluxer.reply`, `fluxer.recap` | `false` | [Live status cards](streaming.md) |
+| `fluxer.toolStatusIcons`, `fluxer.patchSummary`, `fluxer.clock`, `fluxer.model`, `fluxer.reply`, `fluxer.recap` | `false` | [Live status cards](streaming.md) |
+| `fluxer.reactionMenus.enabled` | `false` | [Reaction menus](commands.md#reaction-menus) |
+| `fluxer.reactionMenus.model`, `think`, `reasoning`, `verbose` | `true` when menus are enabled | [Choose commands](commands.md#reaction-menus) |
+| `fluxer.reactionMenus.timeoutSeconds` | `120` | [Time per menu page](commands.md#reaction-menus) |
 | `fluxer.summary.enabled`, `fluxer.summary.placement` | `true`, `append` | [Live status cards](streaming.md) |
 | `showVoiceTranscript`, `voiceTranscriptReply`, `captionedFinalText` | `false` | [Voice notes and transcripts](media.md#use-voice-notes-and-transcripts) |
 
@@ -80,7 +83,7 @@ To turn off automatic reply links in DMs without changing community replies, mer
 
 For each field, the named bot’s `dm.behavior` wins over shared `dm.behavior`, which wins over the bot’s ordinary settings. The default bot uses the shared DM block directly. Omit both DM blocks to keep existing behavior. Private community channels are **not** DMs.
 
-All [behavior fields](#chat-behavior-and-replies) except `requireMention` are available. This does not [enable DMs](direct-messages.md#incoming-dms), grant access or change pairing. `replyToMode` controls automatic text, file and voice replies only: `off`, `first` or `all` follow the [usual rules](#reply-links-and-quoted-text). This includes links OpenClaw adds when the `message` tool sends to the current DM without an explicit reply target. Explicit `replyTo` requests, `fluxer.reply`, `voiceTranscriptReply` and incoming quotes (`includeReplyContext`) remain independent.
+All [behavior fields](#chat-behavior-and-replies) except `requireMention` are available. This does not [enable DMs](direct-messages.md#incoming-dms), grant access or change pairing. The [usual reply rules](#reply-links-and-quoted-text) apply to automatic text, file and voice replies. This includes links OpenClaw adds when the `message` tool sends to the current DM without an explicit reply target. Explicit `replyTo` requests, `fluxer.reply`, `voiceTranscriptReply` and incoming quotes (`includeReplyContext`) remain independent.
 
 ## Reply links and quoted text
 
@@ -93,6 +96,8 @@ If a final text reply stops between chunks, Fluxer reports the confirmed message
 | `linkPreview` | `true` | Allow Fluxer to preview links in ordinary outgoing text. Set to `false` to suppress previews while keeping links. [Explicit sends](#what-behavior-settings-do-not-change) use only the flat bot setting. |
 | `replyToMode` | Unset | Link automatic text chunks and initial file or voice posts, leaving media caption continuations unlinked. Choose `off` for no links, `first` for the first successful automatic post per turn, or `all` for every automatic post including continuations. |
 | `includeReplyContext` | `false` | Give the agent up to 2,000 characters of validated same-channel quoted text as untrusted context. Only text already supplied by Fluxer is eligible. The plugin never fetches the original or includes quoted attachments. |
+
+In DMs and community channels, `replyToMode` also controls [immediate `/stop` acknowledgements and menu replies](commands.md#command-reply-links). Each menu shares one reply setting across all its pages and the selection result.
 
 Cards, summaries, transcripts, error notices and explicit sends do not consume the first automatic reply slot. For an explicit `message` send, pass the original message ID as `replyTo`, [including for voice](https://github.com/reisball/fluxer-for-openclaw/issues/67).
 

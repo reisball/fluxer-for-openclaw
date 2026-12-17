@@ -6,14 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-test("a /model reaction persists the selected model across SDK processes", {
+for (const scope of ["channel", "direct"]) test(`a /model reaction persists the selected model across SDK processes (${scope})`, {
   skip: !process.env.OPENCLAW_SDK_ROOT && "Requires a pinned OpenClaw SDK",
 }, () => {
   assert.equal(realpathSync(new URL("../node_modules/openclaw", import.meta.url)), realpathSync(process.env.OPENCLAW_SDK_ROOT!));
   const home = mkdtempSync(join(tmpdir(), "fluxer-model-"));
   try {
     for (const phase of ["select", "reopen"]) {
-      execFileSync(process.execPath, [fileURLToPath(new URL("./fixtures/model-store.ts", import.meta.url)), phase], {
+      execFileSync(process.execPath, [fileURLToPath(new URL("./fixtures/model-store.ts", import.meta.url)), phase, scope], {
         cwd: home, env: { HOME: home, TMPDIR: home, OPENCLAW_STATE_DIR: join(home, "state"), PATH: process.env.PATH },
         stdio: "inherit", timeout: 90000,
       });

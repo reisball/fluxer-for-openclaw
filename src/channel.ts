@@ -25,7 +25,13 @@ type CommandAuth = typeof import("openclaw/plugin-sdk/command-auth-native").reso
 type ReadSessionEntry = typeof import("openclaw/plugin-sdk/session-store-runtime").getSessionEntryAsync;
 
 export type FluxerMenuCommand = "model" | "think" | "reasoning" | "verbose";
+export type MenuReply = {
+  mode: "off" | "first" | "all";
+  plan: ReturnType<typeof import("openclaw/plugin-sdk/reply-runtime").createReplyReferencePlanner>;
+};
 export type FluxerCommandSession = {
+  menuReply?: MenuReply;
+  scope?: "direct";
   channelId: string;
   userId: string;
   sessionKey: string;
@@ -43,6 +49,8 @@ type CommandDeps = {
   readConfig?: () => RoutingConfig | null | undefined;
 };
 export type FluxerMenuRequest = {
+  replyToMode?: MenuReply["mode"];
+  timeoutSeconds: number;
   name: FluxerMenuCommand;
   message: FluxerMessage;
   route: CommandRoute;
@@ -234,21 +242,30 @@ async function prepareMenuSelection(
 ) {
   if (transport.signal.aborted || reaction.userId !== expected.userId || reaction.userId === transport.botId ||
       reaction.channelId !== expected.channelId || !isId(reaction.userId) || !isId(reaction.messageId) ||
-       !expected.sessionId || !acceptsCommunitySender(ctx.account, reaction.channelId, reaction.userId)) return;
+      !expected.sessionId) return;
+  // Only the stored menu can establish DM scope: a community reaction
+  // can also arrive without a guild ID.
   const message: FluxerMessage = {
-    id: reaction.messageId, guildId: reaction.guildId, channelId: reaction.channelId,
+    id: reaction.messageId, scope: expected.scope, guildId: reaction.guildId, channelId: reaction.channelId,
     senderId: reaction.userId, senderIsBot: false, text: candidate.body, mentionedIds: [],
   };
-  if (!acceptsCommunity(ctx.account, message.guildId) || !acceptsChannel(ctx.account, message.channelId)) return;
-  const route = await resolveInboundRoute(ctx, resolveInboundPeer(message), message, () => {});
+  const peer = resolveInboundPeer(message);
+  let direct: Awaited<ReturnType<typeof prepareDirectIngress>>;
+  if (peer.kind === "direct") {
+    if (reaction.guildId !== undefined) return;
+    direct = await prepareDirectIngress(ctx, transport, message, () => {}, { issuePairingChallenge: false });
+    if (!direct) return;
+  } else if (!acceptsCommunitySender(ctx.account, reaction.channelId, reaction.userId) ||
+      !acceptsCommunity(ctx.account, message.guildId) || !acceptsChannel(ctx.account, message.channelId)) return;
+  const route = direct?.route ?? await resolveInboundRoute(ctx, peer, message, () => {});
   if (!route || route.sessionKey !== expected.sessionKey) return;
   const sender = await prepareInboundSender(ctx, message.senderId, deps);
-  const admission = sender && await authorizeTextCommand(ctx, message, candidate, sender, deps?.authorize);
+  const admission = sender && await authorizeTextCommand(ctx, message, candidate, sender, deps?.authorize, peer.kind);
   if (!admission || transport.signal.aborted ||
       !sameCommandSession(await readFluxerCommandSession(ctx, route, deps?.readSession), expected) ||
       transport.signal.aborted) return;
   admission.assertAuthorizedCurrent();
-  return { route, message, ...admission };
+  return { route, message, channelIngress: direct?.channelIngress, ...admission };
 }
 
 /** Authorize a reaction before showing another page or the model list. */
@@ -273,9 +290,11 @@ export async function dispatchFluxerMenuSelection(
   // preflight, not a lock spanning core's independent session acquisition.
   const { route, message, sender, assertAuthorizedCurrent } = prepared;
   const isStop = deps?.authorize ? undefined : await loadFluxerStopDetector();
-  return await dispatchInboundTurn(ctx, transport, message, log, route,
+  const scoped = expected.menuReply
+    ? { ...ctx, account: { ...ctx.account, replyToMode: expected.menuReply.mode } } : ctx;
+  return await dispatchInboundTurn(scoped, transport, message, log, route,
     { body: candidate.body, mention: false, reply: false, requireMention: false },
-    undefined, undefined, { sender, command: { candidate, assertAuthorizedCurrent }, isStop }, expected, deps) === true;
+    undefined, undefined, { sender, command: { candidate, assertAuthorizedCurrent }, isStop }, expected, deps, prepared.channelIngress) === true;
 }
 
 export { accountId };
@@ -788,7 +807,10 @@ export function createInboundQueue(
     if (message.scope === "direct" && !inboundSnapshotContext(ctx, sender.cfg, true)) return;
     if (!target.stop()) return;
     try {
-      await transport.send(message.channelId, "Stop requested.", message.id, { signal: transport.signal });
+      // A stop has one acknowledgement, so first and all both link it.
+      const mode = trigger.behavior?.replyToMode ?? current.account.replyToMode;
+      await transport.send(message.channelId, "Stop requested.", mode === "off" ? undefined : message.id,
+        { signal: transport.signal });
     } catch {
       if (!transport.signal.aborted) log("warn", "stop_acknowledgment_failed");
     }
@@ -886,10 +908,12 @@ async function dispatchPreparedInbound(
     return;
   }
   const literal = message.senderIsBot || message.voiceMessage || message.inboundAttachments;
+  const menu = route.sessionKey && !literal ? parseMenuCommand(trigger.body) : undefined;
   const candidate = isApprovalDecision(message, cfg, trigger.body)
     ? { name: "approve" as const, body: trigger.body, hasArgs: true }
-    : peer.kind === "channel" && route.sessionKey && !literal
-    ? (/^\/status$/i.test(trigger.body) ? {name: "status" as const, body: "/status", hasArgs: false} : parseMenuCommand(trigger.body)) : undefined;
+    : peer.kind === "channel" && route.sessionKey && !literal && /^\/status$/i.test(trigger.body)
+    ? { name: "status" as const, body: "/status", hasArgs: false }
+    : peer.kind === "direct" && menu?.hasArgs ? undefined : menu;
   const commandSyntax = !literal && !!(candidate || /[/!]/.test(trigger.body));
   const sender = await prepareInboundSender(ctx, message.senderId, commands,
     !literal && (commandSyntax || !!cfg.session?.resetTriggers?.length),
@@ -908,10 +932,14 @@ async function dispatchPreparedInbound(
     if (admission) {
       const { assertAuthorizedCurrent } = admission;
       assertAuthorizedCurrent();
-      command = { candidate, assertAuthorizedCurrent };
-      if (candidate.name !== "status" && candidate.name !== "approve" && !candidate.hasArgs && await commands?.onMenu?.({
-        name: candidate.name, message, route, assertAuthorizedCurrent,
-      })) return;
+      // DM text fallback keeps the original native command handling.
+      if (peer.kind === "channel" || candidate.name === "approve") command = { candidate, assertAuthorizedCurrent };
+      const menus = trigger.behavior?.fluxer?.reactionMenus;
+      if (menus?.enabled === true && candidate.name !== "status" && candidate.name !== "approve" &&
+          !candidate.hasArgs && menus[candidate.name] !== false && await commands?.onMenu?.({
+            name: candidate.name, message, route, assertAuthorizedCurrent, timeoutSeconds: menus.timeoutSeconds ?? 120,
+            replyToMode: trigger.behavior?.replyToMode ?? account.replyToMode,
+          })) return;
     }
   }
   const turnStop = registerStop ? new AbortController() : undefined;
@@ -1162,7 +1190,7 @@ async function dispatchInboundTurn(
         ctxPayload.commandText !== source && isStopText(ctxPayload.commandText));
     };
     if (nativeStopAtHandoff()) return;
-    const replyPlan = await resolveAutomaticReplyPlan(account, message.id);
+    const replyPlan = expected?.menuReply?.plan ?? await resolveAutomaticReplyPlan(account, message.id);
     // Menu selections are synthetic commands, not new user messages.
     const startReactions = expected ? undefined : await prepareMessageReactions({
       cfg, agentId: route.agentId, transport, message, behavior: trigger.behavior,

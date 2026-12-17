@@ -32,3 +32,9 @@ Everyone who can read the destination can see the forwarded command and its deta
 Only use `allow-always` when OpenClaw offers it and you intend to persist the grant. OpenClaw handles expiry and rejects repeated decisions.
 
 Fluxer requires both command access and command ownership on the originating account and conversation. Forwarding a prompt elsewhere gives no authority there. Direct session forwarding requires a matching, active DM turn. If the host omits the conversation ID, review the request in OpenClaw.
+
+## Decision notices in DMs
+
+In addition to the `/approve` acknowledgement, OpenClaw can forward the decision to the original one-to-one DM. The notice contains the decision and request ID. It omits the command text.
+
+Fluxer must have prepared the original session prompt on the same connected account, and the conversation must still be authorized. Restarting that account clears pending associations. A forwarded decision grants no additional DM access. If the request expires, you may receive no separate DM about the timeout.

@@ -89,17 +89,17 @@ For example, set `"streaming": { "progress": { "commandText": "raw" } }` in `dm.
 
 OpenClaw formats the card from structured events. Depending on the runtime, it can show plan steps, pending approvals, subagent activity, successful file change statistics and context compaction. Approval prompts remain actionable separately. The final answer arrives normally. Fluxer removes the temporary message at the end of the turn. Short turns may finish before a card appears.
 
-Set `behavior.fluxer.compactTools` to `true` for compact live tool rows. For example, with `streaming.progress.toolProgress: true`:
+Set `behavior.fluxer.toolStatusIcons` to `true` to add a status icon to each matching tool row. With `streaming.progress.toolProgress: true`, the card can show rows like these.
 
 ```text
 📖 ✅ Read ×2
 🛠️ ⏳ Exec
-🧩 ⏳ Catalog: Get Object Context
+🧩 ⏳ Mcp Catalog Catalog Get Object Context
 ```
 
 The second icon means running ⏳, completed ✅, failed ❌, blocked ⏸️, skipped ⏭️, cancelled ⏹️ or unknown ❔. A missing outcome is not success. The SDK may omit outcomes in the quiet current-operation view. For a history of calls and their results, enable rolling tool rows.
 
-OpenClaw still groups and limits the rows. Fluxer decorates visible matches only. Ambiguous rows keep their native rendering. For MCP names, Fluxer removes a repeated server prefix only when the full SDK label matches the server and action. Custom titles and ambiguous names retain their SDK wording. The option does not change command visibility, recaps, answer text or tool routing. Override it with `false` in a DM or room to restore the native format.
+OpenClaw groups and limits the rows. Fluxer adds icons only when it can match a visible row to a tool call. All tool names keep the SDK wording, including repeated MCP prefixes and custom titles. This option leaves command visibility, recaps, answer text and tool routing unchanged. Set it to `false` in a DM or room to restore the native format.
 
 Set `behavior.fluxer.patchSummary` to `true` with `streaming.progress.toolProgress: true` to show file counts directly on each successful **Apply Patch** row. Each patch counts its own changes, even when patches touch the same files. The counts omit empty or missing categories and never include paths or contents. It does not change the native cumulative statistics or hide details in other tool rows. Failed patches and tools without a matching structured summary get no counts. Set `patchSummary: false` in a DM or room override to turn it off there.
 
@@ -143,7 +143,7 @@ If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the conf
 | Setting under `behavior.fluxer` | Default | Behavior |
 | --- | --- | --- |
 | `minimal` | `false` | Show the latest completed assistant note without a heading, model, clock, tool log, plan, narration or delegation count. Approval requests can still appear. No activity card is needed if neither arrives. |
-| `compactTools` | `false` | Add status icons to live tool rows and shorten unambiguous repeated MCP prefixes. |
+| `toolStatusIcons` | `false` | Add status icons to live tool rows while preserving tool names. |
 | `patchSummary` | `false` | Show counts inline, e.g. `🩹 Apply Patch: 2 modified, 1 added`, when tool rows are enabled. Minimal mode hides it. |
 | `plan` | `true` | Show plan steps and their explanation when available. Set `false` to hide both. Minimal mode always hides plans. |
 | `delegated` | `false` | Count distinct visible subtasks started, not currently running, when OpenClaw reports them. The counter shows no task labels, links or session keys. Follow-ups start fresh. |

@@ -131,8 +131,13 @@ try {
         timestamp: { type: "string", enum: ["off", "elapsed", "time"] },
       } },
       minimal: { type: "boolean" }, delegated: { type: "boolean" }, plan: { type: "boolean" }, patchSummary: { type: "boolean" },
-      compactTools: { type: "boolean" }, clock: { type: "boolean" }, model: { type: "boolean" }, reply: { type: "boolean" },
+      toolStatusIcons: { type: "boolean" }, clock: { type: "boolean" }, model: { type: "boolean" }, reply: { type: "boolean" },
       recap: { type: "boolean" }, toolProgressMessages: { type: "boolean" },
+      reactionMenus: { type: "object", additionalProperties: false, properties: {
+        enabled: { type: "boolean" }, model: { type: "boolean" }, think: { type: "boolean" },
+        reasoning: { type: "boolean" }, verbose: { type: "boolean" },
+        timeoutSeconds: { type: "integer", minimum: 1, maximum: 3600 },
+      } },
       summary: { type: "object", additionalProperties: false, properties: {
         enabled: { type: "boolean" }, placement: { type: "string", enum: ["append", "reply"] },
       } },
@@ -154,7 +159,9 @@ try {
     "streaming.preview.chunk.minChars", "streaming.preview.chunk.maxChars", "streaming.preview.chunk.breakPreference",
     "statusReactions.enabled", "statusReactions.emojis", "statusReactions.timing", "fluxer.minimal", "fluxer.delegated",
     "streaming.progress.commandText", "fluxer.clock", "fluxer.model", "fluxer.plan", "fluxer.patchSummary", "fluxer.reply", "fluxer.recap",
-    "fluxer.compactTools", "fluxer.status.mode", "fluxer.status.maxLines", "fluxer.status.icon", "fluxer.status.timestamp",
+    "fluxer.toolStatusIcons", "fluxer.status.mode", "fluxer.status.maxLines", "fluxer.status.icon", "fluxer.status.timestamp",
+    "fluxer.reactionMenus.enabled", "fluxer.reactionMenus.model", "fluxer.reactionMenus.think",
+    "fluxer.reactionMenus.reasoning", "fluxer.reactionMenus.verbose", "fluxer.reactionMenus.timeoutSeconds",
     "fluxer.toolProgressMessages", "fluxer.summary.enabled", "fluxer.summary.placement"]) {
     assert.ok(cfg.uiHints["behavior." + key]?.help, key);
   }

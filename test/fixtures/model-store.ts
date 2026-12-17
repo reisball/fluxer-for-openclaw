@@ -6,8 +6,9 @@ import { resolveAccount } from "../../src/channel.ts";
 import { getSessionEntryAsync, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 
 const channel = "fluxer-for-openclaw";
-const route = { agentId: "fixture", sessionKey: "agent:fixture:fluxer:channel:20", matchedBy: "binding.guild" };
-const target = { agentId: route.agentId, sessionKey: route.sessionKey, storePath: join(process.cwd(), "sessions.json") };
+const dm = process.argv[3] === "direct";
+const route = { agentId: "fixture", sessionKey: dm ? "agent:fixture:fluxer-for-openclaw:direct:30" : "agent:fixture:fluxer:channel:20", matchedBy: "binding.guild" };
+const target = { agentId: route.agentId, sessionKey: route.sessionKey, storePath: join(process.cwd(), dm ? "direct.json" : "sessions.json") };
 const sessionId = "cade630c-9161-4733-8527-896579fa1331";
 if (process.argv[2] === "reopen") {
   const entry = await getSessionEntryAsync(target);
@@ -31,19 +32,20 @@ if (process.argv[2] === "reopen") {
     const cfg = {
       session: { store: target.storePath },
       commands: { allowFrom: { [channel]: ["30"] } },
-      channels: { [channel]: { enabled: true, origin: "https://example.invalid", guildId: "10", channelId: "20", agentId: "fixture" } },
+      channels: { [channel]: { enabled: true, dmPolicy: "allowlist", allowFrom: ["30"], origin: "https://example.invalid", guildId: "10", channelId: "20", agentId: "fixture" } },
     };
     const posts: string[] = [];
     const menus = createFluxerReactionMenus({ cfg, account: resolveAccount(cfg), channelRuntime: {
+      inbound: { ingress: { resolveStable: async () => ({ ingress: { admission: "dispatch" } }) } },
       routing: { resolveAgentRoute: () => route },
     } }, { botId: "99", signal: new AbortController().signal,
       async send(_channel: string, value: string) { posts.push(value); return String(100 + posts.length); },
     } as any, () => {});
-    assert.equal(await menus.onMenu({ name: "model", route, assertAuthorizedCurrent() {},
-      message: { id: "1", channelId: "20", guildId: "10", senderId: "30", senderIsBot: false, text: "/model", mentionedIds: [] },
+    assert.equal(await menus.onMenu({ timeoutSeconds: 120, name: "model", route, assertAuthorizedCurrent() {},
+      message: { id: "1", channelId: "20", ...(dm ? { scope: "direct" as const } : { guildId: "10" }), senderId: "30", senderIsBot: false, text: "/model", mentionedIds: [] },
     }), true);
     assert.match(posts[0], /Choose a provider/);
-    const react = (messageId: string) => menus.react({ messageId, emoji: "1️⃣", channelId: "20", guildId: "10", userId: "30" });
+    const react = (messageId: string) => menus.react({ messageId, emoji: "1️⃣", channelId: "20", guildId: dm ? undefined : "10", userId: "30" });
     await react("101");
     assert.match(posts[1], /Choose a model from openai/);
     await react("102");

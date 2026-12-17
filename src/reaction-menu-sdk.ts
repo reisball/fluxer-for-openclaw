@@ -86,6 +86,7 @@ export function createFluxerReactionMenus(ctx: any, transport: Transport, log: R
     const entry = await readFluxerCommandSession(active, route);
     if (!entry?.sessionId || transport.signal.aborted) return;
     const owner = {
+      scope: prepared.message.scope,
       channelId: source.channelId, userId: source.userId, sessionKey: route.sessionKey,
       sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision,
     };
@@ -102,6 +103,15 @@ export function createFluxerReactionMenus(ctx: any, transport: Transport, log: R
     }
     assertAuthorizedCurrent();
     return { active, entry, owner, route, assertAuthorizedCurrent };
+  }
+
+  // Share one SDK planner across pages and the final reply. The reaction's
+  // message ID still identifies the bot menu for admission and dispatch.
+  async function sendMenu(source: MenuSource, text: string) {
+    const plan = source.menuReply?.plan;
+    const id = await transport.send(source.channelId, text, plan?.peek());
+    plan?.markSent();
+    return id;
   }
 
   const controller = createReactionMenuController<FluxerMenuRequest>({
@@ -147,19 +157,24 @@ export function createFluxerReactionMenus(ctx: any, transport: Transport, log: R
       if (title && choices?.length) return { owner, title, choices, notice, assertAuthorizedCurrent };
     },
     async send(source, text, notice) {
-      if (!notice) return transport.send(source.channelId, text);
+      if (!notice) return sendMenu(source, text);
       if (notice.length + 2 + text.length <= textChunkLimit) {
-        return transport.send(source.channelId, `${notice}\n\n${text}`);
+        return sendMenu(source, `${notice}\n\n${text}`);
       }
       // Split explanatory text only; all numbered choices must stay on the
       // one message whose ID is registered for reactions.
       const { chunkText } = await import("openclaw/plugin-sdk/reply-chunking");
-      for (const chunk of chunkText(notice, textChunkLimit)) await transport.send(source.channelId, chunk);
-      return transport.send(source.channelId, text);
+      for (const chunk of chunkText(notice, textChunkLimit)) await sendMenu(source, chunk);
+      return sendMenu(source, text);
     },
-    async apply(reaction, stage, value, expected) {
-      const source = { channelId: reaction.channelId, userId: reaction.userId,
-        guildId: reaction.guildId, messageId: reaction.messageId };
+    async onReactionError(source, error) {
+      if (!(error instanceof CatalogUnavailable)) throw error;
+      log("warn", "reaction_menu_catalog_unavailable");
+      if (!transport.signal.aborted) {
+        await sendMenu(source, "Model catalog unavailable or changed. Open the menu again.");
+      }
+    },
+    async apply(reaction, stage, value, expected, source) {
       const target = await authorizedTarget(source, stage, { reaction, expected });
       if (!target) return;
       const { active, entry, route, assertAuthorizedCurrent } = target;
@@ -168,7 +183,8 @@ export function createFluxerReactionMenus(ctx: any, transport: Transport, log: R
         if (!setting?.choices.some(choice => choice.value === value)) return;
         const latest = await currentContext();
         if (!latest || latest.cfg !== active.cfg || transport.signal.aborted) return;
-        await dispatchFluxerMenuSelection(latest, transport, reaction, expected, setting.text(value), log);
+        await dispatchFluxerMenuSelection(latest, transport, reaction,
+          { ...expected, menuReply: source.menuReply }, setting.text(value), log);
         return;
       }
       const provider = stage.provider;
@@ -200,7 +216,7 @@ export function createFluxerReactionMenus(ctx: any, transport: Transport, log: R
         markLiveSwitchPending: true,
       });
       if (transport.signal.aborted) return;
-      await transport.send(reaction.channelId, result.status === "applied"
+      await sendMenu(source, result.status === "applied"
         ? `Model set to ${result.effectiveModelRef}. Runtime: ${result.agentRuntime}.`
         : result.message);
     },
@@ -209,8 +225,16 @@ export function createFluxerReactionMenus(ctx: any, transport: Transport, log: R
   return {
     async onMenu(request: FluxerMenuRequest) {
       const msg = request.message;
+      const mode = request.replyToMode;
+      const menuReply = mode && {
+        mode,
+        plan: (await import("openclaw/plugin-sdk/reply-runtime")).createReplyReferencePlanner({
+          replyToMode: mode, startId: msg.id,
+        }),
+      };
       try {
-        return await controller.open({ channelId: msg.channelId, guildId: msg.guildId, userId: msg.senderId, messageId: msg.id },
+        return await controller.open({ channelId: msg.channelId, guildId: msg.guildId, userId: msg.senderId,
+          messageId: msg.id, menuReply, timeoutSeconds: request.timeoutSeconds },
           request.name, request);
       } catch (error) {
         if (!(error instanceof CatalogUnavailable)) throw error;
@@ -218,16 +242,6 @@ export function createFluxerReactionMenus(ctx: any, transport: Transport, log: R
         return false;
       }
     },
-    async react(reaction: FluxerReaction) {
-      try {
-        await controller.react(reaction);
-      } catch (error) {
-        if (!(error instanceof CatalogUnavailable)) throw error;
-        log("warn", "reaction_menu_catalog_unavailable");
-        if (!transport.signal.aborted) {
-          await transport.send(reaction.channelId, "Model catalog unavailable or changed. Open the menu again.");
-        }
-      }
-    },
+    react: controller.react,
   };
 }

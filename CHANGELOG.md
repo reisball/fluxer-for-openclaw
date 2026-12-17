@@ -4,13 +4,16 @@
 
 ### Breaking changes
 
+- [Reaction menus](docs/commands.md#reaction-menus) now default to off. Set `behavior.fluxer.reactionMenus.enabled` to `true` to restore menus. Customize individual commands and the selection timeout in the same scope (#237).
+
 - [Migrate legacy status cards](docs/migration.md#migrate-status-cards) to `behavior.streaming` and `behavior.fluxer` (#198). All `statusCard*` keys and `behavior.toolProgressMessages` are removed without aliases. Use `behavior.fluxer.toolProgressMessages` for standalone tool updates. Streaming is available only in behavior scopes.
 
 ### Added
 
 - Browse the [documentation by topic](docs/README.md).
 
-- Opt in to [compact live tool rows](docs/streaming.md) with `behavior.fluxer.compactTools` for status icons and shorter repeated MCP names (#207).
+- Use reaction menus for `/model`, `/think`, `/reasoning` and `/verbose` in authorized one-to-one DMs (#235).
+- Opt in to [status icons on live tool rows](docs/streaming.md#fluxer-options) with `behavior.fluxer.toolStatusIcons` (#207).
 
 - [Review effective DM and community access](docs/access-control.md#check-who-can-reach-the-bot) in OpenClaw Doctor and security audits, including leftover DM wildcards and incomplete channel sender filters (#188).
 
@@ -36,6 +39,10 @@
 - Enable the elapsed clock and selected model with `behavior.fluxer.clock` and `behavior.fluxer.model`. Customize the heading with `behavior.streaming.progress.label` (#194).
 
 ### Fixed
+
+- Honor the effective `replyToMode` for immediate `/stop` acknowledgements, reaction menu pages and selection results in DMs and community channels (#239).
+
+- Bind forwarded exec approval results to the original authorized Fluxer DM without granting general DM access (#233).
 
 - Support [Fluxer Cloud discovery](docs/setup.md#2-connect-it-to-an-agent) at `https://fluxer.com` with Fluxer.js core and ws 3.5.0. Previous split hosts remain scoped to `https://fluxer.app`; discovery redirects are not followed (#226).
 

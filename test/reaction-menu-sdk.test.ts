@@ -25,7 +25,7 @@ const hook = registerHooks({
 });
 test.after(() => hook.deregister());
 
-function fixture() {
+function fixture(replyToMode?: "off" | "first" | "all") {
   const channel = "fluxer-for-openclaw";
   const cfg = { channels: { [channel]: { enabled: true, origin: "https://example.invalid",
     guildId: "10", channelId: "20", agentId: "fixture" } } };
@@ -40,6 +40,7 @@ function fixture() {
     modelNames: new Map(), modelCatalog: [], resolvedDefault: undefined,
   };
   const posts: string[] = [];
+  const links: (string | undefined)[] = [];
   const requests: any[] = [];
   const log: string[] = [];
   let unavailable = false;
@@ -71,15 +72,15 @@ function fixture() {
     chunkText: (s: string) => [s],
   };
   const transport: any = { botId: "99", signal: new AbortController().signal,
-    async send(_channel: string, value: string) { posts.push(value); return String(100 + posts.length); } };
+    async send(_channel: string, value: string, replyTo?: string) { links.push(replyTo); posts.push(value); return String(100 + posts.length); } };
   const menus = createFluxerReactionMenus({ cfg, account: resolveAccount(cfg), channelRuntime: {
     routing: { resolveAgentRoute: () => route },
   } }, transport, (_level: string, event: string) => log.push(event));
   return {
-    notice, posts, requests, log, setUnavailable: () => { unavailable = true; },
+    notice, posts, links, requests, log, setUnavailable: () => { unavailable = true; },
     setRejected: () => { rejected = true; },
     setCurrent: (model: string) => { modelRef = { provider: "anthropic", model }; },
-    open: (name: "model" | "reasoning" | "verbose") => menus.onMenu({ name, route,
+    open: (name: "model" | "reasoning" | "verbose") => menus.onMenu({ replyToMode, timeoutSeconds: 120, name, route,
       message: { id: "1", channelId: "20", guildId: "10", senderId: "30",
         senderIsBot: false, text: "/" + name, mentionedIds: [] }, assertAuthorizedCurrent() {} }),
     react: (messageId: string, emoji = "1️⃣") => menus.react({ messageId, emoji,
@@ -134,4 +135,23 @@ test("catalog errors fall back on open and prompt a retry for an already claimed
   await reacting.react("101");
   assert.match(reacting.posts[1], /Open the menu again/i);
   assert.deepEqual(reacting.requests, []);
+});
+
+test("model menu, submenu, confirmation and catalog errors share one command reference policy", {
+  skip: !process.env.OPENCLAW_SDK_ROOT && "Requires the SDK reply planner",
+}, async () => {
+  for (const mode of [undefined, "off", "first", "all"] as const) {
+    const first = mode === "first" || mode === "all" ? "1" : undefined;
+    const later = mode === "all" ? "1" : undefined;
+    const menu = fixture(mode);
+    await menu.open("model");
+    await menu.react("101");
+    await menu.react("102");
+    assert.deepEqual(menu.links, [first, later, later], String(mode));
+    const retry = fixture(mode);
+    await retry.open("model");
+    retry.setUnavailable();
+    await retry.react("101");
+    assert.deepEqual(retry.links, [first, later]);
+  }
 });

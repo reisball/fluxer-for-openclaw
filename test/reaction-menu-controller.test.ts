@@ -67,3 +67,17 @@ test("capacity is reserved before posting; over-capacity menus never appear", as
   assert.equal(menu.posts.filter(post => post.startsWith("verbose")).length, 256);
   assert.equal(menu.posts.filter(post => post.startsWith("Too many")).length, 1);
 });
+
+test("timeouts apply independently to each message, including a model submenu", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const menu = fixture();
+  await menu.open({ ...source, timeoutSeconds: 2 }, "model", undefined);
+  await menu.open({ ...source, timeoutSeconds: 5 }, "verbose", undefined);
+  t.mock.timers.tick(1500);
+  await menu.react(reaction);
+  assert.equal(menu.posts.length, 3);
+  t.mock.timers.tick(2000);
+  await menu.react({ ...reaction, messageId: "103" });
+  await menu.react({ ...reaction, messageId: "102" });
+  assert.deepEqual(menu.applied, ["verbose off"]);
+});

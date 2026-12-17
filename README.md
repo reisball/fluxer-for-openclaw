@@ -11,7 +11,7 @@ Connect a Fluxer bot to an OpenClaw agent in community channels and one-to-one D
 - **Accounts and routing** — Assign agents by bot, community or channel. Keep conversations separate across accounts.
 - **Access control** — Limit communities, channels and senders. Require mentions, enable DM pairing or allow specific users.
 - **Replies and progress** — Link replies, include quoted messages and show live progress while an agent works.
-- **Commands** — Start a new session, stop a turn, check status or switch models with reaction menus.
+- **Commands** — Start a new session, stop a turn, check status or switch models. [Optional reaction menus](docs/commands.md#reaction-menus) work in community channels and one-to-one DMs.
 - **Files and voice** — Exchange attachments, transcribe voice notes and send spoken replies.
 - **Community tools** — Mention users, react, send stickers, manage pins and create or read polls.
 

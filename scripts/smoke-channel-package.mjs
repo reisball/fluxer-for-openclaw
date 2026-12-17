@@ -181,9 +181,9 @@ globalThis.WebSocket = class extends EventEmitter {
       type: 0, content: "Hello <@99>", mentions: [{ id: "99" }], ...fields,
     } }));
   }
-  react(messageId, userId, emoji, guildId) {
+  react(messageId, userId, emoji, guildId, channelId = "20") {
     this.emit("message", JSON.stringify({ op: 0, t: "MESSAGE_REACTION_ADD", s: 2, d: {
-      guild_id: guildId, channel_id: "20", message_id: messageId, user_id: userId, emoji: { id: null, name: emoji },
+      guild_id: guildId, channel_id: channelId, message_id: messageId, user_id: userId, emoji: { id: null, name: emoji },
     } }));
   }
   dm(id, authorId) {
@@ -1662,7 +1662,16 @@ for (const [mode, accountId] of [
 const { resolveCommandAuthorizationAsync } = await import(
   pathToFileURL(join(sdkPath, "dist/plugin-sdk/command-auth-native.js"))
 );
-for (const scenario of ["default", "same-origin", "bare", "other-account", "scoped", "wildcard"]) {
+function assertMenuReplies(mode, channelId, commandId, menuId, menu, final) {
+  const command = { channel_id: channelId, message_id: commandId };
+  // Legacy menus were standalone; the native selection replied to the bot's menu.
+  const legacy = { channel_id: channelId, message_id: menuId };
+  assert.deepEqual(menu.message_reference, mode === "first" || mode === "all" ? command : undefined);
+  assert.deepEqual(final.message_reference, mode === undefined ? legacy : mode === "all" ? command : undefined);
+}
+for (const [scenario, mode] of [
+  ["default"], ["same-origin", "off"], ["bare"], ["other-account"], ["scoped", "first"], ["wildcard", "all"],
+]) {
   const accountId = scenario === "default" ? "default" : "commands-bot";
   const multiOrigin = scenario !== "default" && scenario !== "same-origin";
   const authorized = scenario !== "bare" && scenario !== "other-account";
@@ -1670,6 +1679,9 @@ for (const scenario of ["default", "same-origin", "bare", "other-account", "scop
   const allowFrom = scenario === "wildcard" ? { "*": ["*"] } :
     scenario === "bare" ? { "*": [grant] } : { [channel]: [grant] };
   const options = { ...cfg.channels[channel], guildId: undefined, guildIds: ["30", "31"],
+    behavior: { fluxer: { reactionMenus: { enabled: true } } },
+    ...(mode && { replyToMode: mode === "all" ? "off" : "all",
+      communities: { "30": { behavior: { replyToMode: mode } } } }),
     channelAllowFrom: { "20": ["40", "41"] } };
   const named = accountId !== "default";
   const sessionKey = named ? `agent:fixture:${channel}:channel:${accountId}-20` : route.sessionKey;
@@ -1706,11 +1718,14 @@ for (const scenario of ["default", "same-origin", "bare", "other-account", "scop
       text: { chunkText },
       inbound: {
         buildContext: buildChannelInboundEventContext,
-        async dispatch({ cfg, ctxPayload, assertAuthority }) {
+        async dispatch({ cfg, ctxPayload, assertAuthority, delivery }) {
           assertAuthority();
           const authority = await resolveCommandAuthorizationAsync({
             cfg, ctx: ctxPayload, commandAuthorized: ctxPayload.CommandAuthorized,
           });
+          if (ctxPayload.CommandBody === "/verbose off" && authority.isAuthorizedSender) {
+            await delivery.deliver({ text: "Verbose off" }, { kind: "final" });
+          }
           commandTurns.push({ ...ctxPayload, nativeAuthorized: authority.isAuthorizedSender, nativeOwner: authority.senderIsOwner });
           return { queuedFinal: false, counts: {} };
         },
@@ -1731,7 +1746,8 @@ for (const scenario of ["default", "same-origin", "bare", "other-account", "scop
     assert.equal(posts.length, offset + (authorized ? 1 : 0), "Only an authorized request may send a menu");
     if (authorized) {
       const menuId = String(100 + offset);
-      const menuText = JSON.parse(confirmedPosts.get(menuId)).content;
+      const menu = JSON.parse(confirmedPosts.get(menuId));
+      const menuText = menu.content;
       assert.match(menuText, /Current verbose level: full\b/);
       assert.match(menuText, /^1️⃣ on$\n^2️⃣ off$\n^3️⃣ full$/m);
       socket.react(menuId, "40", "2️⃣");
@@ -1742,6 +1758,10 @@ for (const scenario of ["default", "same-origin", "bare", "other-account", "scop
       assert.equal(selection.SenderId, multiOrigin ? accountId + ":40" : "40");
       assert.equal(selection.SessionKey, sessionKey);
       assert.equal(selection.AccountId, accountId);
+      assert.equal(posts.length, offset + 2);
+      const final = JSON.parse(posts[offset + 1]);
+      assert.equal(final.content, "Verbose off");
+      assertMenuReplies(mode, "20", "401", menuId, menu, final);
     }
     socket.message("403", { content: "/status <@99>" });
     await waitFor(() => commandTurns.at(-1)?.MessageSid === "403");
@@ -1767,14 +1787,17 @@ for (const scenario of ["default", "same-origin", "bare", "other-account", "scop
 }
 // Keep the policy, routing, inbound context and pairing storage in the pinned
 // SDK. Only the Fluxer wire and the agent's deterministic reply are fixtures.
-for (const [accountId, dmPolicy] of [
-  ["default", undefined], ["default", "allowlist"], ["default", "pairing"],
-  ["direct-bot", "allowlist"], ["direct-bot", "pairing"],
+for (const [accountId, dmPolicy, mode] of [
+  ["default", undefined], ["default", "allowlist", "first"], ["default", "pairing"],
+  ["direct-bot", "allowlist", "all"], ["direct-bot", "pairing", "off"],
 ]) {
   const named = accountId !== "default";
-  const settings = { ...cfg.channels[channel], dmPolicy, allowFrom: ["40"], replyToMode: "all" };
+  const settings = { ...cfg.channels[channel], dmPolicy, allowFrom: ["40"],
+    ...(mode && { replyToMode: mode === "all" ? "off" : "all" }),
+    dm: { behavior: { ...(mode && { replyToMode: mode }), fluxer: { reactionMenus: { enabled: true } } } } };
   const dmConfig = {
     ...cfg,
+    commands: { allowFrom: { [channel]: ["40"] } },
     session: { dmScope: named ? "main" : "per-channel-peer" },
     channels: { [channel]: named
       ? { accounts: { [accountId]: { ...settings, token: process.env.FLUXER_BOT_TOKEN } } } : settings },
@@ -1880,7 +1903,7 @@ for (const [accountId, dmPolicy] of [
     if (dmPolicy) {
       const reply = dmRequests.at(-1).body;
       assert.equal(reply.content, "Automatic DM reply 403");
-      assert.deepEqual(reply.message_reference, { channel_id: dmChannelId, message_id: "403" });
+      assert.deepEqual(reply.message_reference, mode === "off" ? undefined : { channel_id: dmChannelId, message_id: "403" });
     }
     if (dmPolicy === "pairing") {
       assert.deepEqual(upserts.map(({ input, result }) => [input.channel, input.accountId, input.id, result.created]),
@@ -1918,6 +1941,31 @@ for (const [accountId, dmPolicy] of [
       await Promise.race([communityFollowup.promise, sleep(2500)
         .then(() => assert.fail("Unlisted DMs displaced a queued community message"))]);
       assert.equal(dispatched.at(-1).MessageSid, "411");
+    }
+    if (dmPolicy) {
+      const dm = dispatched.find(turn => turn.MessageSid === "403");
+      const { upsertSessionEntry, resolveStorePath } = await import(
+        pathToFileURL(join(sdkPath, "dist/plugin-sdk/session-store-runtime.js"))
+      );
+      await upsertSessionEntry({
+        agentId: route.agentId, sessionKey: dm.SessionKey,
+        storePath: resolveStorePath(dmConfig.session.store, { agentId: route.agentId }),
+        entry: { sessionId: "dm-menu-" + accountId, updatedAt: Date.now(), verboseLevel: "full" },
+      });
+      socket.message("412", { guild_id: undefined, channel_id: dmChannelId, channel_type: 1,
+        content: "/verbose", mentions: [] });
+      await waitFor(() => dmRequests.at(-1)?.body?.content?.includes("Current verbose level: full"), "No DM menu");
+      const menu = dmRequests.at(-1).body;
+      const menuId = String(9000 + dmRequests.length);
+      socket.react(menuId, "40", "2️⃣", undefined, dmChannelId);
+      await waitFor(() => dispatched.some(turn => turn.CommandBody === "/verbose off"), "No DM selection");
+      const selection = dispatched.find(turn => turn.CommandBody === "/verbose off");
+      assert.equal(selection.ChatType, "direct");
+      assert.equal(selection.CommandAuthorized, true);
+      assert.equal(selection.SessionKey, dm.SessionKey);
+      assert.equal(selection.AccountId, accountId);
+      await waitFor(() => dmRequests.at(-1)?.body?.content === "Automatic DM reply " + menuId, "No DM confirmation");
+      assertMenuReplies(mode, dmChannelId, "412", menuId, menu, dmRequests.at(-1).body);
     }
     assert.equal(unexpectedRequests.length, beforeUnexpected, "DM processing must not address an unexpected endpoint");
   } finally {

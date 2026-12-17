@@ -2,11 +2,15 @@
 
 [Documentation](README.md)
 
-[Fluxer Cloud origin](#fluxer-cloud-origin) · [Migrate status cards](#migrate-status-cards) · [Flat behavior settings](#flat-behavior-settings) · [Per-channel mention settings](#per-channel-mention-settings) · [Private text mode](#private-text-mode) · [Move to behavior blocks](#move-to-behavior-blocks)
+[Fluxer Cloud origin](#fluxer-cloud-origin) · [Reaction menus](#reaction-menus) · [Migrate status cards](#migrate-status-cards) · [Flat behavior settings](#flat-behavior-settings) · [Per-channel mention settings](#per-channel-mention-settings) · [Private text mode](#private-text-mode) · [Move to behavior blocks](#move-to-behavior-blocks)
 
 ## Fluxer Cloud origin
 
 Use `https://fluxer.com` for Fluxer Cloud. If the previous `https://fluxer.app` origin redirects during discovery, update the configured origin explicitly. A change of host creates a separate [record of established DM contacts](direct-messages.md#return-to-an-existing-dm). Self-hosted origins can stay as they are.
+
+## Reaction menus
+
+Reaction menus now default to off. To restore them in community channels only, set `behavior.fluxer.reactionMenus.enabled` to `true` on the account and `dm.behavior.fluxer.reactionMenus.enabled` to `false`. Omit the DM override to include authorized one-to-one DMs. See [reaction menus](commands.md#reaction-menus) for individual commands and timeouts.
 
 <a name="migrate-status-cards-from-03x"></a>
 

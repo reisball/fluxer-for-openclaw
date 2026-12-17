@@ -39,6 +39,8 @@ Browse the [documentation index](README.md) or jump directly to a setting below.
 ## Commands and reaction menus
 
 - <a name="grant-commands-and-use-reaction-menus"></a>[Grant commands and use reaction menus](commands.md)
+- [Reaction menus in channels and DMs](commands.md#reaction-menus)
+- [Command reply links](commands.md#command-reply-links)
 
 ## Exec approvals
 
@@ -76,6 +78,7 @@ Browse the [documentation index](README.md) or jump directly to a setting below.
 ## Migrating an existing configuration
 
 - <a name="compatibility-with-earlier-settings"></a>[Compatibility with earlier settings](migration.md)
+- [Restore reaction menus](migration.md#reaction-menus)
 - <a name="migrate-status-cards-from-03x"></a>[Migrate status cards](migration.md#migrate-status-cards)
 - <a name="flat-behavior-settings"></a>[Flat behavior settings](migration.md#flat-behavior-settings)
 - <a name="per-channel-mention-settings"></a>[Per-channel mention settings](migration.md#per-channel-mention-settings)

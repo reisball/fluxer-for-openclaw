@@ -14,22 +14,7 @@ function badge(status?: string) {
   }
 }
 
-// Use the identifier only to verify boundaries. Display only words already
-// present in the SDK label; don't expand a custom title or guess at aliases.
-function shortLabel(name: string, label: string) {
-  const match = /^(mcp__)?([a-z0-9]+(?:[_-][a-z0-9]+)*)__([a-z0-9]+(?:[_-][a-z0-9]+)*)$/i.exec(name);
-  if (!match) return label;
-  const [, prefix, server, operation] = match;
-  const words = label.split(" ");
-  const normalized = (s: string) => s.toLowerCase().replace(/[_-]/g, " ");
-  const start = prefix ? 1 : 0;
-  const size = normalized(server).split(" ").length;
-  if (!normalized(operation).startsWith(normalized(server) + " ") ||
-      label.replace(/ ×\d+$/, "").toLowerCase() !== (prefix ? "mcp " : "") + normalized(server) + " " + normalized(operation)) return label;
-  return words.slice(start, start + size).join(" ") + ": " + words.slice(start + 2 * size).join(" ");
-}
-
-export function compactTools(sdk: ProgressSdk, progress: ChannelStreamingProgressConfig,
+export function withToolStatusIcons(sdk: ProgressSdk, progress: ChannelStreamingProgressConfig,
   text: string, lines: ChannelProgressDraftCompositorSnapshot["lines"]) {
   // The compositor groups calls before update. Project each grouped row with
   // the SDK and only decorate exact visible matches in the activity block.
@@ -44,9 +29,6 @@ export function compactTools(sdk: ProgressSdk, progress: ChannelStreamingProgres
     if (!original.startsWith(prefix)) continue;
     let body = original.slice(prefix.length);
     if (!line.detail && line.status && body === line.label + ": " + line.status) body = line.label;
-    if (body === line.label || body.startsWith(line.label + ": ")) {
-      body = shortLabel(line.toolName, line.label) + body.slice(line.label.length);
-    }
     const row = sdk.compactChannelProgressDraftLine(prefix + badge(line.status) + " " + body, limit);
     rows.set(original, rows.has(original) && rows.get(original) !== row ? original : row);
   }
