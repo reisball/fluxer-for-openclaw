@@ -1,6 +1,7 @@
 import type { ChannelProgressDraftCompositorSnapshot, ChannelStreamingProgressConfig } from "openclaw/plugin-sdk/channel-outbound";
 import { clipLiteral, formatElapsed, type SummaryOptions } from "./status-summary.ts";
-import { messageTextLimit } from "./transport.ts";
+import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
+import { messageTextLimit, SendRejectedError } from "./transport.ts";
 
 export type ProgressSdk = typeof import("openclaw/plugin-sdk/channel-outbound");
 type Compositor = ReturnType<ProgressSdk["createChannelProgressDraftCompositor"]>;
@@ -20,6 +21,9 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   let retained = false;
   let model = "";
   let latest = "";
+  let answering = false;
+  let unconfirmedAnswerCreate = false;
+  let finalized = false;
   let events = Promise.resolve();
   let clearing: Promise<void> | undefined;
   const unavailable = () => stopped || broken || transport.signal.aborted;
@@ -42,7 +46,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   // create a draft merely to show the time or restart a retired message.
   function scheduleClock() {
     clearTimeout(clockTimer);
-    if (!params.clock || ended || unavailable() || !messageId || !latest) return;
+    if (!params.clock || answering || ended || unavailable() || !messageId || !latest) return;
     clockTimer = setTimeout(() => {
       if (!ended && !unavailable() && messageId && latest) publish(latest);
     }, 10_000);
@@ -58,6 +62,9 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     isValidMessageId: (id): id is string => typeof id === "string" && !!id,
     async sendOrEditStreamMessage(text) {
       if (ended || unavailable() || text === lastSent) return;
+      // Capture the content type before awaiting a POST: an activity
+      // request can still be in flight when the first answer arrives.
+      const creatingAnswer = answering && !messageId;
       try {
         if (messageId) {
           await transport.editText(target, messageId, text);
@@ -74,8 +81,9 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
           );
         }
         scheduleClock();
-      } catch {
-        // Do not retry an ambiguous create or let a preview failure fail the reply.
+      } catch (error) {
+        // A lost receipt for an activity-only POST cannot duplicate an answer.
+        if (creatingAnswer && !messageId && !(error instanceof SendRejectedError)) unconfirmedAnswerCreate = true;
         failed();
       }
     },
@@ -87,9 +95,10 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   // One burst of SDK events can replace or withdraw a row before the first POST.
   // Let the SDK stream loop own subsequent throttling and in-flight writes.
   function publish(text: string) {
+    if (answering) return;
     latest = text;
     void events.then(() => {
-      if (ended || unavailable() || latest !== text || !text) return;
+      if (answering || ended || unavailable() || latest !== text || !text) return;
       const body = withClock(text);
       draft.update(clipLiteral(model ? "Model: " + model + "\n" + body : body, messageTextLimit));
     }).catch(failed);
@@ -105,6 +114,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
       shouldStartNow: line => legacy || (typeof line === "object" && !!line.toolName && line.kind !== "operation-status"),
       update: text => publish(text),
       async deleteCurrent() {
+        if (answering) return;
         latest = "";
         await draft.clear();
         if (!unavailable()) draft.reset("discard");
@@ -114,9 +124,10 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
 
   let compositor = compose();
   function enqueue(work: (current: Compositor) => Promise<unknown>) {
+    if (answering) return false;
     const current = compositor;
     events = events.then(async () => {
-      if (!unavailable() && current === compositor) await work(current);
+      if (!answering && !unavailable() && current === compositor) await work(current);
     }).catch(failed);
     // Staging a preview isn't a channel delivery receipt.
     return false;
@@ -128,6 +139,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     transport.signal.removeEventListener("abort", stop);
   }
   function clear() {
+    if (finalized) return Promise.resolve();
     if (!clearing) {
       stop();
       clearing = events.then(() => draft.clear()).catch(failed);
@@ -137,6 +149,49 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   transport.signal.addEventListener("abort", stop, { once: true });
   return {
     enqueue,
+    // Partial callbacks carry snapshots, not deltas. Keep the existing SDK
+    // stream loop and receipt, but permanently retire the status renderer.
+    async answer(text: string) {
+      if (ended || unavailable() || retained) return false;
+      const first = chunkFluxerMarkdown(text)[0];
+      if (!first) return false;
+      answering = true;
+      clearTimeout(clockTimer);
+      latest = "";
+      compositor.cancel();
+      await events;
+      if (ended || unavailable() || retained) return false;
+      draft.update(first);
+      // Only a finalized message survives close and counts as delivered.
+      return false;
+    },
+    async finalize(text: string, reference: string | undefined, signal: AbortSignal, priorPost: boolean) {
+      if (stopped || retained || finalized) return;
+      stop();
+      await events;
+      await draft.stopForClear();
+      signal.throwIfAborted();
+      const id = messageId;
+      if (unconfirmedAnswerCreate) throw new Error("fluxer_preview_create_unconfirmed");
+      // Editing an earlier preview after another post would reverse delivery order.
+      if (priorPost || !id || broken || reference !== replyTo) {
+        await clear();
+        if (messageId && answering) throw new Error("fluxer_preview_cleanup_unconfirmed");
+        return;
+      }
+      try {
+        if (text !== lastSent) await transport.editText(target, id, text);
+      } catch {
+        // An unconfirmed PATCH may have landed. Never duplicate a final
+        // answer unless the old message was confirmed deleted first.
+        failed();
+        await clear();
+        if (messageId) throw new Error("fluxer_preview_final_unconfirmed");
+        return;
+      }
+      finalized = true;
+      return id;
+    },
     get retained() { return retained; },
     get visible() { return !!messageId && !unavailable(); },
     setModel(label: string) {
@@ -150,7 +205,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
       draft.loop.resetPending();
     },
     async adopt(adopt: AdoptDraft) {
-      if (retained || unavailable()) return false;
+      if (answering || retained || unavailable()) return false;
       await events;
       await draft.loop.waitForInFlight();
       if (!messageId || !lastSent || unavailable()) return false;

@@ -240,3 +240,16 @@ test("streaming inherits by field across bot, community, class, category, room a
     mode: "progress", progress: { commentary: true, maxLines: 12, commandText: "status", narration: false },
   } });
 });
+
+test("partial preview activity inherits independently of mode and progress labels", () => {
+  const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
+    streaming: { mode: "partial", preview: { toolProgress: false }, progress: { label: "Checking" } },
+    accounts: { alpha: { streaming: { preview: {} }, communities: { "11": {
+      rooms: { "33": { behavior: { streaming: { preview: { toolProgress: true } } } } },
+    } } } },
+  } } }, {}, "alpha");
+  for (const channelId of ["33", "34"]) {
+    assert.deepEqual(behaviorOverrides(account.behaviorConfig, { guildId: "11", channelId }).streaming,
+      { mode: "partial", preview: { toolProgress: channelId === "33" }, progress: { label: "Checking" } });
+  }
+});

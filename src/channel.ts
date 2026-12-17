@@ -1142,7 +1142,8 @@ async function dispatchInboundTurn(
     assertCommandCurrent();
     const behavior = trigger.behavior;
     const mode = behavior?.streaming?.mode;
-    const cardMode = mode === "off" ? "off" : mode === "progress" ? "icons" : account.statusCard;
+    const partial = mode === "partial";
+    const cardMode = mode === "off" ? "off" : mode === "progress" || partial ? "icons" : account.statusCard;
     const sdk = toolPresentation && (cardMode === "plain" || cardMode === "icons" || cardMode === "detailed")
       ? await import("openclaw/plugin-sdk/channel-outbound") : undefined;
     const captionFinal = account.captionedFinalText === true;
@@ -1163,7 +1164,9 @@ async function dispatchInboundTurn(
       sdk, behavior, signal: abortSignal,
       mode: cardMode, summary: account.statusCardSummary, summaryPlacement: account.statusCardSummaryPlacement,
       recap: account.statusCardRecap === true, transport,
-      target: message.channelId, replyTo: account.statusCardReply ? message.id : undefined, toolPresentation,
+      target: message.channelId, toolPresentation,
+      // Fluxer cannot change the reply reference on a later edit.
+      replyTo: partial ? (replyPlan ? replyPlan.peek() : message.id) : account.statusCardReply ? message.id : undefined,
       toolRowLimit: account.statusCardMaxToolRows,
       onError: event => log("warn", event),
     }) : undefined;
@@ -1203,9 +1206,12 @@ async function dispatchInboundTurn(
               hasConfirmedPost = true;
               return { visibleReplySent: true };
             }
+            const previewFinal = partial && card && info?.kind === "final" && !voice && !sources.length &&
+              !payload.isError && !payload.interactive && !payload.presentation && !payload.channelData?.askUser &&
+              !!payload.text?.trim() && (await import("openclaw/plugin-sdk/reply-payload")).isReplyPayloadTerminalContent(payload);
             const trackFinal = wantsRecap && info?.kind === "final";
             if (trackFinal) lastSentFinalText = undefined;
-            const track = peer.kind === "channel" || voice || sources.length > 0 || trackFinal;
+            const track = partial || peer.kind === "channel" || voice || sources.length > 0 || trackFinal;
             const sdk = track ? await import("openclaw/plugin-sdk/channel-inbound") : undefined;
             let finalTextChunk: typeof lastSentFinalText;
             const results: { messageId: string; replyToId?: string }[] = [];
@@ -1245,9 +1251,11 @@ async function dispatchInboundTurn(
                 if (abortSignal.aborted && !track) return;
                 abortSignal.throwIfAborted();
                 const replyToId = replyPlan ? replyPlan.peek() : postReplyToId;
-                const id = turnStop
+                const previewId = previewFinal && !firstId ? await card?.finalize(chunk, replyToId, hasConfirmedPost) : undefined;
+                if (!previewId) abortSignal.throwIfAborted();
+                const id = previewId ?? (turnStop
                   ? await transport.send(message.channelId, chunk, replyToId, { signal: abortSignal })
-                  : await transport.send(message.channelId, chunk, replyToId);
+                  : await transport.send(message.channelId, chunk, replyToId));
                 firstId ??= id;
                 afterSend(id, replyToId, chunk);
                 if (appendSummary && trackFinal) finalTextChunk = { id, text: chunk };
@@ -1350,6 +1358,7 @@ async function dispatchInboundTurn(
         ...(onModelSelected ? { dispatcherOptions } : { replyPipeline: {} }),
         replyOptions: {
           ...card?.options, ...reactions?.options, abortSignal,
+          ...(partial && holdFinalText ? { onPartialReply: undefined } : {}),
           ...(onModelSelected && {
             onModelSelected(selection: Parameters<typeof onModelSelected>[0]) {
               onModelSelected(selection);
@@ -1357,7 +1366,7 @@ async function dispatchInboundTurn(
             },
           }),
           suppressToolProgressMessages: !(trigger.behavior?.toolProgressMessages ?? !card),
-          ...(holdFinalText ? { disableBlockStreaming: true } : {}),
+          ...(holdFinalText || partial ? { disableBlockStreaming: true } : {}),
         },
         record: { onRecordError: () => log("warn", "session_record_failed") },
       });

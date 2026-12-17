@@ -10,16 +10,19 @@ export function createStatusCard(params: SummaryOptions & {
   signal: AbortSignal;
 }) {
   const { sdk, behavior, signal } = params;
-  const legacy = behavior?.streaming?.mode !== "progress";
+  const partial = behavior?.streaming?.mode === "partial";
+  const legacy = !partial && behavior?.streaming?.mode !== "progress";
+  const showActivity = !partial || sdk.resolveChannelStreamingPreviewToolProgress(behavior, true, "partial");
   const progress = {
     ...(legacy && { toolProgress: true, maxLines: params.toolRowLimit }),
     ...(behavior?.statusCardMaxToolRows !== undefined && { maxLines: behavior.statusCardMaxToolRows }),
     ...(behavior?.statusCardCommentary !== undefined && { commentary: behavior.statusCardCommentary }),
     ...behavior?.streaming?.progress,
+    ...(partial && { toolProgress: showActivity }),
   };
   const entry = { streaming: { mode: "progress" as const, progress } };
   const commentary = sdk.resolveChannelStreamingProgressCommentary(entry);
-  const narration = sdk.resolveChannelStreamingProgressNarration(entry, false);
+  const narration = showActivity && sdk.resolveChannelStreamingProgressNarration(entry, false);
   const rawCommands = sdk.resolveChannelStreamingPreviewCommandText(entry) === "raw";
   const summary = createStatusSummary(params);
   const draftOptions = { ...params, clock: behavior?.statusCardClock ?? legacy };
@@ -99,9 +102,21 @@ export function createStatusCard(params: SummaryOptions & {
       end();
       if (!current.retained) await current.clear();
     },
+    ...(partial && {
+      async onPartialReply(payload: { text?: string; mediaUrls?: string[] }) {
+        if (!active() || !payload.text?.trim() || payload.mediaUrls?.length) return false;
+        const draft = current;
+        const [{ isSilentReplyText, SILENT_REPLY_TOKEN }, { isReasoningReplyPayload, isReplyPayloadTerminalContent }] =
+          await Promise.all([import("openclaw/plugin-sdk/reply-runtime"), import("openclaw/plugin-sdk/reply-payload")]);
+        if (!active() || current !== draft || isSilentReplyText(payload.text) ||
+            SILENT_REPLY_TOKEN.startsWith(payload.text.trim().toUpperCase()) ||
+            isReasoningReplyPayload(payload) || !isReplyPayloadTerminalContent(payload)) return false;
+        return draft.answer(payload.text);
+      },
+    }),
     onToolStart(payload) {
       // With preparedItems, raw tool starts only stage the SDK's diff stats.
-      return active() && current.enqueue(c => c.pushToolEvent(payload));
+      return showActivity && active() && current.enqueue(c => c.pushToolEvent(payload));
     },
     onItemEvent(item) {
       if (!active()) return false;
@@ -110,12 +125,13 @@ export function createStatusCard(params: SummaryOptions & {
       if (item.hideFromChannelProgress) {
         if (itemId) hidden.add(itemId);
         if (id && !queued) summary.observe(id, item);
-        return current.enqueue(c => c.pushItemEvent({ ...item, itemId }));
+        return showActivity && current.enqueue(c => c.pushItemEvent({ ...item, itemId }));
       }
       if (item.suppressChannelProgress || (itemId && hidden.has(itemId))) return false;
       if (item.kind === "preamble" && legacy && !commentary) return false;
       if (item.kind === "tool" && id) {
         const name = queued ? item.name : summary.observe(id, item);
+        if (!showActivity) return false;
         if (!queued && !name && legacy) return false;
         if (legacy && !rawCommands) {
           // Existing plain/icons installations only requested tool names.
@@ -125,25 +141,25 @@ export function createStatusCard(params: SummaryOptions & {
         }
         return current.enqueue(c => c.pushItemEvent({ ...item, itemId, name: name ?? item.name }));
       }
-      return current.enqueue(c => c.pushItemEvent(item));
+      return showActivity && current.enqueue(c => c.pushItemEvent(item));
     },
     onPlanUpdate({ phase, steps, explanation, explanationFormat }) {
-      if (!active() || (phase && phase !== "update")) return false;
+      if (!showActivity || !active() || (phase && phase !== "update")) return false;
       return current.enqueue(c => c.pushPlanProgress(steps, { explanation, explanationFormat }));
     },
     onApprovalEvent(payload) {
       if (!active()) return false;
-      return current.enqueue(c => c.pushApprovalEvent(rawCommands ? payload :
+      return showActivity && current.enqueue(c => c.pushApprovalEvent(rawCommands ? payload :
         { phase: payload.phase, approvalId: payload.approvalId }));
     },
     onCompactionStart() {
-      return active() && current.enqueue(c => c.pushToolProgress({
+      return showActivity && active() && current.enqueue(c => c.pushToolProgress({
         id: "fluxer:compaction", kind: "operation-status", label: "Compacting context",
         text: "Compacting context", icon: params.mode === "plain" ? undefined : "🧹", prefix: false,
       }, { startImmediately: true }));
     },
     onCompactionEnd() {
-      return active() && current.enqueue(c => c.pushItemEvent({
+      return showActivity && active() && current.enqueue(c => c.pushItemEvent({
         itemId: "fluxer:compaction", hideFromChannelProgress: true,
       }));
     },
@@ -155,6 +171,10 @@ export function createStatusCard(params: SummaryOptions & {
       if (closed || current.retained || endedAt !== undefined) return;
       const short = name?.split("/").at(-1)?.trim();
       current.setModel(short && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}$/.test(short) ? short : "");
+    },
+    async finalize(text: string, reference?: string, priorPost = false) {
+      if (!partial || detached || closed || signal.aborted) return;
+      return current.finalize(text, reference, signal, priorPost);
     },
     async adopt(adopt: AdoptDraft) {
       if (closed || signal.aborted || (!queued && (detached || !runId))) return false;

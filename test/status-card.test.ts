@@ -492,3 +492,75 @@ test("a retained clock continues from dispatch; a queued turn starts over", asyn
       : ["POST", "DELETE", "POST", "DELETE"]);
   }
 });
+
+test("partial streams answer snapshots into the activity receipt, never reverting to the clock or tools", async t => {
+  const tick = mockClock(t);
+  const card = fixture("icons", { behavior: { streaming: { mode: "partial" }, statusCardClock: true } });
+  card.start();
+  card.tool("read", "running");
+  await setImmediate();
+  assert.match(card.operations[0].text!, /Read/);
+  tick(1500);
+  await card.options.onPartialReply!({ text: "First" });
+  await setImmediate();
+  assert.equal(card.operations[1].text, "First");
+  await card.options.onPartialReply!({ text: "First draft" });
+  tick(1500);
+  await setImmediate();
+  card.tool("read", "completed");
+  tick(15000);
+  await setImmediate();
+  assert.equal(card.operations[2].text, "First draft");
+  card.end("completed");
+  assert.equal(await card.finalize("Final", "10"), "99");
+  await card.close();
+  assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "PATCH", "PATCH"]);
+  assert.ok(card.operations.slice(1).every(o => o.id === "99"));
+  assert.equal(card.operations.at(-1)?.text, "Final");
+});
+
+test("partial text-only previews ignore progress and silent or reasoning payloads; abort removes the draft", async () => {
+  const card = fixture("icons", { behavior: { streaming: { mode: "partial", preview: { toolProgress: false } } } });
+  card.start();
+  card.tool("read", "running");
+  card.options.onCompactionStart();
+  for (const text of ["NO_", "NO_REPLY", "Reasoning:\nsecret"]) await card.options.onPartialReply!({ text });
+  await setImmediate();
+  assert.deepEqual(card.operations, []);
+  await card.options.onPartialReply!({ text: "Visible" });
+  await setImmediate();
+  assert.equal(card.operations[0].text, "Visible");
+  card.end("aborted");
+  await card.close();
+  assert.deepEqual(card.operations.map(o => o.method), ["POST", "DELETE"]);
+});
+
+test("partial finalization waits for the in-flight preview and discards pending snapshots", async () => {
+  const receipt = Promise.withResolvers<void>();
+  const card = fixture("icons", { behavior: { streaming: { mode: "partial" } }, deferCreate: receipt.promise });
+  card.start();
+  await card.options.onPartialReply!({ text: "Draft" });
+  await setImmediate();
+  await card.options.onPartialReply!({ text: "Pending" });
+  card.end("completed");
+  const final = card.finalize("Final", "10");
+  await setImmediate();
+  assert.deepEqual(card.operations.map(o => o.text), ["Draft"]);
+  receipt.resolve();
+  assert.equal(await final, "99");
+  await card.close();
+  assert.deepEqual(card.operations.map(o => o.text), ["Draft", "Final"]);
+});
+
+test("partial previews never acknowledge a durable reply even when the first chunk stops changing", async () => {
+  const card = fixture("icons", { behavior: { streaming: { mode: "partial" } } });
+  card.start();
+  const text = "x".repeat(4000);
+  await card.options.onPartialReply!({ text });
+  await setImmediate();
+  const delivered = await card.options.onPartialReply!({ text: text + "tail" });
+  card.end("failed");
+  await card.close();
+  assert.deepEqual(card.operations.map(o => o.method), ["POST", "DELETE"]);
+  assert.equal(delivered, false);
+});

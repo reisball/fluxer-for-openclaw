@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { after, before, test, type TestContext } from "node:test";
 import type { MediaStreamWriter } from "../src/inbound-attachments.ts";
-import { createTransport, explicitMentionUsers, type FluxerMessage, type FluxerReaction } from "../src/transport.ts";
+import { SendRejectedError, createTransport, explicitMentionUsers, type FluxerMessage, type FluxerReaction } from "../src/transport.ts";
 import { dispatchInbound, inboundTrigger, resolveAccount } from "../src/channel.ts";
 import { nativeWav } from "./fixtures/voice.ts";
 
@@ -515,7 +515,7 @@ test("rate limits are surfaced without a potentially duplicate send", async (t) 
   await nextTurn();
   Socket.sockets[0].ready();
   const transport = await promise;
-  await assert.rejects(transport.send("20", "text"), { message: "fluxer_rate_limited" });
+  await assert.rejects(transport.send("20", "text"), (e: unknown) => e instanceof SendRejectedError && e.message === "fluxer_rate_limited");
   assert.equal(calls.filter(({ init }) => init.method === "POST").length, 1);
 });
 

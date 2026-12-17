@@ -4,6 +4,8 @@
 
 ### Added
 
+- Stream answers in place with `streaming.mode: partial`. Show tool activity in the same preview or disable it with `streaming.preview.toolProgress: false` (#196).
+
 - Use OpenClaw progress drafts for Fluxer status cards. Enable `streaming.mode` with `progress` and configure tool activity, command display, commentary (#167), narration and row limits per conversation scope. Use `behavior.statusCardModel` to show the selected model.
 - Show plan updates, approvals, file change statistics, subagent activity and context compaction when supplied by OpenClaw. Existing `statusCard` settings use the same renderer.
 - Enable a live elapsed clock with `behavior.statusCardClock` and customize the heading with `streaming.progress.label`. Legacy cards keep the clock by default (#194).

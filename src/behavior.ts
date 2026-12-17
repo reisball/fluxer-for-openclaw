@@ -1,6 +1,10 @@
 import type { ChannelStreamingProgressConfig } from "openclaw/plugin-sdk/channel-outbound";
 
-export type FluxerStreaming = { mode?: "off" | "progress"; progress?: ChannelStreamingProgressConfig };
+export type FluxerStreaming = {
+  mode?: "off" | "progress" | "partial";
+  preview?: { toolProgress?: boolean };
+  progress?: ChannelStreamingProgressConfig;
+};
 
 // Fields also accepted on a flat account.
 export const behaviorKeys = [
@@ -55,6 +59,9 @@ export function mergeBehavior(...scopes: (Behavior | undefined)[]): Behavior {
     if (!previous && !scope.streaming) continue;
     const streaming = { ...previous, ...scope.streaming };
     if (scope.statusCard !== undefined && scope.streaming?.mode === undefined) delete streaming.mode;
+    if (previous?.preview || scope.streaming?.preview) {
+      streaming.preview = { ...previous?.preview, ...scope.streaming?.preview };
+    }
     if (previous?.progress || scope.streaming?.progress) {
       const progress = { ...previous?.progress, ...scope.streaming?.progress };
       if (scope.statusCardCommentary !== undefined && scope.streaming?.progress?.commentary === undefined) {
