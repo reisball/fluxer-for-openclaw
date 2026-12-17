@@ -604,7 +604,7 @@ The progress card shows that work is waiting. OpenClaw delivers the command and 
 
 Everyone who can read the destination can see the forwarded command and its details. Use a trusted room or a one-to-one DM. The session filter matches session keys by substring. Preserve any other forwarding routes and owner grants you already use.
 
-Send one of the offered commands as a standalone text message, for example `/approve <id> allow-once` or `/approve <id> deny`. Use the ID from the prompt. Mention or reply to the bot where required. Only use `allow-always` when OpenClaw offers it and you intend to persist the grant. OpenClaw handles expiry and rejects repeated decisions.
+Send one of the offered commands as a standalone text message, for example `/approve <id> allow-once` or `/approve <id> deny`. Use the ID from the prompt. Wait for the decision confirmation without sending `/stop`: stopping cancels the waiting turn. A submission confirms the decision, not successful command execution. Mention or reply to the bot where required. Only use `allow-always` when OpenClaw offers it and you intend to persist the grant. OpenClaw handles expiry and rejects repeated decisions.
 
 Fluxer requires both command access and command ownership on the originating account and conversation. Forwarding a prompt elsewhere gives no authority there. Direct session forwarding requires a matching, active DM turn. If the host omits the conversation ID (observed on 2026.11.12), review the request in OpenClaw. Same-chat decisions were tested on 2026.12.11, 2026.12.12-beta.3 and 2026.12.13.
 
