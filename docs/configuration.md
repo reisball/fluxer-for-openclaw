@@ -484,7 +484,7 @@ For example, set `"streaming": { "progress": { "commandText": "raw" } }` in `dm.
 
 OpenClaw formats the card from structured events. Depending on the runtime, it can show plan steps, pending approvals, subagent activity, successful file change statistics and context compaction. Approval prompts remain actionable separately. The final answer arrives normally. Fluxer removes the temporary message at the end of the turn. Short turns may finish before a card appears.
 
-Set `behavior.fluxer.patchSummary` to `true` with `streaming.progress.toolProgress: true` to show file counts for the latest confirmed patch. Each successful patch with a matching structured summary replaces the previous counts, even when patches touch the same files. The row omits empty or missing categories and never includes paths or contents. It does not change the native cumulative statistics or hide details in other tool rows. Failed patches and tools without a summary do not replace the row. Set `patchSummary: false` in a DM or room override to turn it off there.
+Set `behavior.fluxer.patchSummary` to `true` with `streaming.progress.toolProgress: true` to show file counts directly on each successful **Apply Patch** row. Each patch counts its own changes, even when patches touch the same files. The counts omit empty or missing categories and never include paths or contents. It does not change the native cumulative statistics or hide details in other tool rows. Failed patches and tools without a matching structured summary get no counts. Set `patchSummary: false` in a DM or room override to turn it off there.
 
 During a planned restart, OpenClaw can tell Fluxer that it saved the interrupted run. Fluxer then tries once to replace the existing progress card with **💾 Continuation saved for restart.** The clock stops and the note stays in the chat even if the run never resumes. A new card appears only when a new run reports activity. Fluxer leaves answer previews alone and never posts a separate restart message. Older OpenClaw versions without `onRestartResumeSaved` keep the usual cleanup behavior.
 
@@ -526,7 +526,7 @@ If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the conf
 | Setting under `behavior.fluxer` | Default | Behavior |
 | --- | --- | --- |
 | `minimal` | `false` | Show the latest completed assistant note without a heading, model, clock, tool log, plan, narration or delegation count. Approval requests can still appear. No activity card is needed if neither arrives. |
-| `patchSummary` | `false` | Show one row such as `Last patch: 2 modified, 1 added` when tool rows are enabled. Minimal mode hides it. |
+| `patchSummary` | `false` | Show counts inline, e.g. `🩹 Apply Patch: 2 modified, 1 added`, when tool rows are enabled. Minimal mode hides it. |
 | `plan` | `true` | Show plan steps and their explanation when available. Set `false` to hide both. Minimal mode always hides plans. |
 | `delegated` | `false` | Count distinct visible subtasks started, not currently running, when OpenClaw reports them. The counter shows no task labels, links or session keys. Follow-ups start fresh. |
 | `status.mode` | `headline` | Keep native status placement or choose [a separate list](#rolling-status-list) within the same card. |
