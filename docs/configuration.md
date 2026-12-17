@@ -132,6 +132,24 @@ To let humans in the second channel start a turn without a mention, override the
 }
 ```
 
+### Check who can reach the bot
+
+Run `openclaw doctor` to review the effective settings for each enabled, configured bot.
+It explains when a human message can trigger a reply without mentioning the bot,
+including inherited behavior and room overrides. Class, category and private visibility
+rules can depend on channel data that is unavailable during this offline check.
+
+Run `openclaw security audit` to check for unrestricted community access, gaps in
+`channelAllowFrom`, and allowed bots that can trigger replies without a mention.
+Limit `guildIds` or `channels` first. For each permitted channel, an omitted sender
+list leaves human senders unrestricted and an empty list blocks everyone.
+Use `botRequireMention` separately for bots.
+
+Both commands flag a leftover `"*"` in [DM settings](#admit-one-to-one-dms) under
+`pairing` or `allowlist`. Remove it to restrict senders. These checks leave the
+configuration unchanged and make no Fluxer requests. Actual membership, posting
+permissions, agent bindings and command grants still determine what a sender can do.
+
 ### When a mention is required
 
 Mention the connected bot or reply directly to one of its messages. For a reply to count, Fluxer must identify the bot as the original author. Include text or supported content beyond the mention. A typed name alone does not count.
