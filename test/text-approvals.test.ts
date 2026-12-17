@@ -190,4 +190,50 @@ test("native Fluxer text approvals", {
     assert.throws(proof.assertCurrent);
     assert.throws(() => replies.resolveSend(cfg, "77", undefined, payload));
   });
+
+  await t.test("forwarded exec results require the original DM prompt and current admission", async () => {
+    const { createDmReplyAuthority } = await import("../src/dm-reply-authority.ts");
+    const { fluxerApprovals } = await import("../src/approvals.ts");
+    const { buildApprovalResolvedReplyPayload } = await import("openclaw/plugin-sdk/approval-runtime");
+    const controller = new AbortController();
+    const replies = createDmReplyAuthority(account, controller.signal, resolveStableChannelMessageIngress,
+      { remember() {}, participant: () => "33" }, () => assert.fail());
+    const render = fluxerApprovals(key => key === "default" ? replies : undefined).render!.exec!;
+    const target = { source: "session" as const, channel, accountId: "default", to: "77" };
+    const resolved = { id, decision: "allow-once" as const, ts: Date.now(), request: request.request };
+    const input = { cfg, target, resolved };
+    const end = replies.beginTurn({ target: "77", anchor: "101", senderIsBot: false,
+      senderId: "33", requesterId: "33", agentId: "fixture", sessionKey })!;
+    const result = () => render.buildResolvedPayload?.(input) ??
+      buildApprovalResolvedReplyPayload({ approvalId: id, approvalSlug: id.slice(0, 8), text: "Allowed once" });
+    assert.throws(() => replies.resolveSend(cfg, "77", undefined, result()));
+    assert.ok(render.buildPendingPayload!({ cfg, target, request, nowMs: Date.now() }));
+    for (const change of [{ to: "78" }, { accountId: "other" }, { threadId: "22" }, { source: "target" as const }]) {
+      assert.equal(render.buildResolvedPayload?.({ ...input, target: { ...target, ...change } }) ?? null, null);
+    }
+    for (const change of [{ id: "another" }, { request: { ...request.request, sessionKey: "other" } },
+      { request: { ...request.request, turnSourceTo: "88" } }]) {
+      assert.equal(render.buildResolvedPayload?.({ ...input, resolved: { ...resolved, ...change } }) ?? null, null);
+    }
+    const finish = result();
+    const proof = replies.resolveSend(cfg, "77", undefined, finish)!;
+    await proof.checkPolicy();
+    proof.assertCurrent();
+    assert.match(finish.text!, /allowed once/i);
+    assert.ok(finish.text!.includes(id));
+    assert.doesNotMatch(finish.text!, /echo fixture/);
+    assert.throws(() => replies.resolveSend(cfg, "78", undefined, finish));
+    assert.throws(() => replies.resolveSend(cfg, "77", undefined, result()));
+    const next = { ...request, id: "abcdef12-2222-4444-8888-0123456789ab" };
+    assert.ok(render.buildPendingPayload!({ cfg, target, request: next, nowMs: Date.now() }));
+    end();
+    const denied = render.buildResolvedPayload!({ cfg, target, resolved: { id: next.id, decision: "deny", ts: Date.now() } })!;
+    assert.match(denied.text!, /denied/i);
+    const late = replies.resolveSend(cfg, "77", undefined, denied)!;
+    await late.checkPolicy();
+    setRuntimeConfigSnapshot({ ...cfg, channels: { [channel]: { ...cfg.channels[channel], dmPolicy: "disabled" } } });
+    try { await assert.rejects(late.checkPolicy()); } finally { setRuntimeConfigSnapshot(cfg); }
+    controller.abort();
+    assert.throws(() => replies.resolveSend(cfg, "77", undefined, denied));
+  });
 });

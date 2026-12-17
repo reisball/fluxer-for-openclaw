@@ -1,3 +1,4 @@
+import { buildApprovalResolvedReplyPayload, formatApprovalDecisionLabel } from "openclaw/plugin-sdk/approval-runtime";
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { markImplicitSameChatApprovalAuthorization } from "openclaw/plugin-sdk/approval-auth-runtime";
 import {
@@ -45,6 +46,18 @@ export function fluxerApprovals(dmReplies: (id: string) => DmReplies | undefined
       return markImplicitSameChatApprovalAuthorization({ authorized: true });
     },
     render: { exec: {
+      buildResolvedPayload({ resolved, target }) {
+        const to = normalizeTarget(target.to);
+        const id = target.accountId;
+        if (target.channel !== channel || target.source !== "session" || !id || !isId(to) || target.threadId != null ||
+            (resolved.request && !matchesOrigin(resolved.request, id, to))) return null;
+        const label = formatApprovalDecisionLabel(resolved.decision);
+        return dmReplies(id)?.prepareApprovalResult(resolved.id, to, resolved.request?.sessionKey,
+          buildApprovalResolvedReplyPayload({
+            approvalId: resolved.id, approvalSlug: resolved.id.slice(0, 8),
+            text: "Exec approval: " + label + ". ID: " + resolved.id,
+          })) ?? null;
+      },
       buildPendingPayload({ request, target, nowMs }) {
         const to = normalizeTarget(target.to);
         const id = target.accountId;
@@ -54,7 +67,7 @@ export function fluxerApprovals(dmReplies: (id: string) => DmReplies | undefined
         const { host, sessionKey } = origin;
         if (!replies || !sessionKey || !matchesOrigin(origin, id, to) ||
             (host !== "gateway" && host !== "node" && host !== "sandbox")) return null;
-        return replies.prepareApproval(to, sessionKey, request.expiresAtMs, () => {
+        return replies.prepareApproval(request.id, to, sessionKey, request.expiresAtMs, () => {
           // The SDK helper applies ask/unavailableDecisions. A request can
           // further narrow those choices with an explicit allowed list.
           const allowedDecisions = resolveExecApprovalRequestAllowedDecisions(origin)

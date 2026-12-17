@@ -26,6 +26,7 @@ type Turn = {
 type Proof = Pick<Turn, "target" | "senderId" | "agentId" | "sessionKey"> & {
   turn?: Turn;
   final?: true;
+  pendingApprovalId?: string;
   approvalExpiresAt?: number;
   requesterId?: string;
   replyToId?: string;
@@ -111,12 +112,30 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
 
   // Only the SDK approval renderer can bind a forwarded session prompt to
   // the admitted turn. An arbitrary outbound payload cannot claim this grant.
-  function prepareApproval(target: string, sessionKey: string, expiresAt: number, render: () => ReplyPayload) {
+  function prepareApproval(id: string, target: string, sessionKey: string, expiresAt: number, render: () => ReplyPayload) {
     const turn = activeFor(target);
     if (!turn || turn.senderIsBot || turn.sessionKey !== sessionKey || signal.aborted ||
         !Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null;
     return attachProof(render(), { turn, target, sessionKey, agentId: turn.agentId,
-      senderId: turn.senderId, requesterId: turn.requesterId, approvalExpiresAt: expiresAt });
+      senderId: turn.senderId, requesterId: turn.requesterId, pendingApprovalId: id, approvalExpiresAt: expiresAt });
+  }
+
+  // The host can settle after the originating turn ends. Only a previously
+  // rendered session prompt can grant a single result, never a bare DM target.
+  function prepareApprovalResult(id: string, target: string, sessionKey: string | null | undefined, payload: ReplyPayload) {
+    if (!id || signal.aborted) return null;
+    for (const proof of proofs.values()) {
+      if (proof.pendingApprovalId !== id || proof.target !== target) continue;
+      const turn = proof.turn;
+      if (!turn || (sessionKey != null && turn.sessionKey !== sessionKey) ||
+          performance.now() >= proof.expiresAt || !proof.approvalExpiresAt || Date.now() >= proof.approvalExpiresAt) return null;
+      const current = activeFor(target);
+      if (current ? current !== turn : established.participant(target) !== turn.senderId) return null;
+      delete proof.pendingApprovalId;
+      return attachProof(payload, { turn: current, target, senderId: turn.senderId,
+        requesterId: turn.requesterId, agentId: turn.agentId, sessionKey: turn.sessionKey });
+    }
+    return null;
   }
 
   // Only called by the native final-reply producer hook. Adapter sessionKey
@@ -206,5 +225,5 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     };
   }
   return { beginTurn, participant: (target: string) => activeFor(target)?.senderId ?? established.participant(target),
-    prepareFinal, prepareApproval, prepareSendPayload, resolveSend };
+    prepareFinal, prepareApproval, prepareApprovalResult, prepareSendPayload, resolveSend };
 }
