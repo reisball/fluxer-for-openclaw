@@ -78,7 +78,7 @@ export function createStatusCard(params: SummaryOptions & {
   const narration = showDetails && sdk.resolveChannelStreamingProgressNarration(entry, false);
   const rawCommands = sdk.resolveChannelStreamingPreviewCommandText(entry) === "raw";
   const summary = createStatusSummary(params);
-  const draftOptions = { ...params, minimal, status: showDetails ? behavior?.fluxer?.status : undefined, clock: !minimal && behavior?.fluxer?.clock === true };
+  const draftOptions = { ...params, minimal, compactTools: showDetails && behavior?.fluxer?.compactTools === true, status: showDetails ? behavior?.fluxer?.status : undefined, clock: !minimal && behavior?.fluxer?.clock === true };
   let current = createProgressDraft(sdk, draftOptions, progress);
   const track = showDetails && progress.toolProgress === true && behavior?.fluxer?.patchSummary === true;
   let patches = track ? trackPatches(current) : undefined;

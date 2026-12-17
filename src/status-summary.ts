@@ -7,7 +7,7 @@ export type ConfirmedFinalReply = { id: string; text?: string };
 export type StatusToolPresentation = { label: string; icon?: string };
 type ToolRow = StatusToolPresentation & { name: string; status: ToolStatus };
 
-const toolIcons: Record<ToolStatus, string> = {
+export const toolIcons: Record<ToolStatus, string> = {
   Running: "⏳", Succeeded: "✅", Failed: "❌", Blocked: "⏸️", Skipped: "⏭️", Cancelled: "⏹️", Unknown: "❔",
 };
 const cardTextLimit = 1_900;

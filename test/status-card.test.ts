@@ -1186,3 +1186,104 @@ test("late counts update only the matching patch and keep native statistics inta
   assert.doesNotMatch(c.text(), /Last patch|deleted|private/);
   await c.close();
 });
+
+test("compact tools update in place, keep native groups and never assume success", async t => {
+  const tick = mockClock(t);
+  const c = fixture({ behavior: { streaming: { mode: "progress", progress: { toolProgress: true } },
+    fluxer: { compactTools: true, clock: true } } });
+  c.start();
+  c.tool("read", "running");
+  await setImmediate();
+  assert.match(c.operations[0].text!, /⏳ 00:00 · Working\n\n📖 ⏳ Read$/);
+  tick(1250);
+  c.tool("read", "completed");
+  c.tool("second", "completed", { name: "read" });
+  c.tool("third", "", { name: "read", status: undefined });
+  c.tool("fourth", "", { name: "read", status: undefined });
+  await setImmediate();
+  assert.match(c.operations.at(-1)!.text!, /📖 ✅ Read ×2\n📖 ❔ Read\n📖 ❔ Read/);
+  assert.equal(c.operations.at(-1)?.id, "99");
+  assert.equal(c.operations.filter(o => o.method === "POST").length, 1);
+  await c.close();
+});
+
+test("compact tools decorate only visible SDK rows and unambiguous repeated MCP prefixes", async t => {
+  mockClock(t);
+  const c = fixture({ behavior: { streaming: { mode: "progress", progress: { toolProgress: true, maxLines: 10 } },
+    fluxer: { compactTools: true } } });
+  c.start();
+  c.tool("exec", "running", { meta: "private command" });
+  c.tool("secret", "completed", { hideFromChannelProgress: true });
+  c.tool("hidden", "completed", { suppressChannelProgress: true });
+  c.tool("m", "running", { name: "mcp__catalog__catalog_get_object_context" });
+  c.tool("x", "failed", { name: "catalog__catalog_lookup" });
+  c.tool("y", "blocked", { name: "catalog_team__catalog_lookup" });
+  c.tool("z", "skipped", { name: "read" });
+  c.tool("w", "cancelled", { name: "read" });
+  await setImmediate();
+  const text = c.operations.at(-1)?.text ?? "";
+  assert.match(text, /🛠️ ⏳ Exec\n/);
+  assert.match(text, /🧩 ⏳ Catalog: Get Object Context/);
+  assert.match(text, /❌ Catalog: Lookup/);
+  assert.match(text, /⏸️ Catalog Team Catalog Lookup/);
+  assert.match(text, /⏭️ Read/);
+  assert.match(text, /⏹️ Read/);
+  assert.doesNotMatch(text, /private|[Ss]ecret|[Hh]idden|running|failed|blocked/);
+  await c.close();
+});
+
+test("compact tools preserve plan, patch counts, raw opt-in and answer text", async t => {
+  const tick = mockClock(t);
+  const c = fixture({ behavior: { streaming: { mode: "partial", preview: { toolProgress: true, commandText: "raw" },
+    progress: { label: "Checking", maxLines: 8 } }, fluxer: { compactTools: true, patchSummary: true } } });
+  c.start();
+  c.tool("exec", "running", { meta: "echo hello" });
+  c.options.onPatchSummary!({ phase: "end", toolCallId: "p", itemId: "patch:p", name: "apply_patch", added: ["private"] });
+  c.tool("p", "completed", { name: "apply_patch" });
+  c.options.onPlanUpdate({ steps: [{ step: "Build", status: "in_progress" }] });
+  await setImmediate();
+  const text = c.operations.at(-1)?.text ?? "";
+  assert.match(text, /Checking/);
+  assert.match(text, /⏳ .*echo hello/);
+  assert.match(text, /✅ Apply Patch: 1 added/);
+  assert.match(text, /▸ Build/);
+  assert.doesNotMatch(text, /private/);
+  tick(1500);
+  await c.options.onPartialReply!({ text: "📖 Read: running" });
+  await setImmediate();
+  assert.equal(c.operations.at(-1)?.text, "📖 Read: running");
+  await c.close();
+});
+
+test("compact tools respect explicit opt-out, quiet operation visibility and minimal mode", async t => {
+  const tick = mockClock(t);
+  for (const mode of ["off", "quiet", "minimal", "no preview"]) {
+    const c = fixture({ behavior: { streaming: { mode: mode === "no preview" ? "partial" : "progress",
+      preview: { toolProgress: false }, progress: { toolProgress: mode !== "quiet" } },
+      fluxer: { compactTools: mode !== "off", minimal: mode === "minimal" } } });
+    c.start();
+    c.tool("read", "running");
+    await setImmediate();
+    tick(10_000);
+    await setImmediate();
+    if (mode === "off") assert.match(c.operations[0].text!, /📖 Read: running/);
+    else if (mode === "quiet") assert.match(c.operations[0].text!, /📖 ⏳ Read/);
+    else assert.equal(c.operations.length, 0);
+    await c.close();
+  }
+});
+
+test("long compact rows fit SDK and message limits without changing the recap", async () => {
+  const c = fixture({ recap: true, summary: true, behavior: {
+    streaming: { mode: "progress", progress: { toolProgress: true, maxLines: 12, maxLineChars: 400 } },
+    fluxer: { compactTools: true },
+  } });
+  c.start();
+  for (let i = 0; i < 12; i++) c.tool("t" + i, "completed", { title: "Long " + i + " 📚".repeat(240) });
+  await setImmediate();
+  const text = c.operations[0].text!;
+  assert.ok(text.includes("✅") && text.length <= 3900 && text.isWellFormed());
+  assert.ok(text.split("\n").every(row => Array.from(row).length <= 400));
+  await c.close({ id: "300" });
+  assert.match(c.operations.at(-1)!.text!, /12 calls[\s\S]*✅ Label t0 ×1/);
+});
