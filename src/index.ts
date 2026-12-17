@@ -1,3 +1,4 @@
+import { directory, resolver, resolveNamedTarget } from "./directory.ts";
 import { validatePoll } from "./transport.ts";
 import { randomUUID } from "node:crypto";
 import { copyReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload";
@@ -211,6 +212,7 @@ export const plugin = {
       "- In the current Fluxer community text channel and account, `action=read` with `messageId` reads a poll, not chat history. Use `list-pins` to see pins, or `pin` / `unpin` with `messageId`.",
     ],
   },
+  directory, resolver,
   pairing: { idLabel: "Fluxer user ID" },
   approvalCapability: fluxerApprovals(id => accountRuns.get(id)?.dmReplies),
   config: {
@@ -235,7 +237,11 @@ export const plugin = {
   } satisfies NonNullable<ChannelPlugin["threading"]>,
   messaging: {
     normalizeTarget,
-    targetResolver: { looksLikeId: (to: string) => !!normalizeTarget(to), hint: `${targetPrefix}<channel-id> or user:<user-id>` },
+    targetResolver: {
+      resolveTarget: resolveNamedTarget,
+      looksLikeId: (to: string) => !!normalizeTarget(to),
+      hint: `${targetPrefix}<channel-id> or user:<user-id>; if enabled: #channel, community/#channel or @username`,
+    },
     inferTargetChatType: ({ to }: { to: string }) => normalizeTarget(to)?.startsWith("user:") ? "direct" as const : undefined,
     async resolveOutboundSessionRoute(ctx: {
       cfg: Parameters<typeof accountConversationSessionKey>[0]; accountId?: string | null;

@@ -8,7 +8,7 @@ type Overwrite = NonNullable<ChannelData["permission_overwrites"]>[number];
 // The SDK applies overwrites in array order. Fluxer combines all matching
 // roles (allows win) between the everyone and member overwrites.
 // https://docs.fluxer.com/http-api/permissions/
-function orderedOverwrites(value: unknown, guildId: string, botId: string, roles: Set<string>) {
+export function orderedOverwrites(value: unknown, guildId: string, botId: string, roles: Set<string>) {
   if (!Array.isArray(value)) return;
   const seen = new Set<string>();
   let everyone: Overwrite | undefined;

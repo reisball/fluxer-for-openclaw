@@ -318,6 +318,7 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
     guildIds: raw?.guildIds as string[] | undefined,
     dmPolicy: raw?.dmPolicy === undefined ? "disabled" : raw.dmPolicy,
     allowFrom: raw?.allowFrom === undefined ? [] : raw.allowFrom,
+    directory: { channels: raw?.directory?.channels === true, dms: raw?.directory?.dms === true },
     outboundDmRecipients: (raw?.outboundDmRecipients === undefined ? [] : raw.outboundDmRecipients) as string[],
     channelId: raw?.channelId,
     channels: raw?.channels as Record<string, { requireMention?: boolean }> | undefined,
