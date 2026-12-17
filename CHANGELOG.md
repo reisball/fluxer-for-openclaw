@@ -8,6 +8,8 @@
 
 ### Added
 
+- Account status now explains missing or invalid Fluxer settings and suggests a fix for each affected enabled bot (#186).
+
 - When OpenClaw confirms a saved continuation before a restart, Fluxer can leave a note on the existing progress card (#175).
 
 - Set `behavior.fluxer.plan` to `false` to hide plan steps and explanations on status cards. Plans remain visible by default when OpenClaw supplies them (#169).
