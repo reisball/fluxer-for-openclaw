@@ -16,6 +16,10 @@
 - Use OpenClaw progress drafts with `behavior.streaming.mode: progress`. Configure tool activity, command display, commentary (#167), narration and row limits per conversation scope. Cards use native tool icons and can show plans, approvals, file change statistics, subagent activity and context compaction when supplied by OpenClaw.
 - Enable the elapsed clock and selected model with `behavior.fluxer.clock` and `behavior.fluxer.model`. Customize the heading with `behavior.streaming.progress.label` (#194).
 
+### Fixed
+
+- Refresh the model label after a model switch even when the visible subtask count is the only activity on the card (#181).
+
 ## 0.3.11 — Release candidate
 
 ### Added
