@@ -1049,3 +1049,113 @@ for (const mode of ["headline", "list"] as const) {
     await card.close();
   });
 }
+
+function patchCard(progress = {}) {
+  const card = fixture({ behavior: {
+    streaming: { mode: "progress", progress: { toolProgress: true, maxLines: 8, ...progress } },
+    fluxer: { patchSummary: true },
+  } });
+  card.start();
+  const patch = (toolCallId: string, counts: object) => card.options.onPatchSummary!({
+    toolCallId, itemId: "patch:" + toolCallId, name: "apply_patch", phase: "end",
+    title: "private title", summary: "private summary", ...counts,
+  });
+  const complete = (id: string, status = "completed", extra = {}) => card.tool(id, status, { name: "apply_patch", ...extra });
+  return { ...card, patch, complete, text: () => card.operations.at(-1)?.text ?? "" };
+}
+
+test("last patch counts replace rather than accumulate, in either callback order", async t => {
+  const tick = mockClock(t);
+  const c = patchCard();
+  c.tool("read", "running");
+  c.patch("first", { modified: ["privateA", "privateA", "privateB"], added: ["privateC"] });
+  await setImmediate();
+  assert.doesNotMatch(c.text(), /Last patch/);
+  tick(1250);
+  c.complete("first");
+  await setImmediate();
+  assert.match(c.text(), /Last patch: 2 modified, 1 added/);
+  assert.match(c.text(), /Read/);
+  tick(1250);
+  c.complete("delayed");
+  c.complete("second");
+  c.patch("second", { deleted: ["privateA"], modified: [] });
+  c.patch("second", { deleted: ["privateA"] });
+  c.patch("delayed", { added: ["privateB"] });
+  c.complete("first");
+  c.patch("first", { modified: ["privateA"] });
+  await setImmediate();
+  assert.match(c.text(), /Last patch: 1 deleted/);
+  assert.equal(c.text().match(/Last patch/g)?.length, 1);
+  assert.doesNotMatch(c.text(), /modified|added/);
+  assert.ok(c.operations.every(op => !op.text?.includes("private")));
+  c.end("completed");
+  c.patch("late", { modified: ["private"] });
+  c.complete("late");
+  await c.close();
+  assert.equal(c.operations.at(-1)?.method, "DELETE");
+});
+
+test("last patch excludes failures, hidden tools and missing identities or categories", async t => {
+  const tick = mockClock(t);
+  const c = patchCard();
+  for (const status of ["failed", "blocked", "cancelled", "skipped", "unknown"]) {
+    c.patch(status, { added: ["private"] });
+    c.complete(status, status);
+  }
+  c.complete("hidden", "completed", { hideFromChannelProgress: true });
+  c.complete("quiet", "completed", { suppressChannelProgress: true });
+  for (const id of ["hidden", "quiet", "", "unmatched"]) c.patch(id, { modified: ["private"] });
+  c.complete("empty");
+  c.patch("empty", { deleted: [] });
+  await setImmediate();
+  assert.doesNotMatch(c.text(), /Last patch|private/);
+  tick(1250);
+  c.complete("ok");
+  c.patch("ok", { added: ["private"] });
+  await setImmediate();
+  assert.match(c.text(), /Last patch: 1 added/);
+  tick(1250);
+  c.complete("ok", "completed", { hideFromChannelProgress: true });
+  await setImmediate();
+  assert.doesNotMatch(c.text(), /Last patch/);
+  await c.close();
+});
+
+test("patch summaries respect quiet modes and don't cross follow-up boundaries", async t => {
+  const tick = mockClock(t);
+  for (const [patchSummary, minimal, toolProgress] of [[undefined, false, true], [false, false, true],
+    [true, true, true], [true, false, false]] as const) {
+    const c = fixture({ behavior: { streaming: { mode: "progress", progress: { toolProgress } },
+      fluxer: { minimal, patchSummary } } });
+    assert.equal(c.options.onPatchSummary, undefined);
+    await c.close();
+  }
+  const c = patchCard();
+  c.complete("reused");
+  await c.options.onQueuedFollowupAdmitted();
+  c.patch("reused", { modified: ["private"] });
+  c.tool("read", "running");
+  await setImmediate();
+  assert.doesNotMatch(c.text(), /Last patch/);
+  tick(1250);
+  c.complete("reused");
+  await setImmediate();
+  assert.match(c.text(), /Last patch: 1 modified/);
+  await c.options.onQueuedFollowupSettled();
+  await c.close();
+});
+
+test("last patch shares the card length budget with long tool rows", async () => {
+  const c = patchCard({ maxLines: 12, maxLineChars: 500 });
+  for (let i = 0; i < 20; i++) c.tool("long" + i, "running", {
+    phase: "update", title: "Tool " + i, progressText: "Extra 📚".repeat(90),
+  });
+  c.complete("ok");
+  c.patch("ok", { added: ["private"] });
+  await setImmediate();
+  assert.ok(c.text().length > 0 && c.text().length <= 3900);
+  assert.ok(c.text().isWellFormed());
+  assert.doesNotMatch(c.text(), /private/);
+  await c.close();
+});

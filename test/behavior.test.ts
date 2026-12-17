@@ -367,3 +367,18 @@ test("block previews, display flags and reactions inherit per field in rooms and
       timing: { debounceMs: 0, doneHoldMs: 0 } },
   });
 });
+
+test("patch counts inherit independently and explicit false wins in DMs and community rooms", () => {
+  const off = { behavior: { fluxer: { patchSummary: false } } };
+  const bot = namedAccount({ fluxer: { patchSummary: true } }, {
+    dmPolicy: "pairing", dm: off, requireMention: false,
+    communities: { "11": { rooms: { "33": off } }, "12": off },
+  });
+  const enabled = (message: typeof msg) => inboundTrigger(message, bot, "55")?.behavior?.fluxer?.patchSummary;
+  assert.equal(enabled(dm), false);
+  assert.equal(enabled(msg), false);
+  assert.equal(enabled({ ...msg, channelId: "34" }), true);
+  assert.equal(enabled({ ...msg, guildId: "12" }), false);
+  const inherited = namedAccount({ fluxer: { patchSummary: true } }, { dmPolicy: "pairing" });
+  assert.equal(inboundTrigger(dm, inherited, "55")?.behavior?.fluxer?.patchSummary, true);
+});

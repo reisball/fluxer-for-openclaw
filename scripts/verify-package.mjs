@@ -125,7 +125,7 @@ try {
         icon: { anyOf: [{ type: "string", pattern: iconPattern }, { const: false }] },
         timestamp: { type: "string", enum: ["off", "elapsed", "time"] },
       } },
-      minimal: { type: "boolean" }, delegated: { type: "boolean" }, plan: { type: "boolean" },
+      minimal: { type: "boolean" }, delegated: { type: "boolean" }, plan: { type: "boolean" }, patchSummary: { type: "boolean" },
       clock: { type: "boolean" }, model: { type: "boolean" }, reply: { type: "boolean" },
       recap: { type: "boolean" }, toolProgressMessages: { type: "boolean" },
       summary: { type: "object", additionalProperties: false, properties: {
@@ -148,7 +148,7 @@ try {
   for (const key of ["streaming.mode", "streaming.preview.toolProgress", "streaming.preview.commandText",
     "streaming.preview.chunk.minChars", "streaming.preview.chunk.maxChars", "streaming.preview.chunk.breakPreference",
     "statusReactions.enabled", "statusReactions.emojis", "statusReactions.timing", "fluxer.minimal", "fluxer.delegated",
-    "streaming.progress.commandText", "fluxer.clock", "fluxer.model", "fluxer.plan", "fluxer.reply", "fluxer.recap",
+    "streaming.progress.commandText", "fluxer.clock", "fluxer.model", "fluxer.plan", "fluxer.patchSummary", "fluxer.reply", "fluxer.recap",
     "fluxer.status.mode", "fluxer.status.maxLines", "fluxer.status.icon", "fluxer.status.timestamp",
     "fluxer.toolProgressMessages", "fluxer.summary.enabled", "fluxer.summary.placement"]) {
     assert.ok(cfg.uiHints["behavior." + key]?.help, key);
