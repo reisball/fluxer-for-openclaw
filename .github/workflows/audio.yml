@@ -1,0 +1,30 @@
+name: Audio conversion
+
+on:
+  pull_request:
+    paths: &audio-paths
+      - "src/*voice*.ts"
+      - "test/**/*voice*.ts"
+      - "test/**/*tts*.ts"
+      - "test/audio/**"
+      - "scripts/smoke-dm-reply.mjs"
+      - "scripts/verify-package.mjs"
+      - ".github/workflows/audio.yml"
+      - ".github/workflows/sdk.yml"
+  push:
+    branches: [main]
+    paths: *audio-paths
+  workflow_dispatch:
+
+concurrency:
+  group: audio-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  audio:
+    uses: ./.github/workflows/sdk.yml
+    with:
+      audio: true

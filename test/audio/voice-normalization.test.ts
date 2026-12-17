@@ -5,20 +5,12 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { deliverVoicePayload, inspectVoiceWav, voiceLimitsFromDiscovery, type VoiceLimits } from "../src/outbound-voice.ts";
-import type { Transport } from "../src/transport.ts";
-import { nativeToneWav } from "./fixtures/voice.ts";
-
-let hasSdk = true;
-try {
-  import.meta.resolve("openclaw/plugin-sdk/media-runtime");
-} catch (error) {
-  if ((error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND") throw error;
-  hasSdk = false;
-}
+import { deliverVoicePayload, inspectVoiceWav, voiceLimitsFromDiscovery, type VoiceLimits } from "../../src/outbound-voice.ts";
+import type { Transport } from "../../src/transport.ts";
+import { nativeToneWav } from "../fixtures/voice.ts";
 
 test("native voice normalization against the installed SDK and FFmpeg", {
-  skip: !hasSdk && "Requires an installed OpenClaw peer SDK", timeout: 45_000,
+  timeout: 45_000,
 }, async t => {
   const temp = await mkdtemp(join(tmpdir(), "fluxer-normalization-test-"));
   const oldTmp = process.env.TMPDIR;

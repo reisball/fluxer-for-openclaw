@@ -14,22 +14,35 @@ Check for duplicates. Use a short, specific title and keep each issue to one top
 
 Keep each pull request focused and link the related issue, if there is one. Add or update tests and docs where behavior changes.
 
-Run these checks before opening a pull request:
+Start with the checks that run without an installed OpenClaw peer.
 
 ```sh
 npm ci --legacy-peer-deps
+npm run lint
 npm test
 npm run build
 npm run verify:package
 ```
 
-CI also runs the packaged adapter against every OpenClaw version in the
-[SDK test matrix](.github/workflows/verify.yml) with mocked Fluxer I/O. To run that smoke test locally, install
-FFmpeg (including `ffprobe`), set `OPENCLAW_SDK_ROOT` to an installed
-`openclaw` package directory for one of the listed versions, and run `npm run verify:package`.
+ESLint checks the plugin, tests and scripts. Local tests skip SDK cases until the peer is installed.
+To reproduce the stable job, use the default OpenClaw version from the
+[SDK workflow](.github/workflows/sdk.yml). The following commands assume a POSIX shell and a fresh checkout.
 
-Local unit tests may skip cases that require the optional SDK fixture. Every [SDK job](.github/workflows/sdk.yml)
-requires zero skipped tests, verifies the packed plugin and installs it into a disposable profile.
+```sh
+sdk_dir=$(mktemp -d)
+npm install --prefix "$sdk_dir" --ignore-scripts --no-save --no-package-lock openclaw@2026.12.14
+export OPENCLAW_SDK_ROOT="$sdk_dir/node_modules/openclaw"
+ln -s "$OPENCLAW_SDK_ROOT" node_modules/openclaw
+npm run typecheck
+npm test
+npm run verify:package
+node scripts/smoke-installed-package.mjs
+```
+
+TypeScript checks all plugin sources in strict mode against the stable SDK. When upgrading the pin,
+review the runtime entry points in `src/openclaw-runtime.d.ts` and remove local declarations once
+the SDK publishes their types. Each core SDK job requires zero skipped tests, verifies the packed
+adapter with mocked Fluxer I/O and installs it into a disposable profile.
 
 The packaged smoke tests exercise native host paths even when there is no public plugin SDK equivalent.
 The test-only resolver in `test/fixtures/sdk-bindings.mjs` finds the named host export in the installed
@@ -37,20 +50,28 @@ SDK's bundled chunks; missing or ambiguous bindings fail the lane. The published
 
 ### CI and SDK updates
 
-Pull requests and pushes to `main` run package checks without an SDK alongside tests
-with these pinned OpenClaw releases.
+| When | Checks |
+| --- | --- |
+| Pull request | Lint, package checks without a peer, minimum and stable SDKs on Node 24, type checking on stable |
+| Push to `main` | All PR checks plus pinned Extended Stable on Node 24 and stable on Node 26 |
+| Audio-related changes | Separate conversion tests and packaged Opus DM delivery on pinned stable |
+| Daily at 04:23 UTC | Current npm tags `latest`, `extended-stable` and `beta` on Node 24, plus type checking and audio conversion on `latest` |
 
-| OpenClaw release | Node.js | Effect on Verify |
-| --- | --- | --- |
-| Minimum supported and Extended Stable | 24 | Required |
-| Stable | 24 and 26 | Required |
-| Beta preview | 24 | Advisory |
+[Daily OpenClaw compatibility](.github/workflows/sdk-daily.yml) can also be started manually.
+Each SDK job records the resolved version in its summary. Use those versions to reproduce failures
+and refresh the [fixed matrix](.github/workflows/verify.yml) and [shared stable pin](.github/workflows/sdk.yml).
+A passing beta does not extend the package's peer range.
 
-[Daily OpenClaw compatibility](.github/workflows/sdk-daily.yml) resolves the npm tags `latest` and
-`beta` at 04:23 UTC and can also be started manually in GitHub Actions. Each job records the exact
-version in its summary. Either failure flags the daily run for investigation without blocking pull requests.
-Use the recorded versions to reproduce failures and refresh the [fixed matrix](.github/workflows/verify.yml).
-The Stable pin is shared by both Node versions. A passing beta preview does not extend the package's peer range.
+### Audio conversion
+
+The core suite covers voice delivery using generated PCM WAV audio. Only the
+[audio workflow](.github/workflows/audio.yml) and the daily audio job install FFmpeg.
+For local conversion checks, install FFmpeg with `ffprobe` and run the following after the stable setup.
+
+```sh
+npm run test:audio
+npm run verify:package -- --audio
+```
 
 [Dependabot](.github/dependabot.yml) checks GitHub Actions and npm dependencies weekly.
 Review OpenClaw peer compatibility separately when changing the supported releases.

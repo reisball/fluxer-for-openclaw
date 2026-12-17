@@ -17,8 +17,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sdk: [latest, beta]
+        sdk: [latest, extended-stable, beta]
     uses: ./.github/workflows/sdk.yml
     with:
-      node: 24
       sdk: ${{ matrix.sdk }}
+      typecheck: ${{ matrix.sdk == 'latest' }}
+
+  audio:
+    uses: ./.github/workflows/sdk.yml
+    with:
+      sdk: latest
+      audio: true

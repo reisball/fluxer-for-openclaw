@@ -508,7 +508,7 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
   if (key !== undefined) {
     if (!proof || proof.text !== ctx.text || proof.to !== target ||
         proof.account !== (ctx.accountId ?? accountId)) {
-      throw new PlatformMessageNotDispatchedError("Invalid Fluxer mention intent", { retryable: false });
+      throw new PlatformMessageNotDispatchedError("Invalid Fluxer mention intent", { retryable: false, cause: undefined });
     }
     // Never replay a prepared ping. A new explicit send must prepare a new intent.
     mentionProofs.delete(key);
@@ -572,7 +572,7 @@ async function handlePollAction(ctx: ChannelMessageActionContext) {
       poll, content, signal: ctx.abortSignal, assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
       silent: readBooleanParam(params, "silent") };
   } catch (error) {
-    throw new PlatformMessageNotDispatchedError((error as Error).message, { retryable: false });
+    throw new PlatformMessageNotDispatchedError((error as Error).message, { retryable: false, cause: undefined });
   }
   if (ctx.dryRun) return jsonResult({ dryRun: true });
   // The host dispatcher already ran its callback. Do not invoke it a second time.
@@ -588,7 +588,7 @@ async function sendOutboundPoll(ctx: any) {
     }
     validatePoll(poll);
   } catch (error) {
-    throw new PlatformMessageNotDispatchedError((error as Error).message, { retryable: false });
+    throw new PlatformMessageNotDispatchedError((error as Error).message, { retryable: false, cause: undefined });
   }
   const { transport, target, beforeSend, assertConnected } = await resolveOutboundTarget(ctx, false, true);
   ctx.signal?.throwIfAborted();
@@ -613,7 +613,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
   if (target.startsWith("user:")) {
     assertNoDmReplyMarker(ctx.payload);
     const recipient = target.slice(5);
-    const denied = () => new PlatformMessageNotDispatchedError("Fluxer DM initiation is not authorized for this account and recipient", { retryable: false });
+    const denied = () => new PlatformMessageNotDispatchedError("Fluxer DM initiation is not authorized for this account and recipient", { retryable: false, cause: undefined });
     if (!allowInitiation || !account.outboundDmRecipients.includes(recipient) ||
         ctx.replyToId != null || ctx.threadId != null) throw denied();
     const assertConnected = () => {
@@ -661,11 +661,11 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
   };
   assertConnected();
   ctx.signal?.throwIfAborted();
-  async function checkDirectParticipant() {
+  const checkDirectParticipant = async () => {
     if (!await transport!.isDirectConversation(target, dm!.senderId, ctx.signal)) {
       throw dmSendDenied();
     }
-  }
+  };
   let verifiedGuildId: string | undefined;
   if (dm) {
     await dm.checkPolicy();
@@ -697,7 +697,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
         if (!current.enabled || configurationError(current) || accountRuns.get(account.accountId) !== live ||
             current.origin !== account.origin || current.token !== account.token ||
             !acceptsChannel(current, target) || !acceptsCommunity(current, verifiedGuildId)) {
-          throw new PlatformMessageNotDispatchedError("Fluxer community destination is no longer authorized", { retryable: false });
+          throw new PlatformMessageNotDispatchedError("Fluxer community destination is no longer authorized", { retryable: false, cause: undefined });
         }
       }
     },

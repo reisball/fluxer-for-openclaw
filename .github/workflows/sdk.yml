@@ -5,11 +5,14 @@ on:
     inputs:
       node:
         type: number
-        required: true
+        default: 24
       sdk:
         type: string
-        required: true
-      preview:
+        default: "2026.12.14" # Stable pin shared by both Node versions and audio PRs
+      typecheck:
+        type: boolean
+        default: false
+      audio:
         type: boolean
         default: false
 
@@ -20,7 +23,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    continue-on-error: ${{ inputs.preview }}
+    name: OpenClaw ${{ inputs.sdk }} on Node ${{ inputs.node }}
     defaults:
       run:
         shell: bash
@@ -33,15 +36,16 @@ jobs:
           node-version: ${{ inputs.node }}
           cache: npm
       - run: npm ci --legacy-peer-deps
-      - name: Install FFmpeg for voice conversion tests
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install FFmpeg for audio conversion
+        if: inputs.audio
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Install OpenClaw outside the checkout
         env:
           SDK: ${{ inputs.sdk }}
         run: |
           version="$SDK"
           case "$SDK" in
-            latest|beta) version=$(npm view "openclaw@$SDK" version) ;;
+            latest|beta|extended-stable) version=$(npm view "openclaw@$SDK" version) ;;
           esac
           node --input-type=module -e 'import semver from "semver"; if (!semver.valid(process.argv[1])) process.exit(1)' -- "$version"
           echo "OpenClaw $SDK → $version on $(node --version)" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -50,15 +54,24 @@ jobs:
           ln -s "$sdk_root" node_modules/openclaw
           echo "OPENCLAW_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
           echo "OPENCLAW_SDK_VERSION=$version" >> "$GITHUB_ENV"
-      - name: Run the full suite without skips
+      - run: npm run typecheck
+        if: inputs.typecheck
+      - name: Run SDK tests without skips
+        env:
+          AUDIO: ${{ inputs.audio }}
         run: |
           node --input-type=module -e 'import.meta.resolve("openclaw/plugin-sdk/channel-secret-basic-runtime")'
-          node --test --test-reporter=tap test/*.test.ts | tee "$RUNNER_TEMP/tests.tap"
+          tests=(test/*.test.ts)
+          if [[ "$AUDIO" == true ]]; then tests=(test/audio/*.test.ts); fi
+          node --test --test-reporter=tap "${tests[@]}" | tee "$RUNNER_TEMP/tests.tap"
+          grep -Eq '^# pass [1-9][0-9]*$' "$RUNNER_TEMP/tests.tap" || { echo "::error::No passing SDK tests"; exit 1; }
           grep -Fxq '# skipped 0' "$RUNNER_TEMP/tests.tap" || { echo "::error::Expected zero skipped SDK tests"; exit 1; }
       - run: npm run build
       - run: npm run verify:package
+        if: ${{ !inputs.audio }}
+      - name: Verify packaged Opus conversion and DM delivery
+        if: inputs.audio
+        run: npm run verify:package -- --audio
       - name: Install local tarball and verify native plugin discovery
+        if: ${{ !inputs.audio }}
         run: node scripts/smoke-installed-package.mjs
-      - name: Flag a failed beta preview
-        if: failure() && inputs.preview
-        run: echo "::warning::The OpenClaw beta preview failed. Review the failing step before extending compatibility."

@@ -609,7 +609,7 @@ export async function createTransport({
         const { PlatformMessageNotDispatchedError } = await import("openclaw/plugin-sdk/error-runtime");
         const { parseRetryAfterHeaderSeconds } = await import("openclaw/plugin-sdk/retry-runtime");
         if (cancelled()) throw new PlatformMessageNotDispatchedError(
-          label + " cancelled", { retryable: false },
+          label + " cancelled", { retryable: false, cause: undefined },
         );
         const error = new PlatformMessageNotDispatchedError(
           label + " unavailable" + (result ? ` (HTTP ${result.status})` : ""),
@@ -813,7 +813,7 @@ export async function createTransport({
           const { PlatformMessageNotDispatchedError } = await import("openclaw/plugin-sdk/error-runtime");
           throw new PlatformMessageNotDispatchedError(
             "Fluxer rejected the poll (POLLS_UNAVAILABLE). Check the instance's poll experiment and bot assignment.",
-            { retryable: false },
+            { retryable: false, cause: undefined },
           );
         }
         const message = record(result.data);

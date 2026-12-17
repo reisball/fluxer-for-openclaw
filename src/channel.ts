@@ -40,7 +40,7 @@ type CommandAdmission = { sender: CommandSender; assertAuthorizedCurrent: () => 
 type CommandDeps = {
   authorize?: CommandAuth;
   readSession?: (ctx: any, route: CommandRoute) => ReturnType<ReadSessionEntry>;
-  readConfig?: () => RoutingConfig | undefined;
+  readConfig?: () => RoutingConfig | null | undefined;
 };
 export type FluxerMenuRequest = {
   name: FluxerMenuCommand;
@@ -662,7 +662,7 @@ export async function scopeDirectRoute(cfg: RoutingConfig, account: Account, rou
   // native message capability. Use that same key from admission onward. Named
   // bots also keep their existing separate sessions under explicit DM scopes.
   const { buildAgentSessionKey, deriveLastRoutePolicy } = await import("openclaw/plugin-sdk/routing");
-  const dmScope = "per-account-channel-peer";
+  const dmScope = "per-account-channel-peer" as const;
   const sessionKey = buildAgentSessionKey({
     agentId: route.agentId, mainKey: cfg.session?.mainKey, channel,
     accountId: account.accountId, peer, dmScope, identityLinks: cfg.session?.identityLinks,
@@ -980,8 +980,8 @@ function createTurnTrace(log: ReturnType<typeof createLogger>) {
 
 async function dispatchInboundTurn(
   ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
-  route: CommandRoute, trigger: NonNullable<ReturnType<typeof inboundTrigger>>, transcriber?: VoiceTranscriber,
-  toolPresentation?: (name: string) => StatusToolPresentation | undefined,
+  route: CommandRoute, trigger: NonNullable<ReturnType<typeof inboundTrigger>>, transcriber: VoiceTranscriber | undefined,
+  toolPresentation: ((name: string) => StatusToolPresentation | undefined) | undefined,
   commandContext: { sender: CommandSender; command?: {
     candidate: CommandCandidate; assertAuthorizedCurrent: () => void;
   }; suppress?: boolean; isStop?: StopDetector },

@@ -93,6 +93,7 @@ export async function convertVoiceToWav(bytes: Buffer, limits: VoiceLimits, sign
       "fluxer_voice_unsupported_audio", "fluxer_voice_size_exceeded", "fluxer_voice_duration_exceeded",
     ].includes(error.message)) throw error;
     // Never pass paths or decoder diagnostics to the message tool.
+    // eslint-disable-next-line preserve-caught-error -- The decoder error may contain private paths.
     throw new Error("fluxer_voice_conversion_failed");
   } finally {
     if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {

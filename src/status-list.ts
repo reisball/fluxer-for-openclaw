@@ -17,7 +17,7 @@ export function createStatusList(sdk: ProgressSdk, options: NonNullable<StatusOp
   const notesEntry = { streaming: { mode: "progress" as const,
     progress: { ...progress, label: false as const, commentary: true, maxLines } } };
   const notes = sdk.createChannelProgressDraftCompositor({
-    entry: notesEntry, mode: "progress", active: true, preparedItems: true,
+    entry: notesEntry, mode: "progress", active: true, seed, preparedItems: true,
     commentaryItalics: false, commentaryLinePrefix: "", update: () => {},
   });
   const rows = new Map<string, { text: string; line: string }>();
@@ -34,7 +34,7 @@ export function createStatusList(sdk: ProgressSdk, options: NonNullable<StatusOp
   }
   function status(id: string, text?: string, format?: "plain" | "markdown") {
     put(id, text && sdk.formatChannelProgressDraftText({
-      entry: notesEntry, lines: [], narration: text, narrationFormat: format,
+      entry: notesEntry, lines: [], narration: text, narrationFormat: format === "plain" ? format : undefined,
     }));
   }
   return {
