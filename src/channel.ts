@@ -437,10 +437,28 @@ export function acceptsCommunitySender(account: Account, channelId: string, send
   return allowedSenders === undefined || allowedSenders.includes(senderId);
 }
 
-function usesLegacyPrivateMention(account: Account, message: FluxerMessage) {
+type BehaviorTarget = Pick<FluxerMessage, "scope" | "guildId" | "channelId">;
+
+function usesLegacyPrivateMention(account: Account, message: BehaviorTarget) {
   return message.scope !== "direct" && account.mentionFreePrivateChannels &&
     (account.mentionFreePrivateChannelGuildIds === undefined ||
       (message.guildId !== undefined && account.mentionFreePrivateChannelGuildIds.includes(message.guildId)));
+}
+
+// Doctor evaluates the same precedence as ingress, including the legacy
+// private-channel setting that takes priority over the old channel map.
+export function inboundBehavior(account: Account, message: BehaviorTarget,
+  privateVisibility: "pending" | "private" | "unknown", metadata?: ChannelMetadata,
+) {
+  const direct = message.scope === "direct";
+  const privateMode = usesLegacyPrivateMention(account, message);
+  const behavior = behaviorOverrides(account.behaviorConfig, {
+    direct, guildId: direct ? undefined : message.guildId,
+    channelId: message.channelId, metadata,
+    legacyPrivateMention: privateMode ? privateVisibility !== "private" : undefined,
+    legacyRoomMention: direct || privateMode ? undefined : account.channels?.[message.channelId]?.requireMention,
+  });
+  return { behavior, privateMode };
 }
 
 export function inboundTrigger(message: FluxerMessage, account: Account, botId: string,
@@ -457,14 +475,7 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
   if (!direct && !acceptsCommunitySender(account, message.channelId, message.senderId)) return;
   const mention = message.mentionedIds.includes(botId);
   const reply = isId(message.referenceId) && message.referencedAuthorId === botId;
-  const privateMode = usesLegacyPrivateMention(account, message);
-  const behavior = behaviorOverrides(account.behaviorConfig, {
-    direct, guildId: direct ? undefined : message.guildId,
-    channelId: message.channelId, metadata,
-    legacyPrivateMention: privateMode ? privateVisibility !== "private" : undefined,
-    // Preserve the legacy opt-in's precedence over the old channel map.
-    legacyRoomMention: direct || privateMode ? undefined : account.channels?.[message.channelId]?.requireMention,
-  });
+  const { behavior, privateMode } = inboundBehavior(account, message, privateVisibility, metadata);
   const community = !direct && behaviorCommunity(account.behaviorConfig, message.guildId);
   const pendingBehavior = privateVisibility === "pending" && !!community &&
     (Object.values(community.channelClasses ?? {}).some(value => value?.requireMention === false) ||

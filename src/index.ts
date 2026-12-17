@@ -20,6 +20,7 @@ import { assertNoDmReplyMarker, createDmReplyAuthority, dmSendDenied, type Prepa
 import { establishedDms } from "./established-dms.ts";
 import { fluxerApprovals } from "./approvals.ts";
 import { accountStatus, describeAccount } from "./account-status.ts";
+import { doctor, security } from "./access-policy.ts";
 import { createTransport, explicitMentionUsers } from "./transport.ts";
 import type { FluxerMessage, Transport } from "./transport.ts";
 import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
@@ -212,7 +213,7 @@ export const plugin = {
       "- In the current Fluxer community text channel and account, `action=read` with `messageId` reads a poll, not chat history. Use `list-pins` to see pins, or `pin` / `unpin` with `messageId`.",
     ],
   },
-  directory, resolver,
+  directory, resolver, doctor, security,
   pairing: { idLabel: "Fluxer user ID" },
   approvalCapability: fluxerApprovals(id => accountRuns.get(id)?.dmReplies),
   config: {
