@@ -586,14 +586,18 @@ try {
   await alphaRun.task;
   await assert.rejects(plugin.outbound.sendPayload(queued), /requires an authorized reply/);
 
-  const restarted = start("alpha");
+  const equivalent = structuredClone(cfg);
+  equivalent.channels[channel].accounts.alpha.origin = "https://DM.fluxer.invalid:443/";
+  setRuntimeConfigSnapshot(equivalent);
+  const restarted = start("alpha", equivalent);
   await waitFor(() => restarted.connected());
-  await runMessageAction({ cfg, action: "send", defaultAccountId: "alpha",
+  await runMessageAction({ cfg: equivalent, action: "send", defaultAccountId: "alpha",
     params: { channel, target: later.to, message: later.text } });
   assert.deepEqual(postsSince(count), [["alpha", "22", later.text, undefined]]);
   count = posts.length;
   restarted.abort.abort();
   await restarted.task;
+  setRuntimeConfigSnapshot(cfg);
   alphaBotId = "92";
   const replaced = start("alpha");
   await waitFor(() => replaced.connected());
