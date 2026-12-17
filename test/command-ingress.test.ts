@@ -812,7 +812,9 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
         readConfig: () => liveConfig,
         onAdmittedDmDispatch(turn) { proofKey = turn.sessionKey; },
       });
-      if (snapshot === "reloaded") liveConfig = { ...liveConfig, session: { dmScope: "main" } };
+      if (snapshot === "reloaded") liveConfig = { ...liveConfig, session: { dmScope: "main" },
+        channels: { [channel]: { ...liveConfig.channels[channel], replyToMode: "all",
+          dm: { behavior: { replyToMode: "off" } } } } };
       enqueue(direct);
       const sessionKey = await active.promise;
       assert.equal(sessionKey, `agent:${route.agentId}:${channel}:default:direct:${message.senderId}`);
@@ -833,7 +835,7 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
       rotateDuringAuthorization = false;
       process.env.FLUXER_BOT_TOKEN = launchToken!;
       enqueue({ ...direct, id: "102", text: "/stop" });
-      assert.deepEqual(await ack.promise, ["22", "Stop requested.", "102"]);
+      assert.deepEqual(await ack.promise, ["22", "Stop requested.", snapshot === "reloaded" ? undefined : "102"]);
       await stopped.promise;
       assert.equal(proofKey, sessionKey);
       assert.deepEqual(dispatchIds, ["101"], "stop cancels the existing dispatch, not a second turn");
