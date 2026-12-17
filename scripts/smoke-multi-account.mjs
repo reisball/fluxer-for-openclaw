@@ -567,6 +567,22 @@ try {
             ["beta", "20", "Choose a day", 4100]);
           assert.equal(post.fields.poll.allow_multiselect, false);
         }
+        // Call the adapter directly: host normalization can hide conflicting destination aliases.
+        const directPoll = destination => plugin.actions.handleAction({
+          channel, cfg, action: "poll", accountId: "beta",
+          params: { pollQuestion: pollArgs.pollQuestion, pollOption: pollArgs.pollOption, ...destination },
+        });
+        for (const destination of [
+          { target: "20", to: "21" }, { to: "20", channelId: "21" }, { to: "20" }, { channelId: "20" },
+        ]) {
+          const before = posts.length;
+          await directPoll(destination);
+          assert.deepEqual(posts.slice(before).map(post => post.target), ["20"]);
+        }
+        const beforeDeniedPoll = posts.length;
+        await assert.rejects(directPoll({ target: "23", to: "20" }), /allowed community/);
+        await assert.rejects(directPoll({ target: "", to: "20" }), /outside configured channel/);
+        assert.equal(posts.length, beforeDeniedPoll, "A fallback alias must not bypass destination checks");
         const react = (params, overrides = {}) => dispatch({ ...ctx, ...overrides, params: { target: "20", ...params } });
         assert.ok((await discoveredActions("channel")).includes("sticker"));
         const sendStickers = (stickerId, overrides = {}) => dispatch({ ...ctx, action: "sticker",

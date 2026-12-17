@@ -571,7 +571,7 @@ async function handlePollAction(ctx: ChannelMessageActionContext) {
     const durationHours = readPositiveIntegerParam(params, "pollDurationHours") ?? undefined;
     const poll = { question, options, maxSelections, durationHours };
     validatePoll({ ...poll, content });
-    outbound = { cfg: ctx.cfg, accountId: ctx.accountId, to: params.to ?? params.target ?? params.channelId,
+    outbound = { cfg: ctx.cfg, accountId: ctx.accountId, to: params.target ?? params.to ?? params.channelId,
       poll, content, signal: ctx.abortSignal, assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
       silent: readBooleanParam(params, "silent") };
   } catch (error) {
