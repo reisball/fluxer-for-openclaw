@@ -3,7 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import test from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { createQueue, dispatchInbound, inboundTrigger, resolveAccount, textChunkLimit } from "../src/channel.ts";
+import { createInboundQueue, createLogger, createQueue, dispatchInbound, inboundTrigger, resolveAccount, textChunkLimit } from "../src/channel.ts";
 import { downloadVoice, MAX_VOICE_BYTES, normalizeVoiceAttachment, transcribeVoice, type VoiceTranscriber } from "../src/inbound-voice.ts";
 import type { FluxerMessage, Transport } from "../src/transport.ts";
 import { transferClock } from "./fixtures/transfer-clock.ts";
@@ -518,4 +518,76 @@ test("admitted DM voice uses direct audio policy scope and keeps the bound sessi
   }]);
   assert.equal(p.dispatched.length, 1);
   assert.equal(p.contexts[0].extra.CommandInterpretationSuppressed, true);
+});
+
+test("failed voice turns identify context or SDK dispatch without exposing transcript or exception", { timeout: 5000 }, async () => {
+  for (const trace of [false, true]) {
+    for (const stage of ["context", "dispatch"]) {
+      const p = pipeline();
+      const secret = "PRIVATE_PAYLOAD";
+      const lines: string[] = [];
+      const done = Promise.withResolvers<void>();
+      const fail = () => { throw Object.assign(new Error(secret), { name: secret, code: "ETIMEDOUT", cause: secret }); };
+      if (stage === "context") p.ctx.channelRuntime.inbound.buildContext = fail;
+      else p.ctx.channelRuntime.inbound.dispatch = fail;
+      const ctx = { ...p.ctx, isDiagnosticFlagEnabled: () => trace, log: {
+        info: (line: string) => lines.push(line),
+        error: (line: string) => { lines.push(line); done.resolve(); },
+      } };
+      createInboundQueue(ctx, p.transport, createLogger(ctx), () => false, undefined, undefined, undefined,
+        async () => ({ text: secret }))({ ...voice, senderName: secret });
+      await done.promise;
+      assert.ok(!lines.join("").includes(secret));
+      const failures = lines.map(line => JSON.parse(line)).filter(line => line.level === "error");
+      assert.equal(failures.length, 1);
+      const [row] = failures;
+      assert.equal(row.event, trace && stage === "dispatch" ? "dispatch_failed" : "inbound_dispatch_failed");
+      assert.equal(row.inputKind, "voice");
+      assert.equal(row.stage, stage);
+      assert.equal(row.reason, "timeout");
+      assert.equal(Boolean(row.correlation), trace && stage === "dispatch");
+      assert.equal("accountId" in row, !row.correlation);
+    }
+  }
+});
+
+test("voice warnings differentiate no audio, empty transcript and untrusted provider failures", async () => {
+  for (const reason of ["unavailable", "empty", "unknown"]) {
+    const p = pipeline({ downloadFails: reason === "unavailable" });
+    const lines: string[] = [];
+    const log = createLogger({ ...p.ctx, log: { warn: (line: string) => lines.push(line) } });
+    await dispatchInbound(p.ctx, p.transport, voice, log, undefined, async () => {
+      if (reason === "unknown") throw { get code() { throw new Error("private"); }, message: "private" };
+      return { text: "" };
+    });
+    assert.equal(p.sent.length, 1);
+    assert.equal(lines.length, 1);
+    assert.ok(!lines[0].includes("private"));
+    const row = JSON.parse(lines[0]);
+    assert.equal(row.event, "inbound_voice_unavailable");
+    assert.equal(row.inputKind, "voice");
+    assert.equal(row.stage, reason === "unavailable" ? "voice_download" : "voice_transcription");
+    assert.equal(row.reason, reason);
+  }
+});
+
+test("failed notice delivery is separate from the voice failure, and the next item starts fresh", async () => {
+  const p = pipeline({ downloadFails: true });
+  const errors: any[] = [];
+  const done = Promise.withResolvers<void>();
+  p.transport.send = async () => { throw Object.assign(new Error("private"), { code: "ECONNRESET" }); };
+  p.ctx.channelRuntime.inbound.buildContext = () => { throw "private"; };
+  const enqueue = createInboundQueue(p.ctx, p.transport, (level, event, details) => {
+    if (level === "debug") return;
+    errors.push({ event, ...details });
+    if (event === "inbound_dispatch_failed") done.resolve();
+  }, () => false);
+  enqueue(voice);
+  enqueue({ ...voice, voiceMessage: undefined, text: "private", id: "102" });
+  await done.promise;
+  assert.deepEqual(errors, [
+    { event: "inbound_voice_unavailable", inputKind: "voice", stage: "voice_download", reason: "unavailable" },
+    { event: "reply_delivery_failed", inputKind: "voice", stage: "delivery", reason: "network" },
+    { event: "inbound_dispatch_failed", inputKind: "text", stage: "context", reason: "unknown" },
+  ]);
 });
