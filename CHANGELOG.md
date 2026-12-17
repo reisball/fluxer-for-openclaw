@@ -8,7 +8,7 @@
 
 ### Added
 
-- Opt in to [compact live tool rows](docs/configuration.md#live-status-cards) with `behavior.fluxer.compactTools` for status icons and shorter repeated MCP names (#207).
+- Opt in to [status icons on live tool rows](docs/configuration.md#live-status-cards) with `behavior.fluxer.toolStatusIcons` (#207).
 
 - [Review effective DM and community access](docs/configuration.md#check-who-can-reach-the-bot) in OpenClaw Doctor and security audits, including leftover DM wildcards and incomplete channel sender filters (#188).
 
