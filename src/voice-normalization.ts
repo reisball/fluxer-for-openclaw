@@ -1,7 +1,8 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { VoiceLimits } from "./outbound-voice.ts";
+import { cleanupVoiceDirectory } from "./voice-cleanup.ts";
 
 const sampleRate = 24_000;
 const wavHeaderBytes = 44;
@@ -96,8 +97,6 @@ export async function convertVoiceToWav(bytes: Buffer, limits: VoiceLimits, sign
     // eslint-disable-next-line preserve-caught-error -- The decoder error may contain private paths.
     throw new Error("fluxer_voice_conversion_failed");
   } finally {
-    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {
-      throw new Error("fluxer_voice_conversion_failed");
-    });
+    if (dir) await cleanupVoiceDirectory(dir);
   }
 }
