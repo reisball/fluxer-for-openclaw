@@ -14,7 +14,14 @@
 - Use OpenClaw progress drafts with `behavior.streaming.mode: progress`. Configure tool activity, command display, commentary (#167), narration and row limits per conversation scope. Cards use native tool icons and can show plans, approvals, file change statistics, subagent activity and context compaction when supplied by OpenClaw.
 - Enable the elapsed clock and selected model with `behavior.fluxer.clock` and `behavior.fluxer.model`. Customize the heading with `behavior.streaming.progress.label` (#194).
 
-## 0.3.10 — Release candidate
+## 0.3.11 — Release candidate
+
+### Added
+
+- Give agents Fluxer-specific message tool hints for replies, formatting, voice notes, explicit mentions, reactions, stickers, polls and pins (#189, #191).
+- Show the latest assistant progress note in a live status card with `behavior.statusCardCommentary` (off by default, #167).
+
+## 0.3.10 — 2026-12-16
 
 ### Added
 

@@ -198,6 +198,17 @@ export const plugin = {
       captionedFinalText: false,
     } },
   } as const,
+  agentPrompt: {
+    messageToolHints: () => [
+      "- Fluxer replies: to link a `message` send to a specific post, set `replyTo` to its message ID. Keep IDs as strings. Do not send the same reply twice. In DMs only `send` is available.",
+      "- Fluxer formatting: use Markdown. Keep tables short; long messages split at " + textChunkLimit + " characters.",
+      "- Fluxer voice notes: send audio as `media` with `asVoice=true`.",
+      "- Fluxer mentions: to ping a user or bot, use `message` with `action=send`. Start with `<@USER_ID>` and include the same ID in `fluxerMentionUserIds`. A tag alone does not ping. Only for a single text message in a community channel, not DMs or media.",
+      "- Fluxer communities: use `action=react` with `messageId` and `emoji` (Unicode or `name:id`); `remove=true` removes your reaction. For `action=sticker`, pass 1–3 IDs in a `stickerId` array without text.",
+      "- Fluxer community polls: use `action=poll` with `pollQuestion` and a `pollOption` array of 2–10 choices. No anonymous polls, threads or reply targets.",
+      "- In the current Fluxer community text channel and account, `action=read` with `messageId` reads a poll, not chat history. Use `list-pins` to see pins, or `pin` / `unpin` with `messageId`.",
+    ],
+  },
   pairing: { idLabel: "Fluxer user ID" },
   config: {
     listAccountIds,

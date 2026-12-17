@@ -611,20 +611,25 @@ For another OpenClaw bot to reply, configure [inbound bot admission and a bindin
 
 Automatic replies use the receiving bot. For explicit OpenClaw `message` actions, select the intended `accountId` and use a numeric channel ID or `fluxer-for-openclaw:<channel-id>` as the target. The plugin checks the destination community and channel against that account’s filters. Inbound sender and mention rules do not limit destinations. It never switches bots to bypass a denial.
 
+**Agent guidance.** In Fluxer, OpenClaw supplies short message tool hints for reply links, Markdown, voice notes, mentions, reactions, stickers, polls and pins. These hints do not enable actions or grant access. In DMs only `send` is available. In a community text channel, `read` retrieves a [poll](#native-polls) by message ID, not chat history.
+
 ### Explicit outbound user mentions
 
-Ordinary sends suppress pings. To notify a user in a single community text message, include both a leading tag and the user’s ID in `fluxerMentionUserIds`. For example, use this `message` action.
+A visible tag alone does not ping a user or bot. Use the `message` tool for intentional pings.
+
+For example, to reply to one person and ping someone else, set `replyTo` to the original message ID. Start the text with the intended recipient’s tag and include that recipient’s ID in `fluxerMentionUserIds`:
 
 ```json
 {
   "action": "send", "channel": "fluxer-for-openclaw", "accountId": "lab",
   "target": "234567890123456781",
+  "replyTo": "456789012345678912",
   "message": "<@345678901234567891> Your report is ready.",
   "fluxerMentionUserIds": ["345678901234567891"]
 }
 ```
 
-Supply 1–100 user IDs. Each must have a matching `<@ID>` tag at the start of the first line, separated by spaces and followed by a space or the end of the message. You can include `replyTo`. Quoted tags and code examples do not opt in. Role, mass and automatic reply pings stay disabled. DMs, media and text requiring multiple posts cannot use this option.
+Supply 1–100 user IDs. Each must have a matching `<@ID>` tag at the start of the first line, separated by spaces and followed by a space or the end of the message. Omit `replyTo` for a new message. Quoted tags and code examples do not opt in. Role, mass and automatic reply pings stay disabled. DMs, media and text requiring multiple posts cannot use this option.
 
 If OpenClaw forces Core delivery or requires queue persistence, it can skip plugin preparation and deliver text without pinging. Prepared mentions are single-use and expire after 30 seconds or a restart.
 
