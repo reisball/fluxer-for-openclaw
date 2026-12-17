@@ -658,3 +658,214 @@ test("minimal uses only the latest public preamble, without model, clock, plan o
   await card.close();
   assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "DELETE"]);
 });
+
+test("list uses the native title independently of the clock and native tool budget", async t => {
+  const tick = mockClock(t);
+  for (const [label, heading] of [
+    [undefined, "⏳ 00:04 · Working"], ["🌌 Testing", "00:04 · 🌌 Testing"],
+    [false, "⏳ 00:04"], ["auto", "00:04 · Pool"],
+  ] as const) {
+    const card = fixture({ behavior: {
+      streaming: { mode: "progress", progress: { label, labels: label === "auto" ? ["Pool"] : undefined,
+        toolProgress: true, commentary: true, maxLines: 2 } },
+      fluxer: { status: { mode: "list", timestamp: "elapsed" }, clock: true },
+    } });
+    card.start();
+    for (let i = 1; i <= 4; i++) {
+      tick(1000);
+      card.options.onItemEvent({ kind: "preamble", itemId: String(i), phase: "end", progressText: "Note " + i });
+      await setImmediate();
+    }
+    card.tool("read", "running");
+    card.tool("exec", "running");
+    await setImmediate();
+    tick(1250);
+    await setImmediate();
+    const text = card.operations.at(-1)!.text!;
+    assert.ok(text.startsWith(heading + "\n\n💬 00:02 · Note 2\n💬 00:03 · Note 3\n💬 00:04 · Note 4\n\n"), text);
+    assert.match(text, /Read.*\n.*Exec/);
+    assert.equal(card.operations.filter(o => o.method === "POST").length, 1);
+    await card.close();
+  }
+});
+
+test("list applies SDK visibility, edits and withdrawals even with no title or clock", async t => {
+  const tick = mockClock(t);
+  const card = fixture({ behavior: { streaming: { mode: "progress", progress: { label: false } },
+    fluxer: { status: { mode: "list", icon: false } } } });
+  card.start();
+  const note = (itemId: string, progressText: string, extra = {}) => card.options.onItemEvent({
+    kind: "preamble", phase: "end", itemId, progressText, ...extra,
+  });
+  note("a", "secret", { phase: "update" });
+  note("b", "secret", { suppressChannelProgress: true });
+  note("c", "secret", { hideFromChannelProgress: true });
+  note("c", "secret");
+  await setImmediate();
+  assert.equal(card.operations.length, 0);
+  note("d", "One");
+  note("d", "Revised\ntext");
+  note("e", "Two");
+  await setImmediate();
+  assert.equal(card.operations[0].text, "Revised text\nTwo");
+  tick(1300);
+  note("d", "secret", { hideFromChannelProgress: true });
+  await setImmediate();
+  assert.equal(card.operations.at(-1)?.text, "Two");
+  note("e", "", { hideFromChannelProgress: true });
+  await setImmediate();
+  assert.equal(card.operations.at(-1)?.method, "DELETE");
+  await card.close();
+});
+
+test("list preserves native plans and approvals; narration and history are scoped to a draft", async t => {
+  const tick = mockClock(t);
+  const card = fixture({ behavior: { streaming: { mode: "progress", progress: { toolProgress: true, narration: true } },
+    fluxer: { status: { mode: "list", icon: "💡", timestamp: "time", maxLines: 2 } } } });
+  card.start();
+  const o = card.options;
+  const stamp = new Date().toTimeString().slice(0, 5);
+  o.onPlanUpdate({ steps: [{ step: "Build", status: "in_progress" }], explanation: "Planning" });
+  o.onNarrationUpdate!({ text: "Narration" });
+  o.onApprovalEvent({ phase: "requested", approvalId: "a" });
+  await setImmediate();
+  const text = card.operations.at(-1)!.text!;
+  assert.ok(text.startsWith("Working\n\n💡 " + stamp + " · Planning\n💡 " + stamp + " · Narration\n\n"), text);
+  assert.match(text, /Approval[\s\S]*Build/);
+  tick(1300);
+  o.onNarrationUpdate!({ text: "" });
+  await setImmediate();
+  assert.doesNotMatch(card.operations.at(-1)!.text!, /Narration/);
+  await o.onQueuedFollowupAdmitted();
+  card.tool("read", "running");
+  await setImmediate();
+  assert.match(card.operations.at(-1)!.text!, /Read/);
+  assert.doesNotMatch(card.operations.at(-1)!.text!, /Planning|Build|Approval/);
+  await card.close();
+});
+
+test("list stays inside the Fluxer limit and gives way to the partial answer", async t => {
+  const tick = mockClock(t);
+  const card = fixture({ behavior: { streaming: { mode: "partial", preview: { toolProgress: true },
+    progress: { maxLineChars: 800, toolProgress: true } }, fluxer: { status: { mode: "list", maxLines: 10 } } } });
+  card.start();
+  for (let i = 0; i < 10; i++) card.options.onItemEvent({ kind: "preamble", phase: "end",
+    itemId: String(i), progressText: "Note" + i + "📚".repeat(500) });
+  card.tool("read", "running");
+  await setImmediate();
+  const text = card.operations[0].text!;
+  assert.ok(text.length <= 3900 && text.isWellFormed());
+  assert.match(text, /Note9[\s\S]*Read/);
+  assert.doesNotMatch(text, /Note0/);
+  tick(1300);
+  await card.options.onPartialReply!({ text: "Answer" });
+  await setImmediate();
+  assert.equal(card.operations.at(-1)?.text, "Answer");
+  assert.equal(card.operations.at(-1)?.id, "99");
+  await card.close();
+});
+
+test("list retracts an in-flight note and does not restore it during handoff", async t => {
+  const tick = mockClock(t);
+  const post = Promise.withResolvers<void>();
+  const card = fixture({ deferCreate: post.promise, behavior: {
+    streaming: { mode: "progress", progress: { toolProgress: true } }, fluxer: { status: { mode: "list" } },
+  } });
+  card.start();
+  const note = { kind: "preamble", itemId: "first", phase: "end", progressText: "Remove" } as const;
+  card.options.onItemEvent(note);
+  await setImmediate();
+  card.options.onItemEvent({ ...note, hideFromChannelProgress: true });
+  await setImmediate();
+  post.resolve();
+  await setImmediate();
+  assert.deepEqual(card.operations.map(o => o.method), ["POST", "DELETE"]);
+  tick(1500);
+  card.options.onItemEvent({ ...note, itemId: "second", progressText: "Keep" });
+  card.tool("read", "running");
+  await setImmediate();
+  card.end("completed");
+  let owner!: Parameters<Parameters<typeof card.adopt>[0]>[0];
+  assert.ok(await card.adopt(d => { owner = d; return true; }));
+  await card.close();
+  tick(1500);
+  owner.push({ kind: "subagent", itemId: "worker", title: "Research", phase: "start", status: "running" });
+  await setImmediate();
+  assert.match(card.operations.at(-1)!.text!, /💬 Keep[\s\S]*Research/);
+  assert.doesNotMatch(card.operations.at(-1)!.text!, /Remove/);
+  owner.retire();
+});
+
+test("changed narration moves to the newest position before list eviction", async t => {
+  const tick = mockClock(t);
+  const card = fixture({ behavior: {
+    streaming: { mode: "progress", progress: { narration: true, toolProgress: true } },
+    fluxer: { status: { mode: "list", maxLines: 2, timestamp: "elapsed" } },
+  } });
+  card.start();
+  const o = card.options;
+  o.onNarrationUpdate!({ text: "Starting" });
+  await setImmediate();
+  tick(2000);
+  o.onItemEvent({ kind: "preamble", itemId: "p1", phase: "end", progressText: "Checking config" });
+  await setImmediate();
+  tick(2000);
+  o.onNarrationUpdate!({ text: "Running tests" });
+  await setImmediate();
+  const updated = card.operations.at(-1)?.text;
+  tick(2000);
+  o.onItemEvent({ kind: "preamble", itemId: "p2", phase: "end", progressText: "Next note" });
+  await setImmediate();
+  const next = card.operations.at(-1)?.text;
+  await card.close();
+  assert.deepEqual([updated, next], [
+    "Working\n\n💬 00:02 · Checking config\n💬 00:04 · Running tests",
+    "Working\n\n💬 00:04 · Running tests\n💬 00:06 · Next note",
+  ]);
+});
+
+test("explicit headline matches default; minimal and disabled previews override list mode", async t => {
+  mockClock(t);
+  let baseline: ReturnType<typeof fixture>["operations"] | undefined;
+  for (const mode of ["default", "headline", "minimal", "off"] as const) {
+    const card = fixture({ behavior: {
+      streaming: { mode: mode === "off" ? "partial" : "progress", preview: { toolProgress: false },
+        progress: { toolProgress: true, commentary: false } },
+      fluxer: { status: mode === "default" ? undefined : { mode: mode === "headline" ? "headline" : "list", icon: "💡", timestamp: "time" },
+        minimal: mode === "minimal", clock: true },
+    } });
+    card.start();
+    card.options.onItemEvent({ kind: "preamble", itemId: "first", phase: "end", progressText: "Hello" });
+    card.tool("read", "running");
+    await setImmediate();
+    if (mode === "off") assert.equal(card.operations.length, 0);
+    else if (mode === "minimal") assert.equal(card.operations[0].text, "💬 Hello");
+    else assert.match(card.operations[0].text!, /^⏳ 00:00 · Hello\n\n📖 Read/);
+    await card.close();
+    if (mode === "default") baseline = card.operations;
+    if (mode === "headline") assert.deepEqual(card.operations, baseline);
+  }
+});
+
+test("edited preambles survive SDK rollover and can still be withdrawn", async t => {
+  const tick = mockClock(t);
+  const card = fixture({ behavior: {
+    streaming: { mode: "progress" },
+    fluxer: { status: { mode: "list", maxLines: 2, timestamp: "elapsed" } },
+  } });
+  card.start();
+  async function note(itemId: string, progressText: string, hideFromChannelProgress = false) {
+    card.options.onItemEvent({ kind: "preamble", itemId, phase: "end", progressText, hideFromChannelProgress });
+    await setImmediate();
+    tick(2000);
+    await setImmediate();
+  }
+  await note("p1", "One");
+  await note("p2", "Two");
+  await note("p1", "One revised");
+  await note("p3", "Three");
+  assert.equal(card.operations.at(-1)?.text, "Working\n\n💬 00:04 · One revised\n💬 00:06 · Three");
+  await note("p1", "", true);
+  assert.equal(card.operations.at(-1)?.text, "Working\n\n💬 00:06 · Three");
+  await card.close();
+});

@@ -222,6 +222,7 @@ test("native progress settings agree with the SDK and nested streaming and Fluxe
   assert.ok(ChannelStreamingPreviewSchema.safeParse(preview).success);
   const streaming = { mode: "block", preview, progress };
   const fluxer = { minimal: true, delegated: false, model: true, clock: false, reply: true, recap: false, toolProgressMessages: false,
+    status: { mode: "list", maxLines: 10, icon: "👩🏽‍💻", timestamp: "elapsed" },
     summary: { enabled: false, placement: "append" } };
   const behavior = { streaming, fluxer };
   const settings = { behavior, dm: { behavior }, communities: { "11": {
@@ -231,6 +232,10 @@ test("native progress settings agree with the SDK and nested streaming and Fluxe
   assert.ok(accepts({ ...settings, accounts: { alpha: settings } }));
   assert.ok(accepts({ behavior: { streaming: { mode: "off" }, fluxer: { summary: {} } } }));
   assert.ok(accepts({ behavior: { streaming: { preview: { commandText: "raw" } } } }));
+  for (const status of [{}, { mode: "headline", maxLines: 1, icon: false, timestamp: "off" },
+    { icon: "💬", timestamp: "time" }, { icon: "🇩🇪" }, { icon: "1️⃣" }, { icon: "⚙️" }]) {
+    assert.ok(accepts({ behavior: { fluxer: { status } } }), JSON.stringify(status));
+  }
   const invalidStreaming = [
     { preview: { toolProgress: "true" } }, { preview: { commandText: "always" } }, { preview: { unknown: true } },
     { preview: { chunk: { minChars: 0 } } }, { preview: { chunk: { maxChars: 1.5 } } },
@@ -240,6 +245,9 @@ test("native progress settings agree with the SDK and nested streaming and Fluxe
     { progress: { narration: "true" } }, { progress: { unknown: true } },
   ];
   const invalidFluxer = [
+    ...[false, { unknown: true }, { mode: "progress" }, { timestamp: true }, { timestamp: "always" },
+      { maxLines: 0 }, { maxLines: 11 }, { maxLines: 1.5 }, { maxLines: "3" },
+      { icon: true }, { icon: "" }, { icon: " " }, { icon: "text" }, { icon: "💬💬" }].map(status => ({ status })),
     { minimal: "false" }, { delegated: 1 },
     { clock: "true" }, { model: "true" }, { reply: 1 }, { recap: null }, { toolProgressMessages: "auto" },
     { summary: false }, { summary: { enabled: "false" } }, { summary: { placement: "before" } },

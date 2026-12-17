@@ -1,5 +1,6 @@
 import type { ChannelProgressDraftCompositorSnapshot, ChannelStreamingProgressConfig } from "openclaw/plugin-sdk/channel-outbound";
 import { clipLiteral, formatElapsed, type SummaryOptions } from "./status-summary.ts";
+import { createStatusList, type StatusOptions } from "./status-list.ts";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
 import { messageTextLimit, SendRejectedError } from "./transport.ts";
 
@@ -8,9 +9,11 @@ type Compositor = ReturnType<ProgressSdk["createChannelProgressDraftCompositor"]
 type Item = Parameters<Compositor["pushItemEvent"]>[0];
 export type AdoptDraft = (draft: { push: (item: Item) => void; retire: () => void }) => boolean;
 
-export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & { clock: boolean; minimal: boolean }, progress: ChannelStreamingProgressConfig) {
+export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & { clock: boolean; minimal: boolean; status?: StatusOptions }, progress: ChannelStreamingProgressConfig) {
   const { target, transport, replyTo } = params;
   const startedAt = performance.now();
+  const list = params.status?.mode === "list" && !params.minimal
+    ? createStatusList(sdk, params.status, progress, target, startedAt) : undefined;
   let clockTimer: ReturnType<typeof setTimeout> | undefined;
   let messageId: string | undefined;
   let lastSent = "";
@@ -42,13 +45,14 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     return icon + time + " · " + text;
   }
 
+  const hasActivity = () => !!(latest || delegation || list?.size);
   // Clock ticks use the same throttled edit path as content updates. Never
   // create a draft merely to show the time or restart a retired message.
   function scheduleClock() {
     clearTimeout(clockTimer);
-    if (!params.clock || answering || ended || unavailable() || !messageId || (!latest && !delegation)) return;
+    if (!params.clock || answering || ended || unavailable() || !messageId || !hasActivity()) return;
     clockTimer = setTimeout(() => {
-      if (!ended && !unavailable() && messageId && (latest || delegation)) publish(latest);
+      if (!ended && !unavailable() && messageId && hasActivity()) publish(latest);
     }, 10_000);
     clockTimer.unref?.();
   }
@@ -92,35 +96,51 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     warn: () => { if (!transport.signal.aborted) params.onError("status_card_delete_failed"); },
   });
 
-  // One burst of SDK events can replace or withdraw a row before the first POST.
-  // Let the SDK stream loop own subsequent throttling and in-flight writes.
+  function renderBody(text: string, budget: number) {
+    if (!list) return withClock(text);
+    const heading = withClock(list.title).trimEnd();
+    const rows = list.lines();
+    // Drop oldest notes first rather than displacing native details.
+    const render = () => [heading, rows.join("\n"), text].filter(Boolean).join("\n\n");
+    while (rows.length && (text || rows.length > 1) && render().length > budget) rows.shift();
+    return render();
+  }
+
+  // Several notes can change while the native body stays the same. Only
+  // submit the last layout in the burst to the SDK's throttled edit loop.
+  let revision = 0;
   function publish(text: string) {
     if (answering) return;
+    const version = ++revision;
     latest = text;
     void events.then(() => {
-      if (answering || ended || unavailable() || latest !== text || (!text && !delegation)) return;
-      const body = withClock([text, delegation].filter(Boolean).join("\n"));
-      draft.update(clipLiteral(model ? "Model: " + model + "\n" + body : body, messageTextLimit));
+      if (answering || ended || unavailable() || revision !== version || !hasActivity()) return;
+      const prefix = model ? "Model: " + model + "\n" : "";
+      const body = renderBody([text, delegation].filter(Boolean).join("\n"), messageTextLimit - prefix.length);
+      draft.update(clipLiteral(prefix + body, messageTextLimit));
     }).catch(failed);
   }
 
   function compose(initialSnapshot?: ChannelProgressDraftCompositorSnapshot) {
     return sdk.createChannelProgressDraftCompositor({
-      entry: { streaming: { mode: "progress", progress } },
+      entry: { streaming: { mode: "progress", progress: list ? { ...progress, label: false } : progress } },
       mode: "progress", active: true, seed: target, preparedItems: true, showWorkStatus: !params.minimal,
       initialSnapshot, toolIcons: true, compactToolRuns: true,
       commentaryLinePrefix: "💬 ",
       commentaryItalics: false, reasoningGate: false,
       shouldStartNow: line => (typeof line === "object" && !!line.toolName && line.kind !== "operation-status"),
       update: text => publish(text),
-      async deleteCurrent() {
-        if (answering) return;
-        if (delegation) return publish("");
-        latest = "";
-        await draft.clear();
-        if (!unavailable()) draft.reset("discard");
-      },
+      deleteCurrent: clearActivity,
     });
+  }
+
+  async function clearActivity() {
+    if (answering) return;
+    if (delegation || list?.size) return publish("");
+    revision++;
+    latest = "";
+    await draft.clear();
+    if (!unavailable()) draft.reset("discard");
   }
 
   let compositor = compose();
@@ -133,9 +153,14 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     // Staging a preview isn't a channel delivery receipt.
     return false;
   }
+  async function refreshList() {
+    if (hasActivity()) publish(latest);
+    else await clearActivity();
+  }
   function stop() {
     clearTimeout(clockTimer);
     stopped = true;
+    list?.cancel();
     compositor.cancel();
     transport.signal.removeEventListener("abort", stop);
   }
@@ -150,6 +175,16 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   transport.signal.addEventListener("abort", stop, { once: true });
   return {
     enqueue,
+    list: list && {
+      preamble: (item: Item) => enqueue(async () => {
+        await list.preamble(item);
+        await refreshList();
+      }),
+      status: (...args: Parameters<typeof list.status>) => enqueue(async () => {
+        list.status(...args);
+        await refreshList();
+      }),
+    },
     // Partial callbacks carry snapshots, not deltas. Keep the existing SDK
     // stream loop and receipt, but permanently retire the status renderer.
     async answer(text: string, chunker?: import("openclaw/plugin-sdk/agent-runtime").EmbeddedBlockChunker) {
@@ -211,7 +246,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     },
     setModel(label: string) {
       model = label;
-      if (latest) publish(latest);
+      if (latest || list?.size) publish(latest);
     },
     end() {
       clearTimeout(clockTimer);

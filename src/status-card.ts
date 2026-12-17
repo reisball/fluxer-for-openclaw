@@ -33,7 +33,7 @@ export function createStatusCard(params: SummaryOptions & {
   const narration = showDetails && sdk.resolveChannelStreamingProgressNarration(entry, false);
   const rawCommands = sdk.resolveChannelStreamingPreviewCommandText(entry) === "raw";
   const summary = createStatusSummary(params);
-  const draftOptions = { ...params, minimal, clock: !minimal && behavior?.fluxer?.clock === true };
+  const draftOptions = { ...params, minimal, status: showDetails ? behavior?.fluxer?.status : undefined, clock: !minimal && behavior?.fluxer?.clock === true };
   let current = createProgressDraft(sdk, draftOptions, progress);
   let runId: string | undefined;
   let endedAt: number | undefined;
@@ -72,7 +72,9 @@ export function createStatusCard(params: SummaryOptions & {
         else narrator = lifecycle;
       },
       onNarrationUpdate({ text }) {
-        if (active()) current.enqueue(c => c.pushNarrationProgress(text));
+        if (!active()) return;
+        if (current.list) current.list.status("narration", text);
+        else current.enqueue(c => c.pushNarrationProgress(text));
       },
     }),
     onPreparedAgentRunStart(start) {
@@ -146,6 +148,7 @@ export function createStatusCard(params: SummaryOptions & {
       if (item.hideFromChannelProgress) {
         if (itemId) hidden.add(itemId);
         if (id && !queued) summary.observe(id, item);
+        if (eligible && current.list && item.kind === "preamble" && itemId) return current.list.preamble({ itemId, kind: "preamble", hideFromChannelProgress: true });
         // The SDK routes completed preambles before its normal hide check.
         // Retract by identity only; never re-submit the hidden display text.
         return eligible && !!itemId && current.enqueue(c => item.kind === "preamble"
@@ -153,6 +156,7 @@ export function createStatusCard(params: SummaryOptions & {
           : c.pushItemEvent({ itemId, hideFromChannelProgress: true }));
       }
       if (item.suppressChannelProgress || (itemId && hidden.has(itemId))) return false;
+      if (eligible && current.list && item.kind === "preamble") return current.list.preamble(item);
       if (item.kind === "tool" && id) {
         const name = queued ? item.name : summary.observe(id, item);
         if (!showDetails) return false;
@@ -162,6 +166,10 @@ export function createStatusCard(params: SummaryOptions & {
     },
     onPlanUpdate({ phase, steps, explanation, explanationFormat }) {
       if (!showDetails || !active() || (phase && phase !== "update")) return false;
+      if (current.list) {
+        current.list.status("plan", explanation, explanationFormat);
+        return current.enqueue(c => c.pushPlanProgress(steps));
+      }
       return current.enqueue(c => c.pushPlanProgress(steps, { explanation, explanationFormat }));
     },
     onApprovalEvent(payload) {

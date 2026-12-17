@@ -176,6 +176,7 @@ The bot’s settings are at `channels.fluxer-for-openclaw` for the default bot a
 | `ackReaction`, `ackReactionScope`, `statusReactions.enabled` | OpenClaw message settings | [Automatic message reactions](#automatic-message-reactions) |
 | `fluxer.toolProgressMessages` | Unset (automatic) | [Live status cards](#live-status-cards) |
 | `streaming.mode` | `off` | [Live status cards](#live-status-cards) |
+| `fluxer.status.mode` | `headline` | [Rolling status list](#rolling-status-list) |
 | `fluxer.clock`, `fluxer.model`, `fluxer.reply`, `fluxer.recap` | `false` | [Live status cards](#live-status-cards) |
 | `fluxer.summary.enabled`, `fluxer.summary.placement` | `true`, `append` | [Live status cards](#live-status-cards) |
 | `showVoiceTranscript`, `voiceTranscriptReply`, `captionedFinalText` | `false` | [Voice notes and transcripts](#use-voice-notes-and-transcripts) |
@@ -494,6 +495,7 @@ If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the conf
 | --- | --- | --- |
 | `minimal` | `false` | Show the latest completed assistant note without a heading, model, clock, tool log, plan, narration or delegation count. Approval requests can still appear. No activity card is needed if neither arrives. |
 | `delegated` | `false` | Count distinct visible subtasks started, not currently running, when OpenClaw reports them. The counter shows no task labels, links or session keys. Follow-ups start fresh. |
+| `status.mode` | `headline` | Keep native status placement or choose [a separate list](#rolling-status-list) within the same card. |
 | `clock` | `false` | Show elapsed time on the visible card. During quiet periods the same message refreshes every ten seconds. |
 | `model` | `false` | Show the selected model on the card unless the response prefix already contains `{model}` or `{modelFull}`. Set this in a behavior scope. |
 | `toolProgressMessages` | Unset (automatic) | Suppress routine standalone tool lines while a card is active. Set `false` to suppress them even without a card or `true` to allow normal OpenClaw delivery alongside it. |
@@ -505,6 +507,36 @@ If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the conf
 For a quiet setup use `"behavior": { "streaming": { "mode": "progress" }, "fluxer": { "minimal": true, "summary": { "enabled": false } } }`. Minimal mode takes precedence over other activity details. In either answer preview mode, `preview.toolProgress: false` disables all activity, including minimal notes and the delegation count.
 
 Summaries and recaps require a confirmed final reply in `progress`, `block` or `partial` mode. The `toolProgressMessages` setting controls standalone messages independently of tool rows in a card or preview.
+
+#### Rolling status list
+
+Leave `behavior.fluxer.status.mode` unset or choose `headline` for the existing SDK layout, including interleaved comments when enabled. Choose `list` to keep the title in place and show recent notes above the tools and checklist:
+
+```json
+{
+  "behavior": {
+    "streaming": { "mode": "progress", "progress": { "toolProgress": true, "commentary": true } },
+    "fluxer": {
+      "clock": true,
+      "status": { "mode": "list", "maxLines": 3, "icon": "💬", "timestamp": "elapsed" }
+    }
+  }
+}
+```
+
+```text
+⏳ 00:42 · Working
+
+💬 00:04 · Checking the configuration.
+💬 00:38 · Running the tests.
+
+🛠️ Exec: running
+```
+
+- `streaming.progress.label` and `labels` still select the native title. With `label: false`, an enabled clock stays on its own line. List timestamps work even without the clock.
+- `status.maxLines` is 1–10 (default 3), separate from `streaming.progress.maxLines`. Older notes give way to newer notes and to native details at the message limit. Each note uses the SDK's configured character limit for its text.
+- `status.icon` accepts an emoji (default 💬) or `false`. Set `status.timestamp` to `off` (default), `elapsed` since the draft started or `time` for the gateway's local 24-hour time.
+- Completed assistant notes go to the list instead of the headline or tool rows. Plan explanations and enabled narration update their own entries. This option does not enable narration. The list survives a successful card handoff, not a new queued turn. Minimal mode and disabled activity previews take precedence; answer text replaces the list in partial and block modes.
 
 ## Grant commands and use reaction menus
 

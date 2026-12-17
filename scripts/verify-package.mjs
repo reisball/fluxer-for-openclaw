@@ -114,8 +114,17 @@ try {
       } },
     },
   });
+  const iconPattern = fluxer.properties.status.properties.icon.anyOf[0].pattern;
+  assert.match("💬", new RegExp(iconPattern, "u"));
+  assert.doesNotMatch("text", new RegExp(iconPattern, "u"));
   assert.deepEqual(fluxer, {
     type: "object", additionalProperties: false, properties: {
+      status: { type: "object", additionalProperties: false, properties: {
+        mode: { type: "string", enum: ["headline", "list"] },
+        maxLines: { type: "integer", minimum: 1, maximum: 10 },
+        icon: { anyOf: [{ type: "string", pattern: iconPattern }, { const: false }] },
+        timestamp: { type: "string", enum: ["off", "elapsed", "time"] },
+      } },
       minimal: { type: "boolean" }, delegated: { type: "boolean" },
       clock: { type: "boolean" }, model: { type: "boolean" }, reply: { type: "boolean" },
       recap: { type: "boolean" }, toolProgressMessages: { type: "boolean" },
@@ -140,6 +149,7 @@ try {
     "streaming.preview.chunk.minChars", "streaming.preview.chunk.maxChars", "streaming.preview.chunk.breakPreference",
     "statusReactions.enabled", "statusReactions.emojis", "statusReactions.timing", "fluxer.minimal", "fluxer.delegated",
     "streaming.progress.commandText", "fluxer.clock", "fluxer.model", "fluxer.reply", "fluxer.recap",
+    "fluxer.status.mode", "fluxer.status.maxLines", "fluxer.status.icon", "fluxer.status.timestamp",
     "fluxer.toolProgressMessages", "fluxer.summary.enabled", "fluxer.summary.placement"]) {
     assert.ok(cfg.uiHints["behavior." + key]?.help, key);
   }
