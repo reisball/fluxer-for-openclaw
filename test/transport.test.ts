@@ -447,17 +447,33 @@ test("rejects cross-origin discovery before credentials are used", async (t) => 
   assert.equal(new Headers(calls[0].init.headers).get("Authorization"), null);
 });
 
-test("permits only the official split hosts for the official discovery origin", async (t) => {
-  const { calls, promise } = setup(t, {
-    origin: "https://fluxer.app", api: "https://api.fluxer.app", gateway: "wss://gateway.fluxer.app",
+const cloud = { origin: "https://fluxer.com", api: "https://fluxer.com/api", gateway: "wss://gateway.fluxer.com" };
+const legacyCloud = { origin: "https://fluxer.app", api: "https://api.fluxer.app", gateway: "wss://gateway.fluxer.app" };
+
+for (const instance of [cloud, legacyCloud]) {
+  test("accepts pinned Cloud discovery for " + instance.origin, async (t) => {
+    const { calls, promise } = setup(t, instance);
+    const sockets = Socket.sockets;
+    const [transport] = await Promise.all([promise, nextTurn().then(() => sockets[0].ready())]);
+    assert.deepEqual(calls.map(({ url }) => url), [
+      instance.origin + "/.well-known/fluxer", instance.api + "/v1/gateway/bot",
+    ]);
+    await transport.stop();
   });
-  await nextTurn();
-  Socket.sockets[0].ready();
-  await promise;
-  assert.deepEqual(calls.map(({ url }) => url), [
-    "https://fluxer.app/.well-known/fluxer", "https://api.fluxer.app/v1/gateway/bot",
-  ]);
-});
+
+  test("rejects foreign Cloud endpoints before authentication for " + instance.origin, async (t) => {
+    const other = instance === cloud ? legacyCloud : cloud;
+    for (const bad of [
+      { ...instance, gateway: other.gateway }, { ...instance, api: other.api },
+      { origin, gateway: instance.gateway }, { origin, api: instance.api },
+    ]) {
+      const { calls, promise } = setup(t, bad);
+      await assert.rejects(promise, /fluxer_discovery_endpoint_rejected/);
+      assert.equal(calls.length, 1);
+      assert.equal(new Headers(calls[0].init.headers).get("Authorization"), null);
+    }
+  });
+}
 
 test("rejects an unexpected gateway registration before opening a socket", async (t) => {
   const { promise } = setup(t, { registeredGateway: "wss://other.invalid/ws" });
@@ -793,12 +809,12 @@ test("voice gateway detection needs the native flag and empty text; approved dow
   ]);
 });
 
-for (const official of [true, false]) {
-  test(`generic attachment media origins (official=${official})`, async t => {
+for (const official of [cloud, legacyCloud, undefined]) {
+  test(`generic attachment media origins (${official?.origin ?? origin})`, async t => {
     const bytes = Buffer.from("%PDF-1.4\n%%EOF\n");
-    const configured = official ? "https://fluxer.app" : origin;
+    const configured = official?.origin ?? origin;
     const { calls, messages, promise, storedBytes } = setup(t, {
-      ...(official ? { origin: configured, api: "https://api.fluxer.app", gateway: "wss://gateway.fluxer.app" } : {}),
+      ...official,
       media: () => new Response(bytes, { headers: { "content-type": "application/pdf" } }),
     });
     await nextTurn();
@@ -826,7 +842,7 @@ for (const official of [true, false]) {
 test("only the official instance may use its pinned separate media host", async (t) => {
   const wav = nativeWav();
   const { calls, messages, promise } = setup(t, {
-    origin: "https://fluxer.app", api: "https://api.fluxer.app", gateway: "wss://gateway.fluxer.app",
+    ...cloud,
     media: () => new Response(new Uint8Array(wav), { headers: { "content-type": "audio/wav" } }),
   });
   await nextTurn();

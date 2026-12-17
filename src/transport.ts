@@ -298,26 +298,37 @@ function endpoint(value: unknown, protocol: "https:" | "wss:") {
   } catch { /* Invalid endpoint. */ }
 }
 
+// Fluxer.js 3.4 moved Cloud to fluxer.com. Keep the former split hosts
+// scoped to their original bootstrap; never follow redirects between origins.
+const legacyCloud = {
+  marketing: "https://fluxer.app",
+  api_public: "https://api.fluxer.app",
+  api_client: "https://web.fluxer.app/api",
+  gateway: "wss://gateway.fluxer.app",
+  media: "https://fluxerusercontent.com",
+};
+
 function validatedDiscovery(value: unknown, origin: string) {
   const endpoints = record(record(value)?.endpoints);
   const api = endpoint(endpoints?.api_public, "https:");
   const gateway = endpoint(endpoints?.gateway, "wss:");
-  const official = origin === DEFAULT_INSTANCE_ENDPOINTS.marketing;
+  const official = origin === DEFAULT_INSTANCE_ENDPOINTS.marketing ? DEFAULT_INSTANCE_ENDPOINTS
+    : origin === legacyCloud.marketing ? legacyCloud : undefined;
   // The official service explicitly uses split hosts; self-hosts must proxy
   // both endpoints on the configured authority. Never trust arbitrary discovery origins.
   if (!api || !gateway ||
-      (api.origin !== origin && !(official && api.origin === DEFAULT_INSTANCE_ENDPOINTS.api_public)) ||
+      (api.origin !== origin && !(official && api.origin === new URL(official.api_public).origin)) ||
       (gateway.origin !== origin.replace(/^https:/, "wss:") &&
-       !(official && gateway.origin === DEFAULT_INSTANCE_ENDPOINTS.gateway))) {
+       !(official && gateway.origin === official.gateway))) {
     throw new TransportError("fluxer_discovery_endpoint_rejected");
   }
   const baseOf = (url: URL) => url.href.replace(/\/+$/, "").replace(/\/v\d+$/i, "");
   const apiBase = baseOf(api);
   const client = endpoint(endpoints?.api_client, "https:");
   const clientBase = client && (client.origin === origin ||
-    (official && baseOf(client) === DEFAULT_INSTANCE_ENDPOINTS.api_client)) ? baseOf(client) : undefined;
+    (official && baseOf(client) === official.api_client)) ? baseOf(client) : undefined;
   const voiceEndpoints: VoiceEndpoints = {
-    mediaOrigins: official ? [origin, DEFAULT_INSTANCE_ENDPOINTS.media] : [origin],
+    mediaOrigins: official ? [origin, official.media] : [origin],
     apiBases: [apiBase, apiBase + "/v1", ...(clientBase ? [clientBase, clientBase + "/v1"] : [])],
     api: apiBase + "/v1",
   };

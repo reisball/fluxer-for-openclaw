@@ -4,18 +4,20 @@ Start with the [plugin installed](../README.md#getting-started), an existing Ope
 
 ## 1. Create and invite the bot
 
-1. Open [Applications in Fluxer](https://web.fluxer.app/settings/user?tab=applications), or open **Applications** in user settings on your own instance.
+1. Open [Applications in Fluxer](https://fluxer.com/settings/user?tab=applications), or open **Applications** in user settings on your own instance.
 2. Select **Create application**, enter a name and select **Create**. Fluxer creates the bot account with the application.
 3. Under **Secrets & tokens**, save the **Bot token** in a password manager. The application ID and client secret cannot substitute for it. Never share the token or commit it to source control.
 4. Turn off **Public bot** and save. Invite the bot to your community. Give it **View Channel** and **Send Messages** in the test channel and copy the channel’s numeric ID.
 
 ## 2. Connect it to an agent
 
+For Fluxer Cloud, use `https://fluxer.com`. If an existing `https://fluxer.app` setup receives a redirect during discovery, update the origin explicitly. The plugin does not follow redirects. Different hosts have separate established DM state; contacts may need to message the bot again. Self-hosted origins do not need to change.
+
 Set `FLUXER_BOT_TOKEN` to the saved bot token in the Gateway’s protected environment. Merge this example into your OpenClaw configuration, preserving existing entries and bindings.
 
 - Replace `234567890123456781` with the test **channel ID**, keeping the quotes.
 - Replace both occurrences of `example-agent` with your **OpenClaw agent ID**.
-- For self-hosted Fluxer, replace `https://fluxer.app` with your [instance origin](configuration.md#common-settings).
+- For self-hosted Fluxer, replace `https://fluxer.com` with your [instance origin](configuration.md#common-settings).
 
 ```json
 {
@@ -23,7 +25,7 @@ Set `FLUXER_BOT_TOKEN` to the saved bot token in the Gateway’s protected envir
   "channels": {
     "fluxer-for-openclaw": {
       "enabled": true,
-      "origin": "https://fluxer.app",
+      "origin": "https://fluxer.com",
       "agentId": "example-agent",
       "channelId": "234567890123456781"
     }

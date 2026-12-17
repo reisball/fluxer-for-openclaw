@@ -18,8 +18,8 @@
     "verify:package": "node scripts/verify-package.mjs"
   },
   "dependencies": {
-    "@fluxerjs/core": "3.3.0",
-    "@fluxerjs/ws": "3.1.0",
+    "@fluxerjs/core": "3.5.0",
+    "@fluxerjs/ws": "3.5.0",
     "form-data-encoder": "4.1.0"
   },
   "peerDependencies": {

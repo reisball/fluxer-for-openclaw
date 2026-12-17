@@ -41,7 +41,7 @@ Enable the plugin at `plugins.entries.fluxer-for-openclaw.enabled`. Put bot sett
 | Setting | Default or requirement | Use |
 | --- | --- | --- |
 | `enabled` | Off unless explicitly `true` | Enable each bot separately. Root `false` disables **all** bots. For named bots only, omit both root `enabled` and root `origin` to avoid listing `default`. |
-| `origin` | Required when enabled | Use `https://fluxer.app` for Fluxer Cloud. For self-hosting, use an HTTPS origin without credentials, path, query or fragment. The public API and secure WebSocket must share its host and port. |
+| `origin` | Required when enabled | Use `https://fluxer.com` for Fluxer Cloud. For self-hosting, use an HTTPS origin without credentials, path, query or fragment. The public API and secure WebSocket must share its host and port. |
 | `agentId` | Required for `default`, optional for named bots | Reject a binding that selects a different agent. Omit on a named bot to let different bindings select different agents. |
 | `accounts` | Optional, root only | Map account IDs to complete bot configurations. Account and agent IDs use 1–64 lowercase letters, digits, underscores or hyphens, starting with a letter or digit. The account names `default`, `constructor` and `prototype` are reserved. |
 | `token` | Required for enabled named bots only | Prefer a SecretRef with `source` (`env`, `file`, `exec` or `store`), `provider` and `id`. A nonblank string is also accepted. Use distinct tokens on the same origin. The default bot reads `FLUXER_BOT_TOKEN` from the Gateway environment instead. |
@@ -241,7 +241,7 @@ This configuration runs one named bot, `project`, in the community of a fictiona
       "accounts": {
         "project": {
           "enabled": true,
-          "origin": "https://fluxer.app",
+          "origin": "https://fluxer.com",
           "token": { "source": "env", "provider": "default", "id": "FLUXER_PROJECT_TOKEN" },
           "guildIds": ["123456789012345678"],
           "channelAllowFrom": {
