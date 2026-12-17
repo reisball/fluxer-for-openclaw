@@ -707,21 +707,27 @@ export function createInboundQueue(
   // Explicit DM scopes or identity links can still share a session key.
   type ActiveTurn = { message: FluxerMessage; route: CommandRoute; stop: () => boolean };
   let active: ActiveTurn | undefined;
-  const dispatch = createQueue(transport.signal, async message => {
+  async function consume(message: FluxerMessage, approval = false) {
     // Pairing approval may have been revoked while this DM waited to run.
     // Recheck with the SDK before media or dispatch; only admission can issue a challenge.
-    const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
-    if (!current) return;
+    const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg, approval);
+    if (!current || (approval && current.cfg.commands?.text === false)) return;
     const direct = message.scope === "direct"
       ? await prepareDirectIngress(current, transport, message, log, { issuePairingChallenge: false })
       : undefined;
+    if (approval) {
+      // Don't install a new stop target, reply scope, or status card over the waiting turn.
+      return dispatchPreparedInbound(current, transport, message, log, undefined, undefined, undefined,
+        direct, { readConfig: commands?.readConfig }, undefined, isStop, ctx.cfg);
+    }
     await dispatchPreparedInbound(current, transport, message, log, allowBot, transcriber, toolPresentation, direct, commands,
       (route, stop) => {
         const current = { message, route, stop };
         active = current;
         return () => { if (active === current) active = undefined; };
       }, isStop, ctx.cfg);
-  }, log);
+  }
+  const dispatch = createQueue(transport.signal, consume, log);
   // Cancel this dispatch through its own SDK signal, never through a host-wide session stop.
   const stop = createQueue(transport.signal, async ({ message, target }: {
     id: string; message: FluxerMessage; target?: ActiveTurn;
@@ -760,6 +766,17 @@ export function createInboundQueue(
       if (!transport.signal.aborted) log("warn", "stop_acknowledgment_failed");
     }
   }, log, { rememberDropped: true });
+  // A turn can be waiting for its own /approve. Only standalone human
+  // decisions may pass it. Core handles parsing, authorization and resolution.
+  const approvals = createQueue(transport.signal, message => consume(message, true),
+    (level, event) => log(level, event === "inbound_queue_full" ? "approval_queue_full" : "approval_dispatch_failed"));
+  function enqueueAdmitted(message: FluxerMessage, cfg: RoutingConfig, body: string) {
+    if (!message.senderIsBot && !message.voiceMessage && !message.inboundAttachments && !message.stickers?.length &&
+        cfg.commands?.text !== false && /^\/approve[ \t]+[a-z0-9][a-z0-9._:-]*[ \t]+(?:allow-once|allow-always|always|deny)$/i.test(body)) {
+      return approvals(message);
+    }
+    return dispatch(message);
+  }
   // A slow turn must not let unadmitted DMs consume the community's dispatch
   // capacity. Bound SDK admission/pairing separately from admitted turns.
   const admitDirect = createQueue(transport.signal, async message => {
@@ -767,7 +784,8 @@ export function createInboundQueue(
     if (!current) return;
     const direct = await prepareDirectIngress(current, transport, message, log);
     // A full dispatch queue never took ownership. Let a replay retry admission.
-    if (direct && dispatch(message) === "full") return "retry";
+    const trigger = direct && inboundTrigger(message, current.account, transport.botId);
+    if (trigger && enqueueAdmitted(message, current.cfg, trigger.body) === "full") return "retry";
   }, level => log(level, level === "warn" ? "dm_admission_queue_full" : "dm_admission_failed"));
   // Unverified chatter must never consume the queue reserved for admitted
   // messages. Reuse the bounded admission pattern without caching permissions.
@@ -775,7 +793,7 @@ export function createInboundQueue(
     const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
     if (!current) return;
     const trigger = await resolveInboundTrigger(message, current.account, transport);
-    if (trigger && dispatch(message) === "full") return "retry";
+    if (trigger && enqueueAdmitted(message, current.cfg, trigger.body) === "full") return "retry";
   }, (level, event) => log(level, event === "inbound_queue_full"
     ? "private_channel_admission_queue_full" : "private_channel_admission_failed"));
   return (message: FluxerMessage) => {
@@ -795,7 +813,7 @@ export function createInboundQueue(
     }
     if (message.scope === "direct") admitDirect(message);
     else if (trigger.needsPrivateVisibility) admitPrivate(message);
-    else dispatch(message);
+    else enqueueAdmitted(message, inbound.cfg, trigger.body);
   };
 }
 

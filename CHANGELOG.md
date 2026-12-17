@@ -8,6 +8,8 @@
 
 ### Added
 
+- Answer OpenClaw exec requests with `/approve` in the originating community channel or DM while the agent waits. [Configure text approvals](docs/configuration.md#decide-an-exec-request-in-fluxer) for command owners (#184).
+
 - Optionally show a rolling list of status notes with configurable timestamps and emoji above native progress details. The default headline layout is unchanged (#208).
 
 - Configure status reaction emojis and timing, update one answer preview in blocks, or opt into minimal commentary and visible subtask counts (#200, #179).

@@ -17,6 +17,7 @@ import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.
 import { createBotLoopGuard } from "./bot-loop.ts";
 import { assertNoDmReplyMarker, createDmReplyAuthority, dmSendDenied, type PrepareSend } from "./dm-reply-authority.ts";
 import { establishedDms } from "./established-dms.ts";
+import { fluxerApprovals } from "./approvals.ts";
 import { createTransport, explicitMentionUsers } from "./transport.ts";
 import type { FluxerMessage, Transport } from "./transport.ts";
 import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
@@ -210,6 +211,7 @@ export const plugin = {
     ],
   },
   pairing: { idLabel: "Fluxer user ID" },
+  approvalCapability: fluxerApprovals(id => accountRuns.get(id)?.dmReplies),
   config: {
     listAccountIds,
     defaultAccountId: (cfg: unknown) => {
