@@ -22,6 +22,12 @@ export type Behavior = LegacyBehavior & {
     clock?: boolean;
     model?: boolean;
     reply?: boolean;
+    status?: {
+      mode?: "headline" | "list";
+      maxLines?: number;
+      icon?: string | false;
+      timestamp?: "off" | "elapsed" | "time";
+    };
     summary?: { enabled?: boolean; placement?: "append" | "reply" };
     recap?: boolean;
     toolProgressMessages?: boolean;
@@ -85,6 +91,7 @@ export function mergeBehavior(...scopes: (Behavior | undefined)[]): Behavior {
     if (fluxer) {
       const previous = result.fluxer;
       result.fluxer = { ...previous, ...fluxer };
+      if (fluxer.status) result.fluxer.status = { ...previous?.status, ...fluxer.status };
       if (fluxer.summary) result.fluxer.summary = { ...previous?.summary, ...fluxer.summary };
     }
   }

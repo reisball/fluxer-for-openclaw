@@ -8,6 +8,8 @@
 
 ### Added
 
+- Optionally show a rolling list of status notes with configurable timestamps and emoji above native progress details. The default headline layout is unchanged (#208).
+
 - Configure status reaction emojis and timing, update one answer preview in blocks, or opt into minimal commentary and visible subtask counts (#200, #179).
 
 - Stream answers in place with `behavior.streaming.mode: partial` (#196). Use `behavior.streaming.preview` to hide tool activity or show raw commands. Previews default to command status independently of progress cards.

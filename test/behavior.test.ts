@@ -226,6 +226,29 @@ test("Fluxer settings inherit per field, including false and independent summary
     reply: false, recap: true, summary: { enabled: false, placement: "reply" } });
 });
 
+test("Fluxer status inherits per field and explicit false hides an inherited icon", () => {
+  const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
+    behavior: { fluxer: { status: { mode: "list", icon: "💬" } } },
+    dm: { behavior: { fluxer: { status: { timestamp: "time" } } } },
+    accounts: { alpha: {
+      behavior: { fluxer: { status: { maxLines: 5 } } },
+      dmPolicy: "pairing", dm: { behavior: { fluxer: { status: { icon: false } } } },
+      communities: { "11": {
+        behavior: { fluxer: { status: { timestamp: "elapsed" } } },
+        channelClasses: { text: { fluxer: { status: { maxLines: 8 } } } },
+        categories: { "22": { behavior: { fluxer: { status: { icon: "⚙️" } } } } },
+        rooms: { "33": { behavior: { fluxer: { status: { icon: false, timestamp: "off" } } } } },
+      } },
+    } },
+  } } }, {}, "alpha");
+  const inRoom = (channelId: string) => behaviorOverrides(account.behaviorConfig, { guildId: "11", channelId,
+    metadata: { kind: "text", textVisibility: "visible", categoryId: "22" } }).fluxer?.status;
+  assert.deepEqual(inRoom("33"), { mode: "list", maxLines: 8, icon: false, timestamp: "off" });
+  assert.deepEqual(inRoom("34"), { mode: "list", maxLines: 8, icon: "⚙️", timestamp: "elapsed" });
+  assert.deepEqual(inboundTrigger(dm, account, "55")?.behavior?.fluxer?.status,
+    { mode: "list", maxLines: 5, icon: false, timestamp: "time" });
+});
+
 test("streaming inherits by field across bot, community, class, category, room and DM", () => {
   const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
     behavior: { streaming: { mode: "progress", progress: {
