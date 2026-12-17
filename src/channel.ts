@@ -1219,9 +1219,12 @@ async function dispatchInboundTurn(
             const previewFinal = answerPreview && card && info?.kind === "final" && !voice && !sources.length &&
               !payload.isError && !payload.interactive && !payload.presentation && !payload.channelData?.askUser &&
               !!payload.text?.trim() && (await import("openclaw/plugin-sdk/reply-payload")).isReplyPayloadTerminalContent(payload);
-            const trackFinal = wantsRecap && info?.kind === "final";
-            if (trackFinal) lastSentFinalText = undefined;
-            const track = answerPreview || peer.kind === "channel" || voice || sources.length > 0 || trackFinal;
+            // A plain DM can also be interrupted between chunks. Keep its final
+            // receipts independent of whether the card needs text for a recap.
+            const finalReply = info?.kind === "final";
+            const trackRecap = wantsRecap && finalReply;
+            if (trackRecap) lastSentFinalText = undefined;
+            const track = finalReply || answerPreview || peer.kind === "channel" || voice || sources.length > 0;
             const sdk = track ? await import("openclaw/plugin-sdk/channel-inbound") : undefined;
             let finalTextChunk: typeof lastSentFinalText;
             const results: { messageId: string; replyToId?: string }[] = [];
@@ -1268,7 +1271,7 @@ async function dispatchInboundTurn(
                   : await transport.send(message.channelId, chunk, replyToId));
                 firstId ??= id;
                 afterSend(id, replyToId, chunk);
-                if (appendSummary && trackFinal) finalTextChunk = { id, text: chunk };
+                if (appendSummary && trackRecap) finalTextChunk = { id, text: chunk };
               }
               return firstId;
             };
@@ -1333,7 +1336,7 @@ async function dispatchInboundTurn(
               const result = accepted();
               // Keep only the last chunk of a plain text post, never a media
               // caption. The observer pairs it with the SDK receipt by Fluxer ID.
-              if (trackFinal) lastSentFinalText = finalTextChunk;
+              if (trackRecap) lastSentFinalText = finalTextChunk;
               return result;
             }
           },
