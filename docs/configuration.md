@@ -388,6 +388,8 @@ Private text mode ignores per-channel mention settings in its communities. After
 
 Every setting in this section is a [behavior field](#inherit-chat-behavior). The three settings in the table below also work as flat bot settings. [Live status cards](#live-status-cards) use behavior scopes only. Typing indicators run during dispatch independently of cards. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.
 
+If a final text reply stops between chunks, Fluxer reports the confirmed message IDs to OpenClaw as a partial delivery. This also applies to DMs with cards off. Missing chunks are not automatically resent.
+
 | Setting | Default | Behavior |
 | --- | --- | --- |
 | `linkPreview` | `true` | Allow Fluxer to preview links in ordinary outgoing text. Set to `false` to suppress previews while keeping links. [Explicit sends](#what-behavior-settings-do-not-change) use only the flat bot setting. |
