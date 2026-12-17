@@ -996,7 +996,7 @@ async function dispatchInboundTurn(
   }
   // Reloads and pairing-store revocation can happen independently while a
   // download runs. Never reuse a pre-download DM admission for handoff.
-  const mediaAdmissionCurrent = async () => {
+  const admissionCurrent = async () => {
     if (abortSignal.aborted) return false;
     assertCommandCurrent();
     if (peer.kind !== "direct") return true;
@@ -1023,7 +1023,7 @@ async function dispatchInboundTurn(
       if (cfg.tools?.media?.audio?.enabled !== false && message.voiceMessage.attachment) {
         failure = "voice_download_failed";
         const audio = await transport.downloadVoice(message, abortSignal);
-        if (audio && await mediaAdmissionCurrent()) {
+        if (audio && await admissionCurrent()) {
           failure = "voice_transcription_failed";
           transcript = await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber);
         }
@@ -1033,7 +1033,7 @@ async function dispatchInboundTurn(
       // Do not expose provider failures, which can contain paths or secrets.
       if (error instanceof VoiceTranscriptionBusy) failure = "voice_transcription_busy";
     }
-    if (!await mediaAdmissionCurrent()) return;
+    if (!await admissionCurrent()) return;
     if (!transcript) {
       if (trace) trace("warn", failure);
       else log("debug", "inbound_voice_unavailable");
@@ -1075,7 +1075,7 @@ async function dispatchInboundTurn(
           if (kind === "image") savedImages++;
         }
       }
-      if (!await mediaAdmissionCurrent()) return;
+      if (!await admissionCurrent()) return;
       if (savedImages < inbound.attachments.filter(item => item.kind === "image").length) {
         log("debug", "inbound_images_skipped");
       }
@@ -1175,7 +1175,7 @@ async function dispatchInboundTurn(
     if (abortSignal.aborted) return;
     // A media notice, transcript send, or SDK context build may have yielded
     // since the proof used to build ctxPayload. Check before granting reply authority.
-    if (peer.kind === "direct" && (message.voiceMessage || inbound) && !await mediaAdmissionCurrent()) return;
+    if (peer.kind === "direct" && (message.voiceMessage || inbound) && !await admissionCurrent()) return;
     if (abortSignal.aborted) return;
     assertCommandCurrent();
     // An explicit model callback replaces Core's prefix observer. Compose the
@@ -1201,6 +1201,20 @@ async function dispatchInboundTurn(
     let deliveryError = false;
     let reactions: ReturnType<NonNullable<typeof startReactions>>;
     let reactionResult: "failed" | "delivered" | "unknown" = "failed";
+    // Core can report an inline rejection itself. Only a later eviction can
+    // outlive this dispatch and leave its original sender without a reply.
+    let canReportEviction = false;
+    async function reportEviction() {
+      try {
+        if (!await admissionCurrent() || abortSignal.aborted) return;
+        assertCommandCurrent();
+        await transport.send(message.channelId,
+          "The session queue was full and this message was dropped. Please send it again after the current response finishes.",
+          message.id, { signal: abortSignal, singleAttempt: true });
+      } catch {
+        if (!abortSignal.aborted) log("warn", "followup_notice_failed");
+      }
+    }
     let endDispatch: (() => void) | undefined;
     try {
       abortSignal.addEventListener("abort", stopTyping, { once: true });
@@ -1384,6 +1398,11 @@ async function dispatchInboundTurn(
         ...(onModelSelected ? { dispatcherOptions } : { replyPipeline: {} }),
         replyOptions: {
           ...card?.options, ...reactions?.options, abortSignal,
+          onFollowupQueueDisposition(reason: string) {
+            if (reason !== "queue-cap-old" || !canReportEviction) return;
+            canReportEviction = false;
+            void reportEviction();
+          },
           ...(answerPreview && holdFinalText ? { onPartialReply: undefined } : {}),
           ...(onModelSelected && {
             onModelSelected(selection: Parameters<typeof onModelSelected>[0]) {
@@ -1396,6 +1415,7 @@ async function dispatchInboundTurn(
         },
         record: { onRecordError: () => log("warn", "session_record_failed") },
       });
+      canReportEviction = !message.senderIsBot;
       // Some runtimes complete without a record callback.
       releaseStoredAttachments(stored);
       // The observer qualifies the content; the SDK's completed dispatch result
