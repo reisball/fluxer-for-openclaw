@@ -586,7 +586,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
         },
         async send(_target: string, text: string, replyTo: string, options?: { silent?: boolean }) {
           if (options?.silent) {
-            if (text.startsWith("Working")) {
+            if (text.startsWith("⏳ Working · ")) {
               assert.equal(replyTo, cardReply ? message.id : undefined);
               actions.push("card");
               return "201";

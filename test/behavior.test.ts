@@ -214,11 +214,11 @@ test("card commentary is independently inherited and can be disabled per room an
 test("streaming inherits by field across bot, community, class, category, room and DM", () => {
   const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
     streaming: { mode: "progress", progress: { commandText: "raw", narration: true, maxLines: 6 } },
-    behavior: { statusCardModel: true, streaming: { progress: { commentary: true } } },
+    behavior: { statusCardClock: true, statusCardModel: true, streaming: { progress: { commentary: true } } },
     dm: { behavior: { streaming: { progress: { commandText: "status" } } } },
     accounts: { alpha: {
       streaming: { progress: { maxLines: 12 } }, dmPolicy: "pairing",
-      dm: { behavior: { statusCardModel: false, streaming: { progress: { narration: false } } } },
+      dm: { behavior: { statusCardClock: false, statusCardModel: false, streaming: { progress: { narration: false } } } },
       communities: { "11": {
         behavior: { streaming: { progress: { maxLineChars: 80 } } },
         channelClasses: { text: { streaming: { progress: { commandText: "status" } } } },
@@ -233,10 +233,10 @@ test("streaming inherits by field across bot, community, class, category, room a
   assert.equal(inRoom("33").streaming?.mode, "off");
   assert.equal(inRoom("34").streaming?.mode, undefined);
   assert.equal(inRoom("34").statusCard, "off");
-  assert.deepEqual(inRoom("35"), { statusCardModel: true, streaming: { mode: "progress", progress: {
+  assert.deepEqual(inRoom("35"), { statusCardClock: true, statusCardModel: true, streaming: { mode: "progress", progress: {
     commentary: false, maxLineChars: 80, commandText: "status", narration: true, maxLines: 12,
   } } });
-  assert.deepEqual(inboundTrigger(dm, account, "55")?.behavior, { statusCardModel: false, streaming: {
+  assert.deepEqual(inboundTrigger(dm, account, "55")?.behavior, { statusCardClock: false, statusCardModel: false, streaming: {
     mode: "progress", progress: { commentary: true, maxLines: 12, commandText: "status", narration: false },
   } });
 });

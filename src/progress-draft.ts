@@ -1,5 +1,5 @@
 import type { ChannelProgressDraftCompositorSnapshot, ChannelStreamingProgressConfig } from "openclaw/plugin-sdk/channel-outbound";
-import { clipLiteral, type SummaryOptions } from "./status-summary.ts";
+import { clipLiteral, formatElapsed, type SummaryOptions } from "./status-summary.ts";
 import { messageTextLimit } from "./transport.ts";
 
 export type ProgressSdk = typeof import("openclaw/plugin-sdk/channel-outbound");
@@ -7,9 +7,11 @@ type Compositor = ReturnType<ProgressSdk["createChannelProgressDraftCompositor"]
 type Item = Parameters<Compositor["pushItemEvent"]>[0];
 export type AdoptDraft = (draft: { push: (item: Item) => void; retire: () => void }) => boolean;
 
-export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions, progress: ChannelStreamingProgressConfig,
+export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & { clock: boolean }, progress: ChannelStreamingProgressConfig,
   legacy: boolean) {
   const { target, transport, replyTo } = params;
+  const startedAt = performance.now();
+  let clockTimer: ReturnType<typeof setTimeout> | undefined;
   let messageId: string | undefined;
   let lastSent = "";
   let stopped = false;
@@ -23,7 +25,28 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions, pr
   const unavailable = () => stopped || broken || transport.signal.aborted;
   function failed() {
     if (!broken && !transport.signal.aborted) params.onError("status_card_delivery_failed");
+    clearTimeout(clockTimer);
     broken = true;
+  }
+
+  // Keep the SDK label (including a custom emoji) and the body intact.
+  function withClock(text: string) {
+    if (!params.clock) return text;
+    const time = formatElapsed(performance.now() - startedAt);
+    const icon = params.mode === "plain" || progress.label || progress.labels?.length ? "" : "⏳ ";
+    if (progress.label === false) return icon + time + "\n\n" + text;
+    return icon + text.replace(/^[^\n]*/, heading => heading + " · " + time);
+  }
+
+  // Clock ticks use the same throttled edit path as content updates. Never
+  // create a draft merely to show the time or restart a retired message.
+  function scheduleClock() {
+    clearTimeout(clockTimer);
+    if (!params.clock || ended || unavailable() || !messageId || !latest) return;
+    clockTimer = setTimeout(() => {
+      if (!ended && !unavailable() && messageId && latest) publish(latest);
+    }, 10_000);
+    clockTimer.unref?.();
   }
 
   const draft = sdk.createFinalizableDraftLifecycle<string>({
@@ -31,7 +54,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions, pr
     throttleMs: 1250,
     coalesceInFlight: true,
     readMessageId: () => messageId,
-    clearMessageId: () => { messageId = undefined; lastSent = ""; },
+    clearMessageId: () => { clearTimeout(clockTimer); messageId = undefined; lastSent = ""; },
     isValidMessageId: (id): id is string => typeof id === "string" && !!id,
     async sendOrEditStreamMessage(text) {
       if (ended || unavailable() || text === lastSent) return;
@@ -50,6 +73,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions, pr
             },
           );
         }
+        scheduleClock();
       } catch {
         // Do not retry an ambiguous create or let a preview failure fail the reply.
         failed();
@@ -66,7 +90,8 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions, pr
     latest = text;
     void events.then(() => {
       if (ended || unavailable() || latest !== text || !text) return;
-      draft.update(clipLiteral(model ? "Model: " + model + "\n" + text : text, messageTextLimit));
+      const body = withClock(text);
+      draft.update(clipLiteral(model ? "Model: " + model + "\n" + body : body, messageTextLimit));
     }).catch(failed);
   }
 
@@ -97,6 +122,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions, pr
     return false;
   }
   function stop() {
+    clearTimeout(clockTimer);
     stopped = true;
     compositor.cancel();
     transport.signal.removeEventListener("abort", stop);
@@ -118,6 +144,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions, pr
       if (latest) publish(latest);
     },
     end() {
+      clearTimeout(clockTimer);
       ended = true;
       compositor.markFinalReplyStarted();
       draft.loop.resetPending();
@@ -161,7 +188,10 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions, pr
       compositor.cancel();
       compositor = next;
       if (retired) void clear();
-      else buffered.forEach(push);
+      else {
+        scheduleClock();
+        buffered.forEach(push);
+      }
       return true;
     },
     clear,

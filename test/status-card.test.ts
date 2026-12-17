@@ -407,3 +407,88 @@ test("oversized SDK drafts fit Fluxer while the recap counts off-screen tools", 
   assert.match(card.operations.at(-1)!.text!, /100 calls/);
   assert.ok(card.operations.at(-1)!.text!.length <= 1900);
 });
+
+test("the native clock decorates the SDK heading and edits only a live receipt", async t => {
+  const tick = mockClock(t);
+  const card = fixture("icons", { behavior: { statusCardClock: true,
+    streaming: { mode: "progress", progress: { label: "🌌 Nova arbeitet", toolProgress: true } } } });
+  card.start();
+  card.setModel("host/example");
+  tick(12000);
+  await setImmediate();
+  assert.deepEqual(card.operations, []);
+  card.tool("read", "running");
+  await setImmediate();
+  assert.match(card.operations[0].text!, /^Model: example\n🌌 Nova arbeitet · 00:12\n\n📖 Read/);
+  tick(9999);
+  await setImmediate();
+  assert.equal(card.operations.length, 1);
+  tick(1);
+  await setImmediate();
+  assert.equal(card.operations[1].id, "99");
+  assert.equal(card.operations[1].text, card.operations[0].text!.replace("00:12", "00:22"));
+  tick(10000);
+  card.end("completed");
+  await setImmediate();
+  tick(20000);
+  await card.close();
+  assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "DELETE"]);
+});
+
+test("legacy clocks default on, native clocks off; labels and icons stay independent", async t => {
+  const tick = mockClock(t);
+  for (const [create, expected, enabled] of [
+    [() => fixture("plain"), /^Working · 00:00\n\n• Read/, true],
+    [() => fixture("icons"), /^⏳ Working · 00:00\n\n📖 Read/, true],
+    [() => fixture("icons", { behavior: { statusCardClock: false } }), /^Working\n\n📖 Read/, false],
+    [() => native({ label: "Prüfe", toolProgress: true }), /^Prüfe\n\n📖 Read/, false],
+    [() => fixture("icons", { behavior: { statusCardClock: true, streaming: {
+      mode: "progress", progress: { label: false, toolProgress: true } } } }), /^⏳ 00:00\n\n📖 Read/, true],
+  ] as const) {
+    const card = create();
+    card.start();
+    card.tool("read", "running");
+    await setImmediate();
+    assert.match(card.operations[0].text!, expected);
+    tick(10000);
+    await setImmediate();
+    assert.equal(card.operations.length, enabled ? 2 : 1);
+    card.controller.abort();
+    tick(10000);
+    await setImmediate();
+    assert.equal(card.operations.length, enabled ? 2 : 1);
+    await card.close();
+  }
+});
+
+test("a retained clock continues from dispatch; a queued turn starts over", async t => {
+  const tick = mockClock(t);
+  for (const transfer of [true, false]) {
+    const card = fixture("icons", { behavior: { statusCardClock: true, streaming: { mode: "progress", progress: { toolProgress: true } } } });
+    card.start();
+    card.tool("read", "running");
+    await setImmediate();
+    tick(7000);
+    card.end("completed");
+    if (transfer) {
+      let owner!: Parameters<Parameters<typeof card.adopt>[0]>[0];
+      assert.equal(await card.adopt(d => { owner = d; return true; }), true);
+      await card.close();
+      tick(10000);
+      await setImmediate();
+      assert.match(card.operations[1].text!, /00:17/);
+      owner.retire();
+    } else {
+      await card.options.onQueuedFollowupAdmitted();
+      card.tool("exec", "running");
+      await setImmediate();
+      assert.match(card.operations.at(-1)!.text!, /00:00/);
+      await card.options.onQueuedFollowupSettled();
+      await card.close();
+    }
+    tick(20000);
+    await setImmediate();
+    assert.deepEqual(card.operations.map(o => o.method), transfer ? ["POST", "PATCH", "DELETE"]
+      : ["POST", "DELETE", "POST", "DELETE"]);
+  }
+});

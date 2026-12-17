@@ -22,7 +22,8 @@ export function createStatusCard(params: SummaryOptions & {
   const narration = sdk.resolveChannelStreamingProgressNarration(entry, false);
   const rawCommands = sdk.resolveChannelStreamingPreviewCommandText(entry) === "raw";
   const summary = createStatusSummary(params);
-  let current = createProgressDraft(sdk, params, progress, legacy);
+  const draftOptions = { ...params, clock: behavior?.statusCardClock ?? legacy };
+  let current = createProgressDraft(sdk, draftOptions, progress, legacy);
   let runId: string | undefined;
   let endedAt: number | undefined;
   let detached = false;
@@ -85,7 +86,7 @@ export function createStatusCard(params: SummaryOptions & {
       end();
       if (!current.retained) await current.clear();
       if (closed || signal.aborted) return;
-      current = createProgressDraft(sdk, { ...params, replyTo: undefined }, progress, legacy);
+      current = createProgressDraft(sdk, { ...draftOptions, replyTo: undefined }, progress, legacy);
       queued = true;
       runId = undefined;
       endedAt = undefined;

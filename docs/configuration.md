@@ -374,6 +374,7 @@ Set `streaming.mode` to `progress` for one temporary message that OpenClaw updat
   "streaming": {
     "mode": "progress",
     "progress": {
+      "label": "🌌 Checking",
       "toolProgress": true,
       "commandText": "status",
       "commentary": true,
@@ -383,6 +384,7 @@ Set `streaming.mode` to `progress` for one temporary message that OpenClaw updat
     }
   },
   "behavior": {
+    "statusCardClock": true,
     "statusCardModel": true,
     "statusCardSummaryPlacement": "reply"
   }
@@ -402,10 +404,13 @@ OpenClaw formats the card from structured events. Depending on the runtime, it c
 | `label`, `labels` | SDK defaults | Set a fixed label, use `false` to hide the label or supply a list of alternative labels. |
 | `maxLines`, `maxLineChars` | `8`, `120` | Set the SDK's row and line length limits with positive integers. The complete message still has a 3,900-character limit. |
 
+With the example above, the heading reads `🌌 Checking · 02:14` after two minutes and fourteen seconds. Set `streaming.progress.label` to replace `Working`, including any emoji you want. Without a custom label the clock adds an hourglass in icon mode. With `label: false`, only the time remains above the activity. Tool icons are independent of this heading. A handoff keeps the elapsed time; a new queued turn starts its own clock. The final summary is independent of the live clock.
+
 If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the confirmed card until OpenClaw retires it. If the handoff is unavailable or declined, Fluxer delivers the waiting message normally. An admitted follow-up gets a fresh card without the original message link.
 
 | Fluxer behavior setting | Default | Behavior |
 | --- | --- | --- |
+| `statusCardClock` | `false` for native progress, `true` for legacy cards | Show elapsed time on the visible card. During quiet periods the same message refreshes every ten seconds. Set this in a behavior scope. |
 | `statusCardModel` | `false` | Show the selected model on the card unless the response prefix already contains `{model}` or `{modelFull}`. Set this in a behavior scope. |
 | `toolProgressMessages` | Unset (automatic) | Suppress routine standalone tool lines while a card is active. Set `false` to suppress them even without a card or `true` to allow normal OpenClaw delivery alongside it. |
 | `statusCardReply` | `false` | Link the temporary card to the triggering message without pinging the author. |
@@ -413,7 +418,7 @@ If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the conf
 | `statusCardSummaryPlacement` | `append` | Edit the last confirmed plain-text chunk if the summary fits. Otherwise send a separate reply, as for voice or files. Choose `reply` to always use a separate reply. A failed edit is never retried as a separate post. |
 | `statusCardRecap` | `false` | Include a separate breakdown of calls grouped by tool and outcome. This works even if the summary is off. |
 
-**Existing configurations** can keep `statusCard`. The same OpenClaw renderer handles `plain` without tool icons, `icons` with icons and `detailed` with available tool progress text. The layout has changed and elapsed time now appears in the summary only. Legacy cards enable tool rows by default. `statusCardMaxToolRows` sets their shared row budget (1–12, default 5). `behavior.statusCardCommentary` enables assistant notes. At the same scope, explicit `streaming.mode` and `streaming.progress` fields take precedence over their legacy equivalents.
+**Existing configurations** can keep `statusCard`. The same OpenClaw renderer handles `plain` without tool icons, `icons` with icons and `detailed` with available tool progress text. The live clock remains enabled unless you set `behavior.statusCardClock` to `false`. Legacy cards enable tool rows by default. `statusCardMaxToolRows` sets their shared row budget (1–12, default 5). `behavior.statusCardCommentary` enables assistant notes. At the same scope, explicit `streaming.mode` and `streaming.progress` fields take precedence over their legacy equivalents.
 
 ## Grant commands and use reaction menus
 
