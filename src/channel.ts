@@ -32,7 +32,7 @@ export type FluxerCommandSession = {
   lifecycleRevision?: string;
 };
 type CommandRoute = { agentId: string; sessionKey: string; matchedBy?: string };
-type CommandCandidate = { name: FluxerMenuCommand | "status" | "stop"; body: string; hasArgs: boolean };
+type CommandCandidate = { name: FluxerMenuCommand | "status" | "stop" | "approve"; body: string; hasArgs: boolean };
 type CommandMessage = Pick<FluxerMessage, "channelId" | "guildId" | "senderId" | "id" | "senderIsBot">;
 type CommandSender = { id: string; cfg: RoutingConfig; assertCurrent: () => void };
 type CommandAdmission = { sender: CommandSender; assertAuthorizedCurrent: () => void };
@@ -56,6 +56,11 @@ export type FluxerCommandIngress = CommandDeps & {
   onAdmittedDmDispatch?: (turn: AdmittedFluxerTurn) => (() => void) | undefined;
   onAdmittedCommunityDispatch?: (turn: AdmittedFluxerTurn) => (() => void) | undefined;
 };
+
+function isApprovalDecision(message: FluxerMessage, cfg: RoutingConfig, body: string) {
+  return !message.senderIsBot && !message.voiceMessage && !message.inboundAttachments && !message.stickers?.length &&
+    cfg.commands?.text !== false && /^\/approve[ \t]+[a-z0-9][a-z0-9._:-]*[ \t]+(?:allow-once|allow-always|always|deny)$/i.test(body);
+}
 
 function parseMenuCommand(text: string): (CommandCandidate & { name: FluxerMenuCommand }) | undefined {
   // One bounded command, never concatenated native directives.
@@ -169,7 +174,7 @@ export function normalizeStopCommandText(text: string, mentions?: RegExp[]) {
   return mentions ? [text, commandText, stripMentions(commandText)] as const : [text, commandText] as const;
 }
 
-async function authorizeMenuCommand(
+async function authorizeTextCommand(
   ctx: any, message: CommandMessage, candidate: CommandCandidate, sender: CommandSender, authorize?: CommandAuth,
   chatType: "channel" | "direct" = "channel",
 ): Promise<CommandAdmission | undefined> {
@@ -237,7 +242,7 @@ async function prepareMenuSelection(
   const route = await resolveInboundRoute(ctx, resolveInboundPeer(message), message, () => {});
   if (!route || route.sessionKey !== expected.sessionKey) return;
   const sender = await prepareInboundSender(ctx, message.senderId, deps);
-  const admission = sender && await authorizeMenuCommand(ctx, message, candidate, sender, deps?.authorize);
+  const admission = sender && await authorizeTextCommand(ctx, message, candidate, sender, deps?.authorize);
   if (!admission || transport.signal.aborted ||
       !sameCommandSession(await readFluxerCommandSession(ctx, route, deps?.readSession), expected) ||
       transport.signal.aborted) return;
@@ -727,7 +732,7 @@ export function createInboundQueue(
     if (approval) {
       // Don't install a new stop target, reply scope, or status card over the waiting turn.
       return dispatchPreparedInbound(current, transport, message, log, undefined, undefined, undefined,
-        direct, { readConfig: commands?.readConfig }, undefined, isStop, ctx.cfg);
+        direct, { readConfig: commands?.readConfig, authorize: commands?.authorize }, undefined, isStop, ctx.cfg);
     }
     await dispatchPreparedInbound(current, transport, message, log, allowBot, transcriber, toolPresentation, direct, commands,
       (route, stop) => {
@@ -761,7 +766,7 @@ export function createInboundQueue(
     if (!route || transport.signal.aborted ||
         !isStop(trigger.body, sender.cfg, route, message.scope !== "direct")) return;
     const candidate = { name: "stop", body: "/stop", hasArgs: false } as const;
-    const admission = await authorizeMenuCommand(current, message, candidate, sender, commands?.authorize,
+    const admission = await authorizeTextCommand(current, message, candidate, sender, commands?.authorize,
       message.scope === "direct" ? "direct" : "channel");
     if (!admission || transport.signal.aborted) return;
     if (!matches() || target.route.sessionKey !== route.sessionKey || target.route.agentId !== route.agentId) return;
@@ -781,8 +786,7 @@ export function createInboundQueue(
     (level, event) => log(level, event === "inbound_queue_full" ? "approval_queue_full" :
       event === "inbound_dispatch_failed" ? "approval_dispatch_failed" : event));
   function enqueueAdmitted(message: FluxerMessage, cfg: RoutingConfig, body: string) {
-    if (!message.senderIsBot && !message.voiceMessage && !message.inboundAttachments && !message.stickers?.length &&
-        cfg.commands?.text !== false && /^\/approve[ \t]+[a-z0-9][a-z0-9._:-]*[ \t]+(?:allow-once|allow-always|always|deny)$/i.test(body)) {
+    if (isApprovalDecision(message, cfg, body)) {
       return approvals(message);
     }
     return dispatch(message);
@@ -869,7 +873,9 @@ async function dispatchPreparedInbound(
     return;
   }
   const literal = message.senderIsBot || message.voiceMessage || message.inboundAttachments;
-  const candidate = peer.kind === "channel" && route.sessionKey && !literal
+  const candidate = isApprovalDecision(message, cfg, trigger.body)
+    ? { name: "approve" as const, body: trigger.body, hasArgs: true }
+    : peer.kind === "channel" && route.sessionKey && !literal
     ? (/^\/status$/i.test(trigger.body) ? {name: "status" as const, body: "/status", hasArgs: false} : parseMenuCommand(trigger.body)) : undefined;
   const commandSyntax = !literal && !!(candidate || /[/!]/.test(trigger.body));
   const sender = await prepareInboundSender(ctx, message.senderId, commands,
@@ -882,13 +888,15 @@ async function dispatchPreparedInbound(
       await couldBeNativeCommand(trigger.body, sender.cfg)));
   let command: { candidate: CommandCandidate; assertAuthorizedCurrent: () => void } | undefined;
   if (candidate) {
-    const admission = await authorizeMenuCommand(ctx, message, candidate, sender, commands?.authorize);
-    if (abortSignal.aborted) return;
+    // Core exempts authorized /approve turns from foreground reply ordering.
+    // Otherwise an acknowledgement holds the approval queue behind the turn it must unblock.
+    const admission = await authorizeTextCommand(ctx, message, candidate, sender, commands?.authorize, peer.kind);
+    if (abortSignal.aborted || (!admission && candidate.name === "approve")) return;
     if (admission) {
       const { assertAuthorizedCurrent } = admission;
       assertAuthorizedCurrent();
       command = { candidate, assertAuthorizedCurrent };
-      if (candidate.name !== "status" && !candidate.hasArgs && await commands?.onMenu?.({
+      if (candidate.name !== "status" && candidate.name !== "approve" && !candidate.hasArgs && await commands?.onMenu?.({
         name: candidate.name, message, route, assertAuthorizedCurrent,
       })) return;
     }

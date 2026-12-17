@@ -86,6 +86,7 @@ test("native Fluxer text approvals", {
 
   for (const dm of [false, true]) await t.test(dm ? "active DM" : "active community", { timeout: 10_000 }, async () => {
     const target = dm ? "77" : "22";
+    const secondId = "98765432-2222-4444-8888-0123456789ab";
     const decision = dm ? "allow-once" : "deny";
     const start = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -102,10 +103,18 @@ test("native Fluxer text approvals", {
         async dispatch(input: Parameters<typeof dispatchChannelInboundTurn>[0]) {
           const message = input.ctxPayload.MessageSid;
           seen.push(message);
-          if (message === "101") { start.resolve(); return release.promise; }
+          // Hold a real foreground reply lease, not a promise outside Core.
+          if (message === "101") return dispatchChannelInboundTurn({
+            ...input,
+            replyResolver: async () => {
+              start.resolve();
+              await release.promise;
+              return undefined;
+            },
+          });
           if (message === "102") { drained.resolve(); return; }
           const result = await dispatchChannelInboundTurn(input);
-          handled.resolve();
+          if (message === "106") handled.resolve();
           return result;
         },
       },
@@ -135,17 +144,22 @@ test("native Fluxer text approvals", {
       else enqueue({ ...approval, id: "104", mentionedIds: [], text: "/approve " + id + " deny" });
       enqueue(approval);
       enqueue(approval);
+      if (!dm) enqueue({ ...approval, id: "105", senderId: "35" });
+      enqueue(msg("106", "/approve " + secondId + " deny"));
       try {
         await handled.promise;
-        assert.deepEqual(seen, ["101", "103"]);
+        assert.deepEqual(seen, ["101", "103", "106"]);
         assert.deepEqual(scopes, ["101"]);
-        assert.deepEqual(calls, legacy ? [] : [{ method: "exec.approval.resolve",
-          params: { id, decision, reviewer: { channel, accountId: "default", senderId: "33", conversationId: channel + ":" + target } } }]);
-        assert.equal(posts.length, 1);
-        assert.match(posts[0], legacy ? /Review it in OpenClaw/ : /submitted/);
+        const reviewer = { channel, accountId: "default", senderId: "33", conversationId: channel + ":" + target };
+        assert.deepEqual(calls, legacy ? [] : [
+          { method: "exec.approval.resolve", params: { id, decision, reviewer } },
+          { method: "exec.approval.resolve", params: { id: secondId, decision: "deny", reviewer } },
+        ]);
+        assert.equal(posts.length, 2);
+        for (const post of posts) assert.match(post, legacy ? /Review it in OpenClaw/ : /submitted/);
       } finally { release.resolve(); }
       await drained.promise;
-      assert.deepEqual(seen, ["101", "103", "102"]);
+      assert.deepEqual(seen, ["101", "103", "106", "102"]);
     });
   });
 
