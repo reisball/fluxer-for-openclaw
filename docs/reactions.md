@@ -2,7 +2,7 @@
 
 [Documentation](README.md)
 
-[Automatic reactions](#automatic-reactions) · [React to a community message](#react-to-a-community-message)
+[Automatic reactions](#automatic-reactions) · [React to a community message](#react-to-a-community-message) · [Command menus](commands.md#reaction-menus)
 
 ## Automatic reactions
 
@@ -30,7 +30,7 @@ Customize SDK reaction defaults under `behavior.statusReactions` without changin
 
 Set `statusReactions.emojis` for any of `queued`, `thinking`, `tool`, `coding`, `web`, `deploy`, `build`, `concierge`, `done`, `error`, `stallSoft`, `stallHard` and `compacting`. Use emoji supported by the bot.
 
-Use nonnegative milliseconds in `statusReactions.timing`. The `debounceMs` interval limits rapid changes. The `stallSoftMs` and `stallHardMs` thresholds control inactivity indicators. The `doneHoldMs` and `errorHoldMs` values set how long the final reaction stays visible.
+Set each value in `statusReactions.timing` to a whole number from 0 to 2,147,483,647 milliseconds. The `debounceMs` interval limits rapid changes. The `stallSoftMs` and `stallHardMs` thresholds control inactivity indicators. The `doneHoldMs` and `errorHoldMs` values set how long the final reaction stays visible.
 
 **Full session queues.** When OpenClaw reports that a later message displaced an already queued human request (`drop: "old"`), Fluxer replies once to the displaced message. Resend it after the current response finishes. Fluxer leaves immediate rejections to OpenClaw and does not retry the request. Normal waiting and summarization do not trigger this warning. This concerns the OpenClaw session queue, not the local inbound buffer.
 

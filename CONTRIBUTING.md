@@ -25,7 +25,7 @@ npm run verify:package
 ```
 
 ESLint checks the plugin, tests and scripts. Local tests skip SDK cases until the peer is installed.
-To reproduce the stable job, set `SDK_VERSION` to the default SDK pin in the [SDK workflow](.github/workflows/sdk.yml). The example uses the latest stable SDK if you omit it. The following commands assume a POSIX shell and a fresh checkout.
+To reproduce the stable job, set `SDK_VERSION` to the default SDK pin in the [SDK workflow](.github/workflows/sdk.yml). The example uses the latest stable SDK if you omit it. Use a POSIX shell and run the dependency installation above first.
 
 ```sh
 sdk_dir=$(mktemp -d)
@@ -35,6 +35,7 @@ ln -s "$OPENCLAW_SDK_ROOT" node_modules/openclaw
 npm run typecheck
 npm run verify:docs
 npm test
+npm run build
 npm run verify:package
 node scripts/smoke-installed-package.mjs
 ```
@@ -62,10 +63,10 @@ It checks repository links, heading anchors, JSON examples and configuration fie
 
 | When | Checks |
 | --- | --- |
-| Pull request | Lint, package checks without a peer, minimum and stable SDKs, type checking on stable |
+| Pull request | Lint, tests and package checks without a peer, minimum and stable SDKs, type and documentation checks on stable |
 | Push to `main` | All PR checks plus pinned Extended Stable and an additional Node.js run on stable |
 | Audio-related changes | Separate conversion tests and packaged Opus DM delivery on pinned stable |
-| Daily at 04:23 UTC | Current npm tags `latest`, `extended-stable` and `beta`, plus type checking and audio conversion on `latest` |
+| Daily at 04:23 UTC | Current npm tags `latest`, `extended-stable` and `beta`, plus type and documentation checks and audio conversion on `latest` |
 
 [Daily OpenClaw compatibility](.github/workflows/sdk-daily.yml) can also be started manually.
 Each SDK job records the resolved version in its summary. Use those versions to reproduce failures

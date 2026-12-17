@@ -29,7 +29,17 @@ Install the published plugin from [ClawHub](https://clawhub.ai/reisball/plugins/
 openclaw plugins install clawhub:@reisball/fluxer-for-openclaw
 ```
 
-To install from a local archive, download the plugin `.tgz` from [GitHub Releases](https://github.com/reisball/fluxer-for-openclaw/releases) and pass its path to `openclaw plugins install`.
+If OpenClaw asks for capability consent, review the requested capabilities. If you agree, repeat the same command with `--accept-capabilities`.
+
+### Install from an archive
+
+Download the plugin `.tgz` from [GitHub Releases](https://github.com/reisball/fluxer-for-openclaw/releases) or [build it locally](#build-from-source). Replace the path below with the archive you trust.
+
+```sh
+openclaw plugins install ./path/to/plugin.tgz
+```
+
+In a non-interactive shell, OpenClaw may ask you to repeat the command with `--force` to confirm the local source and `--accept-capabilities` to approve the plugin’s capabilities. Review both before proceeding. `--force` can also overwrite an existing installation.
 
 <a name="getting-started"></a>
 
@@ -37,11 +47,13 @@ To install from a local archive, download the plugin `.tgz` from [GitHub Release
 
 1. [Create and invite the bot](docs/setup.md#1-create-and-invite-the-bot). Give it **View Channel** and **Send Messages** in one trusted channel.
 2. Set `FLUXER_BOT_TOKEN` in the Gateway environment. [Bind the channel to your agent](docs/setup.md#2-connect-it-to-an-agent).
-3. Run `openclaw channels status`. Once connected, mention the bot in the test channel. With the example settings it answers a mention or direct reply and ignores a new message without a mention. DMs stay off.
+3. Run `openclaw config validate`, then start or restart the Gateway and check `openclaw channels status`. Once connected, mention the bot in the test channel. With the example settings it answers a mention or direct reply and ignores a new message without a mention. DMs stay off.
 
 ## Documentation
 
 [Documentation index](docs/README.md) · [Setup](docs/setup.md) · [Migration](docs/migration.md)
+
+For an installed plugin, use the guides in its `docs/` directory. You can also [browse the latest guides on GitHub](https://github.com/reisball/fluxer-for-openclaw/tree/main/docs).
 
 See [streaming and status cards](docs/streaming.md), [exec approvals](docs/approvals.md), [destination lookup](docs/messaging.md#find-a-destination-by-name) and [diagnostics](docs/diagnostics.md).
 
@@ -60,7 +72,7 @@ npm run verify:package
 npm pack
 ```
 
-Install the generated `.tgz` with `openclaw plugins install ./path/to/plugin.tgz` and follow the [setup instructions](docs/setup.md).
+[Install the generated archive](#install-from-an-archive) and follow the [setup instructions](docs/setup.md).
 
 ## Contributing
 

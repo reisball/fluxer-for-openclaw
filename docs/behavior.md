@@ -44,7 +44,7 @@ Set `streaming`, `fluxer` and automatic reaction overrides only in the behavior 
 
 ## Behavior precedence
 
-For each field, the plugin uses the first source in this list that sets it. Paths are relative to the bot’s settings unless they start with `channels.`.
+For each field, the plugin uses the first source in this list that sets it. Paths are relative to the bot’s settings except for the shared defaults in row 9. The legacy `channels` map in row 2 belongs to the individual bot.
 
 | Order | Source | Fields |
 | ---: | --- | --- |
@@ -127,7 +127,7 @@ Channel classes and categories depend on a channel lookup. The plugin makes it f
 
 ## Example project community
 
-This configuration runs one named bot, `project`, in the community of a fictional open-source project. All IDs are placeholders. Set `FLUXER_PROJECT_TOKEN` in the Gateway’s protected environment. Replace the IDs, agent IDs and origin, then merge the example into your configuration.
+This example runs one named bot, `project`, in an open-source community. Set `FLUXER_PROJECT_TOKEN` in the Gateway’s protected environment. Replace `project-agent` and `triage-agent` with two existing OpenClaw agent IDs. Replace the Fluxer IDs and origin, then merge the example into your configuration.
 
 ```json
 {

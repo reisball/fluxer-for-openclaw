@@ -17,7 +17,7 @@ Fluxer must permit the DM. Set `dmPolicy` and `allowFrom` (default `[]`) on the 
 
 **Remove the wildcard when leaving open access.** It also permits everyone under `pairing` or `allowlist`.
 
-For a known sender, append a direct binding like this one to the top-level `bindings` array. Use the sender’s user ID here. For unknown senders, use an account-wide binding without `peer` or `guildId`. This also routes eligible community messages unless a more specific binding wins.
+For a known sender, append a direct binding like this one to the top-level `bindings` array. Replace `lab-agent` with an existing agent ID, `lab` with the receiving account ID and the numeric string with the sender’s user ID. For unknown senders, use an account-wide binding without `peer` or `guildId`. This also routes eligible community messages unless a more specific binding wins.
 
 ```json binding
 {

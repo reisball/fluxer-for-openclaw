@@ -45,6 +45,7 @@ Browse the [documentation index](README.md) or jump directly to a setting below.
 ## Exec approvals
 
 - <a name="decide-an-exec-request-in-fluxer"></a>[Decide an exec request in Fluxer](approvals.md)
+- [Decision notices in DMs](approvals.md#decision-notices-in-dms)
 
 ## Direct messages
 
@@ -73,11 +74,14 @@ Browse the [documentation index](README.md) or jump directly to a setting below.
 
 ## Diagnostics and troubleshooting
 
+- [Account status and permissions](diagnostics.md#account-status-and-permissions)
+- [Access checks](diagnostics.md#access-checks)
 - <a name="trace-a-missing-reply"></a>[Trace a missing reply](diagnostics.md#trace-a-missing-reply)
 
 ## Migrating an existing configuration
 
 - <a name="compatibility-with-earlier-settings"></a>[Compatibility with earlier settings](migration.md)
+- [Fluxer Cloud origin](migration.md#fluxer-cloud-origin)
 - [Restore reaction menus](migration.md#reaction-menus)
 - <a name="migrate-status-cards-from-03x"></a>[Migrate status cards](migration.md#migrate-status-cards)
 - <a name="flat-behavior-settings"></a>[Flat behavior settings](migration.md#flat-behavior-settings)

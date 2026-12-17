@@ -48,6 +48,8 @@ The binding routes this bot to the agent. The channel setting `agentId` checks t
 
 ## 3. Check the first reply
 
-Apply the configuration and run `openclaw channels status`. Once the account is connected, select the bot from Fluxer’s mention picker and send **@bot Hello!** in the test channel. Expect a reply there. A plain **Hello!** sent as a new message should be ignored.
+Run `openclaw config validate`. If it reports an unknown agent, check both occurrences of the agent ID against your configured agents. Start or restart the Gateway with the token in its environment, then run `openclaw channels status`.
+
+Once the account is connected, select the bot from Fluxer’s mention picker and send **@bot Hello!** in the test channel. Expect a reply there. A plain **Hello!** sent as a new message should be ignored.
 
 If the bot stays silent, run `openclaw channels status --probe` to [check authentication and channel permissions](diagnostics.md#account-status-and-permissions), then [trace the missing reply](diagnostics.md#trace-a-missing-reply). Before adding channels, review [who can reach the agent](access-control.md). For more bots, DMs and reply options, see the [documentation index](README.md).

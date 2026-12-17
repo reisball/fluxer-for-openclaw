@@ -136,9 +136,9 @@ If Fluxer returns HTTP 403 with `POLLS_UNAVAILABLE`, check the saved experiment 
 
 | OpenClaw tool inputs | Fluxer behavior |
 | --- | --- |
-| `pollQuestion`, `pollOption` | One question with 2–10 text options. |
-| `pollMulti` | Single choice by default. With `true`, voters can select any number of options. The adapter accepts only `maxSelections` of 1 or the full option count. |
-| `pollDurationHours`, `message` | Optional duration in positive whole hours and accompanying text. |
+| `pollQuestion`, `pollOption` | A question of up to 300 characters and an array of 2–10 options of up to 55 characters each. |
+| `pollMulti` | Single choice by default. Set to `true` to let voters select any number of options. |
+| `pollDurationHours`, `message` | Optional duration of 1–768 whole hours and optional accompanying text of up to 3,900 characters. |
 
 Only non-anonymous polls are supported. Reply references and durations in seconds are not supported.
 

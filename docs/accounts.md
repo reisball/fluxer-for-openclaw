@@ -50,7 +50,7 @@ Use `"channel": "fluxer-for-openclaw"` and the bot’s `accountId` in each `matc
 
 Setting the bot’s `agentId` alone creates no binding. If it disagrees with the winning binding, the plugin ignores the message without trying a broader match. Expanding `guildIds` also requires a binding that covers the additional communities. Behavior settings never select an agent.
 
-For example, set `FLUXER_LAB_TOKEN` in the protected Gateway environment and merge this named account and its bindings into your configuration. Replace the sample IDs and origin. OpenClaw routes the first channel to `qa-agent` and the second to `lab-agent`. Both require a mention or direct reply.
+For example, set `FLUXER_LAB_TOKEN` in the protected Gateway environment and merge this named account and its bindings into your configuration. Replace the sample IDs and origin. Use two agents already configured in OpenClaw. The bindings route the first channel to `qa-agent` and the second to `lab-agent`. Both channels require a mention or direct reply.
 
 ```json
 {
