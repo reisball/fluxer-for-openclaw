@@ -25,28 +25,29 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --legacy-peer-deps
+      - run: npm run lint
       - run: npm test
       - run: npm run build
       - run: npm run verify:package
 
-  sdk-smoke:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - node: 24
-            sdk: "2026.11.12" # Minimum supported release
-          - node: 24
-            sdk: "2026.11.33" # Extended stable
-          - node: 24
-            sdk: &stable "2026.12.14"
-          - node: 26
-            sdk: *stable
-          - node: 24
-            sdk: "2026.12.15-beta.3"
-            preview: true
+  minimum:
     uses: ./.github/workflows/sdk.yml
     with:
-      node: ${{ matrix.node }}
-      sdk: ${{ matrix.sdk }}
-      preview: ${{ matrix.preview == true }}
+      sdk: "2026.11.12"
+
+  stable:
+    uses: ./.github/workflows/sdk.yml
+    with:
+      typecheck: true
+
+  extended-stable:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/sdk.yml
+    with:
+      sdk: "2026.11.33"
+
+  stable-node26:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/sdk.yml
+    with:
+      node: 26

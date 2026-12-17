@@ -13,7 +13,7 @@ import type { establishedDms } from "./established-dms.ts";
 
 type ResolveIngress = typeof resolveStableChannelMessageIngress;
 export type PrepareSend = NonNullable<ChannelMessageActionAdapter["prepareSendPayload"]>;
-type Config = Parameters<ResolveIngress>[0]["cfg"];
+type Config = Parameters<typeof boundDirectRoute>[0];
 type Turn = {
   target: string;
   anchor: string;
@@ -35,7 +35,7 @@ const proofKey = "fluxerCurrentDmReply";
 const proofLifetimeMs = 15 * 60_000;
 const maxProofs = 256;
 const dmReplyDeniedMessage = "Fluxer DM send requires an authorized reply to the current direct conversation";
-export const dmSendDenied = () => new PlatformMessageNotDispatchedError(dmReplyDeniedMessage, { retryable: false });
+export const dmSendDenied = () => new PlatformMessageNotDispatchedError(dmReplyDeniedMessage, { retryable: false, cause: undefined });
 
 // A reserved marker is a DM intent, even if its value is unusable.
 export function assertNoDmReplyMarker(payload?: ReplyPayload) {

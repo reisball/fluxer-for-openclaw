@@ -3,7 +3,7 @@ import {
   type FluxerMenuRequest,
 } from "./channel.ts";
 import { createReactionMenuController, sameMenuSession, type MenuCommand, type MenuSource, type MenuStage } from "./reaction-menu-controller.ts";
-import type { MenuOwner } from "./reaction-menu.ts";
+import type { MenuChoice, MenuOwner } from "./reaction-menu.ts";
 import type { FluxerReaction, Transport } from "./transport.ts";
 
 type Config = Parameters<typeof import("openclaw/plugin-sdk/models-provider-runtime").buildPreparedModelsProviderData>[0];
@@ -110,7 +110,8 @@ export function createFluxerReactionMenus(ctx: any, transport: Transport, log: R
       const result = await authorizedTarget(source, stage, interaction);
       if (!result) return;
       const { active, entry, owner, route, assertAuthorizedCurrent } = result;
-      let title, choices, notice;
+      let title, notice;
+      let choices: readonly MenuChoice<string>[] | undefined;
       if (stage.command === "model") {
         if (entry.modelSelectionLocked) return;
         const models = await prepareModels(active.cfg, route.agentId, entry);

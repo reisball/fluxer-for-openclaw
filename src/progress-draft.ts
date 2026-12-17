@@ -245,6 +245,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
         // answer unless the old message was confirmed deleted first.
         failed();
         await clear();
+        // eslint-disable-next-line preserve-caught-error -- Keep transport details out of the public error.
         if (messageId && !(error instanceof SendRejectedError)) throw new Error("fluxer_preview_final_unconfirmed");
         return;
       }

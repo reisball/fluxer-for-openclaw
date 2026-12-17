@@ -178,6 +178,8 @@ try {
   assert.match(read("dist/index.js"), /createChannelProgressDraftCompositor/);
   assert.match(read("dist/index.js"), /createFinalizableDraftLifecycle/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/media-store/);
+  const audio = process.argv.includes("--audio");
+  if (audio) assert.ok(process.env.OPENCLAW_SDK_ROOT, "Audio verification requires OPENCLAW_SDK_ROOT");
   if (process.env.OPENCLAW_SDK_ROOT) {
     execFileSync("tar", ["-xf", archive, "-C", temp]);
     const staged = join(temp, "package");
@@ -187,11 +189,17 @@ try {
       symlinkSync(resolve("node_modules", dependency), join(deps, dependency), "dir");
     }
     symlinkSync(resolve(process.env.OPENCLAW_SDK_ROOT), join(deps, "openclaw"), "dir");
-    execFileSync(process.execPath, ["scripts/smoke-community-multipart.mjs", staged, join(temp, "multipart-state")], { stdio: "inherit" });
-    execFileSync(process.execPath, ["scripts/smoke-channel-package.mjs", staged, join(temp, "state")], { stdio: "inherit" });
-    execFileSync(process.execPath, ["scripts/smoke-multi-account.mjs", staged, join(temp, "accounts-state")], { stdio: "inherit" });
-    execFileSync(process.execPath, ["scripts/smoke-dm-reply.mjs", staged, join(temp, "dm-state")], { stdio: "inherit" });
-    execFileSync(process.execPath, ["scripts/smoke-account-lifecycle.mjs", staged, join(temp, "lifecycle-state")], { stdio: "inherit" });
+    const smoke = (name, ...args) => execFileSync(process.execPath,
+      [`scripts/smoke-${name}.mjs`, staged, join(temp, name + "-state"), ...args], { stdio: "inherit" });
+    if (audio) {
+      smoke("dm-reply", "--audio");
+    } else {
+      smoke("community-multipart");
+      smoke("channel-package");
+      smoke("multi-account");
+      smoke("dm-reply");
+      smoke("account-lifecycle");
+    }
   }
   console.log(`Package verified: ${result.filename} (${result.integrity})`);
 } finally {

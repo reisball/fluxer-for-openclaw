@@ -2,7 +2,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, unlinkSync } from
 import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
 import { isSafeAttachmentFilename } from "./attachment-filename.ts";
 
-import { inboundTransferDeadline, defaultAttachmentLimits, DEFAULT_ATTACHMENT_FILE_BYTES, MAX_WIRE_ATTACHMENTS, MAX_ATTACHMENT_TRANSFER_BYTES, type AttachmentLimits } from "./attachment-limits.ts";
+import { inboundTransferDeadline, defaultAttachmentLimits, type AttachmentLimits } from "./attachment-limits.ts";
 export { DEFAULT_ATTACHMENT_FILE_BYTES } from "./attachment-limits.ts";
 
 // Match the native detector's previous buffer-path sniff window; the stream

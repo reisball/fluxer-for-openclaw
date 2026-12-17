@@ -1,0 +1,37 @@
+// OpenClaw 2026.12.14 ships these runtime entry points without .d.ts files.
+// Reuse the public SDK types and describe only the remaining calls used here.
+declare module "openclaw/plugin-sdk/channel-mention-gating" {
+  export { buildMentionRegexes } from "openclaw/plugin-sdk/channel-inbound";
+}
+
+declare module "openclaw/plugin-sdk/tts-runtime" {
+  import { resolveTtsConfig } from "openclaw/plugin-sdk/agent-runtime";
+  export { resolveTtsConfig, resolveTtsPrefsPathAsync } from "openclaw/plugin-sdk/agent-runtime";
+  export function resolveTtsAutoMode(params: {
+    config: ReturnType<typeof resolveTtsConfig>;
+    prefsPath: string;
+    sessionAuto?: string;
+  }): "off" | "always" | "inbound" | "tagged";
+}
+
+declare module "openclaw/plugin-sdk/outbound-media" {
+  import type { OpenClawConfig } from "openclaw/plugin-sdk/account-core";
+  import type { buildOutboundMediaLoadOptions, OutboundMediaAccess } from "openclaw/plugin-sdk/media-runtime";
+  export type OutboundMediaLoadOptions = NonNullable<Parameters<typeof buildOutboundMediaLoadOptions>[0]>;
+  export function resolveOutboundMediaAccessForConfig(cfg: OpenClawConfig): OutboundMediaAccess;
+  export function loadOutboundMediaFromUrl(url: string, options: OutboundMediaLoadOptions):
+    Promise<{ buffer: Buffer; fileName?: string; contentType?: string }>;
+}
+
+declare module "openclaw/plugin-sdk/retry-runtime" {
+  export function parseRetryAfterHeaderSeconds(value?: string | null): number | undefined;
+}
+
+declare module "openclaw/plugin-sdk/process-runtime" {
+  export function runCommandBuffered(argv: string[], options: {
+    maxOutputBytes: number;
+    discardOutput: { stderr: boolean };
+    signal: AbortSignal;
+    timeoutMs: number;
+  }): Promise<{ termination: string; code: number | null; error?: Error; stdout: Buffer }>;
+}

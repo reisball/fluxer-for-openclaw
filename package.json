@@ -13,8 +13,11 @@
     "openclaw.plugin.json"
   ],
   "scripts": {
+    "lint": "eslint src test scripts eslint.config.mjs --max-warnings 0",
+    "typecheck": "tsc --noEmit",
     "build": "esbuild src/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/index.js && esbuild src/secret-contract-api.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/secret-contract-api.js",
     "test": "node --test test/*.test.ts",
+    "test:audio": "node --test test/audio/*.test.ts",
     "verify:package": "node scripts/verify-package.mjs"
   },
   "dependencies": {
@@ -26,8 +29,14 @@
     "openclaw": ">=2026.11.12 || >=2026.12.6-beta.1 <2026.12.6 || >=2026.12.9-beta.2 <2026.12.9 || >=2026.12.12-beta.1 <2026.12.12"
   },
   "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.5",
     "esbuild": "0.28.1",
-    "semver": "7.8.6"
+    "eslint": "10.17.0",
+    "globals": "17.15.0",
+    "semver": "7.8.6",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0"
   },
   "openclaw": {
     "extensions": [

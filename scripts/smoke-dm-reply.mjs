@@ -177,10 +177,13 @@ globalThis.fetch.mock = {};
 
 const fixtureFile = join(stateDir, "example.txt");
 await writeFile(fixtureFile, "fixture bytes\n");
-const opusFile = join(stateDir, "voice-note.ogg");
-const opus = execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "wav", "-i", "pipe:0",
-  "-c:a", "libopus", "-f", "ogg", "pipe:1"], { input: nativeToneWav(), timeout: 5000 });
-await writeFile(opusFile, opus);
+// Exercise the same native DM send and attachment checks with and without conversion.
+const convert = process.argv.includes("--audio");
+const voiceFile = join(stateDir, convert ? "voice-note.ogg" : "voice-note.wav");
+const tone = nativeToneWav();
+const voiceBytes = convert ? execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "wav", "-i", "pipe:0",
+  "-c:a", "libopus", "-f", "ogg", "pipe:1"], { input: tone, timeout: 5000 }) : tone;
+await writeFile(voiceFile, voiceBytes);
 const failures = [];
 let done = false;
 let replay;
@@ -338,7 +341,7 @@ async function checkDm(input) {
     count = posts.length;
     if (implicit.details?.sourceReplyRoute != null) assert.equal(implicit.details.sourceReplyRoute, "current-source");
     assert.equal(toolContext.replyToMode, "off");
-    await message.execute("fixture-message-dm-implicit-voice", { action: "send", media: opusFile, asVoice: true });
+    await message.execute("fixture-message-dm-implicit-voice", { action: "send", media: voiceFile, asVoice: true });
     assert.deepEqual(postsSince(count), [["alpha", "22", undefined, undefined]]);
     assert.equal(posts.at(-1).fields.flags, 8192);
 
@@ -360,7 +363,7 @@ async function checkDm(input) {
     assert.deepEqual(postsSince(count).map(p => p[2]), chunkText(longText, 3900));
 
     count = posts.length;
-    await message.execute("fixture-message-dm-opus", { ...send, media: opusFile, asVoice: true, replyTo: "101" });
+    await message.execute("fixture-message-dm-voice", { ...send, media: voiceFile, asVoice: true, replyTo: "101" });
     assert.deepEqual(postsSince(count), [["alpha", "22", undefined, "101"]]);
     const voice = posts.at(-1);
     assert.equal(voice.fields.flags, 8192);
@@ -372,10 +375,10 @@ async function checkDm(input) {
     assert.equal(voice.bytes.readUInt16LE(34), 16);
 
     count = posts.length;
-    await message.execute("fixture-message-dm-opus-file", { ...send, message: "Ordinary audio attachment", filePath: opusFile });
+    await message.execute("fixture-message-dm-audio-file", { ...send, message: "Ordinary audio attachment", filePath: voiceFile });
     assert.deepEqual(postsSince(count), [["alpha", "22", "Ordinary audio attachment", undefined]]);
     assert.equal((posts.at(-1).fields.flags ?? 0) & 8192, 0);
-    assert.deepEqual(posts.at(-1).bytes, opus);
+    assert.deepEqual(posts.at(-1).bytes, voiceBytes);
 
     count = posts.length;
     await message.execute("fixture-message-dm-media", { action: "send", message: "Tool DM attachment", filePath: fixtureFile });

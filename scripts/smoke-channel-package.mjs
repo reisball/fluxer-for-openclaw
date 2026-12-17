@@ -278,12 +278,13 @@ globalThis.fetch = async (url, init) => {
       if (denyPin) return new Response(null, { status: 403 });
       pinned = init.method === "PUT";
       return new Response(null, { status: 204 });
-    case origin + "/api/v1/channels/20/messages/501":
+    case origin + "/api/v1/channels/20/messages/501": {
       pollFetches++;
       const pendingPollRead = onPollRead?.();
       if (pendingPollRead) await pendingPollRead;
       return Response.json({ id: "501", channel_id: "20", poll: { expiry: "2026-12-14T01:00:00Z",
         results: { is_finalized: false, total_votes: 2, answer_counts: [{ id: 1, count: 2 }] } } });
+    }
     case origin + "/api/v1/channels/801":
       return Response.json({ id: "801", guild_id: "901" });
     case origin + "/api/v1/channels/802":
