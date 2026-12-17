@@ -181,9 +181,9 @@ globalThis.WebSocket = class extends EventEmitter {
       type: 0, content: "Hello <@99>", mentions: [{ id: "99" }], ...fields,
     } }));
   }
-  react(messageId, userId, emoji, guildId) {
+  react(messageId, userId, emoji, guildId, channelId = "20") {
     this.emit("message", JSON.stringify({ op: 0, t: "MESSAGE_REACTION_ADD", s: 2, d: {
-      guild_id: guildId, channel_id: "20", message_id: messageId, user_id: userId, emoji: { id: null, name: emoji },
+      guild_id: guildId, channel_id: channelId, message_id: messageId, user_id: userId, emoji: { id: null, name: emoji },
     } }));
   }
   dm(id, authorId) {
@@ -1775,6 +1775,7 @@ for (const [accountId, dmPolicy] of [
   const settings = { ...cfg.channels[channel], dmPolicy, allowFrom: ["40"], replyToMode: "all" };
   const dmConfig = {
     ...cfg,
+    commands: { allowFrom: { [channel]: ["40"] } },
     session: { dmScope: named ? "main" : "per-channel-peer" },
     channels: { [channel]: named
       ? { accounts: { [accountId]: { ...settings, token: process.env.FLUXER_BOT_TOKEN } } } : settings },
@@ -1918,6 +1919,27 @@ for (const [accountId, dmPolicy] of [
       await Promise.race([communityFollowup.promise, sleep(2500)
         .then(() => assert.fail("Unlisted DMs displaced a queued community message"))]);
       assert.equal(dispatched.at(-1).MessageSid, "411");
+      const dm = dispatched.find(turn => turn.MessageSid === "403");
+      const { upsertSessionEntry, resolveStorePath } = await import(
+        pathToFileURL(join(sdkPath, "dist/plugin-sdk/session-store-runtime.js"))
+      );
+      await upsertSessionEntry({
+        agentId: route.agentId, sessionKey: dm.SessionKey,
+        storePath: resolveStorePath(dmConfig.session.store, { agentId: route.agentId }),
+        entry: { sessionId: "dm-menu-" + accountId, updatedAt: Date.now(), verboseLevel: "full" },
+      });
+      socket.message("412", { guild_id: undefined, channel_id: dmChannelId, channel_type: 1,
+        content: "/verbose", mentions: [] });
+      await waitFor(() => dmRequests.at(-1)?.body?.content?.includes("Current verbose level: full"), "No DM menu");
+      const menuId = String(9000 + dmRequests.length);
+      socket.react(menuId, "40", "2️⃣", undefined, dmChannelId);
+      await waitFor(() => dispatched.some(turn => turn.CommandBody === "/verbose off"), "No DM selection");
+      const selection = dispatched.find(turn => turn.CommandBody === "/verbose off");
+      assert.equal(selection.ChatType, "direct");
+      assert.equal(selection.CommandAuthorized, true);
+      assert.equal(selection.SessionKey, dm.SessionKey);
+      assert.equal(selection.AccountId, accountId);
+      await waitFor(() => dmRequests.at(-1)?.body?.content === "Automatic DM reply " + menuId, "No DM confirmation");
     }
     assert.equal(unexpectedRequests.length, beforeUnexpected, "DM processing must not address an unexpected endpoint");
   } finally {

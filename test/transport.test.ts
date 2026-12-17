@@ -299,6 +299,60 @@ test("delivers only opted-in wire reaction additions from a READY shard without 
   assert.equal(reactions.length, 2);
 });
 
+test("sends a DM menu reply and delivers single and batched additions without guild scope", async (t) => {
+  const reactions: FluxerReaction[] = [];
+  const channelUrl = origin + "/api/v1/channels/22";
+  const { calls, promise } = setup(t, {
+    onReaction: (event) => { reactions.push(event); },
+    onPrivacyRead: (url, init) => {
+      if (url === channelUrl && init.method === "GET") {
+        return Response.json({ id: "22", type: 1, recipients: [{ id: "40" }] });
+      }
+      if (url === channelUrl + "/messages" && init.method === "POST") {
+        return Response.json({ id: "101", channel_id: "22" });
+      }
+      throw new Error("Unexpected DM request");
+    },
+  });
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  const transport = await promise;
+  assert.equal(await transport.isDirectConversation("22", "40"), true);
+  assert.equal(await transport.send("22", "Choose", "10"), "101");
+  assert.deepEqual(JSON.parse(String(calls.at(-1)?.init.body)).message_reference, {
+    channel_id: "22", message_id: "10",
+  });
+
+  const target = { channel_id: "22", message_id: "101" };
+  socket.dispatch("MESSAGE_REACTION_ADD", { ...target, user_id: "40", emoji: { name: "1️⃣" } });
+  socket.dispatch("MESSAGE_REACTION_ADD_MANY", {
+    ...target, guild_id: null, reactions: [{ user_id: "40", emoji: { id: null, name: "2️⃣" } }],
+  });
+  assert.deepEqual(reactions, [
+    { channelId: "22", messageId: "101", userId: "40", emoji: "1️⃣" },
+    { channelId: "22", messageId: "101", userId: "40", emoji: "2️⃣" },
+  ]);
+  assert.equal(calls.length, 4, "wire reactions do not trigger REST lookups");
+});
+
+test("rejects malformed DM additions and batch entries that override the target", async (t) => {
+  const reactions: FluxerReaction[] = [];
+  const { promise } = setup(t, { onReaction: (event) => { reactions.push(event); } });
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  await promise;
+  const target = { channel_id: "22", message_id: "101" };
+  const entry = { user_id: "40", emoji: { name: "1️⃣" } };
+  socket.dispatch("MESSAGE_REACTION_ADD", { ...target, ...entry, guild_id: false });
+  socket.dispatch("MESSAGE_REACTION_ADD", { ...target, ...entry, user_id: "0" });
+  socket.dispatch("MESSAGE_REACTION_ADD_MANY", {
+    ...target, reactions: [{ ...entry, guild_id: "30" }, { ...entry, channel_id: "20" }, entry],
+  });
+  assert.deepEqual(reactions, [{ channelId: "22", messageId: "101", userId: "40", emoji: "1️⃣" }]);
+});
+
 test("validates batch scope and each ordered addition independently", async (t) => {
   const reactions: FluxerReaction[] = [];
   const { promise } = setup(t, { onReaction: (event) => { reactions.push(event); } });

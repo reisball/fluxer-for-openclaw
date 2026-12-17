@@ -1181,3 +1181,56 @@ test("a voice note after /stop gets linked busy feedback until the stopped provi
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(dispatched, []);
 });
+
+test("DM menus require direct admission and command rights on opening and selection", async () => {
+  const { ctx, transport, deps, state, dispatched, authorization } = harness({
+    channels: { [channel]: { ...cfg.channels[channel], dmPolicy: "pairing" } },
+  });
+  const direct = { ...message, scope: "direct" as const, guildId: undefined, channelId: "66", mentionedIds: [] };
+  state.route = { ...route, sessionKey: "agent:example:fluxer-for-openclaw:direct:33" };
+  let admitted = true;
+  const proof = { ingress: { admission: "dispatch" } };
+  Object.assign(ctx.channelRuntime.inbound, { ingress: { resolveStable: async (input: any) => {
+    assert.equal(input.subject.stableId, "33");
+    assert.equal(input.conversation.id, "66");
+    assert.equal(input.contextBinding.sessionKey, state.route.sessionKey);
+    return admitted ? proof : { ingress: { admission: "pairing-required" } };
+  } } });
+  const open: string[] = [];
+  deps.onMenu = async ({ name }) => { open.push(name); return true; };
+  const send = (text: string) => dispatchInbound(ctx, transport, { ...direct, text }, log, undefined, undefined, undefined, deps);
+  for (const name of ["model", "think", "reasoning", "verbose"]) await send("/" + name);
+  assert.deepEqual(open, ["model", "think", "reasoning", "verbose"]);
+  assert.equal(dispatched.length, 0);
+  assert.ok(authorization.every(a => a.ctx.ChatType === "direct"));
+  await send("/verbose on");
+  state.allowed = false;
+  await send("/model");
+  assert.equal(open.length, 4);
+  assert.equal(dispatched.length, 2);
+  assert.equal(dispatched[1].ctxPayload.command, undefined);
+  const event = { ...reaction, guildId: undefined, channelId: "66" };
+  const owner = { ...expected, scope: "direct" as const, channelId: "66", sessionKey: state.route.sessionKey };
+  const select = (input: FluxerReaction = event) =>
+    dispatchFluxerMenuSelection(ctx, transport, input, owner, "/verbose on", log, deps);
+  assert.equal(await select(), false);
+  state.allowed = true;
+  admitted = false;
+  assert.equal(await recheckFluxerMenu(ctx, transport, event, owner, "model", deps), undefined);
+  assert.equal(await select(), false);
+  admitted = true;
+  assert.equal(await select({ ...event, guildId: "11" }), false);
+  assert.equal(await select({ ...event, userId: "77" }), false);
+  assert.equal(await select({ ...event, channelId: "22" }), false);
+  state.revision = "new";
+  assert.equal(await select(), false);
+  state.revision = expected.lifecycleRevision;
+  assert.equal(dispatched.length, 2);
+  assert.equal(await select(), true);
+  assert.equal(authorization.at(-1).ctx.ChatType, "direct");
+  const turn = dispatched[2].ctxPayload;
+  assert.equal(turn.channelIngress, proof);
+  assert.equal(turn.conversation.kind, "direct");
+  assert.equal(turn.route.routeSessionKey, owner.sessionKey);
+  assert.equal(turn.command.body, "/verbose on");
+});
