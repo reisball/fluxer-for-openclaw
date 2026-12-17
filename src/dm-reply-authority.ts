@@ -122,6 +122,8 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
 
   // The host can settle after the originating turn ends. Only a previously
   // rendered session prompt can grant a single result, never a bare DM target.
+  // Rendering binds the request, not a delivery receipt: the decision may
+  // have been made elsewhere and still needs its own outbound admission.
   function prepareApprovalResult(id: string, target: string, sessionKey: string | null | undefined, payload: ReplyPayload) {
     if (!id || signal.aborted) return null;
     for (const proof of proofs.values()) {
@@ -130,7 +132,11 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
       if (!turn || (sessionKey != null && turn.sessionKey !== sessionKey) ||
           performance.now() >= proof.expiresAt || !proof.approvalExpiresAt || Date.now() >= proof.approvalExpiresAt) return null;
       const current = activeFor(target);
-      if (current ? current !== turn : established.participant(target) !== turn.senderId) return null;
+      // A regular follow-up can already be active by the time the host
+      // forwards the decision. Bind only to the same admitted human and route.
+      if (current ? current.senderIsBot || current.senderId !== turn.senderId ||
+          current.requesterId !== turn.requesterId || current.agentId !== turn.agentId ||
+          current.sessionKey !== turn.sessionKey : established.participant(target) !== turn.senderId) return null;
       delete proof.pendingApprovalId;
       return attachProof(payload, { turn: current, target, senderId: turn.senderId,
         requesterId: turn.requesterId, agentId: turn.agentId, sessionKey: turn.sessionKey });

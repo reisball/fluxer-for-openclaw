@@ -191,6 +191,32 @@ test("native Fluxer text approvals", {
     assert.throws(() => replies.resolveSend(cfg, "77", undefined, payload));
   });
 
+  await t.test("a later active DM turn must match the original human, requester and route", async () => {
+    const { createDmReplyAuthority } = await import("../src/dm-reply-authority.ts");
+    const replies = createDmReplyAuthority(account, new AbortController().signal, resolveStableChannelMessageIngress,
+      { remember() {}, participant: () => "33" }, () => assert.fail());
+    const turn = { target: "77", anchor: "101", senderIsBot: false,
+      senderId: "33", requesterId: "33", agentId: "fixture", sessionKey };
+    const end = replies.beginTurn(turn)!;
+    assert.ok(replies.prepareApproval(id, "77", sessionKey, request.expiresAtMs, () => ({ text: "prompt" })));
+    end();
+    const result = () => replies.prepareApprovalResult(id, "77", sessionKey, { text: "decision" });
+    for (const change of [{ senderIsBot: true }, { senderId: "34" }, { requesterId: "34" },
+      { agentId: "another" }, { sessionKey: "other" }]) {
+      const finish = replies.beginTurn({ ...turn, anchor: "102", ...change })!;
+      assert.equal(result(), null);
+      finish();
+    }
+    const finish = replies.beginTurn({ ...turn, anchor: "103" })!;
+    const payload = result();
+    assert.ok(payload);
+    const proof = replies.resolveSend(cfg, "77", undefined, payload)!;
+    await proof.checkPolicy();
+    proof.assertCurrent();
+    assert.equal(result(), null);
+    finish();
+  });
+
   await t.test("forwarded exec results require the original DM prompt and current admission", async () => {
     const { createDmReplyAuthority } = await import("../src/dm-reply-authority.ts");
     const { fluxerApprovals } = await import("../src/approvals.ts");
