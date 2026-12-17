@@ -1,66 +1,39 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-17
+
+### Breaking changes
+
+- **Status cards:** Replace all `statusCard*` settings with [streaming and Fluxer options](docs/migration.md#migrate-status-cards) in the same behavior scope. Move `behavior.toolProgressMessages` to `behavior.fluxer.toolProgressMessages`. Update the plugin and configuration together: the old keys are rejected, not migrated automatically. Enable the clock and tool rows explicitly to keep them. Native tool details can include paths and search terms even with `commandText: "status"` (#198).
+- **Reaction menus are off by default.** To restore community menus, set `behavior.fluxer.reactionMenus.enabled` to `true`. This also enables menus in authorized DMs unless you set `dm.behavior.fluxer.reactionMenus.enabled` to `false`. [Choose commands and timeouts](docs/commands.md#reaction-menus) per scope (#237).
+
+### Added
+
+- Choose a [streaming mode](docs/streaming.md) per conversation: `off` (default), `progress` for a temporary activity card, or `partial` and `block` for one editable answer preview. Set command visibility separately for cards and previews (#196, #200).
+- Customize [progress cards](docs/streaming.md#progress-cards) with a heading, clock, model, commentary, narration and row limits. Show a [rolling list of status notes](docs/streaming.md#rolling-status-list) with timestamps and emoji, or use a minimal view (#167, #194, #208).
+- Show native plans, approvals, file statistics and context compaction when supplied by OpenClaw. [Fluxer options](docs/streaming.md#fluxer-options) let you hide plans or opt into visible subtask counts, tool status icons and inline counts for successful patches (#169, #179, #180, #207). A saved restart continuation can also be noted on the existing card (#175).
+- Customize [automatic status reactions](docs/reactions.md#automatic-reactions) with `behavior.statusReactions.emojis` and `behavior.statusReactions.timing` independently of card icons (#200).
+- Choose `/model`, `/think`, `/reasoning` and `/verbose` settings by reaction in authorized one-to-one DMs when menus are enabled (#235).
+- Let command owners [answer exec requests](docs/approvals.md) with `/approve` in the originating channel or DM while the agent waits (#184).
+- Opt into [exact name lookup](docs/messaging.md#find-a-destination-by-name) for writable text channels and approved DM recipients independently per account (#185).
+- Find configuration problems in account status, probe bot authentication and posting permissions without sending a message, and [review access rules](docs/access-control.md#check-who-can-reach-the-bot) with OpenClaw Doctor and security audits (#186, #187, #188).
 
 ### Changed
 
 - Identify the input kind, processing stage and safe failure category in [inbound diagnostics](docs/diagnostics.md#identify-a-failed-message). Voice failures now appear at warning level without tracing (#253).
-
-### Breaking changes
-
-- [Reaction menus](docs/commands.md#reaction-menus) now default to off. Set `behavior.fluxer.reactionMenus.enabled` to `true` to restore menus. Customize individual commands and the selection timeout in the same scope (#237).
-
-- [Migrate legacy status cards](docs/migration.md#migrate-status-cards) to `behavior.streaming` and `behavior.fluxer` (#198). All `statusCard*` keys and `behavior.toolProgressMessages` are removed without aliases. Use `behavior.fluxer.toolProgressMessages` for standalone tool updates. Streaming is available only in behavior scopes.
-
-### Added
-
-- Browse the [documentation by topic](docs/README.md).
-
-- Use reaction menus for `/model`, `/think`, `/reasoning` and `/verbose` in authorized one-to-one DMs (#235).
-- Opt in to [status icons on live tool rows](docs/streaming.md#fluxer-options) with `behavior.fluxer.toolStatusIcons` (#207).
-
-- [Review effective DM and community access](docs/access-control.md#check-who-can-reach-the-bot) in OpenClaw Doctor and security audits, including leftover DM wildcards and incomplete channel sender filters (#188).
-
-- Opt in to inline file counts for each successful patch on live status cards with `behavior.fluxer.patchSummary` (#180).
-
-- Opt in per account to [find text channels and approved DM recipients by name](docs/messaging.md#find-a-destination-by-name) (#185).
-- Run `openclaw channels status --probe` to check Fluxer bot authentication and posting permissions in configured community text channels without sending a test message (#187).
-
-- Account status now explains missing or invalid Fluxer settings and suggests a fix for each affected enabled bot (#186).
-
-- When OpenClaw confirms a saved continuation before a restart, Fluxer can leave a note on the existing progress card (#175).
-
-- Set `behavior.fluxer.plan` to `false` to hide plan steps and explanations on status cards. Plans remain visible by default when OpenClaw supplies them (#169).
-
-- Answer OpenClaw exec requests with `/approve` in the originating community channel or DM while the agent waits. [Configure text approvals](docs/approvals.md) for command owners (#184).
-
-- Optionally show a rolling list of status notes with configurable timestamps and emoji above native progress details. The default headline layout is unchanged (#208).
-
-- Configure status reaction emojis and timing, update one answer preview in blocks, or opt into minimal commentary and visible subtask counts (#200, #179).
-
-- Stream answers in place with `behavior.streaming.mode: partial` (#196). Use `behavior.streaming.preview` to hide tool activity or show raw commands. Previews default to command status independently of progress cards.
-- Use OpenClaw progress drafts with `behavior.streaming.mode: progress`. Configure tool activity, command display, commentary (#167), narration and row limits per conversation scope. Cards use native tool icons and can show plans, approvals, file change statistics, subagent activity and context compaction when supplied by OpenClaw.
-- Enable the elapsed clock and selected model with `behavior.fluxer.clock` and `behavior.fluxer.model`. Customize the heading with `behavior.streaming.progress.label` (#194).
+- Use [`https://fluxer.com` for Fluxer Cloud](docs/migration.md#fluxer-cloud-origin) with Fluxer.js core and ws 3.5.0. Discovery does not follow redirects. Switching from `.app` to `.com` changes the host and keeps DM records separate. Self-hosted origins need no change (#226).
+- Clarify agent guidance for reply links, DM initiation, directory targets and built-in menus (#241). The [topic guides](docs/README.md) include migration steps and distinguish delegated reactions from cross-context sticker sends (#244, #251).
 
 ### Fixed
 
-- Honor the effective `replyToMode` for immediate `/stop` acknowledgements, reaction menu pages and selection results in DMs and community channels (#239).
-
-- Bind forwarded exec approval results to the original authorized Fluxer DM without granting general DM access (#233).
-
-- Support [Fluxer Cloud discovery](docs/setup.md#2-connect-it-to-an-agent) at `https://fluxer.com` with Fluxer.js core and ws 3.5.0. Previous split hosts remain scoped to `https://fluxer.app`; discovery redirects are not followed (#226).
-
-- Reply to the original message when OpenClaw evicts a previously queued follow-up. Leave immediate rejection notices to OpenClaw (#172).
-
-- Keep established DM records across equivalent server address spellings. [Upgrade with the original address](docs/direct-messages.md#return-to-an-existing-dm) before changing it (#122).
-
-- Report messages interrupted by a configuration reload as `inbound_config_changed`. Clean up staged attachments on rejection before session recording and preserve files already handed to OpenClaw (#121).
-
-- Deliver `/approve` confirmations without waiting for the active turn to finish, so subsequent decisions can reach OpenClaw (#212).
-
-- Report confirmed parts of long DM replies to OpenClaw even with status cards off. An interruption between parts now counts as a partial delivery (#176).
-
-- Refresh the model label after a model switch even when the visible subtask count is the only activity on the card (#181).
+- Honor `replyToMode` for immediate `/stop` acknowledgements and the full reaction menu sequence, including selection results (#239).
+- Deliver `/approve` acknowledgements without waiting for the active turn to finish. Bind forwarded decision notices to the original authorized DM until the request deadline, independently of the prompt’s 15-minute send limit (#212, #233, #243).
+- Preserve final replies when an incomplete preview cannot be updated (#206). Refresh the model label even when the visible subtask count is the only activity (#181).
+- Notify the original sender of an evicted follow-up, leave immediate rejections to OpenClaw, and report confirmed parts of interrupted DM replies even with cards off (#172, #176).
+- Keep established DM records across equivalent spellings of the same origin. [Keep the original address spelling for the first start](docs/direct-messages.md#return-to-an-existing-dm) so existing records can be migrated without overwriting newer ones (#122).
+- Report messages interrupted by configuration reloads as `inbound_config_changed` and clean up rejected attachments without removing files already handed to OpenClaw (#121).
+- Preserve transcription and conversion results or original errors when temporary audio cleanup fails (#245).
+- Accept resolved poll channel names and reject conflicting destination IDs before sending (#246).
 
 ## 0.3.11 — 2026-12-16
 
