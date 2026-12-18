@@ -33,11 +33,12 @@ Set `inboundAttachments` and `outboundAttachments` separately. For example, `"in
 
 Both source audio and final WAV must fit 10 MiB, and the final WAV must fit 1,200 seconds. Instance limits can lower these caps. A native upload gets 10 seconds plus the final WAV size at 2 Mbit/s (at most 51.944 seconds). Fluxer may display [0:00 until playback](https://github.com/reisball/fluxer-for-openclaw/issues/62).
 
-The first three settings are [behavior fields](behavior.md) and can vary by scope. `voiceMediaLoadTimeoutSeconds` is a bot setting only.
+The first four settings are [behavior fields](behavior.md) and can vary by scope. `voiceMediaLoadTimeoutSeconds` is a bot setting only.
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
-| `showVoiceTranscript` | `false` | After access and mention checks, post the transcript with 📝 and no ping. Everyone in the conversation can read it. Posting failure on an active channel still allows delivery to the agent. |
+| `showVoiceTranscript` | `false` | After access and mention checks, post the transcript with 🎙️ and no ping. Everyone in the conversation can read it. Posting failure on an active channel still allows delivery to the agent. |
+| `voiceTranscriptStyle` | `quote` | Format voice note transcripts as a block quote (`quote`), a teal card (`embed`) or a regular chat message (`text`). All use 🎙️. Independent of `liveTranscriptStyle`. |
 | `voiceTranscriptReply` | `false` | Link a visible transcript to the recording. Otherwise it appears as a standalone post. |
 | `captionedFinalText` | `false` | Post final text separately after an automatic spoken reply. Native voice cannot carry a caption. Send text alone if no voice is produced or preparation fails. Excludes explicit sends, transcripts and ACP streaming/order. |
 | `voiceMediaLoadTimeoutSeconds` | `15` | Source audio read/download deadline for explicit and automatic voice (integer, 1–2,147,483). Independent of synthesis, conversion, upload and ordinary attachments. |
@@ -169,12 +170,12 @@ and the agent's tool privileges before enabling it.
    a new opt-in. Pending audio is discarded; prior processing cannot be undone.
 
 To show live transcripts, enable `showVoiceTranscript`. Set
-`behavior.liveTranscriptStyle` to `embed` (default, a teal card), `quote`
-(a Markdown block quote) or `text` (a regular chat message). All three start with 🎙️ **Speaker:** and the first words
+`behavior.liveTranscriptStyle` to `quote` (default, a Markdown block quote),
+`embed` (a teal card) or `text` (a regular chat message). All three start with 🎙️ **Speaker:** and the first words
 on the same line. Provider line breaks are preserved; the client wraps text
 to fit. Each part of a long transcript repeats the speaker label. The style
 inherits [like other behavior fields](behavior.md#behavior-precedence).
-For example, set `"liveTranscriptStyle": "quote"` in
+For example, set `"liveTranscriptStyle": "embed"` in
 `communities.<id>.rooms.<id>.behavior` to change only one room. It does not
 enable recording or transcript posting, or change ordinary voice notes.
 

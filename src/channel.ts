@@ -1,7 +1,7 @@
 import { leaveNotice } from "./leave-notice.ts";
 import { InboundDiagnostic, failureReason, type FailureFields, type FailureReason } from "./inbound-diagnostics.ts";
 import { prepareMessageReactions } from "./message-reactions.ts";
-import { behaviorCommunity, behaviorKeys, behaviorOverrides, mergeBehavior, type BehaviorConfig, type ChannelMetadata, type LiveTranscriptStyle } from "./behavior.ts";
+import { behaviorCommunity, behaviorKeys, behaviorOverrides, mergeBehavior, type BehaviorConfig, type ChannelMetadata, type TranscriptStyle } from "./behavior.ts";
 import { untilAborted } from "./abortable-wait.ts";
 import { randomUUID } from "node:crypto";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
@@ -316,6 +316,10 @@ export function listAccountIds(cfg: any) {
   return hasLegacy || named.length === 0 ? [accountId, ...named] : named;
 }
 
+function transcriptStyle(value: unknown): TranscriptStyle {
+  return value === "embed" || value === "text" ? value : "quote";
+}
+
 export function resolveAccount(cfg: any, env = process.env, id = accountId) {
   const root = cfg?.channels?.[channel];
   const named = id !== accountId;
@@ -359,8 +363,8 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
     captionedFinalText: raw?.captionedFinalText === undefined ? false : raw.captionedFinalText,
     showVoiceTranscript: raw?.showVoiceTranscript === true,
     voiceTranscriptReply: raw?.voiceTranscriptReply === true,
-    liveTranscriptStyle: (raw?.liveTranscriptStyle === "quote" || raw?.liveTranscriptStyle === "text"
-      ? raw.liveTranscriptStyle : "embed") as LiveTranscriptStyle,
+    liveTranscriptStyle: transcriptStyle(raw?.liveTranscriptStyle),
+    voiceTranscriptStyle: transcriptStyle(raw?.voiceTranscriptStyle),
     linkPreview: raw?.linkPreview === undefined ? true : raw.linkPreview,
     agentId: raw?.agentId,
     logLevel: levels.includes(raw?.logLevel) ? raw.logLevel : "info",
@@ -1125,7 +1129,7 @@ async function dispatchInboundTurn(
           diagnostic.stage = "voice_transcription";
           failure = "voice_transcription_failed";
           reason = "empty";
-          transcript = await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber, !!live);
+          transcript = await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber, true);
         }
       }
     } catch (error) {
@@ -1156,8 +1160,9 @@ async function dispatchInboundTurn(
     }
     if (account.showVoiceTranscript) {
       const speaker = live && (message.senderName?.trim() || message.senderId);
-      const label = speaker ? "🎙️ **" + speaker.replace(/[\r\n]+/g, " ").replace(/[\\*`_~|<>[\]]/gu, "\\$&") + ":** " : "📝 ";
-      const quote = live && account.liveTranscriptStyle === "quote";
+      const style = live ? account.liveTranscriptStyle : account.voiceTranscriptStyle;
+      const label = speaker ? "🎙️ **" + speaker.replace(/[\r\n]+/g, " ").replace(/[\\*`_~|<>[\]]/gu, "\\$&") + ":** " : "🎙️ ";
+      const quote = style === "quote";
       const limit = textChunkLimit - label.length - (quote ? 2 : 0);
       // Each newline needs another "> ". Never reserve more than the worst
       // case, where each input character expands to three characters.
@@ -1168,7 +1173,7 @@ async function dispatchInboundTurn(
           const text = quote ? "> " + label + chunk.replaceAll("\n", "\n> ") : label + chunk;
           const posted = await transport.send(message.channelId, text,
             !live && account.voiceTranscriptReply ? anchor : undefined,
-            live && account.liveTranscriptStyle === "embed" ? { signal: abortSignal, liveTranscriptEmbed: true } : { signal: abortSignal });
+            style === "embed" ? { signal: abortSignal, transcriptEmbed: true } : { signal: abortSignal });
           if (live) anchor ??= posted;
         }
       } catch (error) {
@@ -1208,6 +1213,8 @@ async function dispatchInboundTurn(
       }
     }
     if (abortSignal.aborted || (!transcript && !trigger.body && media.length === 0 && !message.stickers?.length)) return;
+    // Keep voice notes single-line for the agent regardless of their chat style.
+    if (!live && transcript) transcript = transcript.replaceAll("\n", " ");
     const body = transcript ? `[Fluxer voice message; untrusted transcript]\n${transcript}` : trigger.body ||
       (media.some(item => item.kind !== "image") ? "[file attached]" : media.length ? "[image attached]" : "[sticker]");
     diagnostic.stage = "context";

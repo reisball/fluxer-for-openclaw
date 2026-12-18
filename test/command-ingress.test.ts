@@ -1090,7 +1090,7 @@ for (const kind of ["attachment notice", "voice transcript"] as const) {
       async () => ({ text: "fixture transcript" }), undefined, deps);
     try {
       const notice = await sending.promise;
-      if (kind === "voice transcript") assert.equal(notice, "📝 fixture transcript");
+      if (kind === "voice transcript") assert.equal(notice, "> 🎙️ fixture transcript");
       approved = false;
     } finally { sent.resolve(); }
     await run;

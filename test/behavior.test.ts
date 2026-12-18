@@ -484,3 +484,16 @@ test("live transcript style inherits independently through all voice scopes", ()
   const inherited = namedAccount({ liveTranscriptStyle: "quote" }, {});
   assert.equal(behaviorOverrides(inherited.behaviorConfig, { channelId: "34" }).liveTranscriptStyle, "quote");
 });
+
+test("voice note style inherits independently in rooms and DMs", () => {
+  const account = namedAccount({ voiceTranscriptStyle: "text" }, {
+    behavior: { liveTranscriptStyle: "embed" }, dm: { behavior: { voiceTranscriptStyle: "quote" } },
+    communities: { "11": { rooms: { "33": { behavior: { voiceTranscriptStyle: "embed" } } } } },
+  });
+  const resolve = (channelId: string, direct = false) =>
+    behaviorOverrides(account.behaviorConfig, { guildId: "11", channelId, direct });
+  assert.equal(resolve("32").voiceTranscriptStyle, "text");
+  assert.equal(resolve("33").voiceTranscriptStyle, "embed");
+  assert.equal(resolve("44", true).voiceTranscriptStyle, "quote");
+  assert.equal(resolve("32").liveTranscriptStyle, "embed");
+});

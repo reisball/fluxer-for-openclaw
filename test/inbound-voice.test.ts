@@ -298,7 +298,7 @@ test("transcript display is opt-in and uses the existing result and native chunk
     assert.equal(transcribe.mock.callCount(), 1);
     assert.equal(p.dispatched.length, 1);
     assert.equal(p.contexts[0].message.body, "[Fluxer voice message; untrusted transcript]\n" + transcript);
-    const label = "📝 ";
+    const label = "> 🎙️ ";
     assert.deepEqual(chunker.mock.calls.map(call => call.arguments), showVoiceTranscript
       ? [[transcript, textChunkLimit - label.length]] : []);
     assert.deepEqual(p.sent, showVoiceTranscript
@@ -644,7 +644,7 @@ for (const mode of ["visible", "hidden", "failed", "multiple", "reply-off", "tex
     const live = { startedAt: 10000, durationMs: 2000, signal: new AbortController().signal, take: () => wav };
     const posts: [string, string | undefined][] = [];
     p.transport.send = async (_, text, replyTo) => {
-      if (mode === "failed" && text.startsWith("🎙️")) throw new Error("unavailable");
+      if (mode === "failed" && text.startsWith("> 🎙️")) throw new Error("unavailable");
       posts.push([text, replyTo]);
       return String(800 + posts.length);
     };
@@ -656,8 +656,8 @@ for (const mode of ["visible", "hidden", "failed", "multiple", "reply-off", "tex
       p.log, undefined, async () => ({ text: "one" }));
     const visible = mode !== "hidden" && mode !== "failed";
     assert.deepEqual(posts, [
-      ...(visible ? [["🎙️ **Kai:** one", undefined]] : []),
-      ...(mode === "multiple" ? [["🎙️ **Kai:** two", undefined]] : []),
+      ...(visible ? [[mode === "text" ? "🎙️ **Kai:** one" : "> 🎙️ **Kai:** one", undefined]] : []),
+      ...(mode === "multiple" ? [["> 🎙️ **Kai:** two", undefined]] : []),
       ["answer", visible && mode !== "reply-off" ? "801" : undefined],
     ]);
   });
@@ -666,14 +666,14 @@ for (const mode of ["visible", "hidden", "failed", "multiple", "reply-off", "tex
 for (const style of ["embed", "quote", "text"] as const) {
   test("visible live transcript preserves paragraphs and inline speaker: " + style, async () => {
     const p = pipeline({ showVoiceTranscript: true });
-    if (style !== "embed") p.account.behaviorConfig.account = { liveTranscriptStyle: style };
+    p.account.behaviorConfig.account = { voiceTranscriptStyle: "text", ...(style === "quote" ? {} : { liveTranscriptStyle: style }) };
     const live = { startedAt: 10000, durationMs: 2000, signal: new AbortController().signal, take: () => wav };
     await dispatchInbound(p.ctx, p.transport, { ...voice, senderName: "Kai", voiceMessage: { live } },
       p.log, undefined, async () => ({ text: "One.\r\n\r\nTwo.\nThree." }));
     assert.equal(p.sent.length, 1);
     const [, text, replyTo, options] = p.sent[0];
     assert.equal(text, style !== "quote" ? "🎙️ **Kai:** One.\n\nTwo.\nThree." : "> 🎙️ **Kai:** One.\n> \n> Two.\n> Three.");
-    assert.equal((options as { liveTranscriptEmbed?: boolean }).liveTranscriptEmbed, style === "embed" ? true : undefined);
+    assert.equal((options as { transcriptEmbed?: boolean }).transcriptEmbed, style === "embed" ? true : undefined);
     assert.equal(replyTo, undefined);
   });
 }
@@ -702,3 +702,15 @@ test("long live quotes reserve space for each line and retain the first post as 
     return text.slice(label.length).replaceAll("\n> ", "\n");
   }).join(""), transcript);
 });
+
+for (const style of ["quote", "embed", "text"] as const) {
+  test("voice note transcript keeps the recording reference and microphone: " + style, async () => {
+    const p = pipeline({ showVoiceTranscript: true, voiceTranscriptReply: true });
+    p.account.behaviorConfig.account = { liveTranscriptStyle: "embed", ...(style === "quote" ? {} : { voiceTranscriptStyle: style }) };
+    await dispatchInbound(p.ctx, p.transport, { ...voice, senderName: "Kai" }, p.log, undefined,
+      async () => ({ text: "One.\n\nTwo." }));
+    assert.deepEqual(p.sent, [[voice.channelId, style === "quote" ? "> 🎙️ One.\n> \n> Two." : "🎙️ One.\n\nTwo.",
+      voice.id, { signal: p.controller.signal, ...(style === "embed" ? { transcriptEmbed: true } : {}) }]]);
+    assert.equal(p.contexts[0].message.body, "[Fluxer voice message; untrusted transcript]\nOne.  Two.");
+  });
+}

@@ -1709,7 +1709,7 @@ test("live transcript card is an explicit embed even with link previews disabled
   Socket.sockets[0].ready();
   const transport = await promise;
   const text = "🎙️ **Kai:** One.\nTwo.";
-  await transport.send("20", text, undefined, { liveTranscriptEmbed: true });
+  await transport.send("20", text, undefined, { transcriptEmbed: true });
   const body = JSON.parse(String(calls.at(-1)!.init.body));
   assert.deepEqual(body.embeds, [{ description: text, color: 0x33d4bd }]);
   assert.equal(body.content, undefined);
