@@ -10,7 +10,7 @@ import { channel } from "../src/identity.ts";
 const policy = { enabled: true, guildId: "11", channelId: "22", agentId: "demo", mediaOrigin: "wss://rtc.invalid" } as const;
 const targetId = "A".repeat(32);
 const noop = () => {};
-function fixture(t: TestContext) {
+function fixture(t: TestContext, speech = false) {
   const events: string[] = [];
   const lifetime = new AbortController();
   const finished = Promise.withResolvers<boolean>();
@@ -25,13 +25,14 @@ function fixture(t: TestContext) {
     get session() { return state.session; },
     send({ op, d }) {
       assert.equal(op, 4);
-      assert.ok(d.self_mute && !d.self_video && d.mutation_id);
+      assert.ok((speech || d.self_mute) && !d.self_video && d.mutation_id);
       if (state.reject) return dispatch("VOICE_STATE_ACK", { mutation_id: d.mutation_id, error_code: 1 });
       if (!d.connection_id) {
         events.push("join");
         dispatch("VOICE_SERVER_UPDATE", { endpoint: state.endpoint, token: "secret" });
       } else {
         assert.equal(d.connection_id, "conn");
+        if (speech && d.channel_id) events.push([d.self_mute, d.self_stream].join(":"));
         events.push(d.channel_id === null ? "leave" : d.self_stream ? "announce" : "stop");
         dispatch("VOICE_STATE_UPDATE", d);
       }
@@ -47,6 +48,15 @@ function fixture(t: TestContext) {
     async media(fail) {
       state.fail = fail;
       return {
+        async play(_pcm, signal) {
+          signal.throwIfAborted();
+          events.push("audio");
+          if (state.hold) {
+            state.waitForFrame.resolve();
+            await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+            signal.throwIfAborted();
+          }
+        },
         async connect(url, token) {
           assert.equal(url, "wss://rtc.invalid/");
           assert.equal(token, "secret");
@@ -599,4 +609,39 @@ test("leave edits one reply in the invoking chat only after confirmation", { ski
         : ["23", "555", mode === "failed" ? "Fluxer voice action unavailable or unconfirmed." : "👋 Left <#22>."],
     ], mode);
   }
+});
+
+test("playout unmutes only for speech and keeps active screen sharing", async t => {
+  const f = fixture(t, true);
+  const call = f.create();
+  await call.run("start", noop);
+  await call.play(Buffer.alloc(480), f.lifetime.signal);
+  assert.deepEqual(f.events.slice(-5), ["false:true", "announce", "audio", "true:true", "announce"]);
+  assert.equal(call.status().phase, "sharing");
+});
+
+test("cancelled speech remutes; a stale turn cannot publish again", async t => {
+  const f = fixture(t, true);
+  const call = f.create();
+  await call.run("join", noop);
+  const consent = new AbortController();
+  f.state.hold = true;
+  const playing = call.play(Buffer.alloc(480), consent.signal);
+  await f.state.waitForFrame.promise;
+  await assert.rejects(call.play(Buffer.alloc(480), consent.signal));
+  consent.abort();
+  await assert.rejects(playing);
+  await assert.rejects(call.play(Buffer.alloc(480), consent.signal));
+  assert.deepEqual(f.events.slice(-5), ["false:false", "stop", "audio", "true:false", "stop"]);
+  assert.equal(call.status().phase, "joined");
+});
+
+test("refused unmute closes the connection without audio", async t => {
+  const f = fixture(t, true);
+  const call = f.create();
+  await call.run("join", noop);
+  f.state.reject = true;
+  await assert.rejects(call.play(Buffer.alloc(480), f.lifetime.signal));
+  assert.equal(f.events.includes("audio"), false);
+  assert.equal(call.signal.aborted, true);
 });

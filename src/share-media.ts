@@ -1,3 +1,4 @@
+import { playback } from "./live-playback.ts";
 import { microphone } from "./live-voice.ts";
 import { createRequire } from "node:module";
 import type { Bridge, Capture, Check } from "./share-call.ts";
@@ -112,6 +113,7 @@ export function browserBridge(port: number, sessionKey: string): Bridge {
       });
       return {
         listen: microphone(room, rtc),
+        play: playback(room, rtc, fail),
         connect: (url, token) => room.connect(url, token, { autoSubscribe: false, dynacast: false }),
         watchParticipants(update) {
           const snapshot = () => update(room.remoteParticipants.keys());

@@ -98,7 +98,7 @@ A denied or unconfirmed action is not retried through the agent.
   needed and shares a new blank tab. Use the regular browser tool with the returned
   `targetId`, host and profile `openclaw` to navigate. Everyone watching, including
   late joiners, can see the tab and subsequent navigation. Never open sensitive pages.
-  No desktop, microphone, camera, audio track or remote control is shared.
+  Screen sharing itself sends no desktop, microphone, camera, audio track or remote control.
 - `status` reports local state, not viewer reception. `stop` ends video but stays in
   the call. `leave` ends both. Close the dedicated tab when done; stopping does not
   close browser work. Closing the tab during sharing ends the call. So do capture
@@ -149,8 +149,8 @@ Example: leave after 30 seconds in one room, but only stop video elsewhere.
 Disabled by default. Configure OpenClaw audio transcription as for incoming voice
 notes. Add `"liveSpeakerId": "789"` to the bot's existing `browserShare`
 object, using the consenting human's Fluxer user ID. This reuses the configured
-room, muted connection and owner-only join, not a second bot. It does not publish
-any audio. Only use in a dedicated room with informed participants. A microphone
+room and owner-only join, not a second bot. The bot joins muted and does not
+publish audio by default. Only use in a dedicated room with informed participants. A microphone
 can pick up other voices. Consider the transcription provider, chat visibility
 and the agent's tool privileges before enabling it.
 
@@ -168,6 +168,34 @@ and the agent's tool privileges before enabling it.
 4. Send `@Bot /unlisten` to revoke without ending video or the call. Owner
    `/leave` ends both. Leaving, losing the track or changing connection requires
    a new opt-in. Pending audio is discarded; prior processing cannot be undone.
+
+### Replies to live speech
+
+Set `behavior.liveVoiceOutput` at the desired scope, for example
+`communities.<guildId>.rooms.<voiceChannelId>.behavior.liveVoiceOutput`.
+Only ordinary final answers to live microphone turns use this setting.
+It does not reroute voice notes, explicit attachments, commands or tools.
+
+- `text` (default): post the answer in the room chat.
+- `voice`: send one native voice note in the room chat.
+- `call`: play synthesized speech in the call without posting the answer.
+- `both`: post the text and play speech in the call, without an extra voice note.
+
+Chat replies follow the room's reply policy. Transcript visibility is independent.
+Spoken modes require OpenClaw speech synthesis and FFmpeg. They reuse automatic
+speech when supplied, otherwise request the configured voice even if automatic
+TTS is off. This can send answer text to the configured provider and incur its
+normal costs. Each clip is limited to 180 seconds and 10 MiB. A speech failure
+does not redirect a call-only answer into chat. With `both`, text goes first.
+
+For `call` and `both`, grant the bot permission to speak. Everyone in the
+call, including late arrivals, can hear the answer. Use headphones to avoid
+feeding the answer back into your microphone. The bot temporarily unmutes its
+own connection, publishes synthesized audio (never a local microphone), then
+remutes. Stop listening or leave to cancel playback. Wait for the answer to
+finish before starting or stopping a screen share.
+
+### Live transcripts
 
 To show live transcripts, enable `showVoiceTranscript`. Set
 `behavior.liveTranscriptStyle` to `quote` (default, a Markdown block quote),

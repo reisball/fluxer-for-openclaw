@@ -497,3 +497,23 @@ test("voice note style inherits independently in rooms and DMs", () => {
   assert.equal(resolve("44", true).voiceTranscriptStyle, "quote");
   assert.equal(resolve("32").liveTranscriptStyle, "embed");
 });
+
+test("live output defaults to text and inherits through every voice scope", () => {
+  assert.equal(namedAccount({}, {}).liveVoiceOutput, "text");
+  const account = namedAccount({ liveVoiceOutput: "call" }, {
+    behavior: { liveVoiceOutput: "both" },
+    communities: { "11": {
+      behavior: { liveVoiceOutput: "text" },
+      channelClasses: { voice: { liveVoiceOutput: "voice" } },
+      categories: { "22": { behavior: { liveVoiceOutput: "call" } } },
+      rooms: { "33": { behavior: { liveVoiceOutput: "both" } } },
+    } },
+  });
+  const resolve = (guildId: string, channelId: string, metadata?: { kind: "voice"; categoryId?: string }) =>
+    behaviorOverrides(account.behaviorConfig, { guildId, channelId, metadata }).liveVoiceOutput;
+  assert.equal(resolve("12", "34"), "both");
+  assert.equal(resolve("11", "34"), "text");
+  assert.equal(resolve("11", "34", { kind: "voice" }), "voice");
+  assert.equal(resolve("11", "34", { kind: "voice", categoryId: "22" }), "call");
+  assert.equal(resolve("11", "33", { kind: "voice", categoryId: "22" }), "both");
+});

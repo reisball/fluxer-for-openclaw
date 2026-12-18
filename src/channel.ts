@@ -1,3 +1,4 @@
+import { liveWav } from "./live-output.ts";
 import { leaveNotice } from "./leave-notice.ts";
 import { InboundDiagnostic, failureReason, type FailureFields, type FailureReason } from "./inbound-diagnostics.ts";
 import { prepareMessageReactions } from "./message-reactions.ts";
@@ -14,7 +15,7 @@ import type { StoredAttachment } from "./inbound-attachments.ts";
 import { transcribeVoice, VoiceTranscriptionBusy } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
-import { deliverVoicePayload, resolveVoiceMediaLoadTimeoutSeconds, voiceMediaOptions } from "./outbound-voice.ts";
+import { inspectVoiceWav, deliverVoicePayload, resolveVoiceMediaLoadTimeoutSeconds, voiceMediaOptions } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import { OutboundAttachmentError } from "./outbound-attachment-error.ts";
 import { createStatusCard } from "./status-card.ts";
@@ -363,6 +364,7 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
     captionedFinalText: raw?.captionedFinalText === undefined ? false : raw.captionedFinalText,
     showVoiceTranscript: raw?.showVoiceTranscript === true,
     voiceTranscriptReply: raw?.voiceTranscriptReply === true,
+    liveVoiceOutput: raw?.liveVoiceOutput ?? "text",
     liveTranscriptStyle: transcriptStyle(raw?.liveTranscriptStyle),
     voiceTranscriptStyle: transcriptStyle(raw?.voiceTranscriptStyle),
     linkPreview: raw?.linkPreview === undefined ? true : raw.linkPreview,
@@ -1297,8 +1299,9 @@ async function dispatchInboundTurn(
     const recap = extensions?.recap === true;
     const sdk = toolPresentation && (mode === "progress" || answerPreview)
       ? await import("openclaw/plugin-sdk/channel-outbound") : undefined;
-    const captionFinal = account.captionedFinalText === true;
-    const holdFinalText = captionFinal && !command &&
+    const output = live ? account.liveVoiceOutput : undefined;
+    const captionFinal = !live && account.captionedFinalText === true;
+    const holdFinalText = (live && output !== "text") || captionFinal && !command &&
       await shouldHoldFinalVoiceText({ ...ctx, cfg: sender.cfg }, route, ctxPayload.media);
     if (abortSignal.aborted) return;
     // A media notice, transcript send, or SDK context build may have yielded
@@ -1364,9 +1367,19 @@ async function dispatchInboundTurn(
           deliver: async (payload: ReplyPayload, info?: { kind: string; adoptProgressDraft?: AdoptDraft }) => {
             if (abortSignal.aborted) return { visibleReplySent: false };
             if (info?.kind === "final") finalStarted = true;
-            const voice = payload.audioAsVoice === true;
-            const sources = voice ? [] : attachmentSources(payload);
-            if (info?.kind === "final" && info.adoptProgressDraft && card && !voice && !sources.length &&
+            // Intercept only normal terminal speech turns, not explicit media,
+            // tools, errors, reasoning, status notices or independent sends.
+            const replySdk = info?.kind === "final" && (live || answerPreview || captionFinal)
+              ? await import("openclaw/plugin-sdk/reply-payload") : undefined;
+            const speech = live && !payload.isError ? replySdk : undefined;
+            const generated = speech?.getReplyPayloadTtsSupplement(payload);
+            if (generated?.visibleTextAlreadyDelivered) return { visibleReplySent: false };
+            const liveReply = speech?.isReplyPayloadTerminalContent(payload) && !!payload.text?.trim() &&
+              (!!generated || (!payload.audioAsVoice && !attachmentSources(payload).length && !payload.interactive && !payload.presentation && !payload.channelData?.askUser));
+            const spoken = liveReply && (output === "call" || output === "both" || output === "voice");
+            const voice = !liveReply && payload.audioAsVoice === true;
+            const sources = voice || liveReply ? [] : attachmentSources(payload);
+            if (info?.kind === "final" && !spoken && info.adoptProgressDraft && card && !voice && !sources.length &&
                 !payload.isError && !payload.interactive && !payload.presentation && !payload.channelData?.askUser &&
                 await card.adopt(info.adoptProgressDraft)) {
               // This is the host's waiting payload, never a confirmed final
@@ -1374,9 +1387,9 @@ async function dispatchInboundTurn(
               hasConfirmedPost = true;
               return { visibleReplySent: true };
             }
-            const previewFinal = answerPreview && card && info?.kind === "final" && !voice && !sources.length &&
+            const previewFinal = !spoken && answerPreview && card && info?.kind === "final" && !voice && !sources.length &&
               !payload.isError && !payload.interactive && !payload.presentation && !payload.channelData?.askUser &&
-              !!payload.text?.trim() && (await import("openclaw/plugin-sdk/reply-payload")).isReplyPayloadTerminalContent(payload);
+              !!payload.text?.trim() && replySdk?.isReplyPayloadTerminalContent(payload);
             // A plain DM can also be interrupted between chunks. Keep its final
             // receipts independent of whether the card needs text for a recap.
             const finalReply = info?.kind === "final";
@@ -1434,9 +1447,25 @@ async function dispatchInboundTurn(
               return firstId;
             };
             try {
-              if (voice) {
+              if (live && spoken) {
+                if (output === "both") await sendPlainText(payload.text!);
+                const wav = await liveWav({
+                  text: payload.text!, cfg: sender.cfg, agentId: route.agentId, accountId,
+                }, abortSignal, transport, account.voiceMediaLoadTimeoutSeconds, generated ? payload : undefined);
+                abortSignal.throwIfAborted();
+                if (output === "voice") {
+                  const id = await transport.sendVoice(message.channelId, wav, inspectVoiceWav(wav, transport.voiceLimits),
+                    postReplyToId, { signal: abortSignal });
+                  afterSend(id, postReplyToId);
+                } else {
+                  if (!live.play) throw new Error("Live playback unavailable");
+                  await live.play(wav.subarray(44), abortSignal);
+                  // Playout has no chat message ID. Do not invent a receipt.
+                  if (output === "call") return { visibleReplySent: true };
+                }
+              } else if (voice) {
                 const supplement = captionFinal && info?.kind === "final" && payload.text?.trim()
-                  ? (await import("openclaw/plugin-sdk/reply-payload")).getReplyPayloadTtsSupplement(payload)
+                  ? replySdk?.getReplyPayloadTtsSupplement(payload)
                   : undefined;
                 const standaloneFinalText = !!supplement && !supplement.visibleTextAlreadyDelivered;
                 await deliverVoicePayload({

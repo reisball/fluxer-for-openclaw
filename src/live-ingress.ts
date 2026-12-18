@@ -1,3 +1,4 @@
+import type { Play } from "./live-playback.ts";
 import { behaviorOverrides } from "./behavior.ts";
 import { randomBytes } from "node:crypto";
 import type { FluxerMessage, Transport } from "./transport.ts";
@@ -7,9 +8,10 @@ import { acceptsChannel, acceptsCommunity, acceptsCommunitySender, isId, type Ac
 
 export type LiveInput = {
   signal: AbortSignal; startedAt: number; durationMs: number;
+  play?: Play;
   take(): Buffer | undefined;
 };
-type Call = { signal: AbortSignal; listen: Listen };
+type Call = { signal: AbortSignal; listen: Listen; play?: Play };
 
 // Only consume original MESSAGE_CREATE events. A model/tool invocation cannot
 // manufacture the speaker's opt-in. The bot must already be in this room.
@@ -91,6 +93,12 @@ export function liveIngress(transport: Transport, account: Account, current: () 
         // Keep only a key in the inbound queue, so revocation frees waiting audio.
         const live: LiveInput = {
           signal, startedAt: clip.startedAt, durationMs: clip.durationMs,
+          async play(pcm, turn) {
+            const active = AbortSignal.any([signal, turn]);
+            active.throwIfAborted();
+            if (!check() || !call.play) throw new Error("Inactive voice connection");
+            await call.play(pcm, active);
+          },
           take: takeOnce(pending, id, check),
         };
         enqueue({ id, guildId, channelId, senderId: userId, senderName: msg.senderName, senderIsBot: false,

@@ -14,6 +14,7 @@ export type Capture = { targetId: string; take(): Buffer | undefined; close(): v
 export type Video = { frame(jpeg: Buffer | undefined, check: Check): Promise<void>; close(): Promise<void> };
 export type Media = {
   listen?: Listen;
+  play?: import("./live-playback.ts").Play;
   connect(url: string, token: string): Promise<void>;
   watchParticipants(update: (ids: Iterable<string>) => void): () => void;
   publish(): Promise<Video>;
@@ -43,6 +44,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
   let pending: ReturnType<typeof Promise.withResolvers<Voice | undefined>> | undefined;
   let media: Media | undefined, video: Video | undefined, capture: Capture | undefined;
   let stream: AbortController | undefined;
+  let muted = true, switchingMute = false;
   let disconnected = false, joinSent = false, busy = false;
   let closing: Promise<boolean> | undefined;
   const current = () => !disconnected && !lifetime.aborted && gateway.getShard(0) === shard && shard.session === session;
@@ -85,7 +87,13 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       if (d.channel_id === null) pending?.resolve(undefined);
       return;
     }
-    if (d.channel_id !== channelId || d.self_mute !== true || d.self_video || d.p2p || d.suppress) return fail();
+    if (d.channel_id !== channelId || (d.self_mute !== muted && !switchingMute) || d.self_video || d.p2p || d.suppress) return fail();
+    if (!muted && d.mute) return fail();
+    if (switchingMute) {
+      if (!!d.self_stream !== (phase === "sharing")) return fail();
+      if (d.self_mute === muted) pending?.resolve(undefined);
+      return;
+    }
     if (phase === "announce" && d.self_stream === true) {
       phase = "sharing";
       pending?.resolve(undefined);
@@ -126,7 +134,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     shard!.send({ op: 4, d: {
       guild_id: guildId, channel_id: leaving ? null : channelId, mutation_id: mutation,
       ...(connection ? { connection_id: connection } : {}),
-      self_mute: true, self_deaf: false, self_video: false, self_stream: sharing,
+      self_mute: leaving || muted, self_deaf: false, self_video: false, self_stream: sharing,
     } });
   }
   async function join(guard: Check) {
@@ -218,7 +226,44 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
   const watch = setInterval(() => { try { check(); } catch { fail(); } }, 1000);
   const limit = setTimeout(fail, 30 * 60_000);
 
+  // Share and mute requests use one gateway mutation slot. Preserve video
+  // state during speech and never leave the bot unmuted after an error.
+  async function setMuted(value: boolean) {
+    switchingMute = true;
+    muted = value;
+    try {
+      await exchange(phase, () => { check(); send(phase === "sharing"); });
+    } catch {
+      fail();
+      throw new Error("Voice mute change unconfirmed");
+    } finally {
+      switchingMute = false;
+    }
+  }
   const call = {
+    async play(pcm: Buffer, consent: AbortSignal) {
+      check();
+      consent.throwIfAborted();
+      if (!media?.play || busy || closing || (phase !== "joined" && phase !== "sharing")) {
+        throw new Error("Live playback unavailable");
+      }
+      busy = true;
+      const timeout = AbortSignal.timeout(Math.ceil(pcm.length / 48) + deadline);
+      const active = AbortSignal.any([signal, consent, timeout]);
+      try {
+        await setMuted(false);
+        check();
+        active.throwIfAborted();
+        const player = media.play;
+        await untilAborted(AbortSignal.any([signal, timeout]), () => player(pcm, active));
+        active.throwIfAborted();
+      } finally {
+        try {
+          if (timeout.aborted) fail();
+          if (!signal.aborted) await setMuted(true);
+        } finally { busy = false; }
+      }
+    },
     listen: ((userId, consent, emit, failed) => {
       check();
       if (!media?.listen || userId === bot || config.liveSpeakerId !== userId ||
