@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { client, requireReady, tag, until } from "./client.mjs";
 import { previewPrompt, verifyPreview } from "./preview.mjs";
@@ -16,6 +17,8 @@ async function chat(env, key) {
   const c = await client(env, key);
   const turn = await echo(c, key === "cards" || key === "off");
   if (key === "cards" || key === "off") {
+    const count = await env.sessionStatusCalls(turn.input);
+    requireReady(Number.isSafeInteger(count) && count > 0);
     const cards = turn.frames.filter(f => /session status|working|⏳/i.test(f.text));
     assert.equal(cards.some(f => /session status/i.test(f.text)), key === "cards");
     if (key === "off") assert.equal(cards.length, 0);
@@ -42,7 +45,11 @@ async function menu(env, key, command) {
     assert.match(text, command === "model" ? /Choose a provider/i : new RegExp(command + (command === "think" ? "|thinking" : ""), "i"));
   }
   const controls = () => env.numbers(c.article(turn.reply.id));
-  await until(async () => (await controls()).length >= expected.length, 10000);
+  if (key === "off") {
+    assert.deepEqual(await controls(), []);
+    await sleep(2500);
+    await c.guard();
+  } else await until(async () => (await controls()).length >= expected.length, 10000);
   assert.deepEqual(await controls(), expected);
   const result = evidence(turn);
   if (key !== "off" && command === "verbose") {

@@ -40,6 +40,7 @@ export async function execute(env, suite, archive, sha, record) {
   await step("preflight", async () => {
     requireReady(["start", "restore", "installed", "open", "verify", "author", "ready"]
       .every(key => typeof env[key] === "function"));
+    if (order.includes("cards") || order.includes("off")) requireReady(typeof env.sessionStatusCalls === "function");
     if (order.includes("approvals")) {
       requireReady(env.inert?.isolated === true &&
         ["create", "bound", "decisions"].every(k => typeof env.inert[k] === "function"));
@@ -65,20 +66,20 @@ export async function execute(env, suite, archive, sha, record) {
         await record({ name, status: "BLOCKED" });
         continue;
       }
-      await step(name, async () => {
-        await checked(env, sha);
-        let evidence;
-        if (voice.includes(name)) {
-          requireReady(typeof env.voice?.cleanup === "function");
-          try {
-            evidence = await share(env, name);
-          } finally {
-            requireReady(await env.voice.cleanup() === true);
-          }
-        } else evidence = await cases[name](env);
-        await checked(env, sha);
-        return evidence;
-      });
+      let cleanup = false;
+      try {
+        await step(name, async () => {
+          await checked(env, sha);
+          cleanup = voice.includes(name);
+          const evidence = cleanup ? await share(env, name) : await cases[name](env);
+          await checked(env, sha);
+          return evidence;
+        });
+      } finally {
+        if (cleanup) await step(name + ".cleanup", async () => {
+          if (await env.voice.cleanup() !== true) throw new Error("Unconfirmed voice cleanup");
+        });
+      }
     }
   } finally {
     if (prepared) await step("restore", async () => {

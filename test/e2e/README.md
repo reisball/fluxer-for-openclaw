@@ -94,6 +94,10 @@ The private host provides these bounded functions, synchronous or async:
 
 - `ready(suite)`: read-only, true only after checking exclusive access, accounts,
   roles, current profiles, supported builds, empty drafts and recovery plan.
+- For chat and full runs, `sessionStatusCalls(input)` returns the number of
+  successful `session_status` calls from the runtime trace for that exact
+  input message ID. Never infer calls from chat text or another turn.
+  Missing evidence or zero calls blocks either working-card check.
 - `start(archive, sha)`: verify pinned bytes, acquire the lease, snapshot
   state and start the approved isolated candidate. For an already deployed
   test build only verify and acquire. `installed()` returns the independently
@@ -130,6 +134,7 @@ tool, never for fallback. `denied(input,user)` must prove policy rejection
 of a silently dropped non-owner command; silence alone never passes.
 `defaultPolicy()` confirms 10 s stop without leaving; `emptyStopMs(input)`
 reports observed last departure to stop for the same share, not a sleep.
+Each attempted voice scenario has a separate `.cleanup` result.
 `cleanup()` must reconcile only this scenario's calls/tabs, leave through
 the same owner session if necessary, disconnect test participants and
 verify idle and chat health, even on failure. Return true only on success.

@@ -54,6 +54,14 @@ test("isolated Chromium: autocomplete, fresh durable reply, wrong identity, draf
     await page.evaluate(() => globalThis.sessionStorage.clear());
   };
   await run("PASS");
+  const { cases } = await import("./cases.mjs");
+  const { Blocked } = await import("./client.mjs");
+  for (const count of [0, undefined, "1", 1]) {
+    env.sessionStatusCalls = id => { assert.equal(id, "10"); return count; };
+    if (count === 1) assert.equal((await cases.off(env)).reply, "11");
+    else await assert.rejects(cases.off(env), Blocked);
+    await page.evaluate(() => globalThis.sessionStorage.clear());
+  }
   verified = false;
   await run("BLOCKED");
   verified = true; draft = "not mine";
@@ -63,4 +71,42 @@ test("isolated Chromium: autocomplete, fresh durable reply, wrong identity, draf
   await run("FAIL");
   duplicate = false; restored = false;
   await run("PASS");
+});
+
+test("standard adapter binds the browser context, user and destination and restores once", async () => {
+  const { webFixture } = await import("./web.mjs");
+  const { client } = await import("./client.mjs");
+  const { chromium } = await import("playwright-core");
+  let restores = 0;
+  const launch = async opts => {
+    const browser = await chromium.launch(opts);
+    return {
+      async newContext() {
+        const context = await browser.newContext({ offline: true });
+        await context.route("**/*", route => route.fulfill({ contentType: "text/html", body:
+          '<div id="account" data-user="1">QA</div><div id="target">QA</div><div id="box" contenteditable="true">draft</div>' }));
+        return context;
+      },
+      close: () => browser.close(),
+    };
+  };
+  const env = webFixture({ launch }, {
+    browser: process.env.QA_BROWSER || "chrome",
+    origin: "https://example.invalid", bot: { id: "4" },
+    accounts: { viewer: { id: "1", storageState: "unused", account: "#account" } },
+    rooms: { commands: { guild: "2", channel: "3", composer: "#box", destination: "#target" } },
+    selectors: { userId: "data-user" },
+  }, { start() {}, verify: () => true, restore() { restores++; return true; } });
+  await env.start();
+  try {
+    const c = await client(env, "commands");
+    await assert.rejects(c.send("not sent"));
+    assert.equal(await c.page.locator("#box").innerText(), "draft");
+    await c.page.locator("#account").evaluate(el => { el.dataset.user = "4"; });
+    await assert.rejects(c.guard());
+    await c.page.locator("#account").evaluate(el => { el.dataset.user = "1"; });
+    await c.page.locator("#target").evaluate(el => el.remove());
+    await assert.rejects(c.guard());
+  } finally { assert.equal(await env.restore(), true); }
+  assert.equal(restores, 1);
 });
