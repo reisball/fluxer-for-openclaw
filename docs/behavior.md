@@ -28,16 +28,16 @@ The bot’s settings are at `channels.fluxer-for-openclaw` for the default bot a
 | `linkPreview` | `true` | [Replies and previews](#reply-links-and-quoted-text) |
 | `includeReplyContext` | `false` | [Replies and previews](#reply-links-and-quoted-text) |
 | `ackReaction`, `ackReactionScope`, `statusReactions.enabled` | OpenClaw message settings | [Automatic message reactions](reactions.md#automatic-reactions) |
-| `fluxer.toolProgressMessages` | Unset (automatic) | [Live status cards](streaming.md) |
-| `streaming.mode` | `off` | [Live status cards](streaming.md) |
-| `fluxer.plan` | `true` | [Plan steps and explanations](streaming.md#fluxer-options) |
-| `fluxer.minimal`, `fluxer.delegated` | `false` | [Activity and subtask counts](streaming.md#fluxer-options) |
-| `fluxer.status.mode` | `headline` | [Rolling status list](streaming.md#rolling-status-list) |
-| `fluxer.toolStatusIcons`, `fluxer.patchSummary`, `fluxer.clock`, `fluxer.model`, `fluxer.reply`, `fluxer.recap` | `false` | [Live status cards](streaming.md) |
+| `fluxer.toolProgressMessages` | Unset (automatic) | [Live status cards](live-status-cards.md) |
+| `streaming.mode` | `off` | [Live status cards](live-status-cards.md) |
+| `fluxer.plan` | `true` | [Plan steps and explanations](live-status-cards.md#fluxer-options) |
+| `fluxer.minimal`, `fluxer.delegated` | `false` | [Activity and subtask counts](live-status-cards.md#fluxer-options) |
+| `fluxer.status.mode` | `headline` | [Rolling status list](live-status-cards.md#rolling-status-list) |
+| `fluxer.toolStatusIcons`, `fluxer.patchSummary`, `fluxer.clock`, `fluxer.model`, `fluxer.reply`, `fluxer.recap` | `false` | [Live status cards](live-status-cards.md) |
 | `fluxer.reactionMenus.enabled` | `false` | [Reaction menus](commands.md#reaction-menus) |
 | `fluxer.reactionMenus.model`, `think`, `reasoning`, `verbose` | `true` when menus are enabled | [Choose commands](commands.md#reaction-menus) |
 | `fluxer.reactionMenus.timeoutSeconds` | `120` | [Time per menu page](commands.md#reaction-menus) |
-| `fluxer.summary.enabled`, `fluxer.summary.placement` | `true`, `append` | [Live status cards](streaming.md) |
+| `fluxer.summary.enabled`, `fluxer.summary.placement` | `true`, `append` | [Live status cards](live-status-cards.md) |
 | `voice.stopShareWhenAlone`, `voice.leaveWhenAlone`, `voice.aloneTimeoutSeconds` | `true`, `false`, `10` | [Empty voice channels](media.md#when-the-last-person-leaves); not DM overrides |
 | `showVoiceTranscript`, `voiceTranscriptReply`, `captionedFinalText` | `false` | [Voice notes and transcripts](media.md#use-voice-notes-and-transcripts) |
 
@@ -90,7 +90,7 @@ The [usual reply rules](#reply-links-and-quoted-text) apply to automatic text, f
 
 ## Reply links and quoted text
 
-Every setting in this section is a [behavior field](#chat-behavior-and-replies). The three settings in the table below also work as flat bot settings. [Live status cards](streaming.md) use behavior scopes only. Typing indicators run during dispatch independently of cards. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.
+Every setting in this section is a [behavior field](#chat-behavior-and-replies). The three settings in the table below also work as flat bot settings. [Live status cards](live-status-cards.md) use behavior scopes only. Typing indicators run during dispatch independently of cards. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.
 
 If a final text reply stops between chunks, Fluxer reports the confirmed message IDs to OpenClaw as a partial delivery. This also applies to DMs with cards off. Missing chunks are not automatically resent.
 

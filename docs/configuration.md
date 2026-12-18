@@ -27,14 +27,14 @@ Browse the [documentation index](README.md) or jump directly to a setting below.
 - <a name="what-behavior-settings-do-not-change"></a>[What behavior settings do not change](behavior.md#what-behavior-settings-do-not-change)
 - <a name="example-a-project-community"></a>[Example: a project community](behavior.md#example-project-community)
 
-## Streaming and live status cards
+## Live status cards
 
-- <a name="live-status-cards"></a>[Live status cards](streaming.md)
-- <a name="partial-answers"></a>[Partial answers](streaming.md#partial-answers)
-- <a name="block-previews"></a>[Block previews](streaming.md#block-previews)
-- <a name="progress-cards"></a>[Progress cards](streaming.md#progress-cards)
-- <a name="fluxer-options"></a>[Fluxer options](streaming.md#fluxer-options)
-- <a name="rolling-status-list"></a>[Rolling status list](streaming.md#rolling-status-list)
+- [Live status cards](live-status-cards.md)
+- <a name="partial-answers"></a>[Partial answers](live-status-cards.md#partial-answers)
+- <a name="block-previews"></a>[Block previews](live-status-cards.md#block-previews)
+- <a name="progress-cards"></a>[Progress cards](live-status-cards.md#progress-cards)
+- <a name="fluxer-options"></a>[Fluxer options](live-status-cards.md#fluxer-options)
+- <a name="rolling-status-list"></a>[Rolling status list](live-status-cards.md#rolling-status-list)
 
 ## Commands and reaction menus
 

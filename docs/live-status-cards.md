@@ -1,8 +1,10 @@
-# Streaming and live status cards
+# Live status cards
 
 [Documentation](README.md)
 
 [Partial answers](#partial-answers) · [Block previews](#block-previews) · [Progress cards](#progress-cards) · [Fluxer options](#fluxer-options) · [Rolling status list](#rolling-status-list)
+
+While the bot works, it can show a live status card or an editable preview of its answer in chat.
 
 If your configuration uses `statusCard*` settings, follow the [migration steps](migration.md#migrate-status-cards).
 
