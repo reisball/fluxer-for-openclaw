@@ -199,6 +199,8 @@ export async function share({ gateway, room, bot, guild, channel, mediaOrigin,
     await cleanup("disconnect", () => room.disconnect());
     if (!gatewayLost) await cleanup("destroy", () => gateway.destroy());
     gateway.off("dispatch", onDispatch);
+    // Closing an opening socket can emit an error after this single-use manager is destroyed.
+    gateway.on("error", () => {});
     for (const name of ["close", "error", "resumed"]) gateway.off(name, loseGateway);
     for (const name of lost) room.off(name, fail);
     room.off(RoomEvent.LocalTrackUnpublished, revoked);

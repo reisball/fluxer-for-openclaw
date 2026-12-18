@@ -19,6 +19,11 @@ function fixture(options = {}) {
     readyState = 1;
     constructor() {
       super();
+      if (options.opening) {
+        this.readyState = 0;
+        queueMicrotask(() => options.opening(this));
+        return;
+      }
       const receive = message => this.emit("message", JSON.stringify(message));
       let seq = 0;
       dispatch = (t, d) => receive({ op: 0, t, d, s: ++seq });
@@ -80,6 +85,19 @@ function fixture(options = {}) {
   });
   return { run, events, updates, connections, tracks };
 }
+
+test("aborting an opening socket tolerates a late handshake error after destruction", async () => {
+  const controller = new AbortController();
+  let socket;
+  const f = fixture({ signal: controller.signal, opening(ws) {
+    socket = ws;
+    controller.abort();
+  } });
+  await assert.rejects(f.run(), { message: "Failed: ready" });
+  assert.deepEqual(f.events, ["disconnect", "destroy"]);
+  assert.deepEqual(f.updates, []);
+  assert.doesNotThrow(() => socket.emit("error", new Error("handshake cancelled")));
+});
 
 test("generated frames move and wrap", () => {
   const first = testFrame(0);

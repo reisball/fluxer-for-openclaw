@@ -40,6 +40,7 @@ The probe stops publishing, clears the flag, waits five seconds in the room,
 then requests a scoped leave. Expect connected → sharing → stopped → left.
 
 Ctrl-C requests cleanup. A failed stage or missing confirmation fails the run.
+An interrupted handshake reports the failed stage even if the socket errors after shutdown.
 Gateway loss stops the probe rather than replaying voice mutations on reconnect.
 A stalled native call can require the 90-second process cutoff. On failure check
 the room and server state before retrying; local cleanup cannot prove remote leave.
