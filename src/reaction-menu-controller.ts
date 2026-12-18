@@ -15,12 +15,25 @@ export function sameMenuSession(a: MenuOwner, b: MenuOwner) {
 
 export function createReactionMenuController<Opening>(deps: {
   signal: AbortSignal;
+  botId: string;
+  addReaction(channelId: string, messageId: string, emoji: string): Promise<void>;
   resolve(source: MenuSource, stage: MenuStage, interaction: { opening: Opening } | { reaction: FluxerReaction; expected: MenuOwner }): Promise<ResolvedMenu | undefined>;
   send(source: MenuSource, text: string, notice?: string): Promise<string>;
   apply(reaction: FluxerReaction, stage: MenuStage, value: string, expected: MenuOwner, source: MenuSource): Promise<void>;
   onReactionError?(source: MenuSource, error: unknown): Promise<void>;
 }) {
   const registry = createReactionMenus<string, MenuPage>();
+
+  async function addPageReactions(channelId: string, messageId: string, emojis: Iterable<string>) {
+    for (const emoji of emojis) {
+      if (deps.signal.aborted || !registry.isActive(messageId)) return;
+      try {
+        await deps.addReaction(channelId, messageId, emoji);
+      } catch {
+        // A missing reaction can still be added manually by the requester.
+      }
+    }
+  }
 
   async function show(page: MenuPage, menu: ResolvedMenu) {
     const { source } = page;
@@ -34,7 +47,10 @@ export function createReactionMenuController<Opening>(deps: {
     }
     try {
       const id = await deps.send(source, `${menu.title}\n\n${rendered.text}`, menu.notice);
-      if (!deps.signal.aborted) slot.add(id, menu.owner, rendered.actions, page);
+      if (!deps.signal.aborted && slot.add(id, menu.owner, rendered.actions, page)) {
+        // Register before the first click and keep REST latency off the inbound queue.
+        void addPageReactions(source.channelId, id, rendered.actions.keys());
+      }
     } finally {
       slot.release();
     }
@@ -49,7 +65,7 @@ export function createReactionMenuController<Opening>(deps: {
       return menu ? show({ source, stage, index: 0 }, menu) : false;
     },
     async react(reaction: FluxerReaction) {
-      if (deps.signal.aborted) return;
+      if (deps.signal.aborted || reaction.userId === deps.botId) return;
       const claimed = registry.claim(reaction.messageId, reaction, source =>
         reaction.guildId === undefined || reaction.guildId === source.source.guildId);
       if (!claimed?.context) return;

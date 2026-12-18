@@ -28,6 +28,14 @@ export function reactionMenuPage<T>(choices: readonly MenuChoice<T>[], index = 0
 export function createReactionMenus<T, Context = undefined>(ttlMs = 120_000, now = Date.now) {
   const active = new Map<string, { owner: MenuOwner; actions: ReadonlyMap<string, Selection<T>>; context?: Context; expiresAt: number }>();
   let pending = 0;
+  function getActive(messageId: string) {
+    const menu = active.get(messageId);
+    if (menu && menu.expiresAt <= now()) {
+      active.delete(messageId);
+      return;
+    }
+    return menu;
+  }
   function reserve(timeoutSeconds?: number) {
     const t = now();
     for (const [id, menu] of active) if (menu.expiresAt <= t) active.delete(id);
@@ -51,16 +59,13 @@ export function createReactionMenus<T, Context = undefined>(ttlMs = 120_000, now
   }
   return {
     reserve,
+    isActive(messageId: string) { return getActive(messageId) !== undefined; },
     add(messageId: string, owner: MenuOwner, actions: ReadonlyMap<string, Selection<T>>, context?: Context) {
       return reserve()?.add(messageId, owner, actions, context) ?? false;
     },
     claim(messageId: string, actor: { channelId: string; userId: string; emoji: string }, accept?: (context: Context) => boolean) {
-      const menu = active.get(messageId);
+      const menu = getActive(messageId);
       if (!menu) return;
-      if (menu.expiresAt <= now()) {
-        active.delete(messageId);
-        return;
-      }
       if (menu.owner.channelId !== actor.channelId || menu.owner.userId !== actor.userId) return;
       const selection = menu.actions.get(numbers.find(n => n.replaceAll("\uFE0F", "") === actor.emoji.replaceAll("\uFE0F", "")) ?? "");
       if (!selection || (accept && (menu.context === undefined || !accept(menu.context)))) return;

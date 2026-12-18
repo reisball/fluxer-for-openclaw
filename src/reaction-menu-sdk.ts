@@ -116,6 +116,8 @@ export function createFluxerReactionMenus(ctx: any, transport: Transport, log: R
 
   const controller = createReactionMenuController<FluxerMenuRequest>({
     signal: transport.signal,
+    botId: transport.botId,
+    addReaction: (channelId, messageId, emoji) => transport.setOwnReaction(channelId, messageId, emoji, false),
     async resolve(source, stage, interaction) {
       const result = await authorizedTarget(source, stage, interaction);
       if (!result) return;
