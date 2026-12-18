@@ -2,7 +2,7 @@
 
 This is a standalone experiment, **not** a plugin feature. Nothing in the plugin
 imports it. Run from this directory on Node 24 with LiveKit RTC native bindings
-available. No browser, desktop capture, actual camera, microphone, audio track,
+available. No desktop capture, actual camera, microphone, audio track,
 subscriptions to remote media, control channel or preview endpoint is needed.
 
 ## Offline
@@ -57,5 +57,38 @@ Record client/server versions, effective rights and each result separately:
 4. In an isolated test room, repeat with forced disconnect and revoked STREAM.
    Verify no continued frames or unattended rejoin; check server-side cleanup.
 
-Only after viewer success consider feeding a dedicated OpenClaw browser
-screencast into the source. Never fall back to another tab or desktop.
+## Live tab demo (after the pattern works)
+
+The browser side uses the public OpenClaw GatewayClient and
+[POST /screencast](https://docs.openclaw.ai/tools/browser-control#screencast-stream)
+on the managed host profile `openclaw`. It needs a paired operator authorized
+for browser.request and a loopback Gateway on port 18789. Launch the producer
+from a directory where the installed OpenClaw SDK resolves, with SPIKE pointing
+to this directory. Use a fresh, agent-owned Chromium tab at https://example.com/
+and its full raw target ID. No implicit current tab or reattachment. The only
+other permitted test page is https://example.org/. Do not enter private data.
+
+```sh
+node --input-type=module -e '
+  import { GatewayClient } from "openclaw/plugin-sdk/gateway-runtime";
+  const { capture } = await import(process.env.SPIKE + "/capture.mjs");
+  try { await capture(GatewayClient, process.env.TEST_TAB_ID); }
+  catch { process.exitCode = 1; }
+' | (cd "$SPIKE" && node run.mjs --tab 3<&0 < /path/to/protected-token)
+```
+
+The example assumes both processes run on the same host. For separate hosts,
+carry only the producer's binary stdout over an authenticated pipe. Keep the
+bot token on the receiving host. fd 3 must be a pipe or socket. Records are a
+big-endian unsigned 32-bit length followed by JPEG bytes. Only a zero length
+record signals normal tab/profile closure; other EOF is an error. The sender
+drops superseded frames, strips metadata and never sends the ticket. The receiver
+scales to 1280×720 and repeats the last frame for static pages. The demo is
+bounded to 55 seconds of frames or a 60-second capture deadline. Close the tab
+earlier to test normal stop. No production command or remote control is added.
+
+Change a visible heading and background, navigate between the two pages in
+the same tab, and verify both transitions in the viewing client. Close the
+source while another tab is open. Verify the stream stops without switching
+tabs, followed by departure. Record viewer dimensions, latency and resource
+use; distinguish this from a general-purpose sharing or performance guarantee.

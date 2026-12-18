@@ -1,3 +1,4 @@
+import { Socket } from "node:net";
 import { readFileSync } from "node:fs";
 import { WebSocketManager } from "@fluxerjs/ws";
 import { Room, dispose } from "@livekit/rtc-node";
@@ -17,8 +18,8 @@ function settings(env) {
 
 async function run() {
   const mode = process.argv[2];
-  if (!["--screen", "--camera"].includes(mode) || process.argv.length !== 3 || process.stdin.isTTY) {
-    console.error("Choose --screen or --camera and supply a dedicated bot token on stdin.");
+  if (!["--screen", "--camera", "--tab"].includes(mode) || process.argv.length !== 3 || process.stdin.isTTY) {
+    console.error("Choose --screen, --camera or --tab and supply a dedicated bot token on stdin.");
     process.exitCode = 2;
     return;
   }
@@ -45,8 +46,18 @@ async function run() {
     token, debug: false, version: "1", shardCount: 1, e2eeCapable: false,
     rest: { get: async () => ({ url: config.gatewayUrl, shards: 1 }) },
   });
-  await share({ ...config, gateway, room: new Room(), camera: mode === "--camera",
-    signal: controller.signal, report: step => console.log(step) });
+  let input;
+  try {
+    let publish;
+    if (mode === "--tab") {
+      const { tabSource } = await import("./tab-source.mjs");
+      input = new Socket({ fd: 3, readable: true, writable: false });
+      publish = await tabSource(input, controller.signal);
+    }
+    await share({ ...config, gateway, room: new Room(), camera: mode === "--camera",
+      signal: controller.signal, report: step => console.log(step), publish,
+      frames: input ? 550 : 300 });
+  } finally { input?.destroy(); }
 }
 
 try { await run(); }

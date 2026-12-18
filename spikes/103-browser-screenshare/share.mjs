@@ -24,6 +24,11 @@ export function testFrame(index) {
 }
 
 export async function publishPattern(room, camera = false) {
+  const video = await publishVideo(room, camera, width, height);
+  return { frame: index => video.capture(testFrame(index)), close: video.close };
+}
+
+export async function publishVideo(room, camera, width, height) {
   const source = new VideoSource(width, height);
   let track;
   try {
@@ -33,7 +38,7 @@ export async function publishPattern(room, camera = false) {
       source: camera ? TrackSource.SOURCE_CAMERA : TrackSource.SOURCE_SCREENSHARE, simulcast: false,
     }));
     return {
-      frame: index => source.captureFrame(testFrame(index)),
+      capture: frame => source.captureFrame(frame),
       async close() {
         try { await participant.unpublishTrack(pub.sid, false); }
         finally { await track.close(); }
@@ -174,7 +179,7 @@ export async function share({ gateway, room, bot, guild, channel, mediaOrigin,
     report("sharing");
     for (let i = 0; i < frames; i++) {
       stopped.throwIfAborted();
-      video.frame(i);
+      if (await video.frame(i, stopped) === false) break;
       await sleep(interval, undefined, { signal: stopped });
     }
     phase = "unpublish";
