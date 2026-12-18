@@ -77,9 +77,25 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
             abort?.throwIfAborted();
             current();
             if (info?.kind !== "voice" || lookup(accountId)?.share) throw new Error("Voice channel unavailable or busy");
-            const port = config().gateway?.port ?? 18789;
+            const { resolveGatewayPort } = await import("openclaw/plugin-sdk/gateway-config-runtime");
+            const localPort = () => {
+              const cfg = config();
+              const port = resolveGatewayPort(cfg);
+              if (cfg.gateway?.mode === "remote" || cfg.gateway?.tls?.enabled || process.env.OPENCLAW_GATEWAY_URL?.trim() ||
+                  !Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Expected a local Gateway");
+              return port;
+            };
+            const port = localPort();
+            const checkEndpoint = () => {
+              current();
+              if (localPort() !== port) throw new Error("Gateway endpoint changed");
+            };
+            ctx.assertInvocationCurrent();
+            abort?.throwIfAborted();
+            checkEndpoint();
+            if (lookup(accountId)?.share) throw new Error("Voice channel busy");
             const call = createCall(transport.voiceGateway(), transport.botId, policy, transport.signal,
-              bridge(port, sessionKey), current, confirmed => {
+              bridge(port, sessionKey), checkEndpoint, confirmed => {
                 if (run.share?.call === call) run.share = undefined;
                 if (!confirmed) api.logger.warn("fluxer_voice_cleanup_unconfirmed");
               });

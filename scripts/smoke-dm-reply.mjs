@@ -212,6 +212,10 @@ const registry = createEmptyPluginRegistry();
 registry.channels.push({ pluginId: channel, plugin: nativePlugin, source: join(staged, "dist/index.js") });
 if (finalRouting) {
   entry.register({ registrationMode: "full", config: cfg, registerChannel() {},
+    registerTool(_tool, options) {
+      assert.equal(options.name, "fluxer_browser_share");
+      assert.equal(options.optional, true);
+    },
     on(hookName, handler) { registry.typedHooks.push({ pluginId: channel, hookName, handler }); } });
   const { initializeGlobalHookRunner } = await sdk("hook-runtime");
   initializeGlobalHookRunner(registry);

@@ -241,12 +241,23 @@ test("SDK tool: owner, account, agent, caller lifetime and session are all requi
     signal: f.lifetime.signal, botId: "99", voiceGateway: () => f.gateway,
     async resolveCommunityChannelMetadata() { return { kind: "voice" }; },
   } };
-  let factory;
+  const previous = process.env.OPENCLAW_GATEWAY_PORT;
+  const previousUrl = process.env.OPENCLAW_GATEWAY_URL;
+  t.after(() => {
+    if (previous === undefined) delete process.env.OPENCLAW_GATEWAY_PORT;
+    else process.env.OPENCLAW_GATEWAY_PORT = previous;
+    if (previousUrl === undefined) delete process.env.OPENCLAW_GATEWAY_URL;
+    else process.env.OPENCLAW_GATEWAY_URL = previousUrl;
+  });
+  config.gateway = { mode: "local", port: 18789 };
+  process.env.OPENCLAW_GATEWAY_PORT = "18923";
+  delete process.env.OPENCLAW_GATEWAY_URL;
+  let factory, viewerPort;
   registerBrowserShare({ config, registerTool(value, options) {
     assert.equal(options.optional, true);
     assert.equal(value.contextVersion, 2);
     factory = value;
-  } }, () => run, () => f.bridge);
+  } }, () => run, port => { viewerPort = port; return f.bridge; });
   const ctx = { senderIsOwner: true, agentId: "demo", sessionKey: "agent:demo:main", assertInvocationCurrent: noop };
   for (const override of [{ senderIsOwner: false }, { agentId: "other" }, { messageChannel: channel, agentAccountId: "other" },
     { sessionKey: "" }, { sandboxed: true }, { browser: { allowHostControl: false } }, { assertInvocationCurrent: undefined }]) {
@@ -261,7 +272,15 @@ test("SDK tool: owner, account, agent, caller lifetime and session are all requi
   assert.deepEqual(f.events, []);
   const tool = factory.create(ctx);
   t.after(() => f.lifetime.abort());
+  process.env.OPENCLAW_GATEWAY_URL = "ws://127.0.0.1:19000";
+  await assert.rejects(tool.execute("id", { action: "start" }), /local Gateway/);
+  delete process.env.OPENCLAW_GATEWAY_URL;
+  config.gateway.mode = "remote";
+  await assert.rejects(tool.execute("id", { action: "start" }), /local Gateway/);
+  config.gateway.mode = "local";
+  assert.deepEqual(f.events, []);
   assert.equal((await tool.execute("id", { action: "start" })).details.phase, "sharing");
+  assert.equal(viewerPort, 18923);
   await assert.rejects(factory.create({ ...ctx, sessionKey: "other" }).execute("id", { action: "stop" }));
   account.enabled = false;
   await delay(200);

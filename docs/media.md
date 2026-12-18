@@ -69,7 +69,9 @@ trusted operators. The tool uses OpenClaw's native `callGatewayTool` to open the
 and request the [browser stream](https://docs.openclaw.ai/tools/browser-control#screencast-stream).
 The Gateway must authorize `browser.request` (`operator.admin`) in the tool context.
 The plugin does not pair a device or start a separate operator client.
-It requires a loopback WebSocket Gateway,
+It requires a local, non-TLS loopback Gateway without an
+`OPENCLAW_GATEWAY_URL` override. The viewer uses the SDK-resolved Gateway port,
+including `OPENCLAW_GATEWAY_PORT`. It also requires
 the managed host profile `openclaw` with Chromium and Playwright, and native
 LiveKit and Sharp support. Node-routed browsers,
 existing-session profiles, peer-to-peer calls and encrypted grants are not supported.
