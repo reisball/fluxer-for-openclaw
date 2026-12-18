@@ -35,3 +35,13 @@ declare module "openclaw/plugin-sdk/process-runtime" {
     timeoutMs: number;
   }): Promise<{ termination: string; code: number | null; error?: Error; stdout: Buffer }>;
 }
+
+declare module "openclaw/plugin-sdk/approval-reaction-runtime" {
+  type Decision = "allow-once" | "allow-always" | "deny";
+  type Choices = { allowedDecisions: readonly Decision[] };
+  export function listApprovalReactionBindings(params: Choices):
+    { decision: Decision; emoji: string; label: string }[];
+  export function buildApprovalReactionHint(params: Choices): string | null;
+  export function resolveApprovalReactionDecision(params: Choices & { reactionKey: string }):
+    { decision: Decision; normalizedEmoji: string } | null;
+}
