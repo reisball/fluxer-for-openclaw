@@ -88,6 +88,8 @@ real local LiveKit video track. It needs no credentials, model or live room.
 Room signalling is simulated: remote playback, late viewers and simultaneous
 chat still need an end-to-end check with a separate viewer.
 
+See the [opt-in Playwright acceptance runner](test/e2e/README.md) for private web client tests and offline fixtures.
+
 ### Audio conversion
 
 The core suite covers voice delivery using generated PCM WAV audio. Only the
