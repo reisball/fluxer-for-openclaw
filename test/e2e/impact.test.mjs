@@ -9,7 +9,7 @@ for (const [paths, run, pending] of [
   [['src/approval-reactions.ts'], ['smoke'], ['approvals']],
   [['src/reaction-menu.ts'], ['chat'], []],
   [['src/reaction-engine.ts'], ['chat'], ['approvals']],
-  [['src/status-card.ts', 'src/share-media.ts'], ['chat', 'preview'], ['share']],
+  [['src/status-card.ts', 'src/share-media.ts'], ['chat', 'preview'], ['approvals', 'share']],
   [['src/outbound-voice.ts'], ['smoke'], ['media']],
   [['src/transport.ts'], ['chat', 'preview'], ['approvals', 'share', 'media', 'manual']],
   [['unknown'], ['chat', 'preview'], ['approvals', 'share', 'media', 'manual']]

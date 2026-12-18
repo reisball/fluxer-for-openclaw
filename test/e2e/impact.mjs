@@ -16,13 +16,15 @@ export function select(paths, added = new Set()) {
       tests = ['share'];
     else if (/^src\/approval(s|-reactions)\.ts$/.test(p))
       tests = ['approvals'];
+    else if (p === 'src/status-card.ts')
+      tests = ['chat', 'preview', 'approvals'];
     else if (p === 'src/markdown-chunks.ts')
       tests = ['chat', 'preview', 'media'];
     else if (p === 'src/reaction-engine.ts')
       tests = ['chat', 'approvals'];
     else if (/^src\/reaction-menu(?:-[^/]+)?\.ts$/.test(p))
       tests = ['chat'];
-    else if (/^src\/(progress-draft|status-card|tool-status-icons)\.ts$/.test(p))
+    else if (/^src\/(progress-draft|tool-status-icons)\.ts$/.test(p))
       tests = ['chat', 'preview'];
     else if (/^src\/(attachment-|inbound-attachments|inbound-voice|outbound-attachment|outbound-voice|voice-|stickers)/.test(p))
       tests = ['media'];

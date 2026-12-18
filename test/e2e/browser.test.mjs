@@ -146,7 +146,12 @@ test("real adapter binds signed-in user and room, rejects drafts and wrong DM pe
   env.ready("chat");
   await env.inspect();
   const c = await client(env, "commands");
-  await c.page.locator("span").first().evaluate(el => { el.dataset.flxUserId = "999"; });
+  await c.page.locator("span").first().evaluate(el => {
+    const hidden = el.cloneNode(true);
+    hidden.hidden = true;
+    el.after(hidden);
+    el.dataset.flxUserId = "999";
+  });
   await assert.rejects(c.guard(), Blocked);
   peer = "900";
   await assert.rejects(client(env, "dm"), Blocked);

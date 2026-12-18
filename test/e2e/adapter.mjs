@@ -29,8 +29,11 @@ export function browserAdapter(chromium, config, storageState, proxy) {
   async function verify(p, key, role, id, channel) {
     return p === page && active === key && scope.includes(key) && role === "viewer" &&
       id === user && channel === rooms[key].id && p.url() === target(key) &&
-      await p.locator('[aria-label="Benutzermenü für ' + viewerName + ' öffnen"] [data-flx-user-id="' + user + '"]').count() === 1 &&
-      (key !== "dm" || verifiedDM() && await p.locator('[class*=ChannelHeader] [data-flx-user-id="' + bot.id + '"]').count() === 1);
+      await p.locator('[aria-label^="Benutzermenü für "] [data-flx-user-id]:visible').count() === 1 &&
+      await p.locator('[aria-label="Benutzermenü für ' + viewerName + ' öffnen"] [data-flx-user-id="' + user + '"]:visible').count() === 1 &&
+      (key !== "dm" || verifiedDM() &&
+        await p.locator('[class*=ChannelHeader] [data-flx-user-id]:visible').count() === 1 &&
+        await p.locator('[class*=ChannelHeader] [data-flx-user-id="' + bot.id + '"]:visible').count() === 1);
   }
 
   async function open(key, role) {

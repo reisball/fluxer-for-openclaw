@@ -59,7 +59,7 @@ Only rooms for the chosen groups are required.
 | --- | --- |
 | commands | Mentions, all four reaction menus enabled, verbose already off |
 | dm | Existing one-to-one thread with the bot, verbose menu enabled and verbose already off |
-| cards | `streaming.mode: progress`, `streaming.progress.label: QA Working`, `streaming.progress.toolProgress: true`, no minimal mode |
+| cards | `streaming.mode: progress`, `streaming.progress.label: QA Working`, `streaming.progress.toolProgress: true`, no minimal mode, `fluxer.toolStatusIcons: true` and rolling status rows |
 | off | `streaming.mode: off`, `fluxer.reactionMenus.enabled: false`, verbose off |
 | partial, block | Corresponding streaming mode, `streaming.preview.toolProgress: true`, linked reply to input, no summary or recap |
 
@@ -67,6 +67,7 @@ See [streaming](../../docs/streaming.md) for settings. Keep prompts and
 answers in a single message; allow roughly 3,600 characters for previews.
 For **dm**, the client must expose a zstd-stream READY event identifying
 the sole recipient. Unsupported formats block the run before sending.
+For **cards**, require a visible ✅ Session Status row; missing completion evidence blocks this check.
 For **off**, neither the absence of a card nor a total call count proves
 successful session_status activity. Confirm that separately for the turn.
 This check stays BLOCKED even if later menu checks pass. A blocked or failed

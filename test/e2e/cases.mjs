@@ -27,10 +27,15 @@ export class MissingToolEvidence extends Blocked {
 }
 export function checkCard(key, { frames, reply, input }, bot) {
   if (key === 'cards') {
-    if (!frames.some(f => f.author === bot && BigInt(f.id) > BigInt(input) && BigInt(f.id) < BigInt(reply.id) && /QA Working/i.test(f.text) && /session[ _]status/i.test(f.text)))
-      throw Error('Missing card');
-  }
-  else {
+    const rows = frames.filter(f => f.author === bot && BigInt(f.id) > BigInt(input) &&
+      BigInt(f.id) < BigInt(reply.id) && /QA Working/i.test(f.text))
+      .flatMap(f => f.text.split("\n")).filter(line => /session[ _]status/i.test(line));
+    assert.ok(rows.length, "Missing card");
+    assert.ok(!rows.some(line => /failed|error|❌|⏸|⏹|⏭/i.test(line)), "Tool failed");
+    assert.doesNotMatch(reply.text, /· 0 calls$/);
+    if (!rows.some(line => /✅\s+session[ _]status/i.test(line)))
+      throw Object.assign(new MissingToolEvidence(), { input, reply: reply.id });
+  } else {
     if (!frames.length || frames.some(f => f.id !== reply.id || f.text !== reply.text))
       assert.fail("Unexpected card");
     // A total cannot identify the tool or prove it succeeded.
