@@ -5,7 +5,7 @@ import { setImmediate } from "node:timers/promises";
 import { createReactionMenuController, type MenuCommand } from "../src/reaction-menu-controller.ts";
 
 const source = { channelId: "20", guildId: "10", userId: "30", messageId: "1" };
-function fixture(options: { count?: number; addReaction?: (emoji: string) => Promise<void> } = {}) {
+function fixture(options: { failSend?: () => boolean; count?: number; addReaction?: (emoji: string) => Promise<void> } = {}) {
   let sessionId = "session-a";
   let allowed = true;
   const abort = new AbortController();
@@ -32,7 +32,11 @@ function fixture(options: { count?: number; addReaction?: (emoji: string) => Pro
         choices: values.map(value => ({ value, label: value })),
       };
     },
-    async send(_, text) { posts.push(text); return String(posts.length + 100); },
+    async send(_, text) {
+      if (options.failSend?.()) throw new Error("fixture send failed");
+      posts.push(text);
+      return String(posts.length + 100);
+    },
     async apply(_, stage, value) { applied.push([stage.command, stage.provider, value].filter(Boolean).join(" ")); },
   });
   return { ...controller, react: engine.react, applied, posts, reactions, stop: () => abort.abort(),
@@ -140,5 +144,21 @@ test("timeouts apply independently to each message, including a model submenu", 
   t.mock.timers.tick(2000);
   await menu.react({ ...reaction, messageId: "103" });
   await menu.react({ ...reaction, messageId: "102" });
+  assert.deepEqual(menu.applied, ["verbose off"]);
+});
+
+test("a failed post releases its reservation without seeding a phantom menu", async () => {
+  let fail = false;
+  const menu = fixture({ failSend: () => fail });
+  for (let i = 0; i < 255; i++) await menu.open(source, "verbose", undefined);
+  fail = true;
+  await assert.rejects(menu.open(source, "verbose", undefined), /fixture send failed/);
+  fail = false;
+  assert.equal(await menu.open(source, "verbose", undefined), true);
+  await setImmediate();
+  assert.equal(menu.posts.length, 256);
+  assert.match(menu.posts.at(-1)!, /^verbose/);
+  assert.equal(menu.reactions.length, 512);
+  await menu.react({ ...reaction, messageId: "356" });
   assert.deepEqual(menu.applied, ["verbose off"]);
 });
