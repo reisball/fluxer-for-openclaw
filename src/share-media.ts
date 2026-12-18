@@ -109,7 +109,7 @@ export function browserBridge(port: number, sessionKey: string): Bridge {
       room.on(RoomEvent.Reconnecting, fail);
       let activeSid: string | undefined;
       room.on(RoomEvent.LocalTrackUnpublished, publication => {
-        if (activeSid && publication.sid === activeSid) fail();
+        if (activeSid && publication?.sid === activeSid) fail();
       });
       return {
         listen: microphone(room, rtc),

@@ -636,14 +636,16 @@ test("cancelled speech remutes; a stale turn cannot publish again", async t => {
   assert.equal(call.status().phase, "joined");
 });
 
-test("refused unmute closes the connection without audio", async t => {
+test("explicit unmute refusal keeps the muted call available for a failure notice", async t => {
   const f = fixture(t, true);
   const call = f.create();
   await call.run("join", noop);
   f.state.reject = true;
   await assert.rejects(call.play(Buffer.alloc(480), f.lifetime.signal));
   assert.equal(f.events.includes("audio"), false);
-  assert.equal(call.signal.aborted, true);
+  f.state.reject = false;
+  assert.equal(call.signal.aborted, false);
+  assert.equal(call.status().phase, "joined");
 });
 
 test("alone policy stops video without leaving during speech cleanup", async t => {

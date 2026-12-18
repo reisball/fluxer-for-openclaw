@@ -1,3 +1,4 @@
+import { untilAborted } from "./abortable-wait.ts";
 import type { Room, LocalAudioTrack } from "@livekit/rtc-node";
 
 export type Play = (pcm: Buffer, signal: AbortSignal) => Promise<void>;
@@ -13,7 +14,7 @@ export function playback(room: Room, rtc: typeof import("@livekit/rtc-node"), fa
     let track: LocalAudioTrack | undefined;
     let sid: string | undefined;
     const clear = () => { try { source.clearQueue(); } catch { fail(); } };
-    const lost = (pub: { sid?: string }) => { if (sid && pub.sid === sid) fail(); };
+    const lost = (pub: { sid?: string }) => { if (sid && pub?.sid === sid) fail(); };
     signal.addEventListener("abort", clear, { once: true });
     room.on(rtc.RoomEvent.LocalTrackUnpublished, lost);
     try {
@@ -23,6 +24,9 @@ export function playback(room: Room, rtc: typeof import("@livekit/rtc-node"), fa
       }));
       sid = publication.sid;
       if (!sid) { fail(); throw new Error("Missing speech publication"); }
+      // Publication alone does not mean a subscriber is listening yet.
+      await untilAborted(AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+        () => publication.waitForSubscription());
       for (let i = 0; i < pcm.length; i += 480) {
         signal.throwIfAborted();
         const data = new Int16Array(240);

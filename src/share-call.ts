@@ -26,6 +26,7 @@ export type Bridge = {
 };
 
 type Voice = { connection_id: string; token: string; endpoint: string; p2p?: boolean; e2ee_key?: string; shard?: unknown };
+class UnmuteRefused extends Error {}
 type Phase = "join" | "connect" | "joined" | "publish" | "announce" | "sharing" | "stop" | "leave" | "closed";
 
 // Own exactly one voice connection, never the account WebSocket or the process-wide RTC runtime.
@@ -68,6 +69,12 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     if (t === "READY" || t === "RESUMED") return lost();
     if (!d) return;
     if (t === "VOICE_STATE_ACK" && mutation && d.mutation_id === mutation && d.error_code) {
+      // An explicit rejection leaves the previous mute state intact. Keep the
+      // consent signal live so delivery can report the failure to the sender.
+      if (switchingMute && !muted && pending && !closing) {
+        muted = true;
+        return pending.reject(new UnmuteRefused("Voice unmute refused"));
+      }
       pending?.reject(new Error("Voice request refused"));
       return fail();
     }
@@ -235,7 +242,8 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     muted = value;
     try {
       await exchange(phase, () => { check(); send(phase === "sharing"); });
-    } catch {
+    } catch (error) {
+      if (error instanceof UnmuteRefused) throw error;
       fail();
       throw new Error("Voice mute change unconfirmed");
     } finally {
@@ -264,7 +272,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       } finally {
         try {
           if (timeout.aborted) fail();
-          if (!signal.aborted) await setMuted(true);
+          if (!signal.aborted && !muted) await setMuted(true);
         } finally {
           speech = undefined;
           busy = false;

@@ -12,7 +12,7 @@ test("native speech publishes mono PCM, pads the tail and releases only its own 
     async publishTrack(track, options) {
       assert.equal(options.source, rtc.TrackSource.SOURCE_MICROPHONE);
       reader = new rtc.AudioStream(track, { sampleRate: 24000, numChannels: 1, frameSizeMs: 10 }).getReader();
-      return { sid: "speech" };
+      return { sid: "speech", async waitForSubscription() {} };
     },
     async unpublishTrack(sid, stop) { events.push(sid); assert.equal(stop, false); await reader.cancel(); },
   } });
@@ -40,7 +40,7 @@ test("revocation drops queued speech and unpublishes before another frame", asyn
   const controller = new AbortController();
   const events: string[] = [];
   const room = Object.assign(new EventEmitter(), { localParticipant: {
-    async publishTrack() { return { sid: "speech" }; },
+    async publishTrack() { return { sid: "speech", async waitForSubscription() {} }; },
     async unpublishTrack(sid) { events.push(sid); },
   } });
   const fake = {
@@ -55,3 +55,41 @@ test("revocation drops queued speech and unpublishes before another frame", asyn
   await assert.rejects(playback(room as any, fake as any, assert.fail)(Buffer.alloc(960), controller.signal), { name: "AbortError" });
   assert.deepEqual(events, ["frame", "clear", "clear", "speech", "close"]);
 });
+
+for (const mode of ["subscribe", "cancel", "late event"]) {
+  test("speech waits for first subscription: " + mode, async () => {
+    const { playback } = await import("../src/live-playback.ts");
+    const { EventEmitter } = await import("node:events");
+    const gate = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const events: string[] = [];
+    const room = Object.assign(new EventEmitter(), { localParticipant: {
+      async publishTrack() { return { sid: "speech", waitForSubscription: () => gate.promise }; },
+      async unpublishTrack(sid) { events.push(sid); },
+    } });
+    const fake = {
+      AudioSource: class {
+        clearQueue() {}
+        async captureFrame() { events.push("frame"); }
+        async waitForPlayout() {}
+      },
+      TrackSource: { SOURCE_MICROPHONE: 2 },
+      LocalAudioTrack: { createAudioTrack: () => ({ async close() { events.push("close"); } }) },
+      TrackPublishOptions: class {}, AudioFrame: class {}, RoomEvent: { LocalTrackUnpublished: "lost" },
+    };
+    const playing = playback(room as any, fake as any, assert.fail)(Buffer.alloc(480), controller.signal);
+    await Promise.resolve();
+    if (mode === "late event") room.emit("lost", undefined);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events, []);
+    if (mode === "cancel") {
+      controller.abort();
+      await assert.rejects(playing, { name: "AbortError" });
+      assert.deepEqual(events, ["speech", "close"]);
+    } else {
+      gate.resolve();
+      await playing;
+      assert.deepEqual(events, ["frame", "speech", "close"]);
+    }
+  });
+}

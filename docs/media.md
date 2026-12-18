@@ -193,8 +193,8 @@ posts a neutral notice instead of redirecting a call-only answer into chat. With
 For `call` and `both`, grant the bot permission to speak. Everyone in the
 call, including late arrivals, can hear the answer. Use headphones to avoid
 feeding the answer back into your microphone. The bot temporarily unmutes its
-own connection, publishes synthesized audio (never a local microphone), then
-remutes. Stop listening or leave to cancel playback. Wait for the answer to
+own connection, publishes a synthesized audio track (never a local microphone), waits up to
+five seconds for a subscriber, plays the speech and remutes. Stop listening or leave to cancel playback. Wait for the answer to
 finish before starting or stopping a screen share.
 
 ### Live transcripts
