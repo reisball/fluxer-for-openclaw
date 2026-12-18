@@ -111,6 +111,16 @@ export function browserBridge(port: number, sessionKey: string): Bridge {
       });
       return {
         connect: (url, token) => room.connect(url, token, { autoSubscribe: false, dynacast: false }),
+        watchParticipants(update) {
+          const snapshot = () => update(room.remoteParticipants.keys());
+          room.on(RoomEvent.ParticipantConnected, snapshot);
+          room.on(RoomEvent.ParticipantDisconnected, snapshot);
+          snapshot();
+          return () => {
+            room.off(RoomEvent.ParticipantConnected, snapshot);
+            room.off(RoomEvent.ParticipantDisconnected, snapshot);
+          };
+        },
         disconnect: () => room.disconnect(),
         async publish() {
           const participant = room.localParticipant!;

@@ -103,3 +103,42 @@ A denied or unconfirmed action is not retried through the agent.
   close browser work. Closing the tab during sharing ends the call. So do capture
   failure, loss of the connection or stream permission, and a 30-minute call limit.
   There is no automatic rejoin. If departure is unconfirmed, check the voice channel.
+
+### When the last person leaves
+
+By default, ten seconds after the last human leaves, the bot stops sharing
+but stays in the call. Closing the viewer does not count as leaving. Returning
+before the deadline cancels the timer; returning later does not restart video.
+A new share in an already empty channel gets the same grace period.
+
+Set `behavior.voice` on a bot or use the existing [behavior precedence](behavior.md#behavior-precedence).
+Each field inherits independently from shared defaults through bot, community,
+voice class, category and room. The **configured voice destination** at join
+time matters, not the chat that issued the command. These options do not
+enable sharing, grant access or change the 30-minute call limit.
+
+- `stopShareWhenAlone` (default `true`): stop the video like `/unshare`.
+- `leaveWhenAlone` (default `false`): leave even without video. Leaving also
+  ends any share, regardless of the stop setting. Disable both to do neither.
+- `aloneTimeoutSeconds` (default `10`): whole seconds from 0 to 3600.
+  Zero means no grace period for a confirmed empty room.
+
+The bot uses LiveKit presence and Fluxer guild member lookups, not audio.
+Other bots do not count. Pending lookups can add up to three seconds before
+stopping video. An unrecognized identity or failed lookup does not keep a
+share alive, but prevents automatic departure until the room is confirmed empty.
+
+Example: leave after 30 seconds in one room, but only stop video elsewhere.
+
+```json
+{
+  "behavior": { "voice": { "stopShareWhenAlone": true, "leaveWhenAlone": false } },
+  "communities": {
+    "123": {
+      "rooms": {
+        "456": { "behavior": { "voice": { "leaveWhenAlone": true, "aloneTimeoutSeconds": 30 } } }
+      }
+    }
+  }
+}
+```

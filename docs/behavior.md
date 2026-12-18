@@ -38,6 +38,7 @@ The bot’s settings are at `channels.fluxer-for-openclaw` for the default bot a
 | `fluxer.reactionMenus.model`, `think`, `reasoning`, `verbose` | `true` when menus are enabled | [Choose commands](commands.md#reaction-menus) |
 | `fluxer.reactionMenus.timeoutSeconds` | `120` | [Time per menu page](commands.md#reaction-menus) |
 | `fluxer.summary.enabled`, `fluxer.summary.placement` | `true`, `append` | [Live status cards](streaming.md) |
+| `voice.stopShareWhenAlone`, `voice.leaveWhenAlone`, `voice.aloneTimeoutSeconds` | `true`, `false`, `10` | [Empty voice channels](media.md#when-the-last-person-leaves); not DM overrides |
 | `showVoiceTranscript`, `voiceTranscriptReply`, `captionedFinalText` | `false` | [Voice notes and transcripts](media.md#use-voice-notes-and-transcripts) |
 
 Set `streaming`, `fluxer` and automatic reaction overrides only in the behavior scopes above, not as flat bot settings. Other fields use the same types and ranges as the matching bot settings. `replyToMode` cannot be reset: once a scope sets it, a more specific scope can choose `off`, `first` or `all` but not the unset default. All other settings, including access filters, DM policy, attachment limits, voice timeouts, `botRequireMention` and `botLoop`, exist only at bot level.

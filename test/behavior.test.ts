@@ -442,3 +442,20 @@ test("tool status icons follow account, community, channel class, category and r
   assert.equal(behaviorOverrides(settings, { ...target, metadata: category }).fluxer?.toolStatusIcons, true);
   assert.equal(behaviorOverrides(settings, { ...msg, metadata: category }).fluxer?.toolStatusIcons, false);
 });
+
+test("voice policies inherit by field through bot, community, voice class, category and room", () => {
+  const account = namedAccount({ voice: { aloneTimeoutSeconds: 30, leaveWhenAlone: true } }, {
+    behavior: { voice: { stopShareWhenAlone: false } },
+    communities: { "11": {
+      behavior: { voice: { aloneTimeoutSeconds: 21 } },
+      channelClasses: { voice: { voice: { leaveWhenAlone: false } } },
+      categories: { "22": { behavior: { voice: { stopShareWhenAlone: true } } } },
+      rooms: { "33": { behavior: { voice: { aloneTimeoutSeconds: 0 } } } },
+    } },
+  });
+  const resolve = (guildId: string, channelId: string, categoryId?: string) =>
+    behaviorOverrides(account.behaviorConfig, { guildId, channelId, metadata: { kind: "voice", categoryId } }).voice;
+  assert.deepEqual(resolve("12", "34"), { aloneTimeoutSeconds: 30, leaveWhenAlone: true, stopShareWhenAlone: false });
+  assert.deepEqual(resolve("11", "34"), { aloneTimeoutSeconds: 21, leaveWhenAlone: false, stopShareWhenAlone: false });
+  assert.deepEqual(resolve("11", "33", "22"), { aloneTimeoutSeconds: 0, leaveWhenAlone: false, stopShareWhenAlone: true });
+});

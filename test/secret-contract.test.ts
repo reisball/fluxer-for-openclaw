@@ -120,15 +120,19 @@ test("native Fluxer schema accepts scoped behavior and rejects invalid nested va
     categories: { "22": { behavior: { fluxer: { summary: { enabled: false } } } } },
     rooms: { "33": { behavior: { fluxer: { summary: { placement: "reply" } } } } },
   } }), true);
+  const room = (voice: unknown) => accepts({ "11": { rooms: { "33": { behavior: { voice } } } } });
+  assert.ok(room({ stopShareWhenAlone: false, leaveWhenAlone: true, aloneTimeoutSeconds: 0 }));
+  for (const invalid of [-1, 0.1, 3601, "10"]) assert.ok(!room({ aloneTimeoutSeconds: invalid }));
+  for (const invalid of [{ leaveWhenAlone: 1 }, { stopShareWhenAlone: "true" }, { enabled: true }]) assert.ok(!room(invalid));
   assert.equal(accepts({ wrong: {} }), false);
   assert.equal(accepts({ "11": { rooms: { "33": { behavior: { fluxer: { summary: { placement: "invalid" } } } } } } }), false);
 });
 
-test("DM scopes accept the behavior fields except mention rules, never access or routing options", {
+test("DM scopes accept the behavior fields except mention and voice call rules, never access or routing options", {
   skip: !hasSdk && "Requires an installed OpenClaw peer SDK",
 }, async () => {
   const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
-  const { requireMention, ...fields } = schema.properties.behavior.properties;
+  const { requireMention, voice, ...fields } = schema.properties.behavior.properties;
   assert.deepEqual(schema.properties.dm.properties.behavior.properties, fields);
   for (const wrap of [(dm: unknown) => ({ dm }), (dm: unknown) => ({ accounts: { alpha: { dm } } })]) {
     const accepts = (dm: unknown) => validateJsonSchemaValue({ schema, value: wrap(dm) }).ok;
@@ -138,7 +142,7 @@ test("DM scopes accept the behavior fields except mention rules, never access or
     assert.ok(accepts({ behavior: {} }));
     assert.equal(accepts({ replyToMode: "off" }), false);
     for (const behavior of [{ replyToMode: "none" }, { replyToMode: null }, { streaming: { progress: { maxLines: 0 } } },
-      { requireMention: false }, { dmPolicy: "open" }, { allowFrom: ["*"] }, { agentId: "other" }]) {
+      { requireMention: false }, { voice: { leaveWhenAlone: true } }, { dmPolicy: "open" }, { allowFrom: ["*"] }, { agentId: "other" }]) {
       assert.equal(accepts({ behavior }), false, JSON.stringify(behavior));
     }
   }

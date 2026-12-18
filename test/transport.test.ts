@@ -1664,3 +1664,22 @@ test("behavior metadata resolves type, category and visibility from one channel 
   assert.equal(await lookup(), undefined);
   await transport.stop();
 });
+
+test("voice roster uses matching guild member users, not names or malformed bot flags", async t => {
+  let user: unknown = { id: "44", username: "bot" };
+  const { promise } = setup(t, { onPrivacyRead(url) {
+    assert.equal(new URL(url).pathname, "/api/v1/guilds/30/members/44");
+    return Response.json({ user });
+  } });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const lookup = () => transport.voiceHuman!("30", "44", new AbortController().signal);
+  assert.equal(await lookup(), true);
+  user = { id: "44", bot: true };
+  assert.equal(await lookup(), false);
+  for (user of [{ id: "45" }, { id: "44", system: true }, { id: "44", bot: 1 }, null]) {
+    assert.equal(await lookup(), undefined);
+  }
+  await transport.stop();
+});

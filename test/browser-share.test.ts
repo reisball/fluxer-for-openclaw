@@ -14,7 +14,7 @@ function fixture(t: TestContext) {
   const events: string[] = [];
   const lifetime = new AbortController();
   const finished = Promise.withResolvers<boolean>();
-  const state = { endpoint: "https://rtc.invalid", valid: true, fail: noop, closeTab: noop, wait: false,
+  const state = { participants: ["user_44_pc"], update: noop, detached: false, endpoint: "https://rtc.invalid", valid: true, fail: noop, closeTab: noop, wait: false,
     session: "one", reject: false, hold: false, waitForFrame: Promise.withResolvers<void>() };
   const wire = new EventEmitter();
   function dispatch(type: string, data: object) {
@@ -53,6 +53,11 @@ function fixture(t: TestContext) {
           events.push("connect");
           dispatch("VOICE_STATE_UPDATE", { self_stream: false });
         },
+        watchParticipants(cb) {
+          state.update = cb;
+          cb(state.participants);
+          return () => { state.detached = true; };
+        },
         async disconnect() { events.push("disconnect"); },
         async publish() {
           events.push("publish");
@@ -71,9 +76,9 @@ function fixture(t: TestContext) {
       };
     },
   };
-  function create() {
+  function create(voice = {}, resolve = async (id: string) => id !== "77") {
     const call = createCall(gateway, "99", policy, lifetime.signal, bridge,
-      () => assert.ok(state.valid), finished.resolve, 500);
+      () => assert.ok(state.valid), finished.resolve, 500, voice, resolve);
     t.after(async () => { state.hold = false; await call.leave(); });
     return call;
   }
@@ -359,4 +364,152 @@ test("voice commands reject unauthorized, stale, misrouted and malformed calls w
   assert.equal(calls, 0);
   assert.equal((await start(ctx)).text, "Fluxer voice action unavailable or unconfirmed.");
   assert.equal(calls, 1);
+});
+
+test("last human stops video after ten seconds, not the call; rejoin cancels, bots do not count", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  const seen: string[] = [];
+  const call = f.create({}, async id => { seen.push(id); return id !== "77"; });
+  await call.run("start", noop);
+  f.state.update(["user_44_pc", "user_44_phone", "user_77_bot", "user_99_self"]);
+  await setImmediate();
+  f.state.update(["user_44_phone", "user_77_bot"]);
+  t.mock.timers.tick(10001);
+  assert.equal(call.status().phase, "sharing");
+  assert.deepEqual(seen, ["44", "77"]);
+  f.state.update(["user_77_bot"]);
+  t.mock.timers.tick(9999);
+  f.state.update(["user_55_return", "user_77_bot"]);
+  await setImmediate();
+  t.mock.timers.tick(10001);
+  assert.equal(call.status().phase, "sharing");
+  f.state.update(["user_77_bot"]);
+  t.mock.timers.tick(9000);
+  f.state.update([]);
+  t.mock.timers.tick(999);
+  assert.equal(call.status().phase, "sharing");
+  t.mock.timers.tick(1);
+  await setImmediate();
+  assert.equal(call.status().phase, "joined");
+  assert.deepEqual(f.events.slice(-3), ["close", "unpublish", "stop"]);
+  assert.ok(!f.state.detached);
+  f.state.update(["user_55_return"]);
+  await setImmediate();
+  assert.equal(call.status().phase, "joined");
+  await call.run("start", noop);
+  assert.equal(await call.leave(), true);
+  assert.ok(f.state.detached);
+});
+
+for (const mode of ["join", "start"] as const) {
+  test("opt-in departure when alone after " + mode + " takes precedence over disabled stop", async t => {
+    const f = fixture(t);
+    const call = f.create({ leaveWhenAlone: true, stopShareWhenAlone: false, aloneTimeoutSeconds: 0 });
+    await call.run(mode, noop);
+    f.state.update([]);
+    assert.equal(await f.done, true);
+    assert.ok(f.state.detached);
+    assert.deepEqual(f.events.slice(-2), ["leave", "disconnect"]);
+  });
+}
+
+test("both flags disabled keep an empty share open without participant lookups", async t => {
+  const f = fixture(t);
+  f.state.participants = [];
+  const call = f.create({ stopShareWhenAlone: false, aloneTimeoutSeconds: 0 });
+  await call.run("start", noop);
+  await delay(20);
+  assert.equal(call.status().phase, "sharing");
+  assert.equal(f.state.update, noop);
+});
+
+test("starting alone and closing the call during grace never emits a late stop", async t => {
+  const f = fixture(t);
+  f.state.participants = [];
+  const call = f.create({ aloneTimeoutSeconds: 0 });
+  await call.run("start", noop);
+  await delay(20);
+  assert.equal(call.status().phase, "joined");
+  await call.run("start", noop);
+  await call.leave();
+  await delay(20);
+  assert.equal(f.events.filter(x => x === "stop").length, 1);
+});
+
+test("a departed user's late lookup cannot cancel an empty-room stop", async t => {
+  const f = fixture(t);
+  const user = Promise.withResolvers<boolean>();
+  const call = f.create({ aloneTimeoutSeconds: 0 }, () => user.promise);
+  await call.run("start", noop);
+  f.state.update([]);
+  user.resolve(true);
+  await delay(20);
+  assert.equal(call.status().phase, "joined");
+});
+
+test("lookup crossing the deadline protects a returning human; unknown stops video but does not evict", async t => {
+  const f = fixture(t);
+  const user = Promise.withResolvers<boolean>();
+  const call = f.create({ aloneTimeoutSeconds: 0, leaveWhenAlone: true }, async id => {
+    if (id === "44") return user.promise;
+    throw new Error("unavailable");
+  });
+  await call.run("start", noop);
+  await delay(20);
+  user.resolve(true);
+  await delay(20);
+  assert.equal(call.status().phase, "sharing");
+  f.state.update(["user_11_other", "unsupported"]);
+  await delay(20);
+  assert.equal(call.status().phase, "joined");
+  f.state.update([]);
+  assert.ok(await f.done);
+});
+
+test("unresolved churn cannot extend the lookup grace for video indefinitely", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  const call = f.create({ leaveWhenAlone: true }, () => new Promise(() => {}));
+  await call.run("start", noop);
+  t.mock.timers.tick(10000);
+  f.state.update(["user_88_other"]);
+  t.mock.timers.tick(2999);
+  assert.equal(call.status().phase, "sharing");
+  t.mock.timers.tick(1);
+  await setImmediate();
+  assert.equal(call.status().phase, "joined");
+  f.state.update([]);
+  t.mock.timers.tick(10000);
+  assert.ok(await f.done);
+});
+
+test("SDK applies category and room overrides at the configured voice destination", { skip: !sdk }, async t => {
+  const { registerBrowserShare } = await import("../src/share-tool.ts");
+  const f = fixture(t);
+  const account = { enabled: true, origin: "https://fluxer.invalid", token: "fixture", guildId: "11", browserShare: policy,
+    behavior: { voice: { leaveWhenAlone: true } }, communities: { "11": {
+      categories: { "66": { behavior: { voice: { leaveWhenAlone: false } } } },
+      rooms: { "22": { behavior: { voice: { aloneTimeoutSeconds: 0 } } } },
+    } } };
+  const config = { channels: { [channel]: { accounts: { demo: account } } } };
+  const users: string[] = [];
+  const run = { ready: true, account: resolveChannelAccount(config, "demo"), transport: {
+    signal: f.lifetime.signal, botId: "99", voiceGateway: () => f.gateway,
+    async resolveCommunityChannelMetadata() { return { kind: "voice", categoryId: "66" }; },
+    async voiceHuman(guild, id) { users.push(guild + ":" + id); return true; },
+  } };
+  t.after(() => f.lifetime.abort());
+  let factory;
+  registerBrowserShare({ config, registerCommand() {}, registerTool(value) { factory = value; } },
+    () => run, () => f.bridge);
+  const tool = factory.create({ senderIsOwner: true, agentId: "demo", sessionKey: "agent:demo:main", assertInvocationCurrent: noop });
+  await tool.execute("id", { action: "start" });
+  await delay(20);
+  assert.deepEqual(users, ["11:44"]);
+  assert.equal((await tool.execute("id", { action: "status" })).details.phase, "sharing");
+  f.state.update([]);
+  await delay(20);
+  assert.equal((await tool.execute("id", { action: "status" })).details.phase, "joined");
+  await tool.execute("id", { action: "leave" });
 });

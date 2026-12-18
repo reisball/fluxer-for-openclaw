@@ -1,3 +1,4 @@
+import { behaviorOverrides } from "./behavior.ts";
 import { createHash } from "node:crypto";
 import type { AnyAgentTool, OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { jsonResult } from "openclaw/plugin-sdk/channel-actions";
@@ -106,11 +107,14 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
             abort?.throwIfAborted();
             checkEndpoint();
             if (lookup(accountId)?.share) throw new Error("Voice channel busy");
+            const voice = behaviorOverrides(run.account.behaviorConfig, {
+              guildId: policy.guildId, channelId: policy.channelId, metadata: info,
+            }).voice;
             const call = createCall(transport.voiceGateway(), transport.botId, policy, transport.signal,
               bridge(port, sessionKey), checkEndpoint, confirmed => {
                 if (run.share?.call === call) run.share = undefined;
                 if (!confirmed) api.logger.warn("fluxer_voice_cleanup_unconfirmed");
-              });
+              }, undefined, voice, async (id, signal) => transport.voiceHuman?.(policy.guildId, id, signal));
             run.share = { sessionKey, call };
           }
           return result(await run.share.call.run(action, () => ctx.assertInvocationCurrent(), abort));

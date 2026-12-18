@@ -71,6 +71,7 @@ export function validatePoll(poll: { question: string; content?: string; options
 }
 
 export interface Transport {
+  voiceHuman?(guildId: string, userId: string, signal: AbortSignal): Promise<boolean | undefined>;
   voiceGateway?(): WebSocketManager;
   readonly signal: AbortSignal;
   botId: string;
@@ -661,6 +662,15 @@ export async function createTransport({
     return {
       botId: id,
       voiceGateway() { requireActive(); return gateway!; },
+      async voiceHuman(guildId, userId, signal) {
+        if (!snowflake(guildId) || !snowflake(userId)) return;
+        const active = AbortSignal.any([lifetime.signal, signal, AbortSignal.timeout(3000)]);
+        if (active.aborted) return;
+        const result = await request(api + Routes.guildMember(guildId, userId), active, token);
+        if (result.status !== 200 || active.aborted) return;
+        const user = wireUser(record(result.data)?.user);
+        return user?.id === userId ? !user.bot : undefined;
+      },
       signal: lifetime.signal,
       async resolveOutboundChannel(channelId, signal, textOnly) {
         requireActive();

@@ -1,3 +1,5 @@
+import { watchAudience, type IsHuman } from "./share-audience.ts";
+import type { VoiceBehavior } from "./behavior.ts";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { WebSocketManager } from "@fluxerjs/ws";
@@ -11,6 +13,7 @@ export type Capture = { targetId: string; take(): Buffer | undefined; close(): v
 export type Video = { frame(jpeg: Buffer | undefined, check: Check): Promise<void>; close(): Promise<void> };
 export type Media = {
   connect(url: string, token: string): Promise<void>;
+  watchParticipants(update: (ids: Iterable<string>) => void): () => void;
   publish(): Promise<Video>;
   disconnect(): Promise<void>;
 };
@@ -24,7 +27,8 @@ type Phase = "join" | "connect" | "joined" | "publish" | "announce" | "sharing" 
 
 // Own exactly one voice connection, never the account WebSocket or the process-wide RTC runtime.
 export function createCall(gateway: WebSocketManager, bot: string, config: ShareConfig, lifetime: AbortSignal,
-  bridge: Bridge, authorized: Check, finished: (confirmed: boolean) => void, deadline = 15000) {
+  bridge: Bridge, authorized: Check, finished: (confirmed: boolean) => void, deadline = 15000,
+  policy: VoiceBehavior = {}, isHuman: IsHuman = async () => undefined) {
   const { guildId, channelId } = config;
   const shard = gateway.getShard(0);
   const session = shard?.session;
@@ -45,6 +49,11 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     if (!current()) throw new Error("Fluxer session ended");
     authorized();
   };
+  let unwatch: (() => void) | undefined;
+  const audience = watchAudience(bot, policy, isHuman, signal, shouldLeave => {
+    if (shouldLeave) void leave();
+    else void call.run("stop", check).catch(fail);
+  });
   function fail() { void leave(); }
   function lost() { disconnected = true; pending?.reject(new Error("Session lost")); fail(); }
   function dispatch({ shardId, payload }: { shardId: number; payload: any }) {
@@ -134,6 +143,9 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       if (signal.aborted) await room.disconnect();
     });
     guard();
+    if (policy.stopShareWhenAlone !== false || policy.leaveWhenAlone) {
+      unwatch = room.watchParticipants(audience.participants);
+    }
     phase = "joined";
   }
   async function start(guard: Check) {
@@ -194,6 +206,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       return ok;
     });
     controller.abort();
+    unwatch?.();
     return closing;
   }
   const lossEvents = ["close", "error", "resumed"] as const;
@@ -203,7 +216,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
   const watch = setInterval(() => { try { check(); } catch { fail(); } }, 1000);
   const limit = setTimeout(fail, 30 * 60_000);
 
-  return {
+  const call = {
     status: () => ({ phase: closing ? "leaving" : phase, targetId: capture?.targetId }),
     leave,
     async run(action: "join" | "start" | "stop", assertCurrent: Check, abort?: AbortSignal) {
@@ -211,6 +224,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
           (action === "stop" && phase !== "sharing") ||
           (action === "start" && phase !== "joined" && phase !== "join")) throw new Error("Invalid voice transition");
       busy = true;
+      audience.pause();
       const bound = AbortSignal.any([signal, AbortSignal.timeout(deadline * 3), ...(abort ? [abort] : [])]);
       const guard = () => { bound.throwIfAborted(); check(); assertCurrent(); };
       try {
@@ -232,7 +246,11 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       } catch {
         const confirmed = await leave();
         throw new Error(confirmed ? "Voice action failed" : "Voice action failed; cleanup unconfirmed");
-      } finally { busy = false; }
+      } finally {
+        busy = false;
+        if (!signal.aborted) audience.settled(this.status().phase === "sharing");
+      }
     },
   };
+  return call;
 }
