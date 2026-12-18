@@ -1062,7 +1062,11 @@ async function dispatchInboundTurn(
   const diagnostic = lifecycle?.diagnostic ?? new InboundDiagnostic().begin(message, "preparation");
   diagnostic.stage = "preparation";
   const turnStop = lifecycle?.turnStop;
-  const abortSignal = turnStop ? AbortSignal.any([transport.signal, turnStop.signal]) : transport.signal;
+  const live = message.voiceMessage?.live;
+  const anchor = live?.anchor ?? message.id;
+  const turnSignal = turnStop ? AbortSignal.any([transport.signal, turnStop.signal]) : transport.signal;
+  const abortSignal = live ? AbortSignal.any([turnSignal, live.signal]) : turnSignal;
+  if (abortSignal.aborted) return;
   const peer = resolveInboundPeer(message);
   const accountId = account.accountId;
   const address = `${targetPrefix}${message.channelId}`;
@@ -1072,7 +1076,7 @@ async function dispatchInboundTurn(
   const limitViolation = message.inboundAttachments?.limitViolation;
   if (limitViolation) {
     try {
-      await transport.send(message.channelId, attachmentLimitNotice(limitViolation, account.inboundAttachmentLimits), message.id, { signal: abortSignal });
+      await transport.send(message.channelId, attachmentLimitNotice(limitViolation, account.inboundAttachmentLimits), anchor, { signal: abortSignal });
     } catch {
       if (!abortSignal.aborted) log("warn", "inbound_attachment_limit_notice_failed");
     }
@@ -1106,10 +1110,12 @@ async function dispatchInboundTurn(
     let failure = "voice_input_unavailable";
     let reason: FailureReason = "unavailable";
     try {
-      if (cfg.tools?.media?.audio?.enabled !== false && message.voiceMessage.attachment) {
+      if (cfg.tools?.media?.audio?.enabled !== false && (live || message.voiceMessage.attachment)) {
         diagnostic.stage = "voice_download";
         failure = "voice_download_failed";
-        const audio = await transport.downloadVoice(message, abortSignal);
+        const bytes = live?.take();
+        if (live && !bytes) return;
+        const audio = bytes ? { format: "wav" as const, bytes } : await transport.downloadVoice(message, abortSignal);
         if (audio) diagnostic.stage = "admission";
         if (audio && await admissionCurrent()) {
           diagnostic.stage = "voice_transcription";
@@ -1138,7 +1144,7 @@ async function dispatchInboundTurn(
         const notice = failure === "voice_transcription_busy"
           ? "Transcription is still busy. Please resend this voice message later or send text."
           : "I couldn’t transcribe this voice message. Please try again or send text.";
-        await transport.send(message.channelId, notice, message.id, { signal: abortSignal });
+        await transport.send(message.channelId, notice, anchor, { signal: abortSignal });
       } catch (error) {
         if (!abortSignal.aborted) log("error", "reply_delivery_failed", diagnostic.fields(failureReason(error), "delivery"));
       }
@@ -1149,7 +1155,7 @@ async function dispatchInboundTurn(
       try {
         for (const chunk of runtime.text.chunkText(transcript, textChunkLimit - label.length)) {
           abortSignal.throwIfAborted();
-          await transport.send(message.channelId, label + chunk, account.voiceTranscriptReply ? message.id : undefined, { signal: abortSignal });
+          await transport.send(message.channelId, label + chunk, account.voiceTranscriptReply ? anchor : undefined, { signal: abortSignal });
         }
       } catch (error) {
         if (!abortSignal.aborted) log("warn", "inbound_voice_transcript_notice_failed", diagnostic.fields(failureReason(error), "delivery"));
@@ -1181,7 +1187,7 @@ async function dispatchInboundTurn(
         log("debug", "inbound_attachments_skipped");
         // One deterministic notice, not an instruction for the agent to echo.
         try {
-          await transport.send(message.channelId, attachmentFailureNotice(failures), message.id, { signal: abortSignal });
+          await transport.send(message.channelId, attachmentFailureNotice(failures), anchor, { signal: abortSignal });
         } catch {
           if (!abortSignal.aborted) log("warn", "inbound_attachment_notice_failed");
         }
@@ -1206,6 +1212,7 @@ async function dispatchInboundTurn(
         command: { kind: "text-slash", name: command.candidate.name, body: command.candidate.body, authorized: true },
       } : {}),
       extra: {
+        ...(live ? { FluxerLiveVoice: { startedAt: live.startedAt, durationMs: live.durationMs } } : {}),
         // Let Core plan implicit message-tool replies with the same effective
         // DM mode as automatic delivery. Explicit reply targets remain intact.
         ...(peer.kind === "direct" && account.replyToMode !== undefined
@@ -1249,9 +1256,9 @@ async function dispatchInboundTurn(
         ctxPayload.commandText !== source && isStopText(ctxPayload.commandText));
     };
     if (nativeStopAtHandoff()) return;
-    const replyPlan = expected?.menuReply?.plan ?? await resolveAutomaticReplyPlan(account, message.id);
+    const replyPlan = expected?.menuReply?.plan ?? await resolveAutomaticReplyPlan(account, anchor);
     // Menu selections are synthetic commands, not new user messages.
-    const startReactions = expected ? undefined : await prepareMessageReactions({
+    const startReactions = expected || live ? undefined : await prepareMessageReactions({
       cfg, agentId: route.agentId, transport, message, behavior: trigger.behavior,
       mentioned: trigger.mention || trigger.reply,
       onError: () => { if (!transport.signal.aborted) log("warn", "message_reaction_failed"); },
@@ -1288,7 +1295,7 @@ async function dispatchInboundTurn(
       summary, summaryPlacement, recap, transport,
       target: message.channelId, toolPresentation,
       // Fluxer cannot change the reply reference on a later edit.
-      replyTo: answerPreview ? (replyPlan ? replyPlan.peek() : message.id) : extensions?.reply ? message.id : undefined,
+      replyTo: answerPreview ? (replyPlan ? replyPlan.peek() : anchor) : extensions?.reply ? anchor : undefined,
       onError: event => log("warn", event),
     }) : undefined;
     const stopTyping = startTyping(transport, message.channelId, log);
@@ -1311,7 +1318,7 @@ async function dispatchInboundTurn(
         assertCommandCurrent();
         await transport.send(message.channelId,
           "The session queue was full and this message was dropped. Please send it again after the current response finishes.",
-          message.id, { signal: abortSignal, singleAttempt: true });
+          anchor, { signal: abortSignal, singleAttempt: true });
       } catch {
         if (!abortSignal.aborted) log("warn", "followup_notice_failed");
       }
@@ -1359,7 +1366,7 @@ async function dispatchInboundTurn(
             let finalTextChunk: typeof lastSentFinalText;
             const results: { messageId: string; replyToId?: string }[] = [];
             const content: string[] = [];
-            const postReplyToId = replyPlan ? replyPlan.peek() : message.id;
+            const postReplyToId = replyPlan ? replyPlan.peek() : anchor;
             const continuationReplyToId = replyPlan?.peek;
             const accepted = () => {
               const result = sdk!.createAcceptedChannelDeliveryResult({
@@ -1444,8 +1451,8 @@ async function dispatchInboundTurn(
                     const notice = error instanceof OutboundAttachmentError
                       ? error.notice : "Could not send the attachment batch.";
                     try {
-                      const id = await transport.send(message.channelId, notice, message.id, { signal: abortSignal });
-                      recordConfirmed(id, message.id, notice);
+                      const id = await transport.send(message.channelId, notice, anchor, { signal: abortSignal });
+                      recordConfirmed(id, anchor, notice);
                     } catch {
                       if (!abortSignal.aborted) log("warn", "outbound_attachment_notice_failed");
                     }

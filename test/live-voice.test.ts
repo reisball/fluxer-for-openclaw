@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import test from "node:test";
+import { setImmediate as tick } from "node:timers/promises";
+import { microphone, segmentSpeech, type Clip } from "../src/live-voice.ts";
+import { liveIngress } from "../src/live-ingress.ts";
+import type { FluxerMessage } from "../src/transport.ts";
+import { resolveAccount } from "../src/channel.ts";
+
+const frame = (value: number) => new Int16Array(480).fill(value);
+test("500ms pre-roll, bridged pauses, post-roll and sample-exact 48k mono WAV", t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 10000 });
+  const clips: Clip[] = [];
+  const ctrl = new AbortController();
+  const speech = segmentSpeech(c => clips.push(c), ctrl.signal);
+  for (let i = 0; i < 80; i++) { t.mock.timers.tick(10); speech.frame(frame(i)); }
+  speech.speaking(true);
+  speech.frame(frame(-300));
+  speech.speaking(false);
+  t.mock.timers.tick(200);
+  speech.speaking(true);
+  speech.frame(frame(123));
+  speech.speaking(false);
+  speech.frame(frame(999));
+  t.mock.timers.tick(299);
+  assert.equal(clips.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(clips.length, 1);
+  const { bytes, startedAt, durationMs } = clips[0];
+  assert.equal(startedAt, 10300);
+  assert.equal(durationMs, 530);
+  assert.equal(bytes.toString("ascii", 0, 4), "RIFF");
+  assert.equal(bytes.readUInt32LE(24), 48000);
+  assert.equal(bytes.readUInt16LE(22), 1);
+  assert.equal(bytes.readUInt32LE(40), 53 * 960);
+  assert.equal(bytes.readInt16LE(44), 30);
+  assert.equal(bytes.readInt16LE(44 + 50 * 960), -300);
+  assert.equal(bytes.readInt16LE(bytes.length - 2), 999);
+  speech.speaking(true);
+  speech.frame(frame(10));
+  speech.speaking(false);
+  ctrl.abort();
+  t.mock.timers.tick(500);
+  assert.equal(clips.length, 1);
+});
+
+function fixture() {
+  const subs: string[] = [];
+  const pub = (sid: string, source = 2) => ({
+    sid, source, kind: 1, setSubscribed: (on: boolean) => subs.push(sid + ":" + on),
+  });
+  const person = (identity: string) => ({ identity, trackPublications: new Map([
+    ["mic", pub(identity)], ["screen", pub("screen", 4)],
+  ]) });
+  const p = person("user_33_foo_1"), other = person("user_333_a"), bot = person("user_44_b");
+  const room = Object.assign(new EventEmitter(), { remoteParticipants: new Map([p, other, bot].map(v => [v.identity, v])) });
+  let push: (n: number) => void = () => assert.fail();
+  const rtc = {
+    TrackSource: { SOURCE_MICROPHONE: 2 }, TrackKind: { KIND_AUDIO: 1 },
+    AudioStream: class extends ReadableStream {
+      constructor(track: string, options: object) {
+        assert.equal(track, "right");
+        assert.deepEqual(options, { sampleRate: 48000, numChannels: 1, frameSizeMs: 10 });
+        super({ start(c) { push = n => c.enqueue({ sampleRate: 48000, channels: 1, data: frame(n) }); } });
+      }
+    },
+  };
+  return { room, p, other, person, subs, push: (n: number) => push(n), listen: microphone(room as any, rtc as any) };
+}
+test("existing and newly published mics use full identity, ignore other speakers, revoke on departure", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const late of [false, true]) {
+    const { room, p, other, subs, push, listen } = fixture();
+    const ctrl = new AbortController();
+    const clips: Clip[] = [];
+    const mic = p.trackPublications.get("mic");
+    if (late) p.trackPublications.delete("mic");
+    listen("33", ctrl.signal, c => clips.push(c), () => ctrl.abort());
+    if (late) {
+      assert.equal(subs.length, 0);
+      room.emit("trackPublished", mic, p);
+    }
+    assert.deepEqual(subs, ["user_33_foo_1:true"]);
+    room.emit("trackSubscribed", "wrong", other.trackPublications.get("mic"), other);
+    room.emit("trackSubscribed", "right", mic, p);
+    room.emit("activeSpeakersChanged", [other]);
+    push(40);
+    await tick();
+    room.emit("activeSpeakersChanged", []);
+    t.mock.timers.tick(400);
+    assert.equal(clips.length, 0);
+    room.emit("activeSpeakersChanged", [p, other]);
+    push(41);
+    await tick();
+    room.emit("activeSpeakersChanged", [other]);
+    t.mock.timers.tick(300);
+    assert.equal(clips.length, 1);
+    assert.equal(clips[0].bytes.readInt16LE(clips[0].bytes.length - 2), 41);
+    room.emit("participantDisconnected", p);
+    assert.equal(ctrl.signal.aborted, true);
+    assert.deepEqual(subs, ["user_33_foo_1:true", "user_33_foo_1:false"]);
+    assert.deepEqual(room.eventNames(), []);
+  }
+});
+test("no subscription on missing or ambiguous identity", () => {
+  const { room, person, subs, listen } = fixture();
+  room.remoteParticipants.set("user_33_b", person("user_33_b"));
+  for (const id of ["33", "123"]) assert.throws(() => listen(id, new AbortController().signal, assert.fail, assert.fail));
+  assert.deepEqual(subs, []);
+});
+
+test("consent requires a direct mention from the configured human in this room and can be revoked", () => {
+  const account = resolveAccount({ channels: { "fluxer-for-openclaw": { enabled: true, origin: "https://fluxer.example",
+    guildId: "11", channelId: "22" } } }, { FLUXER_BOT_TOKEN: "test-hidden" });
+  const ctrl = new AbortController();
+  const inputs: FluxerMessage[] = [];
+  let sink: (c: Clip) => void = assert.fail;
+  const call = { signal: ctrl.signal, listen: (id: string, _: AbortSignal, emit: typeof sink) => {
+    assert.equal(id, "33"); sink = emit;
+  } };
+  const bot = { signal: ctrl.signal, botId: "44", send: async () => "500" } as any;
+  const build = () => liveIngress(bot, account, () => account, () => call, m => inputs.push(m), assert.fail);
+  assert.equal(build(), undefined);
+  account.browserShare = { enabled: true, guildId: "11", channelId: "22", liveSpeakerId: "33" };
+  const receive = build()!;
+  const msg: FluxerMessage = { id: "80", guildId: "11", channelId: "22", senderId: "33", senderIsBot: false,
+    text: "<@44> /listen", mentionedIds: ["44"] };
+  try {
+    for (const patch of [{ channelId: "23" }, { guildId: "10" }, { senderId: "34" }, { senderIsBot: true },
+      { text: "/listen" }, { mentionedIds: [] }, { text: "<@44> /listen 55" }]) assert.equal(receive({ ...msg, ...patch }), false);
+    assert.equal(sink, assert.fail);
+    assert.equal(receive(msg), true);
+    const clip = { bytes: Buffer.from("audio"), startedAt: 1, durationMs: 10 };
+    sink(clip);
+    sink(clip);
+    assert.equal(inputs[0].senderId, "33");
+    assert.equal(inputs[0].channelId, "22");
+    assert.notEqual(inputs[0].id, inputs[1].id);
+    assert.equal(inputs[0].voiceMessage?.live?.take(), clip.bytes);
+    assert.equal(inputs[0].voiceMessage?.live?.take(), undefined);
+    receive({ ...msg, id: "81", text: "<@44> /unlisten" });
+    assert.equal(inputs[1].voiceMessage?.live?.take(), undefined);
+    assert.equal(inputs[1].voiceMessage?.live?.signal.aborted, true);
+    receive(msg);
+    sink(clip);
+    assert.equal(inputs.length, 2);
+  } finally { ctrl.abort(); }
+});
+
+test("native LiveKit reader preserves 10ms mono PCM from a local audio source", { timeout: 5000 }, async () => {
+  const rtc = await import("@livekit/rtc-node");
+  const source = new rtc.AudioSource(48000, 1);
+  const track = rtc.LocalAudioTrack.createAudioTrack("fixture", source);
+  const reader = new rtc.AudioStream(track, { sampleRate: 48000, numChannels: 1, frameSizeMs: 10 }).getReader();
+  try {
+    for (let i = 0; i < 8; i++) await source.captureFrame(new rtc.AudioFrame(frame(1234), 48000, 1, 480));
+    const { value } = await reader.read();
+    assert.equal(value?.channels, 1);
+    assert.equal(value?.sampleRate, 48000);
+    assert.deepEqual(value?.data, frame(1234));
+  } finally {
+    await reader.cancel();
+    await track.close();
+    await rtc.dispose();
+  }
+});

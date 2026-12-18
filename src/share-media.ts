@@ -1,3 +1,4 @@
+import { microphone } from "./live-voice.ts";
 import { createRequire } from "node:module";
 import type { Bridge, Capture, Check } from "./share-call.ts";
 import { untilAborted } from "./abortable-wait.ts";
@@ -110,6 +111,7 @@ export function browserBridge(port: number, sessionKey: string): Bridge {
         if (activeSid && publication.sid === activeSid) fail();
       });
       return {
+        listen: microphone(room, rtc),
         connect: (url, token) => room.connect(url, token, { autoSubscribe: false, dynacast: false }),
         watchParticipants(update) {
           const snapshot = () => update(room.remoteParticipants.keys());

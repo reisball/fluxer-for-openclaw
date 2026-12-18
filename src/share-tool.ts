@@ -20,7 +20,8 @@ function settings(account: Account, agentId: string): ShareConfig | undefined {
       !isId(value.channelId) || !acceptsCommunity(account, value.guildId) ||
       typeof value.mediaOrigin !== "string" || !value.mediaOrigin.startsWith("wss://") ||
       !URL.canParse(value.mediaOrigin) || new URL(value.mediaOrigin).origin !== value.mediaOrigin) return;
-  return { enabled: true, agentId, guildId: value.guildId!, channelId: value.channelId, mediaOrigin: value.mediaOrigin };
+  return { enabled: true, agentId, guildId: value.guildId!, channelId: value.channelId, mediaOrigin: value.mediaOrigin,
+    ...(isId(value.liveSpeakerId) ? { liveSpeakerId: value.liveSpeakerId } : {}) };
 }
 
 // A command can cross a Gateway reload before tools.invoke reaches this factory.

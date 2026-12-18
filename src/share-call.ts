@@ -1,3 +1,4 @@
+import type { Listen } from "./live-voice.ts";
 import { watchAudience, type IsHuman } from "./share-audience.ts";
 import type { VoiceBehavior } from "./behavior.ts";
 import { randomUUID } from "node:crypto";
@@ -6,12 +7,13 @@ import type { WebSocketManager } from "@fluxerjs/ws";
 import { untilAborted } from "./abortable-wait.ts";
 
 export type ShareConfig = {
-  enabled: true; agentId: string; guildId: string; channelId: string; mediaOrigin: string;
+  enabled: true; agentId: string; guildId: string; channelId: string; mediaOrigin: string; liveSpeakerId?: string;
 };
 export type Check = () => void;
 export type Capture = { targetId: string; take(): Buffer | undefined; close(): void };
 export type Video = { frame(jpeg: Buffer | undefined, check: Check): Promise<void>; close(): Promise<void> };
 export type Media = {
+  listen?: Listen;
   connect(url: string, token: string): Promise<void>;
   watchParticipants(update: (ids: Iterable<string>) => void): () => void;
   publish(): Promise<Video>;
@@ -217,6 +219,13 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
   const limit = setTimeout(fail, 30 * 60_000);
 
   const call = {
+    listen: ((userId, consent, emit, failed) => {
+      check();
+      if (!media?.listen || userId === bot || config.liveSpeakerId !== userId ||
+          (phase !== "joined" && phase !== "sharing")) throw new Error("Live voice unavailable");
+      media.listen(userId, AbortSignal.any([signal, consent]), emit, failed);
+    }) satisfies Listen,
+    signal,
     status: () => ({ phase: closing ? "leaving" : phase, targetId: capture?.targetId }),
     leave,
     async run(action: "join" | "start" | "stop", assertCurrent: Check, abort?: AbortSignal) {

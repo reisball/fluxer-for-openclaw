@@ -40,7 +40,7 @@ export interface FluxerMessage {
   referencedText?: { content: string; authorIsBot: boolean };
   referenceId?: string;
   inboundAttachments?: ReturnType<typeof normalizeAttachments>;
-  voiceMessage?: { attachment?: VoiceAttachment };
+  voiceMessage?: { attachment?: VoiceAttachment; live?: import("./live-ingress.ts").LiveInput };
 }
 
 // This is an addition reported by the wire gateway, not proof of any

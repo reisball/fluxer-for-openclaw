@@ -1,3 +1,4 @@
+import { liveIngress } from "./live-ingress.ts";
 import { registerBrowserShare, type ActiveShare } from "./share-tool.ts";
 import { createReactionEngine, type ReactionEngine } from "./reaction-engine.ts";
 import { directory, resolver, resolveNamedTarget } from "./directory.ts";
@@ -328,6 +329,7 @@ export const plugin = {
       // A verified shard can receive messages while its siblings are still
       // identifying. Hand them to normal ingress only after startup succeeds.
       const startupMessages: FluxerMessage[] = [];
+      let receive: ReturnType<typeof liveIngress>;
       let enqueue: ReturnType<typeof createInboundQueue> | undefined;
       let engine: ReactionEngine | undefined;
       accountRuns.set(accountId, state);
@@ -365,6 +367,7 @@ export const plugin = {
           },
           onReaction: reaction => engine?.react(reaction),
           onMessage: (msg) => {
+            if (receive?.(msg)) return;
             if (enqueue) enqueue(msg);
             else if (startupMessages.length < 32) startupMessages.push(msg);
             else log("warn", "startup_message_queue_full");
@@ -388,6 +391,11 @@ export const plugin = {
           },
         });
         state.transport = run;
+        receive = liveIngress(run, ctx.account, () => {
+          const cfg = getRuntimeConfigSnapshot() ?? ctx.cfg;
+          if (!state.ready || cfg.tools?.media?.audio?.enabled === false) return;
+          return resolveChannelAccount(cfg, accountId);
+        }, () => state.share?.call, enqueue, () => log("warn", "live_voice_notice_failed"));
         if (reactionApprovalsSupported) {
           state.reactions = createApprovalReactions(ctx, run, engine,
             () => state.ready && !run.signal.aborted && accountRuns.get(accountId) === state);

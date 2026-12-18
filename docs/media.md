@@ -142,3 +142,33 @@ Example: leave after 30 seconds in one room, but only stop video elsewhere.
   }
 }
 ```
+
+## Experimental live microphone input (one speaker)
+
+Disabled by default. Configure OpenClaw audio transcription as for incoming voice
+notes. Add `"liveSpeakerId": "789"` to the bot's existing `browserShare`
+object, using the consenting human's Fluxer user ID. This reuses the configured
+room, muted connection and owner-only join, not a second bot. It does not publish
+any audio. Only use in a dedicated room with informed participants. A microphone
+can pick up other voices. Consider the transcription provider, chat visibility
+and the agent's tool privileges before enabling it.
+
+1. An owner uses `@Bot /join`. Join the same voice room on one device.
+2. In **that voice room's chat**, the configured person sends `@Bot /listen`
+   with a real bot mention. Only their current connection is eligible. The bot
+   can wait for its microphone publication; the notice alone does not prove
+   audio reception. Speak after enabling the microphone.
+3. Speak a short sentence, pause, and verify the response in the room. Speech
+   turns use the opt-in mention and sender, not automatic command interpretation.
+   Replies can reference the opt-in post. Normal voice transcript settings apply.
+4. Send `@Bot /unlisten` to revoke without ending video or the call. Owner
+   `/leave` ends both. Leaving, losing the track or changing connection requires
+   a new opt-in. Pending audio is discarded; prior processing cannot be undone.
+
+LiveKit active-speaker changes delimit 48 kHz mono PCM with up to 500 ms of
+in-memory lead-in and a 300 ms tail. Continuous speech splits at 60 seconds;
+at most three waiting clips are retained before reception stops. The ordinary
+voice path uses a temporary WAV for OpenClaw. No audio is uploaded to Fluxer.
+Check first/last syllables, a bystander's silence in the bot's input, and that
+a new connection needs fresh consent. This prototype does not mix speakers,
+support simultaneous capture, or speak back into the call.
