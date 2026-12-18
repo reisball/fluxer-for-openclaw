@@ -1,3 +1,4 @@
+import { createReactionEngine } from "../../src/reaction-engine.ts";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { registerHooks } from "node:module";
@@ -36,18 +37,20 @@ if (process.argv[2] === "reopen") {
     };
     const posts: string[] = [];
     const reactions: unknown[][] = [];
+    const transport = { botId: "99", signal: new AbortController().signal,
+      async setOwnReaction(...args: unknown[]) { reactions.push(args); },
+      async send(_channel: string, value: string) { posts.push(value); return String(100 + posts.length); },
+    };
+    const engine = createReactionEngine(transport);
     const menus = createFluxerReactionMenus({ cfg, account: resolveAccount(cfg), channelRuntime: {
       inbound: { ingress: { resolveStable: async () => ({ ingress: { admission: "dispatch" } }) } },
       routing: { resolveAgentRoute: () => route },
-    } }, { botId: "99", signal: new AbortController().signal,
-      async setOwnReaction(...args: unknown[]) { reactions.push(args); },
-      async send(_channel: string, value: string) { posts.push(value); return String(100 + posts.length); },
-    } as any, () => {});
+    } }, transport as any, () => {}, engine);
     assert.equal(await menus.onMenu({ timeoutSeconds: 120, name: "model", route, assertAuthorizedCurrent() {},
       message: { id: "1", channelId: "20", ...(dm ? { scope: "direct" as const } : { guildId: "10" }), senderId: "30", senderIsBot: false, text: "/model", mentionedIds: [] },
     }), true);
     assert.match(posts[0], /Choose a provider/);
-    const react = (messageId: string) => menus.react({ messageId, emoji: "1️⃣", channelId: "20", guildId: dm ? undefined : "10", userId: "30" });
+    const react = (messageId: string) => engine.react({ messageId, emoji: "1️⃣", channelId: "20", guildId: dm ? undefined : "10", userId: "30" });
     await react("101");
     assert.match(posts[1], /Choose a model from openai/);
     await react("102");
