@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Click or tap number reactions under [command menus](docs/commands.md#reaction-menus) in community channels and one-to-one DMs. You can still add a number manually if the bot cannot (#255).
+
 ## 0.4.0 — 2026-12-17
 
 ### Breaking changes

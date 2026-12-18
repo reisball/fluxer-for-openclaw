@@ -35,10 +35,12 @@ if (process.argv[2] === "reopen") {
       channels: { [channel]: { enabled: true, dmPolicy: "allowlist", allowFrom: ["30"], origin: "https://example.invalid", guildId: "10", channelId: "20", agentId: "fixture" } },
     };
     const posts: string[] = [];
+    const reactions: unknown[][] = [];
     const menus = createFluxerReactionMenus({ cfg, account: resolveAccount(cfg), channelRuntime: {
       inbound: { ingress: { resolveStable: async () => ({ ingress: { admission: "dispatch" } }) } },
       routing: { resolveAgentRoute: () => route },
     } }, { botId: "99", signal: new AbortController().signal,
+      async setOwnReaction(...args: unknown[]) { reactions.push(args); },
       async send(_channel: string, value: string) { posts.push(value); return String(100 + posts.length); },
     } as any, () => {});
     assert.equal(await menus.onMenu({ timeoutSeconds: 120, name: "model", route, assertAuthorizedCurrent() {},
@@ -50,5 +52,6 @@ if (process.argv[2] === "reopen") {
     assert.match(posts[1], /Choose a model from openai/);
     await react("102");
     assert.match(posts[2], /Model set to openai\/gpt-4o\./);
+    assert.deepEqual(reactions, [["20", "101", "1️⃣", false], ["20", "102", "1️⃣", false]]);
   } finally { hook.deregister(); }
 }
