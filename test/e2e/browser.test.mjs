@@ -9,14 +9,19 @@ test("isolated Chromium: autocomplete, fresh durable reply, wrong identity, draf
   const page = await browser.newPage({ offline: true });
   const sha = "b".repeat(64);
   const origin = "https://example.invalid";
-  let transient = false, response = "";
+  let optimistic = false, transient = false, response = "";
   let draft = "", verified = true, duplicate = false, restored = true;
-  await page.route("**/*", route => route.fulfill({ contentType: "text/html", body: `
+  await page.route("**/*", route => route.fulfill({ contentType: "text/html; charset=utf-8", body: `
     <div id="rows"></div><div contenteditable="true" id="box">${draft}</div>
     <div role="option" hidden><span>Demo#1234</span></div>
     <script>
     const option=document.querySelector('[role=option]');
     rows.innerHTML=sessionStorage.rows||"";
+    if (rows.lastChild && ${optimistic}) {
+      const body=rows.lastChild.querySelector("span");
+      const saved=body.textContent;
+      body.textContent="Checking";setTimeout(()=>{body.textContent=saved},250);
+    }
     box.oninput=()=>{option.hidden=box.innerText!=="@Demo"};
     option.onclick=()=>{
       option.hidden=true;box.innerHTML='<span data-lexical-composer-mention="user" contenteditable="false">@Demo</span>';
@@ -31,8 +36,16 @@ test("isolated Chromium: autocomplete, fresh durable reply, wrong identity, draf
         el.innerHTML='<div class="messageContent"><span class="markup"></span></div>';
         el.querySelector("span").textContent=text;rows.append(el);
       }
+      if (${optimistic}) {
+        add(9,3,box.innerText);const local=rows.lastChild;local.dataset.flxAuthorId="3";
+        queueMicrotask(()=>{local.remove();sessionStorage.rows=rows.innerHTML});
+      }
       add(10,3,box.innerText);const final = ${JSON.stringify(response)} || box.innerText.split(" ").at(-1);
       add(11,4,${transient} ? "🌌 Checking" : final);
+      if (final.includes("2️⃣")) {
+        const body=rows.lastChild.querySelector("span");
+        const img=document.createElement("img");body.style.whiteSpace="pre-wrap";img.width=16;img.height=16;img.alt="2️⃣";body.replaceChildren(img," off");
+      }
       if (${transient}) setTimeout(() => {
         rows.lastChild.querySelector("span").textContent=final;
         sessionStorage.rows=rows.innerHTML;
@@ -68,6 +81,16 @@ test("isolated Chromium: autocomplete, fresh durable reply, wrong identity, draf
     else await assert.rejects(cases.off(env), Blocked);
     await page.evaluate(() => globalThis.sessionStorage.clear());
   }
+  optimistic = true;
+  assert.equal((await cases.off(env)).reply, "11");
+  await page.evaluate(() => globalThis.sessionStorage.clear());
+  optimistic = false;
+  response = "2️⃣ off";
+  const { client } = await import("./client.mjs");
+  const c = await client(env, "commands");
+  assert.equal((await c.send("menu")).reply.text, response);
+  await page.evaluate(() => globalThis.sessionStorage.clear());
+  response = "";
   transient = true;
   await assert.rejects(cases.off(env), assert.AssertionError);
   await page.evaluate(() => globalThis.sessionStorage.clear());

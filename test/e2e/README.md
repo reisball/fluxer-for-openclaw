@@ -146,3 +146,9 @@ with no command executor or persistent permissions. Set `isolated: true`;
 verify that exact pending message and inert origin. `decisions(nonce)`
 returns the recorded decision array. Never connect this suite to a real
 approval queue. Without a trusted harness run narrower suites instead.
+
+The browser reader recognizes visible inline keycap images in plain menu text.
+For optimistic sends, wait for the confirmed input in the adapter. One vanished
+copy with matching input and `data-flx-author-id` is excluded from edit evidence.
+Reload checks allow five seconds for stale cached content to refresh and still
+require identical final text, message IDs, authors and message count.
