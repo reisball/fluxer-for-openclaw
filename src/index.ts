@@ -1,3 +1,4 @@
+import { createReactionEngine, type ReactionEngine } from "./reaction-engine.ts";
 import { directory, resolver, resolveNamedTarget } from "./directory.ts";
 import { validatePoll } from "./transport.ts";
 import { randomUUID } from "node:crypto";
@@ -325,7 +326,7 @@ export const plugin = {
       // identifying. Hand them to normal ingress only after startup succeeds.
       const startupMessages: FluxerMessage[] = [];
       let enqueue: ReturnType<typeof createInboundQueue> | undefined;
-      let menus: ReturnType<typeof createFluxerReactionMenus> | undefined;
+      let engine: ReactionEngine | undefined;
       accountRuns.set(accountId, state);
       log("info", "channel_starting");
       try {
@@ -359,9 +360,7 @@ export const plugin = {
             }
             log("warn", event === "fluxer_gateway_error" ? event : "transport_event_failed");
           },
-          onReaction: async reaction => {
-            await Promise.all([menus?.react(reaction), state.reactions?.react(reaction)]);
-          },
+          onReaction: reaction => engine?.react(reaction),
           onMessage: (msg) => {
             if (enqueue) enqueue(msg);
             else if (startupMessages.length < 32) startupMessages.push(msg);
@@ -370,7 +369,8 @@ export const plugin = {
         });
         if (ctx.abortSignal.aborted) return;
         const run = transport;
-        menus = createFluxerReactionMenus(ctx, run, log);
+        engine = createReactionEngine(run);
+        const menus = createFluxerReactionMenus(ctx, run, log, engine);
         const dmReplies = createDmReplyAuthority(ctx.account, run.signal,
           resolveStable, establishedDms(ctx.account, run.botId, () => log("warn", "established_dm_migration_skipped")),
           () => log("warn", "established_dm_state_write_failed"));
@@ -386,7 +386,7 @@ export const plugin = {
         });
         state.transport = run;
         if (reactionApprovalsSupported) {
-          state.reactions = createApprovalReactions(ctx, run,
+          state.reactions = createApprovalReactions(ctx, run, engine,
             () => state.ready && !run.signal.aborted && accountRuns.get(accountId) === state);
         }
         if (state.ready) setConnected(true);

@@ -1,3 +1,4 @@
+import { createReactionEngine } from "../src/reaction-engine.ts";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -193,7 +194,8 @@ test("native Fluxer text approvals", {
     } as unknown as Transport;
     const ctx = { cfg, account, channelRuntime: { routing: { resolveAgentRoute },
       inbound: { ingress: { resolveStable: resolveStableChannelMessageIngress } } } };
-    const reactions = createApprovalReactions(ctx, transport, () => true);
+    const engine = createReactionEngine(transport);
+    const reactions = createApprovalReactions(ctx, transport, engine, () => true);
     const replies = createDmReplyAuthority(account, controller.signal, resolveStableChannelMessageIngress,
       { remember() {}, participant: () => "33" }, () => assert.fail());
     const communityTurns = new Map<string, { senderIsBot: boolean; sessionKey: string }>();
@@ -216,7 +218,7 @@ test("native Fluxer text approvals", {
     if (dm) assert.ok(replies.resolveSend(cfg, target, undefined, first));
     await reactions.delivered(first, "999", guildId, "300");
     await reactions.delivered({ ...first, text: "changed" }, target, guildId, "301");
-    await createApprovalReactions(ctx, transport, () => true).delivered(first, target, guildId, "302");
+    await createApprovalReactions(ctx, transport, createReactionEngine(transport), () => true).delivered(first, target, guildId, "302");
     await reactions.delivered(first, target, guildId, "303");
     await reactions.delivered(first, target, guildId, "304");
     assert.deepEqual(seeds, ["👍", "👎"].map(e => [target, "303", e, false]));
@@ -228,6 +230,18 @@ test("native Fluxer text approvals", {
     const fourth = "98765432-2222-4444-8888-0123456789ad";
     await reactions.delivered(prompt(fourth), target, guildId, "307");
     end();
+    const { createReactionMenuController } = await import("../src/reaction-menu-controller.ts");
+    const selected: string[] = [];
+    const menu = createReactionMenuController({
+      engine, signal: controller.signal,
+      async send() { return "308"; },
+      async resolve() {
+        return { owner: { userId: "33", channelId: target, sessionId: "test", sessionKey: key },
+          title: "Verbose", choices: [{ value: "off", label: "Off" }] };
+      },
+      async apply(_, __, value) { selected.push(value); },
+    });
+    await menu.open({ channelId: target, guildId, userId: "33", messageId: "102" }, "verbose", undefined);
     const click = { channelId: target, guildId, userId: "33", messageId: "303", emoji: "👍" };
     const calls: unknown[] = [];
     await withGateway({ async request(method: string, params: unknown) {
@@ -235,16 +249,20 @@ test("native Fluxer text approvals", {
       return { ok: true };
     } }, async () => {
       for (const change of [{ messageId: "304" }, { channelId: "999" }, { guildId: "88" }, { userId: "34" },
-        { userId: "44" }, { userId: "35" }, { emoji: "♾️" }, { emoji: "1️⃣" }]) await reactions.react({ ...click, ...change });
+        { userId: "44" }, { userId: "35" }, { emoji: "♾️" }, { emoji: "1️⃣" }]) await engine.react({ ...click, ...change });
+      await engine.react({ ...click, messageId: "308" });
+      assert.deepEqual(selected, []);
+      await engine.react({ ...click, messageId: "308", emoji: "1️⃣" });
+      assert.deepEqual(selected, ["off"]);
       human = false;
-      await reactions.react(click);
+      await engine.react(click);
       human = true;
       setRuntimeConfigSnapshot({ ...cfg, commands: { ...cfg.commands, text: false } });
-      try { await reactions.react(click); } finally { setRuntimeConfigSnapshot(cfg); }
+      try { await engine.react(click); } finally { setRuntimeConfigSnapshot(cfg); }
       assert.equal(calls.length, 0);
-      await Promise.all([reactions.react(click), reactions.react(click)]);
-      await reactions.react({ ...click, emoji: "👎" });
-      await reactions.react({ ...click, messageId: "305", emoji: "♾️" });
+      await Promise.all([engine.react(click), engine.react(click)]);
+      await engine.react({ ...click, emoji: "👎" });
+      await engine.react({ ...click, messageId: "305", emoji: "♾️" });
       const reviewer = { channel, accountId: "default", senderId: "33", conversationId: channel + ":" + target };
       assert.deepEqual(calls, [
         { method: "approval.resolve", params: { id, kind: "exec", decision: "allow-once", reviewer } },
@@ -255,12 +273,12 @@ test("native Fluxer text approvals", {
         render.buildResolvedPayload!({ cfg, target: destination,
           resolved: { id: fourth, request: origin, decision: "deny", ts: Date.now() } });
       };
-      await reactions.react({ ...click, messageId: "307" });
+      await engine.react({ ...click, messageId: "307" });
       beforeReview = undefined;
-      await reactions.react({ ...click, messageId: "307" });
+      await engine.react({ ...click, messageId: "307" });
       assert.equal(calls.length, 2);
       t.mock.method(Date, "now", () => request.expiresAtMs);
-      await reactions.react({ ...click, messageId: "306" });
+      await engine.react({ ...click, messageId: "306" });
       assert.equal(calls.length, 2);
     });
     controller.abort();

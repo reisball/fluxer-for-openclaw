@@ -58,8 +58,12 @@ Set `behavior.fluxer.reactionMenus.enabled` to `true` on the Fluxer account to e
 Each field inherits independently across [behavior scopes](behavior.md#behavior-precedence). The `model`, `think`, `reasoning` and `verbose` switches default to `true` and take effect only when `enabled` is `true`. For menus only in DMs, leave the account default off and enable `dm.behavior.fluxer.reactionMenus.enabled`.
 
 1. Send `/model`, `/think`, `/reasoning` or `/verbose` without arguments.
-2. React with 1️⃣–8️⃣ to choose an item. Use 9️⃣ for the previous page or 🔟 for the next when offered.
+2. Click or tap a number reaction under the menu to choose an item. The bot adds the numbers shown on each page, including the model list after you choose a provider. Use 1️⃣–8️⃣ for choices, 9️⃣ for the previous page and 🔟 for the next when shown.
 3. Each menu message accepts one selection from the requester. Each new page or submenu starts its own timer. Set `timeoutSeconds` from 1 to 3600 seconds. The default is 120.
+
+If a number is missing, add the matching reaction yourself. The menu stays active even if Fluxer prevents the bot from adding reactions. In communities, check the bot's **Read Message History** and **Add Reactions** permissions.
+
+Menus and [exec approvals](approvals.md#respond-to-a-request) share reaction handling, not permissions. Numbers select options only on the matching menu page. An approval emoji cannot select a menu item, and a number cannot approve a command.
 
 Fluxer checks access and session state again on selection. In a DM, the requester still needs [DM access](direct-messages.md#incoming-dms) and command permission. A reaction never starts pairing.
 
