@@ -8,6 +8,8 @@ import { accountCommandScope, isId, normalizeTarget, resolveChannelAccount } fro
 import type { createDmReplyAuthority } from "./dm-reply-authority.ts";
 import { channel, targetPrefix } from "./identity.ts";
 
+import type { createApprovalReactions } from "./approval-reactions.ts";
+
 type Capability = NonNullable<ChannelPlugin["approvalCapability"]>;
 type DmReplies = ReturnType<typeof createDmReplyAuthority>;
 
@@ -19,7 +21,13 @@ function matchesOrigin(origin: {
     origin.turnSourceThreadId == null && normalizeTarget(origin.turnSourceTo) === target;
 }
 
-export function fluxerApprovals(dmReplies: (id: string) => DmReplies | undefined): Capability {
+type ApprovalRun = {
+  reactions?: ReturnType<typeof createApprovalReactions>;
+  communityTurns: ReadonlyMap<string, { senderIsBot: boolean; sessionKey: string }>;
+};
+
+export function fluxerApprovals(dmReplies: (id: string) => DmReplies | undefined,
+  lookup?: (id: string) => ApprovalRun | undefined): Capability {
   return {
     // Core asks once at command admission and again with the actual pending
     // request at resolution. Older hosts lack the conversation binding.
@@ -51,6 +59,7 @@ export function fluxerApprovals(dmReplies: (id: string) => DmReplies | undefined
         const id = target.accountId;
         if (target.channel !== channel || target.source !== "session" || !id || !isId(to) || target.threadId != null ||
             (resolved.request && !matchesOrigin(resolved.request, id, to))) return null;
+        lookup?.(id)?.reactions?.clear(resolved.id);
         const label = formatApprovalDecisionLabel(resolved.decision);
         return dmReplies(id)?.prepareApprovalResult(resolved.id, to, resolved.request?.sessionKey,
           buildApprovalResolvedReplyPayload({
@@ -67,7 +76,10 @@ export function fluxerApprovals(dmReplies: (id: string) => DmReplies | undefined
         const { host, sessionKey } = origin;
         if (!replies || !sessionKey || !matchesOrigin(origin, id, to) ||
             (host !== "gateway" && host !== "node" && host !== "sandbox")) return null;
-        return replies.prepareApproval(request.id, to, sessionKey, request.expiresAtMs, () => {
+        const run = lookup?.(id);
+        const turn = run?.communityTurns.get(to);
+        const community = turn && !turn.senderIsBot && turn.sessionKey === sessionKey;
+        const render = () => {
           // The SDK helper applies ask/unavailableDecisions. A request can
           // further narrow those choices with an explicit allowed list.
           const allowedDecisions = resolveExecApprovalRequestAllowedDecisions(origin)
@@ -81,8 +93,13 @@ export function fluxerApprovals(dmReplies: (id: string) => DmReplies | undefined
             agentId: origin.agentId, sessionKey, expiresAtMs: request.expiresAtMs, nowMs,
           });
           // The SDK text already includes the commands for each offered decision.
-          return { ...payload, presentation: undefined };
-        });
+          const plain = { ...payload, presentation: undefined };
+          return run?.reactions?.prepare(plain, {
+            approvalId: request.id, target: to, sessionKey, direct: !community,
+            allowedDecisions, expiresAtMs: request.expiresAtMs,
+          }) ?? plain;
+        };
+        return community ? render() : replies.prepareApproval(request.id, to, sessionKey, request.expiresAtMs, render);
       },
     } },
   };

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Respond to [forwarded exec approvals](docs/approvals.md#respond-to-a-request) with the offered 👍, ♾️ or 👎 reactions in community channels and one-to-one DMs on OpenClaw 2026.12.7 or newer. The existing `/approve` commands remain available (#256).
+- Let owners [share a dedicated browser tab](docs/media.md#share-a-new-browser-tab-in-a-voice-channel) in a configured voice channel without audio. Sharing is opt-in and stops by default ten seconds after the last person leaves (#103).
+- Click or tap number reactions under [command menus](docs/commands.md#reaction-menus) in community channels and one-to-one DMs. You can still add a number manually if the bot cannot (#255).
+
 ## 0.4.0 — 2026-12-17
 
 ### Breaking changes

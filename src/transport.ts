@@ -79,6 +79,7 @@ export interface Transport {
   openDirectConversation(recipientId: string, signal?: AbortSignal): Promise<string>;
   resolveCommunityChannelMetadata?(channelId: string, guildId: string, classifyText?: boolean): Promise<ChannelMetadata | undefined>;
   isPrivateTextChannel?(channelId: string, guildId: string): Promise<boolean>;
+  isHumanReviewer(channelId: string, guildId: string | undefined, userId: string): Promise<boolean>;
   isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
   listPins(channelId: string, page: { limit?: number; before?: string }, signal?: AbortSignal): Promise<{
@@ -724,6 +725,18 @@ export async function createTransport({
           throw new TransportError("fluxer_dm_open_unconfirmed");
         }
         return channel.id;
+      },
+      async isHumanReviewer(channelId, guildId, userId) {
+        requireActive();
+        if (!providerSnowflake(userId) || userId === id || !providerSnowflake(channelId)) return false;
+        if (guildId !== undefined && !providerSnowflake(guildId)) return false;
+        const active = AbortSignal.any([lifetime.signal, AbortSignal.timeout(3000)]);
+        const result = await request(api + (guildId ? Routes.guildMember(guildId, userId) : Routes.channel(channelId)), active, token);
+        const data = record(result.data);
+        if (result.status !== 200 || !data || active.aborted) return false;
+        if (!guildId && (data.id !== channelId || !matchesDirectPeer(data, userId))) return false;
+        const user = wireUser(guildId ? data.user : (data.recipients as unknown[])[0]);
+        return user?.id === userId && !user.bot;
       },
       async isDirectConversation(channelId, senderId, signal) {
         requireActive();

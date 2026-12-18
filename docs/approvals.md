@@ -25,7 +25,17 @@ Everyone who can read the destination can see the forwarded command and its deta
 
 ## Respond to a request
 
-1. Read the command in the original conversation and copy the request ID.
+Read the command, warnings and expiry in the original conversation. On OpenClaw 2026.12.7 or later, a forwarded prompt from an active community or one-to-one DM turn can include a reaction legend. Click a listed reaction **on that message** (the last part of a long prompt). The click submits the decision immediately:
+
+- 👍 **Allow Once** — approve this request only.
+- ♾️ **Allow Always** — persist the grant. Use this only if you intend to allow future matches.
+- 👎 **Deny** — refuse the request.
+
+Only the choices offered for this request apply. These controls are independent of command reaction menus. A visible emoji is not confirmation: the same command and owner checks apply at decision time, and only the first valid decision can win. Reactions can remain visible after expiry or an account restart but no longer work.
+
+If reactions are unavailable or you prefer text:
+
+1. Copy the request ID from the original message.
 2. Send one of the offered decisions as its own message, such as `/approve <id> allow-once` or `/approve <id> deny`. Mention or reply to the bot where required.
 3. Wait for confirmation. It means OpenClaw accepted the decision. Command execution can still fail. Sending `/stop` cancels the waiting turn.
 

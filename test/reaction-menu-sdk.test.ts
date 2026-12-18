@@ -1,8 +1,9 @@
+import { createReactionEngine } from "../src/reaction-engine.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { createFluxerReactionMenus } from "../src/reaction-menu-sdk.ts";
-import { resolveAccount } from "../src/channel.ts";
+import { resolveAccount, textChunkLimit } from "../src/channel.ts";
 
 const hook = registerHooks({
   resolve(specifier, context, next) {
@@ -40,6 +41,7 @@ function fixture(replyToMode?: "off" | "first" | "all") {
     modelNames: new Map(), modelCatalog: [], resolvedDefault: undefined,
   };
   const posts: string[] = [];
+  const reactions: unknown[][] = [];
   const links: (string | undefined)[] = [];
   const requests: any[] = [];
   const log: string[] = [];
@@ -72,21 +74,37 @@ function fixture(replyToMode?: "off" | "first" | "all") {
     chunkText: (s: string) => [s],
   };
   const transport: any = { botId: "99", signal: new AbortController().signal,
+    async setOwnReaction(...args: unknown[]) { reactions.push(args); },
     async send(_channel: string, value: string, replyTo?: string) { links.push(replyTo); posts.push(value); return String(100 + posts.length); } };
+  const engine = createReactionEngine(transport);
   const menus = createFluxerReactionMenus({ cfg, account: resolveAccount(cfg), channelRuntime: {
     routing: { resolveAgentRoute: () => route },
-  } }, transport, (_level: string, event: string) => log.push(event));
+  } }, transport, (_level: string, event: string) => log.push(event), engine);
   return {
-    notice, posts, links, requests, log, setUnavailable: () => { unavailable = true; },
+    notice, posts, links, requests, log, reactions, catalog, setUnavailable: () => { unavailable = true; },
     setRejected: () => { rejected = true; },
     setCurrent: (model: string) => { modelRef = { provider: "anthropic", model }; },
     open: (name: "model" | "reasoning" | "verbose") => menus.onMenu({ replyToMode, timeoutSeconds: 120, name, route,
       message: { id: "1", channelId: "20", guildId: "10", senderId: "30",
         senderIsBot: false, text: "/" + name, mentionedIds: [] }, assertAuthorizedCurrent() {} }),
-    react: (messageId: string, emoji = "1️⃣") => menus.react({ messageId, emoji,
+    react: (messageId: string, emoji = "1️⃣") => engine.react({ messageId, emoji,
       channelId: "20", guildId: "10", userId: "30" }),
   };
 }
+
+test("adds reactions to provider and model choices only, skipping separate notices and confirmation", async () => {
+  const menu = fixture();
+  menu.catalog.refreshWarning = "x".repeat(textChunkLimit);
+  await menu.open("model");
+  assert.match(menu.posts[1], /Choose a provider/);
+  await menu.react("102");
+  assert.match(menu.posts[3], /Choose a model/);
+  await menu.react("104");
+  assert.match(menu.posts[4], /Model set/);
+  assert.deepEqual(menu.reactions, [
+    ["20", "102", "1️⃣", false], ["20", "104", "1️⃣", false], ["20", "104", "2️⃣", false],
+  ]);
+});
 
 test("carries native billing, sign-in and refresh info through both model menu stages", async () => {
   const menu = fixture();

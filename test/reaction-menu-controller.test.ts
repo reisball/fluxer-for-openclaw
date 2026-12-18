@@ -1,32 +1,95 @@
+import { createReactionEngine } from "../src/reaction-engine.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { setImmediate } from "node:timers/promises";
 import { createReactionMenuController, type MenuCommand } from "../src/reaction-menu-controller.ts";
 
 const source = { channelId: "20", guildId: "10", userId: "30", messageId: "1" };
-function fixture() {
+function fixture(options: { failSend?: () => boolean; count?: number; addReaction?: (emoji: string) => Promise<void> } = {}) {
   let sessionId = "session-a";
   let allowed = true;
   const abort = new AbortController();
   const posts: string[] = [];
   const applied: string[] = [];
-  const controller = createReactionMenuController({
+  const reactions: string[][] = [];
+  const engine = createReactionEngine({
     signal: abort.signal,
+    botId: "99",
+    async setOwnReaction(channelId, messageId, emoji) {
+      reactions.push([channelId, messageId, emoji]);
+      await options.addReaction?.(emoji);
+    },
+  });
+  const controller = createReactionMenuController({
+    signal: abort.signal, engine,
     async resolve(_, stage) {
       if (!allowed) return;
-      const values = stage.provider ? ["model-a", "model-b"] : stage.command === "model" ? ["provider-a"] : ["off", "on"];
+      const values = options.count ? Array.from({ length: options.count }, (_, i) => String(i)) :
+        stage.provider ? ["model-a", "model-b"] : stage.command === "model" ? ["provider-a"] : ["off", "on"];
       return {
         owner: { ...source, sessionKey: "route", sessionId },
         title: stage.provider ?? stage.command,
         choices: values.map(value => ({ value, label: value })),
       };
     },
-    async send(_, text) { posts.push(text); return String(posts.length + 100); },
+    async send(_, text) {
+      if (options.failSend?.()) throw new Error("fixture send failed");
+      posts.push(text);
+      return String(posts.length + 100);
+    },
     async apply(_, stage, value) { applied.push([stage.command, stage.provider, value].filter(Boolean).join(" ")); },
   });
-  return { ...controller, applied, posts, stop: () => abort.abort(),
+  return { ...controller, react: engine.react, applied, posts, reactions, stop: () => abort.abort(),
     revoke: () => { allowed = false; }, reset: () => { sessionId = "session-b"; } };
 }
 const reaction = { ...source, messageId: "101", emoji: "1️⃣" };
+
+test("adds only visible numbers in order on first, middle, last and revisited pages", async () => {
+  const menu = fixture({ count: 18 });
+  const choices = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣"];
+  await menu.open(source, "think", undefined);
+  for (const [index, numbers] of [
+    [...choices, "🔟"], [...choices, "9️⃣", "🔟"], ["1️⃣", "2️⃣", "9️⃣"], [...choices, "9️⃣", "🔟"],
+  ].entries()) {
+    const messageId = String(101 + index);
+    await setImmediate();
+    assert.deepEqual(menu.reactions.splice(0), numbers.map(emoji => ["20", messageId, emoji]));
+    for (const emoji of numbers) await menu.react({ ...reaction, messageId, emoji, userId: "99" });
+    assert.equal(menu.posts.length, index + 1);
+    assert.deepEqual(menu.applied, []);
+    await menu.react({ ...reaction, messageId, emoji: ["🔟", "🔟", "9️⃣", "2️⃣"][index] });
+  }
+  assert.deepEqual(menu.applied, ["think 9"]);
+});
+
+test("a failed addition leaves manual selection available and later numbers are still attempted", async () => {
+  const menu = fixture({ async addReaction(emoji) {
+    if (emoji === "1️⃣") throw new Error("forbidden");
+  } });
+  await menu.open(source, "reasoning", undefined);
+  await setImmediate();
+  assert.deepEqual(menu.reactions, [["20", "101", "1️⃣"], ["20", "101", "2️⃣"]]);
+  await menu.react({ ...reaction, emoji: "1⃣" });
+  assert.deepEqual(menu.applied, ["reasoning off"]);
+});
+
+test("a pending addition allows immediate selection and stops after claim, expiry or shutdown", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  for (const mode of ["claim", "expire", "stop"]) {
+    const pending = Promise.withResolvers<void>();
+    const menu = fixture({ addReaction: () => pending.promise });
+    await menu.open({ ...source, timeoutSeconds: 1 }, "verbose", undefined);
+    assert.equal(menu.reactions.length, 1);
+    if (mode === "claim") await menu.react({ ...reaction, emoji: "2️⃣" });
+    if (mode === "expire") t.mock.timers.tick(1000);
+    if (mode === "stop") menu.stop();
+    pending.resolve();
+    await setImmediate();
+    assert.equal(menu.reactions.length, 1, mode);
+    await menu.react(reaction);
+    assert.deepEqual(menu.applied, mode === "claim" ? ["verbose on"] : [], mode);
+  }
+});
 
 test("numbered model menu browses providers before it changes a model", async () => {
   const menu = fixture();
@@ -66,6 +129,8 @@ test("capacity is reserved before posting; over-capacity menus never appear", as
   await Promise.all([menu.open(source, "verbose", undefined), menu.open(source, "verbose", undefined)]);
   assert.equal(menu.posts.filter(post => post.startsWith("verbose")).length, 256);
   assert.equal(menu.posts.filter(post => post.startsWith("Too many")).length, 1);
+  await setImmediate();
+  assert.equal(menu.reactions.length, 256 * 2);
 });
 
 test("timeouts apply independently to each message, including a model submenu", async t => {
@@ -79,5 +144,21 @@ test("timeouts apply independently to each message, including a model submenu", 
   t.mock.timers.tick(2000);
   await menu.react({ ...reaction, messageId: "103" });
   await menu.react({ ...reaction, messageId: "102" });
+  assert.deepEqual(menu.applied, ["verbose off"]);
+});
+
+test("a failed post releases its reservation without seeding a phantom menu", async () => {
+  let fail = false;
+  const menu = fixture({ failSend: () => fail });
+  for (let i = 0; i < 255; i++) await menu.open(source, "verbose", undefined);
+  fail = true;
+  await assert.rejects(menu.open(source, "verbose", undefined), /fixture send failed/);
+  fail = false;
+  assert.equal(await menu.open(source, "verbose", undefined), true);
+  await setImmediate();
+  assert.equal(menu.posts.length, 256);
+  assert.match(menu.posts.at(-1)!, /^verbose/);
+  assert.equal(menu.reactions.length, 512);
+  await menu.react({ ...reaction, messageId: "356" });
   assert.deepEqual(menu.applied, ["verbose off"]);
 });

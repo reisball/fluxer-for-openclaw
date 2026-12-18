@@ -233,7 +233,7 @@ if (version.localeCompare("2026.12.13", "en", { numeric: true }) >= 0) {
 const registry = createEmptyPluginRegistry();
 registry.channels.push({ pluginId: channel, plugin: nativePlugin, source: join(staged, "dist/index.js") });
 if (finalRouting) {
-  entry.register({ registrationMode: "full", config: cfg, registerChannel() {},
+  entry.register({ registrationMode: "full", runtime: { version }, config: cfg, registerChannel() {},
     registerTool(_tool, options) {
       assert.equal(options.name, "fluxer_browser_share");
       assert.equal(options.optional, true);
@@ -460,6 +460,27 @@ async function checkDm(input) {
     }));
     setRuntimeConfigSnapshot(cfg);
     assert.deepEqual(postsSince(count), []);
+
+    if (finalRouting && !/^(2026\.11\.|2026\.12\.[1-6](?:-|$))/.test(version)) {
+      const nowMs = Date.now();
+      const payload = plugin.approvalCapability.render.exec.buildPendingPayload({
+        cfg, nowMs, target: { source: "session", channel, accountId: "alpha", to: "22" },
+        request: { id: "12345678-2222-4444-8888-0123456789ab", createdAtMs: nowMs, expiresAtMs: nowMs + 60_000,
+          request: { command: "echo " + "x".repeat(4200), host: "gateway", agentId: "fixture",
+            turnSourceChannel: channel, turnSourceAccountId: "alpha", turnSourceTo: channel + ":22",
+            sessionKey: p.SessionKey, allowedDecisions: ["allow-once", "deny"] } },
+      });
+      const offset = acknowledgements.length;
+      const receipt = await plugin.outbound.sendPayload({
+        cfg, accountId: "alpha", to: channel + ":22", payload: structuredClone(payload),
+      });
+      assert.ok(posts.length > count + 1);
+      assert.equal(receipt.messageId, String(1000 + posts.length));
+      assert.match(posts.at(-1).fields.content, /👍 Allow Once[\s\S]*👎 Deny/);
+      await waitFor(() => acknowledgements.length >= offset + 2);
+      assert.deepEqual(acknowledgements.splice(offset),
+        ["👍", "👎"].map(emoji => ["alpha", "22", receipt.messageId, "PUT", emoji]));
+    }
   } finally {
     revoke(token);
   }

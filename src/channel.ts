@@ -43,7 +43,7 @@ type CommandRoute = { agentId: string; sessionKey: string; matchedBy?: string };
 type CommandCandidate = { name: FluxerMenuCommand | "status" | "stop" | "approve"; body: string; hasArgs: boolean };
 type CommandMessage = Pick<FluxerMessage, "channelId" | "guildId" | "senderId" | "id" | "senderIsBot">;
 type CommandSender = { id: string; cfg: RoutingConfig; assertCurrent: () => void };
-type CommandAdmission = { sender: CommandSender; assertAuthorizedCurrent: () => void };
+type CommandAdmission = { senderIsOwner?: boolean; sender: CommandSender; assertAuthorizedCurrent: () => void };
 type CommandDeps = {
   authorize?: CommandAuth;
   readSession?: (ctx: any, route: CommandRoute) => ReturnType<ReadSessionEntry>;
@@ -204,7 +204,7 @@ async function authorizeTextCommand(
   });
   const assertAuthorizedCurrent = authority.assertAuthorizedCurrent;
   if (authority.providerId !== channel || !authority.isAuthorizedSender || typeof assertAuthorizedCurrent !== "function") return;
-  return { sender, assertAuthorizedCurrent() {
+  return { sender, senderIsOwner: authority.senderIsOwner, assertAuthorizedCurrent() {
     sender.assertCurrent();
     assertAuthorizedCurrent();
   } };
@@ -744,6 +744,34 @@ function inboundSnapshotContext(ctx: any, cfg: RoutingConfig, recheckAccount = f
   if (!account.enabled || account.origin !== ctx.account.origin || account.token !== ctx.account.token ||
       configurationError(account)) return;
   return { ...ctx, cfg, account };
+}
+
+// Reuse text command admission without manufacturing an inbound chat turn.
+// The delivery receipt fixes the conversation, never the reacting identity.
+export async function prepareApprovalActor(ctx: any, cfg: RoutingConfig, transport: Transport,
+  event: FluxerReaction, sessionKey: string, body: string) {
+  const current = inboundSnapshotContext(ctx, cfg, true);
+  if (!current || transport.signal.aborted || cfg.commands?.text === false) return;
+  const { channelId, guildId, userId } = event;
+  const message: FluxerMessage = {
+    id: event.messageId, channelId, guildId, scope: guildId ? undefined : "direct",
+    senderId: userId, senderIsBot: false, text: body, mentionedIds: [],
+  };
+  if (!isApprovalDecision(message, cfg, body)) return;
+  const peer = resolveInboundPeer(message);
+  const account = current.account;
+  if (guildId && (!acceptsCommunity(account, guildId) || !acceptsChannel(account, channelId) ||
+      !acceptsCommunitySender(account, channelId, userId))) return;
+  const route = guildId ? await resolveInboundRoute(current, peer, message, () => {}) :
+    (await prepareDirectIngress(current, transport, message, () => {}, { issuePairingChallenge: false }))?.route;
+  if (!route || route.sessionKey !== sessionKey || transport.signal.aborted) return;
+  const sender = await prepareInboundSender(current, userId, undefined, true, cfg, ctx.cfg);
+  const admission = sender && await authorizeTextCommand(current, message,
+    { name: "approve", body, hasArgs: true }, sender, undefined, peer.kind);
+  if (!admission?.senderIsOwner || transport.signal.aborted) return;
+  admission.assertAuthorizedCurrent();
+  if (!await transport.isHumanReviewer(channelId, guildId, userId)) return;
+  return admission;
 }
 
 export function createInboundQueue(

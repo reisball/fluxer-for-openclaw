@@ -253,9 +253,9 @@ globalThis.fetch = async (url, init) => {
     const [bytes, item] = available.get(url);
     return new Response(bytes, { headers: { "Content-Type": item.content_type } });
   }
-  const reaction = /^https:\/\/fluxer\.invalid\/api\/v1\/channels\/20\/messages\/(\d+)\/reactions\/([^/]+)\/@me$/.exec(url);
-  if (reaction) {
-    feedback.push([reaction[1], init.method, decodeURIComponent(reaction[2])]);
+  const reaction = /^https:\/\/fluxer\.invalid\/api\/v1\/channels\/(\d+)\/messages\/(\d+)\/reactions\/([^/]+)\/@me$/.exec(url);
+  if (reaction && ["20", dmChannelId].includes(reaction[1])) {
+    feedback.push([reaction[2], init.method, decodeURIComponent(reaction[3]), reaction[1]]);
     return new Response(null, { status: 204 });
   }
   switch (url) {
@@ -1662,6 +1662,12 @@ for (const [mode, accountId] of [
 const { resolveCommandAuthorizationAsync } = await import(
   pathToFileURL(join(sdkPath, "dist/plugin-sdk/command-auth-native.js"))
 );
+async function assertVerboseReactions(offset, channelId, menuId) {
+  const updates = () => feedback.slice(offset).filter(([id]) => id === menuId);
+  await waitFor(() => updates().length >= 3, "Missing /verbose number reactions");
+  assert.deepEqual(updates(), ["1️⃣", "2️⃣", "3️⃣"].map(emoji => [menuId, "PUT", emoji, channelId]));
+  socket.react(menuId, "99", "1️⃣", undefined, channelId);
+}
 function assertMenuReplies(mode, channelId, commandId, menuId, menu, final) {
   const command = { channel_id: channelId, message_id: commandId };
   // Legacy menus were standalone; the native selection replied to the bot's menu.
@@ -1737,6 +1743,7 @@ for (const [scenario, mode] of [
     socket.ready();
     await waitFor(() => status.connected);
     const offset = posts.length;
+    const feedbackOffset = feedback.length;
     socket.message("401", { content: "/verbose <@99>" });
     // Queue barrier: any menu from the preceding turn must be registered.
     socket.message("402", { content: "/verbose on <@99>", author: { id: "41" } });
@@ -1750,6 +1757,7 @@ for (const [scenario, mode] of [
       const menuText = menu.content;
       assert.match(menuText, /Current verbose level: full\b/);
       assert.match(menuText, /^1️⃣ on$\n^2️⃣ off$\n^3️⃣ full$/m);
+      await assertVerboseReactions(feedbackOffset, "20", menuId);
       socket.react(menuId, "40", "2️⃣");
       await waitFor(() => commandTurns.some(turn => turn.CommandBody === "/verbose off"), "No native reaction selection");
       const selection = commandTurns.find(turn => turn.CommandBody === "/verbose off");
@@ -1952,11 +1960,13 @@ for (const [accountId, dmPolicy, mode] of [
         storePath: resolveStorePath(dmConfig.session.store, { agentId: route.agentId }),
         entry: { sessionId: "dm-menu-" + accountId, updatedAt: Date.now(), verboseLevel: "full" },
       });
+      const feedbackOffset = feedback.length;
       socket.message("412", { guild_id: undefined, channel_id: dmChannelId, channel_type: 1,
         content: "/verbose", mentions: [] });
       await waitFor(() => dmRequests.at(-1)?.body?.content?.includes("Current verbose level: full"), "No DM menu");
       const menu = dmRequests.at(-1).body;
       const menuId = String(9000 + dmRequests.length);
+      await assertVerboseReactions(feedbackOffset, dmChannelId, menuId);
       socket.react(menuId, "40", "2️⃣", undefined, dmChannelId);
       await waitFor(() => dispatched.some(turn => turn.CommandBody === "/verbose off"), "No DM selection");
       const selection = dispatched.find(turn => turn.CommandBody === "/verbose off");
