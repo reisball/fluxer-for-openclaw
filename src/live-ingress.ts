@@ -85,7 +85,7 @@ export function liveIngress(transport: Transport, account: Account, current: () 
         enqueue({ id, guildId, channelId, senderId: userId, senderName: msg.senderName, senderIsBot: false,
           text: "", mentionedIds: [bot], voiceMessage: { live } });
       }, fail);
-      if (!signal.aborted) announce("Live microphone reception enabled for your connection. Audio goes to OpenClaw for transcription. Mention me with /unlisten to stop.");
+      if (!signal.aborted) announce(`🎙️ Live microphone enabled in <#${channelId}>. Mention me with /unlisten to stop.`);
     } catch { fail(); }
     return true;
   };

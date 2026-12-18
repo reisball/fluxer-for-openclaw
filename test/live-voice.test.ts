@@ -118,7 +118,11 @@ test("consent requires a direct mention from the configured human in this room a
   const call = { signal: ctrl.signal, listen: (id: string, _: AbortSignal, emit: typeof sink) => {
     assert.equal(id, "33"); sink = emit;
   } };
-  const bot = { signal: ctrl.signal, botId: "44", send: async () => "500" } as any;
+  const notices: string[] = [];
+  const bot = { signal: ctrl.signal, botId: "44", send: async (_room: string, text: string) => {
+    notices.push(text);
+    return "500";
+  } } as any;
   const build = () => liveIngress(bot, account, () => account, () => call, m => inputs.push(m), assert.fail);
   assert.equal(build(), undefined);
   account.browserShare = { enabled: true, guildId: "11", channelId: "22", liveSpeakerId: "33" };
@@ -130,6 +134,7 @@ test("consent requires a direct mention from the configured human in this room a
       { text: "/listen" }, { mentionedIds: [] }, { text: "<@44> /listen 55" }]) assert.equal(receive({ ...msg, ...patch }), false);
     assert.equal(sink, assert.fail);
     assert.equal(receive(msg), true);
+    assert.deepEqual(notices, ["🎙️ Live microphone enabled in <#22>. Mention me with /unlisten to stop."]);
     const clip = { bytes: Buffer.from("audio"), startedAt: 1, durationMs: 10 };
     sink(clip);
     sink(clip);
