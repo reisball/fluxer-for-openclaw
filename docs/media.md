@@ -160,7 +160,10 @@ and the agent's tool privileges before enabling it.
    audio reception. Speak after enabling the microphone.
 3. Speak a short sentence, pause, and verify the response in the room. Speech
    turns use the opt-in mention and sender, not automatic command interpretation.
-   Replies can reference the opt-in post. Normal voice transcript settings apply.
+   Visible live transcripts are standalone posts labeled with the speaker.
+   Automatic replies follow the room's reply mode and target the first published
+   transcript part. Without a visible transcript they have no reply reference.
+   Neither the transcript nor the answer links to the opt-in command.
 4. Send `@Bot /unlisten` to revoke without ending video or the call. Owner
    `/leave` ends both. Leaving, losing the track or changing connection requires
    a new opt-in. Pending audio is discarded; prior processing cannot be undone.

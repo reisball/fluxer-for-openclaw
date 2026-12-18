@@ -592,9 +592,9 @@ test("failed notice delivery is separate from the voice failure, and the next it
   ]);
 });
 
-test("live PCM uses existing transcription without a download, preserves route, and replies to the opt-in", async () => {
+test("live PCM uses existing transcription without a download, preserves route, and never links the opt-in", async () => {
   const p = pipeline({ mention: true, showVoiceTranscript: true, voiceTranscriptReply: true });
-  const live = { anchor: "110", startedAt: 10000, durationMs: 2000, signal: new AbortController().signal, take: () => wav };
+  const live = { startedAt: 10000, durationMs: 2000, signal: new AbortController().signal, take: () => wav };
   let scratch = "";
   await dispatchInbound(p.ctx, p.transport, { ...voice, mentionedIds: ["44"], voiceMessage: { live } },
     p.log, undefined, async ({ filePath, mime, scopeContext }) => {
@@ -613,7 +613,8 @@ test("live PCM uses existing transcription without a download, preserves route, 
   assert.equal(c.extra.CommandInterpretationSuppressed, true);
   assert.equal(c.access.commands.authorized, false);
   assert.deepEqual(c.extra.FluxerLiveVoice, { startedAt: 10000, durationMs: 2000 });
-  assert.equal(p.sent[0][2], "110");
+  assert.equal(p.sent[0][2], undefined);
+  assert.equal(c.extra.ReplyToMode, "off");
   await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
 });
 
@@ -621,7 +622,7 @@ test("revoked live audio cannot start transcription or emit a late turn", async 
   for (const before of [true, false]) {
     const p = pipeline();
     const ctrl = new AbortController();
-    const live = { anchor: "110", startedAt: 10000, durationMs: 2000, signal: ctrl.signal, take: () => wav };
+    const live = { startedAt: 10000, durationMs: 2000, signal: ctrl.signal, take: () => wav };
     if (before) ctrl.abort();
     let calls = 0;
     await dispatchInbound(p.ctx, p.transport, { ...voice, voiceMessage: { live } }, p.log, undefined, async () => {
@@ -634,3 +635,29 @@ test("revoked live audio cannot start transcription or emit a late turn", async 
     assert.deepEqual(p.sent, []);
   }
 });
+
+for (const mode of ["visible", "hidden", "failed", "multiple", "reply-off"]) {
+  test("live reply targets only its own published transcript: " + mode, async () => {
+    const p = pipeline({ showVoiceTranscript: mode !== "hidden", voiceTranscriptReply: true });
+    if (mode === "reply-off") p.account.replyToMode = "off";
+    const live = { startedAt: 10000, durationMs: 2000, signal: new AbortController().signal, take: () => wav };
+    const posts: [string, string | undefined][] = [];
+    p.transport.send = async (_, text, replyTo) => {
+      if (mode === "failed" && text.startsWith("📝")) throw new Error("unavailable");
+      posts.push([text, replyTo]);
+      return String(800 + posts.length);
+    };
+    if (mode === "multiple") p.ctx.channelRuntime.text.chunkText = () => ["one", "two"];
+    p.ctx.channelRuntime.inbound.dispatch = async params => {
+      await params.delivery.deliver({ text: "answer" }, { kind: "final" });
+    };
+    await dispatchInbound(p.ctx, p.transport, { ...voice, senderName: "Kai", voiceMessage: { live } },
+      p.log, undefined, async () => ({ text: "one" }));
+    const visible = mode !== "hidden" && mode !== "failed";
+    assert.deepEqual(posts, [
+      ...(visible ? [["📝 **Kai:** one", undefined]] : []),
+      ...(mode === "multiple" ? [["📝 **Kai:** two", undefined]] : []),
+      ["answer", visible && mode !== "reply-off" ? "801" : undefined],
+    ]);
+  });
+}

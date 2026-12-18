@@ -1063,7 +1063,8 @@ async function dispatchInboundTurn(
   diagnostic.stage = "preparation";
   const turnStop = lifecycle?.turnStop;
   const live = message.voiceMessage?.live;
-  const anchor = live?.anchor ?? message.id;
+  // Live turns have an internal ID but no incoming Fluxer post to reply to.
+  let anchor: string | undefined = live ? undefined : message.id;
   const turnSignal = turnStop ? AbortSignal.any([transport.signal, turnStop.signal]) : transport.signal;
   const abortSignal = live ? AbortSignal.any([turnSignal, live.signal]) : turnSignal;
   if (abortSignal.aborted) return;
@@ -1151,11 +1152,14 @@ async function dispatchInboundTurn(
       return;
     }
     if (account.showVoiceTranscript) {
-      const label = "📝 ";
+      const speaker = live && (message.senderName?.trim() || message.senderId);
+      const label = speaker ? "📝 **" + speaker.replace(/[\\*`_~|<>[\]]/gu, "\\$&") + ":** " : "📝 ";
       try {
         for (const chunk of runtime.text.chunkText(transcript, textChunkLimit - label.length)) {
           abortSignal.throwIfAborted();
-          await transport.send(message.channelId, label + chunk, account.voiceTranscriptReply ? anchor : undefined, { signal: abortSignal });
+          const posted = await transport.send(message.channelId, label + chunk,
+            !live && account.voiceTranscriptReply ? anchor : undefined, { signal: abortSignal });
+          if (live) anchor ??= posted;
         }
       } catch (error) {
         if (!abortSignal.aborted) log("warn", "inbound_voice_transcript_notice_failed", diagnostic.fields(failureReason(error), "delivery"));
@@ -1215,7 +1219,7 @@ async function dispatchInboundTurn(
         ...(live ? { FluxerLiveVoice: { startedAt: live.startedAt, durationMs: live.durationMs } } : {}),
         // Let Core plan implicit message-tool replies with the same effective
         // DM mode as automatic delivery. Explicit reply targets remain intact.
-        ...(peer.kind === "direct" && account.replyToMode !== undefined
+        ...(live ? { ReplyToMode: "off" } : peer.kind === "direct" && account.replyToMode !== undefined
           ? { ReplyToMode: account.replyToMode } : {}),
         // Keep the platform ID for DM admission and routing. The SDK also uses
         // final SenderId for owner checks, independently of command suppression.
@@ -1256,7 +1260,7 @@ async function dispatchInboundTurn(
         ctxPayload.commandText !== source && isStopText(ctxPayload.commandText));
     };
     if (nativeStopAtHandoff()) return;
-    const replyPlan = expected?.menuReply?.plan ?? await resolveAutomaticReplyPlan(account, anchor);
+    const replyPlan = expected?.menuReply?.plan ?? (anchor ? await resolveAutomaticReplyPlan(account, anchor) : undefined);
     // Menu selections are synthetic commands, not new user messages.
     const startReactions = expected || live ? undefined : await prepareMessageReactions({
       cfg, agentId: route.agentId, transport, message, behavior: trigger.behavior,

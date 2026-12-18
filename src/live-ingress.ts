@@ -5,7 +5,7 @@ import type { ShareConfig } from "./share-call.ts";
 import { acceptsChannel, acceptsCommunity, acceptsCommunitySender, isId, type Account } from "./channel.ts";
 
 export type LiveInput = {
-  anchor: string; signal: AbortSignal; startedAt: number; durationMs: number;
+  signal: AbortSignal; startedAt: number; durationMs: number;
   take(): Buffer | undefined;
 };
 type Call = { signal: AbortSignal; listen: Listen };
@@ -79,7 +79,7 @@ export function liveIngress(transport: Transport, account: Account, current: () 
         pending.set(id, clip.bytes);
         // Keep only a key in the inbound queue, so revocation frees waiting audio.
         const live: LiveInput = {
-          anchor: msg.id, signal, startedAt: clip.startedAt, durationMs: clip.durationMs,
+          signal, startedAt: clip.startedAt, durationMs: clip.durationMs,
           take: takeOnce(pending, id, check),
         };
         enqueue({ id, guildId, channelId, senderId: userId, senderName: msg.senderName, senderIsBot: false,
