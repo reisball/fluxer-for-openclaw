@@ -41,3 +41,47 @@ The first three settings are [behavior fields](behavior.md) and can vary by scop
 | `voiceTranscriptReply` | `false` | Link a visible transcript to the recording. Otherwise it appears as a standalone post. |
 | `captionedFinalText` | `false` | Post final text separately after an automatic spoken reply. Native voice cannot carry a caption. Send text alone if no voice is produced or preparation fails. Excludes explicit sends, transcripts and ACP streaming/order. |
 | `voiceMediaLoadTimeoutSeconds` | `15` | Source audio read/download deadline for explicit and automatic voice (integer, 1–2,147,483). Independent of synthesis, conversion, upload and ordinary attachments. |
+
+## Share a new browser tab in a voice channel
+
+Experimental and off by default. This is separate from voice notes and text streaming.
+Add `browserShare` to **one bot's settings** (default or named), not to a behavior override.
+Set `enabled` only for an authorized `agentId`. Set `guildId` to an allowed community,
+`channelId` to a regular voice channel there, and `mediaOrigin` to the exact trusted
+LiveKit WSS origin (no path or trailing slash). This is an explicit voice destination,
+not the text channel filter. Grant View Channel, Connect and Stream to the bot.
+Use a dedicated bot with a single gateway shard and no other voice client.
+
+```json
+{
+  "browserShare": {
+    "enabled": true,
+    "agentId": "demo",
+    "guildId": "123",
+    "channelId": "456",
+    "mediaOrigin": "wss://rtc.example.org"
+  }
+}
+```
+
+Allow the optional `fluxer_browser_share` tool in OpenClaw's tool policy only for
+trusted operators. Enabling this feature authorizes a separate local Gateway client
+to request `operator.admin` for the [browser stream](https://docs.openclaw.ai/tools/browser-control#screencast-stream).
+It requires an already authorized local device, a loopback WebSocket Gateway,
+the managed host profile `openclaw` with Chromium and Playwright, and native
+LiveKit and Sharp support. It does not configure pairing. Node-routed browsers,
+existing-session profiles, peer-to-peer calls and encrypted grants are not supported.
+Use a dedicated profile without private logins: a new tab still shares profile cookies.
+
+- Ask as an owner in an unsandboxed session. Use `accountId` if multiple accounts qualify.
+  From Fluxer, use the originating account. Only the starting session controls the call.
+- `join` connects muted without subscribing to incoming tracks. `start` also joins if
+  needed and shares a new blank tab. Use the regular browser tool with the returned
+  `targetId`, host and profile `openclaw` to navigate. Everyone watching, including
+  late joiners, can see the tab and subsequent navigation. Never open sensitive pages.
+  No desktop, microphone, camera, audio track or remote control is shared.
+- `status` reports local state, not viewer reception. `stop` ends video but stays in
+  the call. `leave` ends both. Close the dedicated tab when done; stopping does not
+  close browser work. Closing the tab during sharing ends the call. So do capture
+  failure, loss of the connection or stream permission, and a 30-minute call limit.
+  There is no automatic rejoin. If departure is unconfirmed, check the voice channel.

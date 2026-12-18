@@ -1,0 +1,164 @@
+import { createRequire } from "node:module";
+import type { Bridge, Capture, Check } from "./share-call.ts";
+import { untilAborted } from "./abortable-wait.ts";
+
+const width = 1280, height = 720;
+type Client = { start(): void; stop(): void; request(method: string, params: object): Promise<any> };
+type Connect = (callbacks: { onHelloOk(): void; onConnectError(): void; onClose(): void }) => Client;
+
+export function decodePacket(data: Buffer) {
+  const size = data.readUInt32BE();
+  if (!size || size > 65536 || size + 6 > data.length) throw new Error("Malformed screencast");
+  const metadata = JSON.parse(data.toString("utf8", 4, size + 4));
+  const jpeg = data.subarray(size + 4);
+  if (typeof metadata.url !== "string" || jpeg.length > 2000000 || jpeg.readUInt16BE() !== 0xffd8) {
+    throw new Error("Invalid browser frame");
+  }
+  return jpeg;
+}
+
+// Tickets are bound to a persistent local operator client. Do not pass a URL,
+// profile, target, ticket or gateway address from the model into this adapter.
+export async function openCapture(url: string, connect: Connect, viewer: (url: string) => WebSocket,
+  signal: AbortSignal, check: Check, fail: () => void, sessionKey: string): Promise<Capture> {
+  const hello = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<void>();
+  const lost = new AbortController();
+  const startup = AbortSignal.any([signal, lost.signal, AbortSignal.timeout(15000)]);
+  let socket: WebSocket | undefined, latest: Buffer | undefined;
+  let closed = false, ready = false, connected = false;
+  function close() {
+    if (closed) return;
+    closed = true;
+    latest = undefined;
+    signal.removeEventListener("abort", close);
+    try { socket?.close(); } finally { client.stop(); }
+  }
+  function stop() {
+    if (closed) return;
+    lost.abort();
+    close();
+    fail();
+  }
+  const client = connect({
+    onHelloOk() {
+      if (connected) return stop();
+      connected = true;
+      hello.resolve();
+    },
+    onConnectError: stop, onClose: stop,
+  });
+  const guard = () => { startup.throwIfAborted(); check(); };
+  const request = (path: string, body: object) => {
+    guard();
+    return client.request("browser.request", { method: "POST", path, query: { profile: "openclaw" }, target: "host", ...(path === "/tabs/open" ? { tabScope: { sessionKey } } : {}), body });
+  };
+  signal.addEventListener("abort", close, { once: true });
+  try {
+    return await untilAborted(startup, async () => {
+      guard();
+      client.start();
+      await hello.promise;
+      const tab = await request("/tabs/open", { url: "about:blank", managedOnly: true });
+      const targetId = tab?.targetId;
+      if (tab?.resolvedProfile !== "openclaw" || typeof targetId !== "string" || !/^[0-9A-F]{32}$/.test(targetId)) {
+        throw new Error("Managed tab required");
+      }
+      const ticket = await request("/screencast", { targetId, maxWidth: width, maxHeight: height, quality: 82 });
+      guard();
+      if (ticket?.targetId !== targetId || typeof ticket.wsPath !== "string" ||
+          !/^\/browser\/screencast\?token=[0-9a-f]{48}$/.test(ticket.wsPath)) throw new Error("Invalid ticket");
+      socket = viewer(url + ticket.wsPath);
+      socket.binaryType = "arraybuffer";
+      socket.onerror = socket.onclose = stop;
+      socket.onmessage = ({ data }) => {
+        if (closed) return;
+        try {
+          if (typeof data === "string") {
+            const event = JSON.parse(data);
+            if (event.type === "ready" && event.targetId === targetId && !ready) ready = true;
+            else if (!ready || event.type !== "meta" || (event.targetId && event.targetId !== targetId)) return stop();
+            if (event.navigated) latest = undefined;
+          } else {
+            if (!ready || !(data instanceof ArrayBuffer)) return stop();
+            latest = decodePacket(Buffer.from(data));
+            first.resolve();
+          }
+        } catch { stop(); }
+      };
+      await first.promise;
+      guard();
+      return { targetId, close, take() { const jpeg = latest; latest = undefined; return jpeg; } };
+    });
+  } catch {
+    close();
+    throw new Error("Browser capture unavailable");
+  }
+}
+
+export function browserBridge(port: number, sessionKey: string): Bridge {
+  return {
+    async capture(signal, check, fail) {
+      const { GatewayClient } = await import("openclaw/plugin-sdk/gateway-runtime");
+      // Use the same Node transport as the Gateway client, with a bounded JPEG envelope.
+      const Viewer = createRequire(import.meta.url)("ws") as new (address: string, options: { maxPayload: number }) => WebSocket;
+      const url = "ws://127.0.0.1:" + port;
+      return openCapture(url, callbacks => new GatewayClient({
+        url, clientName: "cli", mode: "cli", sharedStateMode: "read-only", scopes: ["operator.admin"], ...callbacks,
+      }), address => new Viewer(address, { maxPayload: 2100000 }), signal, check, fail, sessionKey);
+    },
+    async media(fail) {
+      const rtc = await import("@livekit/rtc-node");
+      const { default: sharp } = await import("sharp");
+      const room = new rtc.Room();
+      const { RoomEvent } = rtc;
+      room.on(RoomEvent.Disconnected, fail);
+      room.on(RoomEvent.Moved, fail);
+      room.on(RoomEvent.Reconnecting, fail);
+      let activeSid: string | undefined;
+      room.on(RoomEvent.LocalTrackUnpublished, publication => {
+        if (activeSid && publication.sid === activeSid) fail();
+      });
+      return {
+        connect: (url, token) => room.connect(url, token, { autoSubscribe: false, dynacast: false }),
+        disconnect: () => room.disconnect(),
+        async publish() {
+          const participant = room.localParticipant!;
+          const source = new rtc.VideoSource(width, height);
+          let track: import("@livekit/rtc-node").LocalVideoTrack | undefined;
+          try {
+            track = rtc.LocalVideoTrack.createVideoTrack("browser", source);
+            const pub = await participant.publishTrack(track, new rtc.TrackPublishOptions({
+              source: rtc.TrackSource.SOURCE_SCREENSHARE, simulcast: false,
+            }));
+            const sid = pub.sid;
+            if (!sid) throw new Error("Missing publication ID");
+            activeSid = sid;
+            let frame: import("@livekit/rtc-node").VideoFrame | undefined;
+            return {
+              async frame(jpeg, check) {
+                if (jpeg) {
+                  const rgba = await sharp(jpeg, { limitInputPixels: 4000000 })
+                    .resize(width, height, { fit: "contain" }).toColourspace("srgb").ensureAlpha().raw().toBuffer();
+                  frame = new rtc.VideoFrame(new Uint8Array(rgba), width, height, rtc.VideoBufferType.RGBA);
+                }
+                check();
+                if (!frame) throw new Error("Missing first frame");
+                source.captureFrame(frame);
+              },
+              async close() {
+                activeSid = undefined;
+                try { await participant.unpublishTrack(sid, false); }
+                finally { await track!.close(); }
+              },
+            };
+          } catch {
+            if (track) await track.close();
+            else await source.close();
+            throw new Error("Screen publication failed");
+          }
+        },
+      };
+    },
+  };
+}

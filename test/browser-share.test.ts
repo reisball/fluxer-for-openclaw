@@ -1,0 +1,249 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
+import test, { type TestContext } from "node:test";
+import { createCall } from "../src/share-call.ts";
+import { decodePacket, openCapture } from "../src/share-media.ts";
+import { resolveChannelAccount } from "../src/channel.ts";
+import { channel } from "../src/identity.ts";
+
+const policy = { enabled: true, guildId: "11", channelId: "22", agentId: "demo", mediaOrigin: "wss://rtc.invalid" } as const;
+const targetId = "A".repeat(32);
+const noop = () => {};
+function fixture(t: TestContext) {
+  const events: string[] = [];
+  const lifetime = new AbortController();
+  const finished = Promise.withResolvers<boolean>();
+  const state = { endpoint: "https://rtc.invalid", valid: true, fail: noop, closeTab: noop, wait: false,
+    session: "one", reject: false, hold: false, waitForFrame: Promise.withResolvers<void>() };
+  const wire = new EventEmitter();
+  function dispatch(type: string, data: object) {
+    wire.emit("dispatch", { shardId: 0, payload: { op: 0, t: type, d: { guild_id: "11", channel_id: "22",
+      user_id: "99", self_mute: true, session_id: "one", connection_id: "conn", ...data } } });
+  }
+  const shard = {
+    get session() { return state.session; },
+    send({ op, d }) {
+      assert.equal(op, 4);
+      assert.ok(d.self_mute && !d.self_video && d.mutation_id);
+      if (state.reject) return dispatch("VOICE_STATE_ACK", { mutation_id: d.mutation_id, error_code: 1 });
+      if (!d.connection_id) {
+        events.push("join");
+        dispatch("VOICE_SERVER_UPDATE", { endpoint: state.endpoint, token: "secret" });
+      } else {
+        assert.equal(d.connection_id, "conn");
+        events.push(d.channel_id === null ? "leave" : d.self_stream ? "announce" : "stop");
+        dispatch("VOICE_STATE_UPDATE", d);
+      }
+    },
+  };
+  const gateway = Object.assign(wire, { getShard: () => shard, getShardCount: () => 1 });
+  const bridge = {
+    async capture(_signal, check, fail) {
+      check();
+      state.closeTab = fail;
+      return { targetId, close: () => events.push("close"), take: () => Buffer.from("data") };
+    },
+    async media(fail) {
+      state.fail = fail;
+      return {
+        async connect(url, token) {
+          assert.equal(url, "wss://rtc.invalid/");
+          assert.equal(token, "secret");
+          events.push("connect");
+          dispatch("VOICE_STATE_UPDATE", { self_stream: false });
+        },
+        async disconnect() { events.push("disconnect"); },
+        async publish() {
+          events.push("publish");
+          return {
+            async frame(_jpeg, check) {
+              if (state.wait) {
+                state.waitForFrame.resolve();
+                while (state.hold) await setImmediate();
+              }
+              check();
+              events.push("frame");
+            },
+            async close() { events.push("unpublish"); },
+          };
+        },
+      };
+    },
+  };
+  function create() {
+    const call = createCall(gateway, "99", policy, lifetime.signal, bridge,
+      () => assert.ok(state.valid), finished.resolve, 500);
+    t.after(async () => { state.hold = false; await call.leave(); });
+    return call;
+  }
+  return { create, events, state, lifetime, gateway, bridge, dispatch, done: finished.promise };
+}
+
+test("join, publish, stop, restart and leave share one muted connection without destroying the chat gateway", async t => {
+  const f = fixture(t);
+  const call = f.create();
+  assert.equal((await call.run("join", noop)).phase, "joined");
+  assert.deepEqual(await call.run("start", noop), { phase: "sharing", targetId });
+  await assert.rejects(call.run("start", noop));
+  assert.equal((await call.run("stop", noop)).phase, "joined");
+  f.state.closeTab();
+  await call.run("start", noop);
+  assert.equal(await call.leave(), true);
+  assert.deepEqual(f.events, ["join", "connect", "publish", "announce", "frame", "close", "unpublish", "stop",
+    "publish", "announce", "frame", "close", "unpublish", "leave", "disconnect"]);
+  assert.equal(f.gateway.listenerCount("dispatch"), 0);
+});
+
+for (const reason of ["close", "error", "resumed", "session", "revoke", "tab", "shutdown", "rtc", "policy"]) {
+  test("silent share stops on " + reason, { timeout: 3500 }, async t => {
+    const f = fixture(t);
+    const call = f.create();
+    await call.run("start", noop);
+    if (reason === "session") f.state.session = "two";
+    else if (reason === "policy") f.state.valid = false;
+    else if (reason === "revoke") f.dispatch("VOICE_STATE_UPDATE", { self_stream: false });
+    else if (reason === "tab") f.state.closeTab();
+    else if (reason === "rtc") f.state.fail();
+    else if (reason === "shutdown") f.lifetime.abort();
+    else f.gateway.emit(reason);
+    const confirmed = await f.done;
+    assert.equal(confirmed, ["revoke", "tab", "rtc", "policy"].includes(reason));
+    assert.equal(f.events.includes("leave"), confirmed);
+    assert.equal(f.events.filter(x => x === "frame").length, 1);
+    assert.equal(f.events.at(-1), "disconnect");
+  });
+}
+
+test("a frame still decoding when stopped is never captured", async t => {
+  const f = fixture(t);
+  const call = f.create();
+  await call.run("start", noop);
+  f.state.wait = f.state.hold = true;
+  await f.state.waitForFrame.promise;
+  await call.run("stop", noop);
+  f.state.hold = false;
+  await setImmediate();
+  assert.equal(f.events.filter(x => x === "frame").length, 1);
+});
+
+for (const endpoint of ["wss://wrong.invalid", "ws://rtc.invalid", "wss://name:password@rtc.invalid"]) {
+  test("reject a mismatched or insecure media endpoint: " + endpoint, async t => {
+    const f = fixture(t);
+    f.state.endpoint = endpoint;
+    await assert.rejects(f.create().run("start", noop), /Voice action failed/);
+    assert.deepEqual(f.events, ["join", "leave", "disconnect"]);
+  });
+}
+
+test("voice refusal never starts media", async t => {
+  const f = fixture(t);
+  f.state.reject = true;
+  await assert.rejects(f.create().run("join", noop));
+  assert.deepEqual(f.events, ["disconnect"]);
+});
+
+test("aborting an in-flight publish fences its first frame and a competing action", async t => {
+  const f = fixture(t);
+  const call = f.create();
+  const abort = new AbortController();
+  f.state.wait = f.state.hold = true;
+  const action = call.run("start", noop, abort.signal);
+  await f.state.waitForFrame.promise;
+  await assert.rejects(call.run("join", noop));
+  abort.abort();
+  await assert.rejects(action);
+  f.state.hold = false;
+  await setImmediate();
+  assert.ok(!f.events.includes("frame"));
+});
+
+function packet(n: number) {
+  const header = Buffer.from(JSON.stringify({ url: "about:blank" }));
+  const size = Buffer.alloc(4);
+  size.writeUInt32BE(header.length);
+  return Buffer.concat([size, header, Buffer.from([255, 216, n])]);
+}
+test("reject malformed headers and non-JPEG data", () => {
+  for (const data of [Buffer.alloc(1), Buffer.alloc(10), packet(1).fill(0, packet(1).length - 3), packet(1).fill(255, 0, 4)]) {
+    assert.throws(() => decodePacket(data));
+  }
+});
+for (const mode of ["success", "wrong tab", "wrong ticket", "early frame", "revoked"]) {
+  test("managed host tab: " + mode, async () => {
+    let stopped = 0, failed = 0;
+    const controller = new AbortController();
+    const socket: any = { close: noop };
+    const viewer = address => {
+      assert.match(address, /^ws:\/\/127\.0\.0\.1:18789\/browser\/screencast\?token=[a-f]{48}$/);
+      queueMicrotask(() => {
+        if (mode === "early frame") socket.onmessage({ data: new ArrayBuffer(8) });
+        socket.onmessage({ data: JSON.stringify({ type: "ready", targetId: mode === "wrong tab" ? "other" : targetId }) });
+        for (const n of [1, 2]) socket.onmessage({ data: Uint8Array.from(packet(n)).buffer });
+      });
+      return socket;
+    };
+    const promise = openCapture("ws://127.0.0.1:18789", callbacks => ({
+      start: callbacks.onHelloOk, stop: () => { stopped++; },
+      async request(method, params) {
+        assert.equal(method, "browser.request");
+        assert.equal(params.target, "host");
+        assert.equal(params.query.profile, "openclaw");
+        if (params.path === "/tabs/open") {
+          assert.equal(params.tabScope.sessionKey, "agent:demo:main");
+          assert.deepEqual(params.body, { url: "about:blank", managedOnly: true });
+          return { targetId, resolvedProfile: "openclaw" };
+        }
+        assert.equal(params.body.targetId, targetId);
+        return { targetId, wsPath: mode === "wrong ticket" ? "//elsewhere" : "/browser/screencast?token=" + "a".repeat(48) };
+      },
+    }), viewer, controller.signal, noop, () => { failed++; }, "agent:demo:main");
+    if (mode === "success" || mode === "revoked") {
+      const capture = await promise;
+      assert.deepEqual(capture.take(), Buffer.from([255, 216, 2]));
+      assert.equal(capture.take(), undefined);
+      if (mode === "success") controller.abort();
+      else socket.onclose({ code: 4006 });
+      assert.equal(failed, mode === "success" ? 0 : 1);
+    } else await assert.rejects(promise);
+    assert.equal(stopped, 1);
+  });
+}
+
+let sdk = false;
+try { import.meta.resolve("openclaw/plugin-sdk/channel-actions"); sdk = true; } catch { /* optional peer */ }
+test("SDK tool: owner, account, agent, caller lifetime and session are all required", { skip: !sdk }, async t => {
+  const { registerBrowserShare } = await import("../src/share-tool.ts");
+  const f = fixture(t);
+  const account = { enabled: true, origin: "https://fluxer.invalid", token: "fixture", guildId: "11", browserShare: policy };
+  const config = { channels: { [channel]: { accounts: { demo: account } } } };
+  const run = { ready: true, account: resolveChannelAccount(config, "demo"), transport: {
+    signal: f.lifetime.signal, botId: "99", voiceGateway: () => f.gateway,
+    async resolveCommunityChannelMetadata() { return { kind: "voice" }; },
+  } };
+  let factory;
+  registerBrowserShare({ config, registerTool(value, options) {
+    assert.equal(options.optional, true);
+    assert.equal(value.contextVersion, 2);
+    factory = value;
+  } }, () => run, () => f.bridge);
+  const ctx = { senderIsOwner: true, agentId: "demo", sessionKey: "agent:demo:main", assertInvocationCurrent: noop };
+  for (const override of [{ senderIsOwner: false }, { agentId: "other" }, { messageChannel: channel, agentAccountId: "other" },
+    { sessionKey: "" }, { sandboxed: true }, { browser: { allowHostControl: false } }, { assertInvocationCurrent: undefined }]) {
+    assert.equal(factory.create({ ...ctx, ...override }), null);
+  }
+  account.browserShare = undefined;
+  assert.equal(factory.create(ctx), null);
+  account.browserShare = policy;
+  let checks = 0;
+  const stale = factory.create({ ...ctx, assertInvocationCurrent() { if (++checks > 1) throw new Error("expired"); } });
+  await assert.rejects(stale.execute("id", { action: "start" }), /expired/);
+  assert.deepEqual(f.events, []);
+  const tool = factory.create(ctx);
+  t.after(() => f.lifetime.abort());
+  assert.equal((await tool.execute("id", { action: "start" })).details.phase, "sharing");
+  await assert.rejects(factory.create({ ...ctx, sessionKey: "other" }).execute("id", { action: "stop" }));
+  account.enabled = false;
+  await delay(200);
+  assert.equal(f.events.at(-1), "disconnect");
+});

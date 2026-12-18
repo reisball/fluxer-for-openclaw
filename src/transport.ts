@@ -71,6 +71,7 @@ export function validatePoll(poll: { question: string; content?: string; options
 }
 
 export interface Transport {
+  voiceGateway?(): WebSocketManager;
   readonly signal: AbortSignal;
   botId: string;
   resolveOutboundChannel(channelId: string, signal?: AbortSignal, textOnly?: boolean): Promise<{ kind: "direct" } | { kind: "community"; guildId: string } | undefined>;
@@ -659,6 +660,7 @@ export async function createTransport({
     }
     return {
       botId: id,
+      voiceGateway() { requireActive(); return gateway!; },
       signal: lifetime.signal,
       async resolveOutboundChannel(channelId, signal, textOnly) {
         requireActive();

@@ -1,3 +1,4 @@
+import { registerBrowserShare, type ActiveShare } from "./share-tool.ts";
 import { directory, resolver, resolveNamedTarget } from "./directory.ts";
 import { validatePoll } from "./transport.ts";
 import { randomUUID } from "node:crypto";
@@ -54,6 +55,7 @@ function parseMessageMutation({ action, params, toolContext }: ChannelMessageAct
 
 type CommunityTurn = Parameters<NonNullable<FluxerCommandIngress["onAdmittedCommunityDispatch"]>>[0];
 type AccountRun = {
+  share?: ActiveShare;
   account: Account;
   transport?: Transport;
   ready: boolean;
@@ -396,6 +398,7 @@ export const plugin = {
         startupMessages.length = 0;
         ctx.abortSignal.removeEventListener("abort", onAbort);
         state.ready = false;
+        await state.share?.call.leave();
         try {
           await transport?.stop();
         } catch {
@@ -725,6 +728,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
 export default defineChannelPluginEntry({
   id: channel, name: displayName, description: "Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.", plugin,
   registerFull(api) {
+    registerBrowserShare(api, id => accountRuns.get(id));
     api.on("reply_payload_sending", async (event, ctx) => {
       if (event.kind !== "final" || event.channel !== channel || ctx.channelId !== channel ||
           !ctx.accountId || !event.sessionKey || event.sessionKey !== ctx.sessionKey) return;

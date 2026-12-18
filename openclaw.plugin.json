@@ -2,6 +2,8 @@
   "id": "fluxer-for-openclaw",
   "name": "Fluxer for OpenClaw",
   "description": "Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.",
+  "contracts": { "tools": ["fluxer_browser_share"] },
+  "toolMetadata": { "fluxer_browser_share": { "optional": true, "sideEffecting": true } },
   "channels": [
     "fluxer-for-openclaw"
   ],
@@ -38,6 +40,18 @@
             "type": "string",
             "enum": ["disabled", "pairing", "allowlist", "open"],
             "default": "disabled"
+          },
+          "browserShare": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["enabled", "agentId", "guildId", "channelId", "mediaOrigin"],
+            "properties": {
+              "enabled": { "type": "boolean", "default": false },
+              "agentId": { "type": "string", "minLength": 1 },
+              "guildId": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
+              "channelId": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
+              "mediaOrigin": { "type": "string", "pattern": "^wss://[^/?#@]+$" }
+            }
           },
           "directory": {
             "type": "object",
@@ -451,6 +465,18 @@
                     "open"
                   ],
                   "default": "disabled"
+                },
+                "browserShare": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["enabled", "agentId", "guildId", "channelId", "mediaOrigin"],
+                  "properties": {
+                    "enabled": { "type": "boolean", "default": false },
+                    "agentId": { "type": "string", "minLength": 1 },
+                    "guildId": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
+                    "channelId": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
+                    "mediaOrigin": { "type": "string", "pattern": "^wss://[^/?#@]+$" }
+                  }
                 },
                 "directory": {
                   "type": "object",
