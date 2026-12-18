@@ -1,3 +1,4 @@
+import { observeDM } from "./direct.mjs";
 import { requireReady } from "./client.mjs";
 
 const scopes = {
@@ -22,14 +23,14 @@ export function validate(config, suite) {
 export function browserAdapter(chromium, config, storageState, proxy) {
   const { origin, guild, user, viewerName, bot, rooms } = config;
   const links = new Map();
-  let browser, page, scope, active;
+  let browser, page, scope, active, verifiedDM;
   const target = key => origin + "/channels/" + (key === "dm" ? "@me" : guild) + "/" + rooms[key].id;
 
   async function verify(p, key, role, id, channel) {
     return p === page && active === key && scope.includes(key) && role === "viewer" &&
       id === user && channel === rooms[key].id && p.url() === target(key) &&
       await p.locator('[aria-label="Benutzermenü für ' + viewerName + ' öffnen"] [data-flx-user-id="' + user + '"]').count() === 1 &&
-      (key !== "dm" || await p.locator('[class*=ChannelHeader] [data-flx-user-id="' + bot.id + '"]').count() === 1);
+      (key !== "dm" || verifiedDM() && await p.locator('[class*=ChannelHeader] [data-flx-user-id="' + bot.id + '"]').count() === 1);
   }
 
   async function open(key, role) {
@@ -63,6 +64,7 @@ export function browserAdapter(chromium, config, storageState, proxy) {
         env: { HOME: process.env.HOME, PATH: process.env.PATH, LANG: "de_DE.UTF-8" },
       });
       page = await browser.newPage({ locale: "de-DE", storageState, permissions: [] });
+      if (scope.includes("dm")) verifiedDM = observeDM(page, config);
       page.on("response", async res => {
         const channel = rooms[active]?.id;
         if (!res.url().startsWith(origin + "/api/v1/channels/" + channel + "/messages?") || !res.ok()) return;

@@ -1,6 +1,6 @@
 import { open, readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import { cases, MissingCounter } from "./cases.mjs";
+import { cases, MissingToolEvidence } from "./cases.mjs";
 import { Blocked, requireReady } from "./client.mjs";
 import { browserAdapter, validate } from "./adapter.mjs";
 import { plan } from "./impact.mjs";
@@ -23,11 +23,12 @@ export async function run(env, suite, record, checks = cases) {
         data = await checks[name](env);
       } catch (error) {
         step = error.qaStep;
-        missing = error instanceof MissingCounter;
+        missing = error instanceof MissingToolEvidence;
+        if (missing) data = error;
         status = error instanceof Blocked ? "BLOCKED" : "FAIL";
         result = status;
       }
-      const safe = {};
+      const safe = missing ? { step: "tool-evidence" } : {};
       for (const key of ["input", "reply", "confirmation", "prefixes"]) {
         if (/^\d{1,20}$/.test(String(data?.[key]))) safe[key] = String(data[key]);
       }
@@ -78,8 +79,7 @@ export async function main(args) {
     for (const group of selection.run) {
       const env = browserAdapter(chromium, config, state, proxyOptions());
       const status = await run(env, group, row => row.name === "result" ? undefined : record({ group, ...row }));
-      if (status === 1) { code = 1; break; }
-      if (status === 2) code = 2;
+      if (status !== 0) { code = status; break; }
     }
     await record({ name: "result", status: ["PASS", "FAIL", "BLOCKED"][code] });
     return code;

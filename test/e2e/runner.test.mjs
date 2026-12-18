@@ -18,7 +18,7 @@ test('no false off pass from missing card alone', () => {
   const reply = { id: '1', text: 'QA' };
   assert.throws(() => checkCard('off', { frames: [reply], reply }), Blocked);
   reply.text += '\n\n 00:01 · 3 calls';
-  checkCard('off', { frames: [reply], reply });
+  assert.throws(() => checkCard('off', { frames: [reply], reply }), Blocked);
   assert.throws(() => checkCard('off', { frames: [{ id: '1', text: 'working' }], reply }));
 });
 test('temporary bot card need not share the answer ID', () => {
@@ -50,10 +50,21 @@ test("unknown, implicit and relative live invocations are refused", async () => 
   for (const args of [["--live", "unknown"], ["smoke"], ["--live", "smoke", "config", "state", "report"]])
     assert.equal(await main(args), 2);
 });
-test("missing counter permits remaining menu checks but cannot pass chat", async () => {
+test("missing tool proof permits remaining menu checks but cannot pass chat", async () => {
   const rows = [];
   const checks = new Proxy({ off: () => checkCard("off", { frames: [{ id: "1", text: "QA" }], reply: { id: "1", text: "QA" } }) }, { get: (t, key) => t[key] ?? (() => ({})) });
   assert.equal(await run({ ready: () => true, inspect() { }, close() { } }, "chat", r => rows.push(r), checks), 2);
   assert.equal(rows.at(-2).name, "verbose");
   assert.equal(rows.at(-1).status, "BLOCKED");
+});
+
+import { matchesDM } from "./direct.mjs";
+
+test("DM requires the viewer's one-to-one channel with exactly the configured bot", () => {
+  const dm = { type: 1, id: "1", recipients: [{ id: "2" }] };
+  const check = (channel, id = "3") => matchesDM({ user: { id }, private_channels: [channel] }, "3", "2", "1");
+  assert.ok(check(dm));
+  assert.ok(!check(dm, "4"));
+  for (const change of [{ type: 3 }, { guild_id: "5" }, { id: "6" }, { recipients: [{ id: "7" }] },
+    { recipients: [...dm.recipients, { id: "7" }] }]) assert.ok(!check({ ...dm, ...change }));
 });

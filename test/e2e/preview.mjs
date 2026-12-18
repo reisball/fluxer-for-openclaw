@@ -7,10 +7,11 @@ function checkNonce(nonce) {
   check(typeof nonce === "string" && /^[A-Za-z0-9_-]+$/.test(nonce));
 }
 
+const line = Array.from({ length: 22 }, () => "0,1,2,3,4,5,6,7,8,9").join(";");
+
 export function previewPrompt(nonce) {
   checkNonce(nonce);
   // One sentence per paragraph avoids sentence-boundary fallbacks in block mode.
-  const line = Array.from({ length: 22 }, () => "0,1,2,3,4,5,6,7,8,9").join(";");
   return [
     "Nutze zuerst dreimal session_status nur lesend, keine Sitzungsdetails ausgeben.",
     "Wiederhole die folgende Musterzeile genau achtmal als Klartext, mit einer Leerzeile zwischen den Absätzen.",
@@ -34,7 +35,7 @@ function paragraphRanges(nonce, finalText) {
     const end = ` Z${number}` + tail;
     check(paragraph.startsWith(start) && paragraph.endsWith(end));
     const body = paragraph.slice(start.length, -end.length);
-    check(body.trim() && !/[\r\n]|\b(?:A\d+:|Z\d+\b|ENDE-)/.test(body));
+    check(body === line);
     const bodyStart = offset + start.length;
     offset += paragraph.length;
     const boundary = offset - tail.length;

@@ -23,7 +23,7 @@ async function chat(env, key) {
     checkCard(key, turn, env.bot.id);
   return evidence(turn);
 }
-export class MissingCounter extends Blocked {
+export class MissingToolEvidence extends Blocked {
 }
 export function checkCard(key, { frames, reply, input }, bot) {
   if (key === 'cards') {
@@ -33,8 +33,8 @@ export function checkCard(key, { frames, reply, input }, bot) {
   else {
     if (!frames.length || frames.some(f => f.id !== reply.id || f.text !== reply.text))
       assert.fail("Unexpected card");
-    if (!/· [1-9]\d* calls?$/.test(reply.text))
-      throw new MissingCounter();
+    // A total cannot identify the tool or prove it succeeded.
+    throw Object.assign(new MissingToolEvidence(), { input, reply: reply.id });
   }
 }
 

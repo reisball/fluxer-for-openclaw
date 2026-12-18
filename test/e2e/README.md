@@ -65,9 +65,12 @@ Only rooms for the chosen groups are required.
 
 See [streaming](../../docs/streaming.md) for settings. Keep prompts and
 answers in a single message; allow roughly 3,600 characters for previews.
-A missing tool counter in **off** is expected on builds that suppress
-summaries. The absence of a card alone cannot prove tool use; this case
-stays BLOCKED even if later menu checks pass.
+For **dm**, the client must expose a zstd-stream READY event identifying
+the sole recipient. Unsupported formats block the run before sending.
+For **off**, neither the absence of a card nor a total call count proves
+successful session_status activity. Confirm that separately for the turn.
+This check stays BLOCKED even if later menu checks pass. A blocked or failed
+group stops changed; run preview separately if still required.
 
 Keep all local files **outside the checkout**. The browser state grants
 account access. Never share it, commit it or use a personal browser profile.

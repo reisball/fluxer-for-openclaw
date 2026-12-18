@@ -4,6 +4,7 @@ import { select } from './impact.mjs';
 import { isDM } from './cases.mjs';
 for (const [paths, run, pending] of [
   [['docs/media.md', 'test/share.test.ts'], ['smoke'], []],
+  [['src/markdown-chunks.ts'], ['chat', 'preview'], ['media']],
   [['src/share-tool.ts'], ['smoke'], ['share']],
   [['src/approval-reactions.ts'], ['smoke'], ['approvals']],
   [['src/reaction-menu.ts'], ['chat'], []],

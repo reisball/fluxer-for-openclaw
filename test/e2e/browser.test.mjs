@@ -127,6 +127,15 @@ test("real adapter binds signed-in user and room, rejects drafts and wrong DM pe
             <div class="ChannelHeader"><span data-flx-user-id="${peer}">Demo</span></div>
             <div contenteditable="true" aria-label="Nachricht an ${label}">${draft}</div>` });
         });
+        const { EventEmitter } = await import("node:events");
+        const { zstdCompressSync } = await import("node:zlib");
+        page.once("framenavigated", () => {
+          const socket = new EventEmitter();
+          socket.url = () => "wss://example.invalid/?compress=zstd-stream";
+          page.emit("websocket", socket);
+          const d = { user: { id: "200" }, private_channels: [{ id: "406", type: 1, recipients: [{ id: "300" }] }] };
+          socket.emit("framereceived", { payload: zstdCompressSync(JSON.stringify({ t: "READY", d })) });
+        });
         return page;
       },
       close: () => browser.close(),
