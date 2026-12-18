@@ -73,6 +73,21 @@ Each SDK job records the resolved version in its summary. Use those versions to 
 and refresh the [fixed matrix](.github/workflows/verify.yml) and [shared stable pin](.github/workflows/sdk.yml).
 A passing beta does not extend the package's peer range.
 
+### Browser screen sharing
+
+Run the screen share suite alone with:
+
+```sh
+node --test test/browser-share.test.ts test/share-media.test.ts
+```
+
+These tests also run under `npm test`. They exercise call and tab lifecycle,
+voice commands (with the SDK installed), and empty-room policies. The media
+test feeds generated JPEGs through the plugin and reads pixels back from a
+real local LiveKit video track. It needs no credentials, model or live room.
+Room signalling is simulated: remote playback, late viewers and simultaneous
+chat still need an end-to-end check with a separate viewer.
+
 ### Audio conversion
 
 The core suite covers voice delivery using generated PCM WAV audio. Only the

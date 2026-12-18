@@ -174,7 +174,7 @@ test("reject malformed headers and non-JPEG data", () => {
     assert.throws(() => decodePacket(data));
   }
 });
-for (const mode of ["success", "wrong tab", "wrong ticket", "early frame", "revoked"]) {
+for (const mode of ["success", "navigation", "wrong tab", "wrong ticket", "early frame", "revoked"]) {
   test("managed host tab: " + mode, async () => {
     let stopped = 0, failed = 0;
     const controller = new AbortController();
@@ -205,13 +205,20 @@ for (const mode of ["success", "wrong tab", "wrong ticket", "early frame", "revo
       assert.equal(params.body.targetId, targetId);
       return { targetId, wsPath: mode === "wrong ticket" ? "//elsewhere" : "/browser/screencast?token=" + "a".repeat(48) };
     }, viewer, controller.signal, noop, () => { failed++; }, "agent:demo:main");
-    if (mode === "success" || mode === "revoked") {
+    if (mode === "success" || mode === "navigation" || mode === "revoked") {
       const capture = await promise;
       assert.deepEqual(capture.take(), Buffer.from([255, 216, 2]));
       assert.equal(capture.take(), undefined);
-      if (mode === "success") controller.abort();
+      if (mode === "navigation") {
+        socket.onmessage({ data: Uint8Array.from(packet(3)).buffer });
+        socket.onmessage({ data: JSON.stringify({ type: "meta", targetId, navigated: true }) });
+        assert.equal(capture.take(), undefined);
+        socket.onmessage({ data: Uint8Array.from(packet(4)).buffer });
+        assert.deepEqual(capture.take(), Buffer.from([255, 216, 4]));
+      }
+      if (mode !== "revoked") controller.abort();
       else socket.onclose({ code: 4006 });
-      assert.equal(failed, mode === "success" ? 0 : 1);
+      assert.equal(failed, mode === "revoked" ? 1 : 0);
     } else await assert.rejects(promise);
     assert.equal(stopped, mode === "wrong ticket" ? 0 : 1);
   });
