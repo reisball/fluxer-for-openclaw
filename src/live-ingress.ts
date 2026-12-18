@@ -1,3 +1,4 @@
+import { liveTurns, type Scope } from "./live-floor.ts";
 import type { Play } from "./live-playback.ts";
 import { behaviorOverrides } from "./behavior.ts";
 import { randomBytes } from "node:crypto";
@@ -9,6 +10,9 @@ import { acceptsChannel, acceptsCommunity, acceptsCommunitySender, isId, type Ac
 export type LiveInput = {
   signal: AbortSignal; startedAt: number; durationMs: number;
   play?: Play;
+  admitted?(): void;
+  watch?: ReturnType<typeof liveTurns>["watch"];
+  prepared?(scope: Scope): Promise<string | undefined> | undefined;
   take(): Buffer | undefined;
 };
 type Call = { signal: AbortSignal; listen: Listen; play?: Play };
@@ -67,7 +71,8 @@ export function liveIngress(transport: Transport, account: Account, current: () 
     const controller = new AbortController();
     listening = controller;
     const signal = AbortSignal.any([controller.signal, call.signal, transport.signal]);
-    const pending = new Map<string, Buffer>();
+    const turns = liveTurns(signal);
+    const pending = turns.clips;
     const fail = () => {
       if (signal.aborted) return;
       controller.abort();
@@ -89,15 +94,23 @@ export function liveIngress(transport: Transport, account: Account, current: () 
         if (signal.aborted || !check()) return;
         if (pending.size >= 3) return fail();
         const id = (randomBytes(8).readBigUInt64LE() || 1n).toString();
-        pending.set(id, clip.bytes);
+        pending.set(id, { bytes: clip.bytes });
         // Keep only a key in the inbound queue, so revocation frees waiting audio.
         const live: LiveInput = {
           signal, startedAt: clip.startedAt, durationMs: clip.durationMs,
-          async play(pcm, turn) {
+          admitted: () => turns.admitted(id),
+          watch: turns.watch,
+          prepared(scope) {
+            const item = pending.get(id)?.prepared;
+            if (item && item.cfg === scope.cfg && item.sessionKey === scope.sessionKey && item.agentId === scope.agentId) {
+              return item.text;
+            }
+          },
+          async play(pcm, turn, policy) {
             const active = AbortSignal.any([signal, turn]);
             active.throwIfAborted();
             if (!check() || !call.play) throw new Error("Inactive voice connection");
-            await call.play(pcm, active);
+            return call.play(pcm, active, policy);
           },
           take: takeOnce(pending, id, check),
         };
@@ -110,9 +123,9 @@ export function liveIngress(transport: Transport, account: Account, current: () 
   };
 }
 
-function takeOnce(pending: Map<string, Buffer>, id: string, check: () => boolean) {
+function takeOnce(pending: ReturnType<typeof liveTurns>["clips"], id: string, check: () => boolean) {
   return () => {
-    const bytes = pending.get(id);
+    const bytes = pending.get(id)?.bytes;
     pending.delete(id);
     return bytes && check() ? bytes : undefined;
   };

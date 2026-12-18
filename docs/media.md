@@ -197,6 +197,32 @@ own connection, publishes a synthesized audio track (never a local microphone), 
 five seconds for a subscriber, plays the speech and remutes. Stop listening or leave to cancel playback. Wait for the answer to
 finish before starting or stopping a screen share.
 
+### Live interruptions
+
+These inherited behavior settings apply to room playback (`call` and `both`).
+They do not retract a text answer, change voice notes or undo agent actions.
+
+- `liveVoiceInterruption`: `pause` (default) yields to remote speakers and
+  resumes the same audio near the point of interruption. `cancel` waits to
+  start but drops the rest if interrupted. `ignore` speaks over other people.
+- `liveVoiceSilenceMs`: continuous quiet needed after all remote speakers
+  stop, including before the first frame (default 1500, range 0–60000).
+- `liveVoiceResumeTimeoutSeconds`: maximum wait per pause, including quiet
+  and pending question detection (default 15, range 1–300). Expiry discards
+  the remaining audio, not the call. Keep the quiet interval shorter than this.
+
+Only LiveKit's active-speaker events are used for other participants. The bot
+ignores its own track. No extra microphones are subscribed. Actual timing
+depends on speaker events, buffering and network latency; resume is estimated
+from the local audio queue, not a remote playback acknowledgment.
+
+During `pause`, the next admitted clip from the consenting speaker may be
+transcribed ahead of its turn. A question mark or a common German or English
+question opening supersedes the older speech. This is a heuristic, not
+semantic detection. Other people can pause playback but cannot submit
+questions through their unsubscribed microphones. Agent turns remain ordered.
+A new clip still follows normal dispatch, including short interjections.
+
 ### Live transcripts
 
 To show live transcripts, enable `showVoiceTranscript`. Set

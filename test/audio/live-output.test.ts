@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dispatchInbound, resolveAccount } from "../../src/channel.ts";
+import { liveIngress } from "../../src/live-ingress.ts";
+import { createInboundQueue, dispatchInbound, resolveAccount } from "../../src/channel.ts";
 import { liveWav } from "../../src/live-output.ts";
 import { nativeToneWav } from "../fixtures/voice.ts";
 
@@ -42,7 +43,7 @@ test("plain final text uses scoped synthesis and cancelled synthesis cannot yiel
   }), { name: "AbortError" });
 });
 
-test("live output routes a Core-generated speech reply once, without sending its media twice", async t => {
+async function speechFile(t) {
   const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
@@ -58,6 +59,11 @@ test("live output routes a Core-generated speech reply once, without sending its
   await mkdir(dir, { recursive: true });
   const mediaUrl = join(dir, "test.wav");
   await writeFile(mediaUrl, wav);
+  return mediaUrl;
+}
+
+test("live output routes a Core-generated speech reply once, without sending its media twice", async t => {
+  const mediaUrl = await speechFile(t);
   for (const mode of ["text", "voice", "call", "both"] as const) {
     const p = pipeline();
     p.account.behaviorConfig.account = { liveVoiceOutput: mode, replyToMode: "all" };
@@ -110,4 +116,52 @@ test("speech failure reports a neutral notice, never the private answer", async 
       p.log, undefined, async () => ({ text: "hello" }));
     assert.deepEqual(p.sent.slice(1).map(a => a.slice(1, 3)), [["Could not deliver the spoken reply.", "999"]]);
   }
+});
+
+test("a new question interrupts a live reply, reuses transcription and dispatches in order", { timeout: 10000 }, async t => {
+  const mediaUrl = await speechFile(t);
+  const p = pipeline();
+  t.after(() => p.controller.abort());
+  p.account.browserShare = { enabled: true, guildId: "11", channelId: "22", liveSpeakerId: "33" };
+  p.account.behaviorConfig.account = { liveVoiceOutput: "call" };
+  const events: string[] = [];
+  const done = Promise.withResolvers<void>();
+  let emit;
+  const clip = { startedAt: 1, durationMs: 1000, bytes: wav };
+  const call = {
+    signal: p.controller.signal,
+    listen(_id, _signal, send) { emit = send; },
+    async play(_pcm, _signal, policy) {
+      events.push("play");
+      const check = Promise.withResolvers<void>();
+      policy.decision.changed = () => {
+        if (!policy.decision.pending) check.resolve();
+      };
+      emit(clip);
+      await check.promise;
+      assert.equal(policy.decision.superseded, true);
+      events.push("discard");
+      return false;
+    },
+  };
+  let turns = 0, reads = 0;
+  p.ctx.channelRuntime.inbound.dispatch = async params => {
+    events.push("turn " + ++turns);
+    if (turns === 1) {
+      const result = await params.delivery.deliver({ text: "answer", mediaUrl,
+        audioAsVoice: true, ttsSupplement: { spokenText: "answer" } }, { kind: "final" });
+      assert.deepEqual(result, { visibleReplySent: false });
+    } else done.resolve();
+  };
+  const enqueue = createInboundQueue(p.ctx, p.transport, (_level, event) => {
+    if (event === "inbound_dispatch_failed") done.reject(new Error(event));
+  }, () => false, undefined, undefined, undefined, async () => {
+    events.push("read " + ++reads);
+    return { text: reads === 1 ? "Hi" : "Neue Frage?" };
+  });
+  const receive = liveIngress(p.transport, p.account, () => p.account, () => call, enqueue, assert.fail)!;
+  receive({ ...voice, mentionedIds: ["44"], text: "<@44> /listen" });
+  emit(clip);
+  await done.promise;
+  assert.deepEqual(events, ["read 1", "turn 1", "play", "read 2", "discard", "turn 2"]);
 });

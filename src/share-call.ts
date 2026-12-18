@@ -252,14 +252,19 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     }
   }
   const call = {
-    async play(pcm: Buffer, consent: AbortSignal) {
+    async play(pcm: Buffer, consent: AbortSignal, policy?: import("./live-floor.ts").PlaybackPolicy) {
       check();
       consent.throwIfAborted();
       if (!media?.play || busy || closing || (phase !== "joined" && phase !== "sharing")) {
         throw new Error("Live playback unavailable");
       }
       busy = true;
-      const timeout = AbortSignal.timeout(Math.ceil(pcm.length / 48) + deadline);
+      // Each genuine resume gets a fresh playout budget; many brief pauses
+      // must not exhaust the stuck-transport watchdog and tear down the call.
+      const watchdog = new AbortController();
+      const timeout = watchdog.signal;
+      const timer = setTimeout(() => watchdog.abort(),
+        Math.ceil(pcm.length / 48) + deadline + (policy?.timeoutMs ?? 15000));
       const stopVideo = new AbortController();
       speech = stopVideo;
       const active = AbortSignal.any([signal, consent, timeout, stopVideo.signal]);
@@ -268,10 +273,13 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
         check();
         active.throwIfAborted();
         const player = media.play;
-        await untilAborted(AbortSignal.any([signal, timeout]), () => player(pcm, active));
+        const result = await untilAborted(AbortSignal.any([signal, timeout]), () =>
+          player(pcm, active, policy && { ...policy, resumed: () => { if (!active.aborted) timer.refresh(); } }));
         active.throwIfAborted();
+        return result;
       } finally {
         try {
+          clearTimeout(timer);
           if (timeout.aborted) fail();
           if (!signal.aborted && !muted) await setMuted(true);
         } finally {

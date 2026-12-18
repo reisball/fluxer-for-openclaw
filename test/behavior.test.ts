@@ -517,3 +517,21 @@ test("live output defaults to text and inherits through every voice scope", () =
   assert.equal(resolve("11", "34", { kind: "voice", categoryId: "22" }), "call");
   assert.equal(resolve("11", "33", { kind: "voice", categoryId: "22" }), "both");
 });
+
+test("live interruption settings inherit independently down to a room, including zero silence", () => {
+  const account = namedAccount({ liveVoiceSilenceMs: 1800, liveVoiceResumeTimeoutSeconds: 30 }, {
+    behavior: { liveVoiceInterruption: "ignore" },
+    communities: { "11": {
+      behavior: { liveVoiceInterruption: "cancel" },
+      channelClasses: { voice: { liveVoiceSilenceMs: 2000 } },
+      categories: { "22": { behavior: { liveVoiceResumeTimeoutSeconds: 10 } } },
+      rooms: { "33": { behavior: { liveVoiceInterruption: "pause", liveVoiceSilenceMs: 0 } } },
+    } },
+  });
+  const resolve = (guildId: string, channelId: string) => behaviorOverrides(account.behaviorConfig, {
+    guildId, channelId, metadata: { kind: "voice", categoryId: "22" },
+  });
+  assert.deepEqual(resolve("12", "34"), { liveVoiceInterruption: "ignore", liveVoiceSilenceMs: 1800, liveVoiceResumeTimeoutSeconds: 30 });
+  assert.deepEqual(resolve("11", "34"), { liveVoiceInterruption: "cancel", liveVoiceSilenceMs: 2000, liveVoiceResumeTimeoutSeconds: 10 });
+  assert.deepEqual(resolve("11", "33"), { liveVoiceInterruption: "pause", liveVoiceSilenceMs: 0, liveVoiceResumeTimeoutSeconds: 10 });
+});

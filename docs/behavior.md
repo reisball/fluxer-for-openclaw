@@ -42,6 +42,9 @@ The bot’s settings are at `channels.fluxer-for-openclaw` for the default bot a
 | `showVoiceTranscript`, `voiceTranscriptReply`, `captionedFinalText` | `false` | [Voice notes and transcripts](media.md#use-voice-notes-and-transcripts) |
 | `voiceTranscriptStyle` | `quote` | [Voice note transcripts](media.md#use-voice-notes-and-transcripts): `quote`, `embed` or `text`, including DMs |
 | `liveVoiceOutput` | `text` | [Replies to live speech](media.md#replies-to-live-speech): chat text, voice note (`voice`), room audio (`call`), or room audio and text (`both`). |
+| `liveVoiceInterruption` | `pause` | [Live interruptions](media.md#live-interruptions): `pause`, `cancel`, or `ignore`. |
+| `liveVoiceSilenceMs` | `1500` | Continuous quiet before playback or resume, 0–60000 ms. |
+| `liveVoiceResumeTimeoutSeconds` | `15` | Discard waiting speech after 1–300 seconds. |
 | `liveTranscriptStyle` | `quote` | [Live microphone transcripts](media.md#experimental-live-microphone-input-one-speaker): `embed`, `quote` or `text`; not a DM override |
 
 Set `streaming`, `fluxer` and automatic reaction overrides only in the behavior scopes above, not as flat bot settings. Other fields use the same types and ranges as the matching bot settings. `replyToMode` cannot be reset: once a scope sets it, a more specific scope can choose `off`, `first` or `all` but not the unset default. All other settings, including access filters, DM policy, attachment limits, voice timeouts, `botRequireMention` and `botLoop`, exist only at bot level.

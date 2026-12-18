@@ -10,12 +10,19 @@ export type FluxerStreaming = {
 // Fields also accepted on a flat account.
 export const behaviorKeys = [
   "requireMention", "replyToMode", "linkPreview", "includeReplyContext",
+  "liveVoiceInterruption", "liveVoiceSilenceMs", "liveVoiceResumeTimeoutSeconds",
   "showVoiceTranscript", "voiceTranscriptReply", "voiceTranscriptStyle", "liveTranscriptStyle", "liveVoiceOutput", "captionedFinalText",
 ] as const;
 
 export type TranscriptStyle = "embed" | "quote" | "text";
 export type LiveVoiceOutput = "text" | "voice" | "call" | "both";
-type LegacyBehavior = Partial<Record<Exclude<typeof behaviorKeys[number], "voiceTranscriptStyle" | "liveTranscriptStyle" | "liveVoiceOutput">, any>> & {
+export type InterruptionSettings = {
+  liveVoiceInterruption?: "pause" | "cancel" | "ignore";
+  liveVoiceSilenceMs?: number;
+  liveVoiceResumeTimeoutSeconds?: number;
+};
+type LegacyBehavior = InterruptionSettings & Partial<Record<Exclude<typeof behaviorKeys[number],
+  keyof InterruptionSettings | "voiceTranscriptStyle" | "liveTranscriptStyle" | "liveVoiceOutput">, any>> & {
   voiceTranscriptStyle?: TranscriptStyle;
   liveVoiceOutput?: LiveVoiceOutput;
   liveTranscriptStyle?: TranscriptStyle;

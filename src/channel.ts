@@ -1,3 +1,4 @@
+import { interruptionSettings, SpeechDecision } from "./live-floor.ts";
 import { liveWav } from "./live-output.ts";
 import { leaveNotice } from "./leave-notice.ts";
 import { InboundDiagnostic, failureReason, type FailureFields, type FailureReason } from "./inbound-diagnostics.ts";
@@ -868,7 +869,9 @@ export function createInboundQueue(
     if (isApprovalDecision(message, cfg, body)) {
       return approvals(message);
     }
-    return dispatch(message);
+    const result = dispatch(message);
+    if (result === "queued") message.voiceMessage?.live?.admitted?.();
+    return result;
   }
   // A slow turn must not let unadmitted DMs consume the community's dispatch
   // capacity. Bound SDK admission/pairing separately from admitted turns.
@@ -1114,6 +1117,7 @@ async function dispatchInboundTurn(
     channelIngress = refreshed.channelIngress;
     return true;
   };
+  const voiceScope = { cfg, agentId: route.agentId, sessionKey: route.sessionKey };
   let transcript: string | undefined;
   if (message.voiceMessage) {
     diagnostic.stage = "voice_input";
@@ -1123,6 +1127,7 @@ async function dispatchInboundTurn(
       if (cfg.tools?.media?.audio?.enabled !== false && (live || message.voiceMessage.attachment)) {
         diagnostic.stage = "voice_download";
         failure = "voice_download_failed";
+        const prepared = live?.prepared?.(voiceScope);
         const bytes = live?.take();
         if (live && !bytes) return;
         const audio = bytes ? { format: "wav" as const, bytes } : await transport.downloadVoice(message, abortSignal);
@@ -1131,7 +1136,8 @@ async function dispatchInboundTurn(
           diagnostic.stage = "voice_transcription";
           failure = "voice_transcription_failed";
           reason = "empty";
-          transcript = await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber, true);
+          transcript = prepared ? await untilAborted(abortSignal, () => prepared)
+            : await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber, true);
         }
       }
     } catch (error) {
@@ -1459,7 +1465,21 @@ async function dispatchInboundTurn(
                   afterSend(id, postReplyToId);
                 } else {
                   if (!live.play) throw new Error("Live playback unavailable");
-                  await live.play(wav.subarray(44), abortSignal);
+                  const policy = interruptionSettings(account);
+                  const decision = new SpeechDecision();
+                  // The same consenting speaker can finish a new question
+                  // while this serial turn waits on audio. Do not start a
+                  // second agent dispatch or transcribe that clip twice.
+                  const unwatch = policy.mode === "pause" ? live.watch?.(voiceScope, async bytes => {
+                    assertCommandCurrent();
+                    live.signal.throwIfAborted();
+                    return transcribeVoice(accountId, { format: "wav", bytes }, cfg, route,
+                      peer.kind, live.signal, transcriber, true);
+                  }, abortSignal, decision) : undefined;
+                  try {
+                    const result = await live.play(wav.subarray(44), abortSignal, { ...policy, decision });
+                    if (result === false && output === "call") return { visibleReplySent: false };
+                  } finally { unwatch?.(); }
                   // Playout has no chat message ID. Do not invent a receipt.
                   if (output === "call") return { visibleReplySent: true };
                 }
