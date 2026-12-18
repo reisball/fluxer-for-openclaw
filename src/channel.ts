@@ -827,7 +827,14 @@ export function createInboundQueue(
         return () => { if (active === current) active = undefined; };
       }, isStop, ctx.cfg, diagnostic);
   }
-  const dispatch = createQueue(transport.signal, consume, log);
+  const dispatch = createQueue<FluxerMessage>(transport.signal, async (message, diagnostic) => {
+    try { await consume(message, diagnostic); }
+    finally {
+      // A rejected route or sender may bypass take(). Never let such an
+      // admitted clip influence later playbacks on this connection.
+      message.voiceMessage?.live?.discard?.();
+    }
+  }, log);
   // Cancel this dispatch through its own SDK signal, never through a host-wide session stop.
   const stop = createQueue(transport.signal, async ({ message, target }: {
     id: string; message: FluxerMessage; target?: ActiveTurn;
@@ -1483,14 +1490,20 @@ async function dispatchInboundTurn(
                   // while this serial turn waits on audio. Do not start a
                   // second agent dispatch or transcribe that clip twice.
                   const unwatch = policy.mode === "pause" ? live.watch?.(voiceScope, async (bytes, lifetime) => {
+                    let submitted = false;
                     try {
                       assertCommandCurrent();
                       return await transcribeVoice(accountId, { format: "wav", bytes }, cfg, route,
-                        peer.kind, lifetime, transcriber, true, assertCommandCurrent);
+                        peer.kind, lifetime, transcriber, true, () => {
+                          assertCommandCurrent();
+                          // The first successful check is right before handoff.
+                          // SDK rechecks can also run AFTER provider execution.
+                          submitted = true;
+                        });
                     } catch (error) {
                       // No provider was invoked. Retire the stale playback
                       // and let this clip's own fresh admission do the read.
-                      if (error instanceof InboundConfigChangedError) return null;
+                      if (!submitted && error instanceof InboundConfigChangedError) return null;
                       throw error;
                     }
                   }, abortSignal, decision) : undefined;

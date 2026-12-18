@@ -14,6 +14,7 @@ export type LiveInput = {
   admitted?(track: TrackRead): void;
   watch?: ReturnType<typeof liveTurns>["watch"];
   prepared?(scope: Scope, turn: AbortSignal): Promise<ReadResult> | undefined;
+  discard?(): void;
   take(): Buffer | undefined;
 };
 type Call = { signal: AbortSignal; listen: Listen; play?: Play };
@@ -121,6 +122,10 @@ export function liveIngress(transport: Transport, account: Account, current: () 
             active.throwIfAborted();
             if (!check() || !call.play) throw new Error("Inactive voice connection");
             return call.play(pcm, active, policy);
+          },
+          discard() {
+            pending.get(id)?.prepared?.controller.abort();
+            pending.delete(id);
           },
           take: takeOnce(pending, id, check),
         };

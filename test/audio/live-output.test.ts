@@ -119,7 +119,7 @@ test("speech failure reports a neutral notice, never the private answer", async 
   }
 });
 
-for (const scenario of ["normal", "queued", "slow", "changed", "reroute", "staging"] as const)
+for (const scenario of ["normal", "queued", "slow", "changed", "reroute", "staging", "submitted"] as const)
 test("a new question interrupts a live reply: " + scenario, { timeout: 10000 }, async t => {
   const mediaUrl = await speechFile(t);
   const p = pipeline();
@@ -129,7 +129,7 @@ test("a new question interrupts a live reply: " + scenario, { timeout: 10000 }, 
   const events: string[] = [];
   const done = Promise.withResolvers<void>();
   let config = p.ctx.cfg;
-  const reload = ["changed", "reroute", "staging"].includes(scenario);
+  const reload = ["changed", "reroute", "staging", "submitted"].includes(scenario);
   if (scenario === "reroute") {
     const resolve = p.ctx.channelRuntime.routing.resolveAgentRoute;
     p.ctx.channelRuntime.routing.resolveAgentRoute = () => config === p.ctx.cfg
@@ -156,7 +156,7 @@ test("a new question interrupts a live reply: " + scenario, { timeout: 10000 }, 
         if (!policy.decision.pending) check.resolve();
       };
       if (mixed) enqueue({ ...voice, id: "102", voiceMessage: { attachment: {} } } as any);
-      if (reload && scenario !== "staging") config = { ...config };
+      if (reload && scenario !== "staging" && scenario !== "submitted") config = { ...config };
       emit(clip);
       if (scenario === "staging") queueMicrotask(() => { config = { ...config }; });
       assert.ok(policy.decision.pending || policy.decision.superseded);
@@ -167,7 +167,7 @@ test("a new question interrupts a live reply: " + scenario, { timeout: 10000 }, 
         return false;
       }
       await check.promise;
-      assert.equal(policy.decision.superseded, true);
+      if (scenario !== "submitted") assert.equal(policy.decision.superseded, true);
       events.push("discard");
       return false;
     },
@@ -182,9 +182,14 @@ test("a new question interrupts a live reply: " + scenario, { timeout: 10000 }, 
     } else if (turns === (mixed ? 3 : 2)) done.resolve();
   };
   const enqueue = createInboundQueue(p.ctx, p.transport, (_level, event) => {
+    if (scenario === "submitted" && event === "inbound_voice_unavailable") return done.resolve();
     if (event === "inbound_dispatch_failed" || event === "inbound_voice_unavailable") done.reject(new Error(event));
-  }, () => false, undefined, undefined, { readConfig: () => config }, async () => {
+  }, () => false, undefined, undefined, { readConfig: () => config }, async (_params, execution) => {
     events.push("read " + ++reads);
+    if (scenario === "submitted" && reads === 2) {
+      config = { ...config };
+      execution.assertCurrent(); // SDK post-provider check
+    }
     if (scenario === "slow" && reads === 2) { started.resolve(); await release.promise; }
     return { text: reads === 1 ? "Hi" : "Neue Frage?" };
   });
@@ -192,6 +197,10 @@ test("a new question interrupts a live reply: " + scenario, { timeout: 10000 }, 
   receive({ ...voice, mentionedIds: ["44"], text: "<@44> /listen" });
   emit(clip);
   await done.promise;
+  if (scenario === "submitted") {
+    assert.equal(reads, 2);
+    return;
+  }
   assert.deepEqual(events, ["read 1", "turn 1", "play",
     ...(reload ? ["discard", "read 2"] : scenario === "slow" ? ["read 2"] : ["read 2", "discard"]),
     ...(mixed ? ["read 3", "turn 2", "turn 3"] : ["turn 2"]) ]);
@@ -234,3 +243,27 @@ for (const scenario of ["reload", "stop"] as const) {
     await prepared;
   });
 }
+
+test("rejected live clips cannot interrupt a later reply", { timeout: 5000 }, async t => {
+  const p = pipeline();
+  t.after(() => p.controller.abort());
+  p.account.browserShare = { enabled: true, guildId: "11", channelId: "22", liveSpeakerId: "33" };
+  const rejected = Promise.withResolvers<void>();
+  p.ctx.channelRuntime.routing.resolveAgentRoute = () => ({ matchedBy: "default", sessionKey: "22", agentId: "voice-agent" });
+  const enqueue = createInboundQueue(p.ctx, p.transport, (_level, event) => {
+    if (event === "agent_binding_missing_or_mismatched") rejected.resolve();
+  }, () => false);
+  let emit, live;
+  const call = { signal: p.controller.signal, listen(_id, _signal, send) { emit = send; } };
+  const receive = liveIngress(p.transport, p.account, () => p.account, () => call,
+    msg => { live = msg.voiceMessage!.live!; enqueue(msg); }, assert.fail)!;
+  receive({ ...voice, mentionedIds: ["44"], text: "<@44> /listen" });
+  emit({ startedAt: 1, durationMs: 1000, bytes: wav });
+  await rejected.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  const decision = new SpeechDecision();
+  const close = live.watch({ sessionKey: "22", agentId: "voice-agent" },
+    async () => "Neue Frage?", p.controller.signal, decision);
+  assert.equal(decision.pending, 0);
+  close();
+});
