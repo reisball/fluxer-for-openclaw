@@ -263,8 +263,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       // must not exhaust the stuck-transport watchdog and tear down the call.
       const watchdog = new AbortController();
       const timeout = watchdog.signal;
-      const timer = setTimeout(() => watchdog.abort(),
-        Math.ceil(pcm.length / 48) + deadline + (policy?.timeoutMs ?? 15000));
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const stopVideo = new AbortController();
       speech = stopVideo;
       const active = AbortSignal.any([signal, consent, timeout, stopVideo.signal]);
@@ -272,9 +271,13 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
         await setMuted(false);
         check();
         active.throwIfAborted();
+        // The gateway unmute exchange has its own deadline. Don't charge it
+        // against the media/subscription budget or a legitimate floor wait.
+        timer = setTimeout(() => watchdog.abort(),
+          Math.ceil(pcm.length / 48) + deadline + (policy?.timeoutMs ?? 15000));
         const player = media.play;
         const result = await untilAborted(AbortSignal.any([signal, timeout]), () =>
-          player(pcm, active, policy && { ...policy, resumed: () => { if (!active.aborted) timer.refresh(); } }));
+          player(pcm, active, policy && { ...policy, resumed: () => { if (!active.aborted) timer?.refresh(); } }));
         active.throwIfAborted();
         return result;
       } finally {

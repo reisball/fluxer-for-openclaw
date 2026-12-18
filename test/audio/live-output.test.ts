@@ -119,7 +119,8 @@ test("speech failure reports a neutral notice, never the private answer", async 
   }
 });
 
-test("a new question interrupts a live reply, reuses transcription and dispatches in order", { timeout: 10000 }, async t => {
+for (const scenario of ["normal", "queued", "slow", "changed"] as const)
+test("a new question interrupts a live reply: " + scenario, { timeout: 10000 }, async t => {
   const mediaUrl = await speechFile(t);
   const p = pipeline();
   t.after(() => p.controller.abort());
@@ -127,6 +128,16 @@ test("a new question interrupts a live reply, reuses transcription and dispatche
   p.account.behaviorConfig.account = { liveVoiceOutput: "call" };
   const events: string[] = [];
   const done = Promise.withResolvers<void>();
+  let config = p.ctx.cfg;
+  if (scenario === "changed") {
+    const old = process.env.FLUXER_BOT_TOKEN;
+    process.env.FLUXER_BOT_TOKEN = "test-hidden";
+    t.after(() => { if (old === undefined) delete process.env.FLUXER_BOT_TOKEN; else process.env.FLUXER_BOT_TOKEN = old; });
+  }
+  const mixed = scenario === "queued" || scenario === "slow";
+  const release = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  Object.assign(p.transport, { async downloadVoice() { return { bytes: wav, format: "wav" }; } });
   let emit;
   const clip = { startedAt: 1, durationMs: 1000, bytes: wav };
   const call = {
@@ -138,7 +149,16 @@ test("a new question interrupts a live reply, reuses transcription and dispatche
       policy.decision.changed = () => {
         if (!policy.decision.pending) check.resolve();
       };
+      if (mixed) enqueue({ ...voice, id: "102", voiceMessage: { attachment: {} } } as any);
+      if (scenario === "changed") config = { ...config };
       emit(clip);
+      assert.ok(policy.decision.pending || policy.decision.superseded);
+      if (scenario === "slow") {
+        await started.promise;
+        // Playback timed out before the provider returned.
+        setTimeout(() => release.resolve(), 30);
+        return false;
+      }
       await check.promise;
       assert.equal(policy.decision.superseded, true);
       events.push("discard");
@@ -152,37 +172,22 @@ test("a new question interrupts a live reply, reuses transcription and dispatche
       const result = await params.delivery.deliver({ text: "answer", mediaUrl,
         audioAsVoice: true, ttsSupplement: { spokenText: "answer" } }, { kind: "final" });
       assert.deepEqual(result, { visibleReplySent: false });
-    } else done.resolve();
+    } else if (turns === (mixed ? 3 : 2)) done.resolve();
   };
   const enqueue = createInboundQueue(p.ctx, p.transport, (_level, event) => {
-    if (event === "inbound_dispatch_failed") done.reject(new Error(event));
-  }, () => false, undefined, undefined, undefined, async () => {
+    if (event === "inbound_dispatch_failed" || event === "inbound_voice_unavailable") done.reject(new Error(event));
+  }, () => false, undefined, undefined, { readConfig: () => config }, async () => {
     events.push("read " + ++reads);
+    if (scenario === "slow" && reads === 2) { started.resolve(); await release.promise; }
     return { text: reads === 1 ? "Hi" : "Neue Frage?" };
   });
   const receive = liveIngress(p.transport, p.account, () => p.account, () => call, enqueue, assert.fail)!;
   receive({ ...voice, mentionedIds: ["44"], text: "<@44> /listen" });
   emit(clip);
   await done.promise;
-  assert.deepEqual(events, ["read 1", "turn 1", "play", "read 2", "discard", "turn 2"]);
-});
-
-test("read-ahead cannot overtake an earlier queued voice note", async t => {
-  const p = pipeline();
-  t.after(() => p.controller.abort());
-  const release = Promise.withResolvers<void>();
-  t.after(release.resolve);
-  const started = Promise.withResolvers<void>();
-  p.ctx.channelRuntime.inbound.dispatch = async () => { started.resolve(); await release.promise; };
-  const enqueue = createInboundQueue(p.ctx, p.transport, p.log, () => false);
-  enqueue({ ...voice, text: "hello" });
-  await started.promise;
-  enqueue({ ...voice, id: "102", voiceMessage: { attachment: {} } } as any);
-  let admitted = false;
-  const live = { startedAt: 1, durationMs: 1000, signal: p.controller.signal, take: () => wav,
-    admitted() { admitted = true; } };
-  enqueue({ ...voice, id: "103", voiceMessage: { live } });
-  assert.equal(admitted, false);
+  assert.deepEqual(events, ["read 1", "turn 1", "play",
+    ...(scenario === "changed" ? ["discard", "read 2"] : scenario === "slow" ? ["read 2"] : ["read 2", "discard"]),
+    ...(mixed ? ["read 3", "turn 2", "turn 3"] : ["turn 2"]) ]);
 });
 
 for (const scenario of ["reload", "stop"] as const) {
@@ -196,7 +201,7 @@ for (const scenario of ["reload", "stop"] as const) {
       msg => { live = msg.voiceMessage!.live!; }, assert.fail)!;
     receive({ ...voice, mentionedIds: ["44"], text: "<@44> /listen" });
     emit({ startedAt: 1, durationMs: 1000, bytes: wav });
-    live.admitted();
+    live.admitted(() => {});
     const scope = { agentId: "voice-agent", sessionKey: "channel:22", cfg: {} };
     const read = Promise.withResolvers<string>();
     const started = Promise.withResolvers<AbortSignal>();

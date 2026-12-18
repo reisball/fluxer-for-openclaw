@@ -551,9 +551,7 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
   signal: AbortSignal,
   consume: (message: T, diagnostic: InboundDiagnostic) => Promise<void | "retry">,
   report: (level: "warn" | "error", event: string, details?: FailureFields) => void,
-  { rememberDropped = false, onWaiting }: {
-    rememberDropped?: boolean; onWaiting?: (waiting: readonly T[]) => void;
-  } = {},
+  { rememberDropped = false } = {},
 ) {
   const waiting: T[] = [];
   const seen = new Set<string>();
@@ -564,7 +562,6 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
     try {
       while (!signal.aborted && waiting.length) {
         const message = waiting.shift()!;
-        onWaiting?.(waiting);
         const diagnostic = new InboundDiagnostic();
         try {
           if (await consume(message, diagnostic) === "retry") seen.delete(message.id);
@@ -594,7 +591,6 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
     }
     remember(message.id);
     waiting.push(message);
-    onWaiting?.(waiting);
     void drain();
     return "queued";
   };
@@ -800,8 +796,18 @@ export function createInboundQueue(
   // Explicit DM scopes or identity links can still share a session key.
   type ActiveTurn = { message: FluxerMessage; route: CommandRoute; stop: () => boolean };
   let active: ActiveTurn | undefined;
+  // A slow question can outlast the previous playout. A queued voice note
+  // must wait for that read rather than fail the per-account busy check.
+  const reading = new Set<Promise<unknown>>();
+  const trackRead = (read: Promise<unknown>) => {
+    reading.add(read);
+    void read.then(() => reading.delete(read));
+  };
   async function consume(message: FluxerMessage, diagnostic: InboundDiagnostic, approval = false) {
     diagnostic.begin(message, "admission");
+    if (message.voiceMessage && !message.voiceMessage.live && reading.size) {
+      await untilAborted(transport.signal, () => Promise.all(reading));
+    }
     // Pairing approval may have been revoked while this DM waited to run.
     // Recheck with the SDK before media or dispatch; only admission can issue a challenge.
     const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg, approval);
@@ -821,20 +827,7 @@ export function createInboundQueue(
         return () => { if (active === current) active = undefined; };
       }, isStop, ctx.cfg, diagnostic);
   }
-  const dispatch = createQueue(transport.signal, consume, log, {
-    onWaiting(waiting) {
-      // Only a contiguous run of live clips from one listening connection
-      // can share the account transcription slot ahead of ordered dispatch.
-      let session: AbortSignal | undefined;
-      for (const message of waiting) {
-        if (!message.voiceMessage) continue;
-        const live = message.voiceMessage.live;
-        if (!live || (session && session !== live.signal)) break;
-        session = live.signal;
-        live.admitted?.();
-      }
-    },
-  });
+  const dispatch = createQueue(transport.signal, consume, log);
   // Cancel this dispatch through its own SDK signal, never through a host-wide session stop.
   const stop = createQueue(transport.signal, async ({ message, target }: {
     id: string; message: FluxerMessage; target?: ActiveTurn;
@@ -886,7 +879,9 @@ export function createInboundQueue(
     if (isApprovalDecision(message, cfg, body)) {
       return approvals(message);
     }
-    return dispatch(message);
+    const result = dispatch(message);
+    if (result === "queued") message.voiceMessage?.live?.admitted?.(trackRead);
+    return result;
   }
   // A slow turn must not let unadmitted DMs consume the community's dispatch
   // capacity. Bound SDK admission/pairing separately from admitted turns.
@@ -1151,8 +1146,10 @@ async function dispatchInboundTurn(
           diagnostic.stage = "voice_transcription";
           failure = "voice_transcription_failed";
           reason = "empty";
-          transcript = prepared ? await untilAborted(abortSignal, () => prepared)
-            : await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber, true);
+          const cached = prepared ? await untilAborted(abortSignal, () => prepared) : null;
+          transcript = cached === null
+            ? await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber, true)
+            : cached;
         }
       }
     } catch (error) {
@@ -1486,7 +1483,13 @@ async function dispatchInboundTurn(
                   // while this serial turn waits on audio. Do not start a
                   // second agent dispatch or transcribe that clip twice.
                   const unwatch = policy.mode === "pause" ? live.watch?.(voiceScope, async (bytes, lifetime) => {
-                    assertCommandCurrent();
+                    try { assertCommandCurrent(); }
+                    catch (error) {
+                      // No provider was invoked. Retire the stale playback
+                      // and let this clip's own fresh admission do the read.
+                      if (error instanceof InboundConfigChangedError) return null;
+                      throw error;
+                    }
                     lifetime.throwIfAborted();
                     return transcribeVoice(accountId, { format: "wav", bytes }, cfg, route,
                       peer.kind, lifetime, transcriber, true);

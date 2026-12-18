@@ -1,5 +1,5 @@
 import { addAbortListener } from "node:events";
-import { liveTurns, sameRoute, type Scope } from "./live-floor.ts";
+import { liveTurns, sameRoute, type Scope, type TrackRead, type ReadResult } from "./live-floor.ts";
 import type { Play } from "./live-playback.ts";
 import { behaviorOverrides } from "./behavior.ts";
 import { randomBytes } from "node:crypto";
@@ -11,9 +11,9 @@ import { acceptsChannel, acceptsCommunity, acceptsCommunitySender, isId, type Ac
 export type LiveInput = {
   signal: AbortSignal; startedAt: number; durationMs: number;
   play?: Play;
-  admitted?(): void;
+  admitted?(track: TrackRead): void;
   watch?: ReturnType<typeof liveTurns>["watch"];
-  prepared?(scope: Scope, turn: AbortSignal): Promise<string | undefined> | undefined;
+  prepared?(scope: Scope, turn: AbortSignal): Promise<ReadResult> | undefined;
   take(): Buffer | undefined;
 };
 type Call = { signal: AbortSignal; listen: Listen; play?: Play };
@@ -99,7 +99,7 @@ export function liveIngress(transport: Transport, account: Account, current: () 
         // Keep only a key in the inbound queue, so revocation frees waiting audio.
         const live: LiveInput = {
           signal, startedAt: clip.startedAt, durationMs: clip.durationMs,
-          admitted: () => turns.admitted(id),
+          admitted: track => turns.admitted(id, track),
           watch: turns.watch,
           prepared(scope, turn) {
             const item = pending.get(id)?.prepared;

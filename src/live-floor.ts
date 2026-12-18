@@ -18,8 +18,12 @@ export function isNewQuestion(text: string) {
 
 // One instance per listening connection. Only admitted clips participate.
 // Serial lookahead shares one transcription with normal, ordered dispatch.
-type ReadAhead = (bytes: Buffer, signal: AbortSignal) => Promise<string | undefined>;
-type Pending = { admitted?: boolean; bytes: Buffer; prepared?: Scope & { controller: AbortController; text: Promise<string | undefined> } };
+// null means the read never started (stale config), undefined means
+// it ran but did not yield a transcript. Only the former permits a fresh read.
+export type ReadResult = string | undefined | null;
+export type TrackRead = (read: Promise<unknown>) => void;
+type ReadAhead = (bytes: Buffer, signal: AbortSignal) => Promise<ReadResult>;
+type Pending = { admitted?: TrackRead; bytes: Buffer; prepared?: Scope & { controller: AbortController; text: Promise<ReadResult> } };
 export type Scope = { sessionKey: string; agentId: string };
 export function sameRoute(a: Scope, b: Scope) {
   return a.agentId === b.agentId && a.sessionKey === b.sessionKey;
@@ -31,9 +35,9 @@ export function liveTurns(signal: AbortSignal) {
   signal.addEventListener("abort", () => { clips.clear(); observe = undefined; }, { once: true });
   return {
     clips,
-    admitted(id: string) {
+    admitted(id: string, track: TrackRead) {
       const clip = clips.get(id);
-      if (clip && !clip.admitted) { clip.admitted = true; observe?.(clip); }
+      if (clip && !clip.admitted) { clip.admitted = track; observe?.(clip); }
     },
     watch(scope: Scope, read: ReadAhead, turn: AbortSignal, decision: SpeechDecision) {
       const inspect = (clip: Pending) => {
@@ -50,6 +54,7 @@ export function liveTurns(signal: AbortSignal) {
           if (lifetime.aborted) return;
           return read(clip.bytes, lifetime);
         }).catch(() => undefined);
+        clip.admitted(text);
         chain = text.then(() => {});
         clip.prepared = { ...scope, text, controller };
         decision.inspect(text);
@@ -65,11 +70,11 @@ export class SpeechDecision {
   pending = 0;
   superseded = false;
   changed?: () => void;
-  inspect(text: Promise<string | undefined>) {
+  inspect(text: Promise<ReadResult>) {
     this.pending++;
     this.changed?.();
     void text.then(value => {
-      if (value && isNewQuestion(value)) this.superseded = true;
+      if (value === null || (value && isNewQuestion(value))) this.superseded = true;
       this.pending--;
       this.changed?.();
     });

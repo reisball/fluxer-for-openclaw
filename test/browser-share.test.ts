@@ -667,3 +667,27 @@ test("alone policy stops video without leaving during speech cleanup", async t =
   assert.equal(call.status().phase, "joined");
   assert.equal(call.signal.aborted, false);
 });
+
+test("unmute time does not consume the playback pause budget", async t => {
+  const f = fixture(t, true);
+  const call = f.create();
+  await call.run("join", noop);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const shard = f.gateway.getShard();
+  const send = shard.send;
+  shard.send = packet => {
+    if (!packet.d.self_mute) t.mock.timers.tick(450);
+    send(packet);
+  };
+  f.state.hold = true;
+  const consent = new AbortController();
+  const playing = call.play(Buffer.alloc(480), consent.signal, { mode: "pause", timeoutMs: 15000, quietMs: 1500 });
+  const cancelled = assert.rejects(playing);
+  await f.state.waitForFrame.promise;
+  t.mock.timers.tick(15300); // 400 ms subscription and 14900 ms paused
+  await setImmediate();
+  consent.abort();
+  await cancelled;
+  t.mock.timers.reset();
+  assert.equal(call.signal.aborted, false);
+});
