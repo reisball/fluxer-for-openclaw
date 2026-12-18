@@ -2,12 +2,15 @@ import type { VoiceBehavior } from "./behavior.ts";
 
 export type IsHuman = (userId: string, signal: AbortSignal) => Promise<boolean | undefined>;
 
-// LiveKit reports Fluxer connections, not people. Keep only the current roster;
+// LiveKit reports Fluxer connections, not people. Track the current roster;
 // several devices belonging to one user need just one Fluxer lookup.
 export function watchAudience(bot: string, policy: VoiceBehavior, isHuman: IsHuman,
   signal: AbortSignal, action: (leave: boolean) => void) {
   const { stopShareWhenAlone = true, leaveWhenAlone = false, aloneTimeoutSeconds = 10 } = policy;
   const roster = new Map<string, { human?: boolean; pending: boolean }>();
+  // Keep confirmed humans through the grace period. A quick reconnect on
+  // another device must cancel the old deadline without waiting for REST.
+  const recentHumans = new Map<string, number>();
   let sharing = false, ready = false, unknown = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let expired = false, lookupGraceEnded = false;
@@ -58,9 +61,19 @@ export function watchAudience(bot: string, policy: VoiceBehavior, isHuman: IsHum
         if (!id) unknown = true;
         else if (id !== bot) ids.add(id);
       }
-      for (const id of roster.keys()) if (!ids.has(id)) roster.delete(id);
+      const now = Date.now();
+      for (const [id, until] of recentHumans) if (until < now) recentHumans.delete(id);
+      for (const [id, entry] of roster) {
+        if (ids.has(id)) continue;
+        if (entry.human) recentHumans.set(id, now + aloneTimeoutSeconds * 1000);
+        roster.delete(id);
+      }
       for (const id of ids) {
         if (roster.has(id)) continue;
+        if (recentHumans.delete(id)) {
+          roster.set(id, { human: true, pending: false });
+          continue;
+        }
         const entry = { human: undefined as boolean | undefined, pending: true };
         roster.set(id, entry);
         void isHuman(id, signal).catch(() => undefined).then(human => {

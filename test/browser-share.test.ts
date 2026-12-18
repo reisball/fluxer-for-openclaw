@@ -402,6 +402,30 @@ test("last human stops video after ten seconds, not the call; rejoin cancels, bo
   assert.ok(f.state.detached);
 });
 
+for (const leaveWhenAlone of [false, true]) {
+  test("brief human rejoin resets the full grace before " + (leaveWhenAlone ? "leaving" : "stopping"), async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    const f = fixture(t);
+    let lookups = 0;
+    const call = f.create({ leaveWhenAlone }, async () => ++lookups === 1 ? true : new Promise<boolean>(() => {}));
+    await call.run("start", noop);
+    await setImmediate();
+    f.state.update([]);
+    t.mock.timers.tick(9900);
+    f.state.update(["user_44_phone"]);
+    t.mock.timers.tick(200);
+    f.state.update([]);
+    await setImmediate();
+    assert.equal(call.status().phase, "sharing");
+    t.mock.timers.tick(9999);
+    assert.equal(call.status().phase, "sharing");
+    t.mock.timers.tick(1);
+    await setImmediate();
+    if (leaveWhenAlone) assert.ok(await f.done);
+    else assert.equal(call.status().phase, "joined");
+  });
+}
+
 for (const mode of ["join", "start"] as const) {
   test("opt-in departure when alone after " + mode + " takes precedence over disabled stop", async t => {
     const f = fixture(t);
