@@ -19,9 +19,11 @@ async function chat(env, key) {
   if (key === "cards" || key === "off") {
     const count = await env.sessionStatusCalls(turn.input);
     requireReady(Number.isSafeInteger(count) && count > 0);
-    const cards = turn.frames.filter(f => /session status|working|⏳/i.test(f.text));
-    assert.equal(cards.some(f => /session status/i.test(f.text)), key === "cards");
-    if (key === "off") assert.equal(cards.length, 0);
+    if (key === "off") {
+      // Custom working labels need not contain any recognizable tool name.
+      assert.ok(turn.frames.length > 0);
+      assert.ok(turn.frames.every(f => f.id === turn.reply.id && f.text === turn.reply.text));
+    } else assert.ok(turn.frames.some(f => /session status/i.test(f.text)));
   }
   return evidence(turn);
 }
@@ -38,6 +40,7 @@ async function menu(env, key, command) {
   const { text } = turn.reply;
   const expected = numbers(text);
   if (key === "off") {
+    assert.match(text, /^Current verbose level: off\.?($|\n)/i);
     assert.equal(expected.length, 0);
     assert.ok(!text.includes("React to this message"));
   } else {

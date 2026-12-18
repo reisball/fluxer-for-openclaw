@@ -9,6 +9,7 @@ test("isolated Chromium: autocomplete, fresh durable reply, wrong identity, draf
   const page = await browser.newPage({ offline: true });
   const sha = "b".repeat(64);
   const origin = "https://example.invalid";
+  let transient = false, response = "";
   let draft = "", verified = true, duplicate = false, restored = true;
   await page.route("**/*", route => route.fulfill({ contentType: "text/html", body: `
     <div id="rows"></div><div contenteditable="true" id="box">${draft}</div>
@@ -30,7 +31,12 @@ test("isolated Chromium: autocomplete, fresh durable reply, wrong identity, draf
         el.innerHTML='<div class="messageContent"><span class="markup"></span></div>';
         el.querySelector("span").textContent=text;rows.append(el);
       }
-      add(10,3,box.innerText);add(11,4,box.innerText.split(" ").at(-1));
+      add(10,3,box.innerText);const final = ${JSON.stringify(response)} || box.innerText.split(" ").at(-1);
+      add(11,4,${transient} ? "🌌 Checking" : final);
+      if (${transient}) setTimeout(() => {
+        rows.lastChild.querySelector("span").textContent=final;
+        sessionStorage.rows=rows.innerHTML;
+      }, 100);
       if(${duplicate})add(12,4,box.innerText.split(" ").at(-1));
       sessionStorage.rows=rows.innerHTML;box.innerHTML="";
     };
@@ -62,6 +68,18 @@ test("isolated Chromium: autocomplete, fresh durable reply, wrong identity, draf
     else await assert.rejects(cases.off(env), Blocked);
     await page.evaluate(() => globalThis.sessionStorage.clear());
   }
+  transient = true;
+  await assert.rejects(cases.off(env), assert.AssertionError);
+  await page.evaluate(() => globalThis.sessionStorage.clear());
+  transient = false;
+  env.numbers = () => [];
+  response = "Verbose logging enabled.";
+  await assert.rejects(cases.disabled(env), assert.AssertionError);
+  await page.evaluate(() => globalThis.sessionStorage.clear());
+  response = "Current verbose level: off.";
+  assert.equal((await cases.disabled(env)).reply, "11");
+  await page.evaluate(() => globalThis.sessionStorage.clear());
+  response = "";
   verified = false;
   await run("BLOCKED");
   verified = true; draft = "not mine";
