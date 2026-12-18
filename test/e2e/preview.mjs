@@ -7,16 +7,17 @@ function checkNonce(nonce) {
   check(typeof nonce === "string" && /^[A-Za-z0-9_-]+$/.test(nonce));
 }
 
+const line = Array.from({ length: 22 }, () => "0,1,2,3,4,5,6,7,8,9").join(";");
+
 export function previewPrompt(nonce) {
   checkNonce(nonce);
+  // One sentence per paragraph avoids sentence-boundary fallbacks in block mode.
   return [
-    "Nutze zuerst dreimal nacheinander ausschließlich session_status für die aktuelle Sitzung, nur lesend.",
-    "Gib keine Sitzungsdetails wieder.",
-    "Erzähle danach eine erfundene Geschichte über einen Leuchtturm in genau acht Absätzen",
-    "mit je etwa 235 Zeichen (insgesamt unter 3000 Zeichen). Nur Klartext, keine Überschrift.",
-    "Schreibe jeden Absatz auf eine Zeile und trenne die Absätze durch eine Leerzeile.",
-    "Kennzeichne die Absätze der Reihe nach mit A1: bis A8: am Anfang und Z1 bis Z8 am Ende.",
-    `Beginne die erste Zeile mit „${nonce} A1: “ und beende die letzte mit „ Z8 ENDE-${nonce}“.`,
+    "Nutze zuerst dreimal session_status nur lesend, keine Sitzungsdetails ausgeben.",
+    "Wiederhole die folgende Musterzeile genau achtmal als Klartext, mit einer Leerzeile zwischen den Absätzen.",
+    "Ersetze in jedem Absatz n in An und Zn mit seiner Nummer von 1 bis 8.",
+    `Die erste Zeile beginnt mit „${nonce} A1: “ und die letzte endet auf „ Z8 ENDE-${nonce}“.`,
+    `Musterzeile: An: ${line} Zn`,
   ].join(" ");
 }
 
@@ -34,7 +35,7 @@ function paragraphRanges(nonce, finalText) {
     const end = ` Z${number}` + tail;
     check(paragraph.startsWith(start) && paragraph.endsWith(end));
     const body = paragraph.slice(start.length, -end.length);
-    check(body.trim() && !/[\r\n]|\b(?:A\d+:|Z\d+\b|ENDE-)/.test(body));
+    check(body === line);
     const bodyStart = offset + start.length;
     offset += paragraph.length;
     const boundary = offset - tail.length;

@@ -1,154 +1,147 @@
-# Opt-in Fluxer web client acceptance
+# Direct browser QA
 
-This is a repository test tool, not a plugin feature. One Node process drives
-Playwright serially, without a second model to operate it. The bot under test
-still needs its normal model for prompts. This is not a deployment recipe.
-The live suites require a **trusted private adapter**; there is no built-in
-access to a host, browser account, or approval service. Never point it at
-personal accounts, production commands or an unreviewed archive.
+Test an **already running** bot through the Fluxer web client. The runner
+opens a local browser, sends real messages and closes the browser. It never
+installs the plugin or controls the bot process. Browser evidence does not
+identify the installed build: verify that separately before release sign-off.
 
-## Offline first
+## Prepare a checkout
 
-Use Node 24, the normal repository dependencies and a local Chrome installation.
-Install `playwright-core` (tested with 1.64.1) as a local development tool,
-not a plugin dependency, e.g. `npm install --no-save --package-lock=false --legacy-peer-deps playwright-core@1.64.1`.
-Run `npm run test:e2e:offline`. The browser fixtures use synthetic DOM and
-canvas streams, not a real service. They don't establish live acceptance.
-See [browser.test.mjs](browser.test.mjs) for an executable example of the
-minimal environment contract. The logic-only tests can run without a browser:
-`node --test test/e2e/{runner,preview}.test.mjs` (Bash).
-
-## Live command
-
-Keep the adapter module, its own Playwright installation, authenticated
-storage states and results outside Git in a private directory. Use an approved
-test tenant with exclusive access. **The adapter is executable code**: review
-it like a deployment script. Use absolute paths and a new report per attempt:
+From the repository root, use a supported Node version (e.g. Node 24.22),
+npm and installed Google Chrome. Playwright is a local QA tool only.
 
 ```sh
-npm run test:e2e -- --live smoke /private/adapter.mjs /private/candidate.tgz /private/run-01.jsonl
+npm ci --legacy-peer-deps
+npm install --no-save --package-lock=false --legacy-peer-deps playwright-core@1.64.1
+npm run test:e2e:offline
 ```
 
-Replace `smoke` with a suite below. No automatic retries. CI environments
-with `CI` set are refused. Reports are exclusive-create, mode 0600, JSON
-Lines with UTC, SHA-256, elapsed milliseconds, case names, outcomes and
-selected numeric evidence, never transcripts. Do not enable tracing, debug
-logs or screenshots. Require exit 0 **and** a final PASS result. A failed
-or blocked run exits 1; invocation or unexpected setup errors exit 2.
-Check the failed case, restoration and last delivery before a fresh attempt.
-An incomplete report is not a pass. Use a private supervisor with a deadline,
-exclusive lock and independent recovery on crashes or loss of power.
+The offline checks use synthetic data, including browser interactions and
+canvas video, not a live service. The regular `npm test` includes the
+browser-free logic checks. No live credentials are needed for either.
 
-| Suite | Checks |
+## Select release checks
+
+```sh
+git fetch origin --tags
+npm run test:e2e -- plan
+```
+
+Use a clean checkout with full history, upstream as origin, Git and GitHub
+CLI with read access to this repository. The plan reads the latest stable
+GitHub release, verifies its tag against origin and checks ancestry. It
+prints the base and candidate commits, suites to run, pending groups and
+reasons. Planning sends no messages. Fix missing or mismatched refs rather
+than assuming smoke coverage.
+
+Smoke is always included (once, inside chat if selected). Documentation,
+tests and version-only bumps need no further live checks by themselves.
+Shared, unknown or added runtime files select broad coverage. Check the
+plan against the actual change before running it.
+
+## Prepare a private test account
+
+Use only a trusted HTTPS instance, dedicated test community and isolated
+test user. Reserve the rooms exclusively, with no drafts, concurrent runs
+or unrelated traffic. Use the German Fluxer UI, English command responses
+and a bot that understands German instructions and can call read-only
+`session_status`. Do not grant execution or owner privileges to the viewer.
+Allow the bot to post, edit, delete its temporary messages and add reactions.
+Allow the viewer to mention the bot, use the tested commands, react and DM
+it. See [access control](../../docs/access-control.md) and
+[commands](../../docs/commands.md).
+
+Use [room behavior overrides](../../docs/behavior.md) on the test bot.
+The keys below refer to [config.example.json](config.example.json).
+Only rooms for the chosen groups are required.
+
+| Key | Expected behavior |
 | --- | --- |
-| smoke | Unique mention, single echo surviving reload |
-| chat | Smoke, working card enabled/disabled, plain verbose output, DM echo, numbered think/reasoning/model/verbose menus, existing off choice in channel and DM |
-| preview | Partial and block answer edits, tool before text, linked reply, prefixes, boundaries and durable final |
-| share | Native commands, access rejection, muted attendance, late viewer, parallel chat, moving blue/orange video, natural language, direct start and leave, tab loss, last viewer return and timeout |
-| approvals | Three **inert** reaction decisions on a disposable non-executing gateway |
-| full | All suites above in order, not a substitute for additional release-specific manual checks |
+| commands | Mentions, all four reaction menus enabled, verbose already off |
+| dm | Existing one-to-one thread with the bot, verbose menu enabled and verbose already off |
+| cards | `streaming.mode: progress`, `streaming.progress.label: QA Working`, `streaming.progress.toolProgress: true`, no minimal mode, `fluxer.toolStatusIcons: true` and rolling status rows |
+| off | `streaming.mode: off`, `fluxer.reactionMenus.enabled: false`, verbose off |
+| partial, block | Corresponding streaming mode, `streaming.preview.toolProgress: true`, linked reply to input, no summary or recap |
 
-The first failure blocks later cases. No settings should be changed: use
-fresh sessions already set to verbose off. Use the German web client with
-English command output, the UI layout in [client.mjs](client.mjs), and
-stable IDs. Client variants may need different selectors. Never substitute
-a display name for an ID. The runner does not test voice notes, uploads,
-polls, stickers, interruption, expired menus, every reply policy, or upgrades.
+See [streaming](../../docs/streaming.md) for settings. Keep prompts and
+answers in a single message; allow roughly 3,600 characters for previews.
+For **dm**, the client must expose a zstd-stream READY event identifying
+the sole recipient. Unsupported formats block the run before sending.
+For **cards**, require a visible 📊 ✅ Session Status tool row; missing completion evidence blocks this check.
+For **off**, neither the absence of a card nor a total call count proves
+successful session_status activity. Confirm that separately for the turn.
+This check stays BLOCKED even if later menu checks pass. A blocked or failed
+group stops changed; run preview separately if still required.
 
-## Private adapter
+Keep all local files **outside the checkout**. The browser state grants
+account access. Never share it, commit it or use a personal browser profile.
 
-The module exports one object. For example, in a separate private project:
-
-```js
-import { chromium } from "playwright-core";
-import { webFixture } from "/checkout/test/e2e/web.mjs";
-import { config, host } from "./local.mjs";
-export default webFixture(chromium, config, host);
+```sh
+umask 077
+QA="$HOME/.fluxer-qa"
+mkdir -p "$QA"
+cp test/e2e/config.example.json "$QA/config.json"
 ```
 
-Supply these plain data fields in `config` (illustrative selectors only;
-inspect the installed client). Keep all IDs as decimal strings.
+Replace the example origin (no trailing slash), community ID (`guild`),
+viewer ID and username, bot ID, mention name and full tag, and channel IDs
+and names. Use decimal **strings**, not numbers. Copy IDs from the web
+client; use the DM channel ID, not the bot ID. Names match the composer
+labels without # or @. Verify each destination before sending.
 
-```js
-const config = {
-  origin: "https://example.invalid", browser: "chrome",
-  bot: { id: "100", name: "Demo", tag: "Demo#1234" },
-  accounts: {
-    viewer: { id: "200", storageState: "/private/viewer.json", account: "#signed-in-user" }
-  },
-  rooms: {
-    commands: { guild: "300", channel: "400", composer: "[contenteditable=true]", destination: "#test-room" }
-  },
-  selectors: { userId: "data-user-id", authorId: "data-author-id",
-    reactions: "button.reaction", quote: ".reply", replyId: "data-reply-id" }
-};
+On a desktop with Chrome, open a fresh browser, sign in as the viewer,
+select German and open a test room. Close the window to save state:
+
+```sh
+node node_modules/playwright-core/cli.js open --channel chrome \
+  --save-storage="$QA/viewer.json" https://example.invalid
 ```
 
-Add rooms `cards`, `off`, `dm` (no guild; verify the bot recipient),
-`partial`, `block`, `voice` and `approvals` for the relevant suites.
-Use distinct QA accounts for viewer (non-owner), owner (voice) and reviewer
-(disposable approval fixture). Each role gets its own browser context.
-Use authorized login state only. Don't extract bearer tokens or use API sends.
+Replace the URL with the configured origin. Protect both files with mode
+0600. Recreate expired state manually. For live runs only, an optional
+`QA_PROXY` environment variable accepts an HTTP(S) proxy URL. Keep secrets
+out of shell history, debug logging, screenshots and tracing.
 
-The private host provides these bounded functions, synchronous or async:
+## Run one group or the selected checks
 
-- `ready(suite)`: read-only, true only after checking exclusive access, accounts,
-  roles, current profiles, supported builds, empty drafts and recovery plan.
-- For chat and full runs, `sessionStatusCalls(input)` returns the number of
-  successful `session_status` calls from the runtime trace for that exact
-  input message ID. Never infer calls from chat text or another turn.
-  Missing evidence or zero calls blocks either working-card check.
-- `start(archive, sha)`: verify pinned bytes, acquire the lease, snapshot
-  state and start the approved isolated candidate. For an already deployed
-  test build only verify and acquire. `installed()` returns the independently
-  verified SHA-256 of the running archive (verify installed contents and
-  runtime, never just echo the argument). `restore()` must be idempotent
-  even on partial start; verify original service, sessions and lease release,
-  returning true on success. No production rollout or permissions changes.
-- `verify(page,key,role,user,channel)`: independently confirm current QA user,
-  destination, DM recipient, bot isolation, room access and safe UI state.
-  Return true only if confirmed. Override `author(article)`, `botOption(option,id)`,
-  `reaction(article,emoji)`, `numbers(article)` and `replyTarget(article)`
-  when the client's DOM differs. Return respectively the author ID, boolean
-  user-ID match, exact button Locator, list of keycaps and source message ID.
-  For custom browser provisioning supply the complete environment directly:
-  `open(key,role)` returns `{page,user,guild,channel,composer}` instead of
-  using webFixture. Use the same context per role throughout the run.
+```sh
+npm run test:e2e -- --live smoke "$QA/config.json" "$QA/viewer.json" "$QA/smoke-01.jsonl"
+npm run test:e2e -- --live changed "$QA/config.json" "$QA/viewer.json" "$QA/changed-01.jsonl"
+```
 
-### Voice and approvals
+Use absolute paths and a new report per invocation. Start with smoke for a
+new setup. For release runs, use changed alone; it recomputes the plan.
+Run outside CI. No automatic retries. Check the last delivery and drafts
+before repeating interrupted checks.
 
-Provide `host.voice` for share. Use the official client for user actions.
-`ready()` checks an empty, approved room, no existing call, correct bot and
-tool authorization. `presence(page,active)` joins muted/camera off or
-disconnects; `watch(page,botId)` opens the identified screen and waits for
-the moving blue pattern; both verify success and return true.
-`waitColor(page,"orange")` waits for the transition. `state()` returns
-`{phase,muted,camera,audio}` after settling, from roster and publication
-observations (idle means all false). `tabs()` lists managed target IDs.
-`source(id,input)` returns the verified new blank Playwright Page created
-for that input only; `closeSource(id,input)` closes only that page.
-`trace(input,reply)` correlates actual per-turn, account and session evidence
-to `{action,phase,channel,user,path,count}` as specified in [share.mjs](share.mjs).
-Use native only for zero model turns, tool-first only for the expected first
-tool, never for fallback. `denied(input,user)` must prove policy rejection
-of a silently dropped non-owner command; silence alone never passes.
-`defaultPolicy()` confirms 10 s stop without leaving; `emptyStopMs(input)`
-reports observed last departure to stop for the same share, not a sleep.
-Each attempted voice scenario has a separate `.cleanup` result.
-`cleanup()` must reconcile only this scenario's calls/tabs, leave through
-the same owner session if necessary, disconnect test participants and
-verify idle and chat health, even on failure. Return true only on success.
+- **smoke**: unique mention and one matching answer surviving reload.
+- **chat**: smoke, temporary card, card and menu suppression, DM echo,
+  think/reasoning/model/verbose menus and confirmation of the already-off
+  verbose choice in channel and DM.
+- **preview**: partial and block modes. Requires tool activity, linked reply,
+  two growing intermediate prefixes, correct boundaries and a durable final.
+- **changed**: selected groups in order. Additional required evidence
+  remains pending; the runner never turns a partial run into a pass.
 
-Provide `host.inert` **only** on a separately authorized isolated harness
-with no command executor or persistent permissions. Set `isolated: true`;
-`create(nonce)` creates a fresh synthetic prompt and returns
-`{channel,id,text,approvalId}` after rendering. `bound(id,nonce)` must
-verify that exact pending message and inert origin. `decisions(nonce)`
-returns the recorded decision array. Never connect this suite to a real
-approval queue. Without a trusted harness run narrower suites instead.
+Reports are exclusive-create JSON Lines (0600), with timestamps, outcomes
+and numeric evidence, not message content. Require exit 0 and a final
+`result` of PASS. Exit 1 indicates a failed check; 2 means blocked, invalid
+invocation or interrupted setup. Missing final results never count as a pass.
 
-The browser reader recognizes visible inline keycap images in plain menu text.
-For optimistic sends, wait for the confirmed input in the adapter. One vanished
-copy with matching input and `data-flx-author-id` is excluded from edit evidence.
-Reload checks allow five seconds for stale cached content to refresh and still
-require identical final text, message IDs, authors and message count.
+### Additional evidence
+
+For each pending group record separate evidence against the same candidate:
+
+- **share**: use a dedicated voice room, authorized owner and separate viewer.
+  Check viewer denial, muted join, start, moving video without audio,
+  late join, parallel chat, stop, leave, natural-language commands, tab
+  loss and empty-room policy. Confirm cleanup. Offline video checks do
+  not verify live delivery.
+- **approvals**: verify decisions only on inert, non-executing fixtures.
+  Never react to real approval requests.
+- **media**: check affected upload, download, voice note or sticker paths
+  with non-sensitive fixtures.
+- **manual**: cover remaining affected behavior such as routing, reply
+  policy, cancellation and upgrade compatibility.
+
+Keep unresolved evidence open. Do not edit the generated report.

@@ -1,31 +1,47 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import assert from "node:assert/strict";
-import { client, requireReady, tag, until } from "./client.mjs";
+import { Blocked, client, requireReady, tag, until } from "./client.mjs";
 import { previewPrompt, verifyPreview } from "./preview.mjs";
-
-export async function echo(c, tools = false) {
-  const nonce = tag();
-  const prompt = tools ? "Nutze dreimal nur session_status ohne Details wiederzugeben." : "Keine Tools.";
-  return c.send(prompt + " Antworte nur mit " + nonce, { done: s => s === nonce, reload: true });
-}
 
 export function evidence(turn) {
   return { input: turn.input, reply: turn.reply.id };
 }
 
+export function isDM(text, nonce) {
+  return text === nonce || (text.startsWith(nonce) && /^\n\n[ \t]+\d{2}:[0-5]\d · 0 calls$/.test(text.slice(nonce.length)));
+}
 async function chat(env, key) {
   const c = await client(env, key);
-  const turn = await echo(c, key === "cards" || key === "off");
-  if (key === "cards" || key === "off") {
-    const count = await env.sessionStatusCalls(turn.input);
-    requireReady(Number.isSafeInteger(count) && count > 0);
-    if (key === "off") {
-      // Custom working labels need not contain any recognizable tool name.
-      assert.ok(turn.frames.length > 0);
-      assert.ok(turn.frames.every(f => f.id === turn.reply.id && f.text === turn.reply.text));
-    } else assert.ok(turn.frames.some(f => /session status/i.test(f.text)));
-  }
+  const nonce = tag();
+  const tools = key === 'off' || key === 'cards';
+  const prompt = tools ? 'Nutze dreimal nur session_status ohne Details wiederzugeben.' : 'Keine Tools.';
+  const turn = await c.send(prompt + ' Antworte nur mit ' + nonce, {
+    done: s => tools ? s === nonce || (s.startsWith(nonce) && /^\n\n[ \t]+\d{2}:[0-5]\d · \d+ calls?$/.test(s.slice(nonce.length))) : isDM(s, nonce),
+    reload: true
+  });
+  if (tools)
+    checkCard(key, turn, env.bot.id);
   return evidence(turn);
+}
+export class MissingToolEvidence extends Blocked {
+}
+export function checkCard(key, { frames, reply, input }, bot) {
+  if (key === 'cards') {
+    // Match the final activity block only, as in withToolStatusIcons.
+    const rows = frames.filter(f => f.author === bot && BigInt(f.id) > BigInt(input) &&
+      BigInt(f.id) < BigInt(reply.id) && /QA Working/i.test(f.text))
+      .flatMap(f => f.text.split("\n\n").at(-1).split("\n")).filter(line => /session[ _]status/i.test(line));
+    assert.ok(rows.length, "Missing card");
+    assert.ok(!rows.some(line => /failed|error|❌|⏸|⏹|⏭/i.test(line)), "Tool failed");
+    assert.doesNotMatch(reply.text, /· 0 calls$/);
+    if (!rows.some(line => /^📊 ✅ Session Status(?: ×[1-9]\d*)?$/.test(line.trim())))
+      throw Object.assign(new MissingToolEvidence(), { input, reply: reply.id });
+  } else {
+    if (!frames.length || frames.some(f => f.id !== reply.id || f.text !== reply.text))
+      assert.fail("Unexpected card");
+    // A total cannot identify the tool or prove it succeeded.
+    throw Object.assign(new MissingToolEvidence(), { input, reply: reply.id });
+  }
 }
 
 export function numbers(text) {
@@ -65,29 +81,20 @@ async function menu(env, key, command) {
 async function preview(env, mode) {
   const c = await client(env, mode);
   const nonce = tag();
-  const turn = await c.send(previewPrompt(nonce), { done: s => s.endsWith("ENDE-" + nonce), reload: true });
-  assert.equal(await env.replyTarget(c.article(turn.reply.id)), turn.input);
-  assert.ok(turn.frames.every(f => f.id === turn.reply.id));
-  return { ...evidence(turn), prefixes: verifyPreview(mode, nonce, turn.frames, turn.reply.text).prefixes };
-}
-
-async function approvals(env) {
-  // A real exec request must never be used for this test. The private
-  // harness supplies a disposable, non-executing gateway and fresh prompt.
-  requireReady(env.inert?.isolated === true);
-  const c = await client(env, "approvals", "reviewer");
-  const ids = new Set();
-  for (const [emoji, decision] of [["👎", "deny"], ["👍", "allow-once"], ["♾️", "allow-always"]]) {
-    const nonce = tag();
-    const prompt = await env.inert.create(nonce);
-    requireReady(typeof prompt.approvalId === "string" && prompt.approvalId.length >= 8 && prompt.channel === c.channel && !ids.has(prompt.id) && prompt.text.includes(nonce) &&
-      await env.inert.bound(prompt.id, nonce) === true);
-    ids.add(prompt.id);
-    await c.react(prompt, emoji, s => s.includes("Exec approval:") && s.includes("ID: " + prompt.approvalId),
-      () => env.inert.bound(prompt.id, nonce));
-    assert.deepEqual(await env.inert.decisions(nonce), [decision]);
+  let qaStep = 'send-reload';
+  try {
+    const turn = await c.send(previewPrompt(nonce), { done: s => s.endsWith('ENDE-' + nonce), reload: true });
+    qaStep = 'reply-target';
+    assert.equal(await env.replyTarget(c.article(turn.reply.id)), turn.input);
+    qaStep = 'author-and-id';
+    assert.ok(turn.frames.every(f => f.author === env.bot.id && f.id === turn.reply.id));
+    qaStep = 'text-and-boundaries';
+    const { prefixes } = verifyPreview(mode, nonce, turn.frames, turn.reply.text);
+    return { ...evidence(turn), prefixes };
   }
-  return { decisions: ids.size };
+  catch (error) {
+    throw Object.assign(error, { qaStep });
+  }
 }
 
 export const cases = {
@@ -100,5 +107,4 @@ export const cases = {
   ...Object.fromEntries(["think", "reasoning", "model", "verbose"].map(k => [k, e => menu(e, "commands", k)])),
   partial: e => preview(e, "partial"),
   block: e => preview(e, "block"),
-  approvals,
 };

@@ -4,12 +4,13 @@ import { previewPrompt, verifyPreview } from "./preview.mjs";
 
 const nonce = "SYNTHETIC";
 const card = "⏳ 00:01\n🛠️ Session Status";
+const pattern = Array(22).fill("0,1,2,3,4,5,6,7,8,9").join(";");
 const paragraphs = Array.from({ length: 8 }, (_, i) =>
-  `A${i + 1}: Der Leuchtturm blinkt. Z${i + 1}`);
+  `A${i + 1}: ${pattern} Z${i + 1}`);
 const through = count => nonce + " " + paragraphs.slice(0, count).join("\n\n");
 const first = through(1);
 const middle = through(4);
-const fragment = first + "\n\nA2: Der";
+const fragment = first + "\n\nA2: 0,1";
 const final = through(8) + " ENDE-" + nonce;
 const frames = (...texts) => texts.map(text => ({ id: "synthetic", text }));
 
@@ -73,6 +74,7 @@ test("rejects malformed or incomplete paragraphs even when all observed prefixes
   for (const answer of [
     through(8),
     final + " extra",
+    final.replace("A6: 0,1", "A6: 0,2"),
     final.replace("A6:", "A5:"),
     final.replace("Z6", "Z7"),
     final.replace("A6:", "A6: A6:"),
