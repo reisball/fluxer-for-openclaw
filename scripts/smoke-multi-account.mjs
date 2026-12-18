@@ -504,6 +504,8 @@ try {
       assert.match(hints, /user:<ID>.*outboundDmRecipients.*without `replyTo` or a thread/);
       assert.match(hints, /directory is enabled.*#channel.*Community\/#channel.*@username.*ask if ambiguous/);
       assert.match(hints, /reaction menus.*model.*think.*reasoning.*verbose.*when enabled/);
+      assert.match(hints, /voice channels.*fluxer_browser_share.*join.*start.*status.*stop.*leave/);
+      assert.match(hints, /Native commands: .*join.*share.*unshare.*leave/);
       assert.match(hints, /Markdown.*3900/);
       assert.match(hints, /media.*asVoice=true/);
       assert.match(hints, /action=react.*messageId.*emoji.*remove=true/);

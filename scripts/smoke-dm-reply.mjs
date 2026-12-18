@@ -208,6 +208,28 @@ const nativePlugin = {
   },
 };
 
+// Exercise the host matcher and owner gate without calling a Gateway or model.
+if (version.localeCompare("2026.12.13", "en", { numeric: true }) >= 0) {
+  const { registerPluginCommand, matchPluginCommand, executePluginCommand } = await sdk("plugin-runtime");
+  const config = structuredClone(cfg);
+  config.channels[channel].accounts.alpha.browserShare = {
+    enabled: true, agentId: "fixture", guildId: "11", channelId: "22", mediaOrigin: "wss://rtc.invalid",
+  };
+  setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-command-fixture");
+  entry.register({ registrationMode: "full", config, registerChannel() {}, registerTool() {}, on() {},
+    registerCommand(definition) { assert.equal(registerPluginCommand(channel, definition).ok, true); } });
+  for (const commandBody of ["/join", "/share", "/unshare", "/leave"]) {
+    assert.equal(matchPluginCommand(commandBody, { channel: "matrix" }), null);
+    const match = matchPluginCommand(commandBody, { channel });
+    assert.ok(match);
+    const input = { ...match, config, channel, commandBody, senderId: "40", agentId: "fixture",
+      accountId: "alpha", sessionKey: "agent:fixture:fluxer:channel:22", isAuthorizedSender: true };
+    const refusal = await executePluginCommand({ ...input, senderIsOwner: false });
+    assert.match(refusal.text, /operator.admin/);
+    const usage = await executePluginCommand({ ...input, senderIsOwner: true, args: "extra" });
+    assert.match(usage.text, /Usage:/);
+  }
+}
 const registry = createEmptyPluginRegistry();
 registry.channels.push({ pluginId: channel, plugin: nativePlugin, source: join(staged, "dist/index.js") });
 if (finalRouting) {

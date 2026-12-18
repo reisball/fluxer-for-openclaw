@@ -22,6 +22,14 @@ This grants OpenClaw command access beyond the menus. Community and DM allowlist
 
 Use `default` for the unnamed bot in qualified IDs. The same grant format applies to the global `commands.allowFrom["*"]` fallback. A list entry of `"*"` authorizes every otherwise eligible human in scope. Owner checks also apply to ordinary messages. Keep raw IDs for pairing and DM access.
 
+## Voice channel and browser sharing
+
+With [browser sharing enabled](media.md#share-a-new-browser-tab-in-a-voice-channel),
+an authorized owner can send `@Bot /join`, `@Bot /share`, `@Bot /unshare` or
+`@Bot /leave`. Use the same conversation for all four. They control the configured
+voice channel, not whichever call the sender happens to be in. Sharing starts with
+a new blank tab. No URL or other argument is accepted.
+
 ## Session commands
 
 | Command | What it does |

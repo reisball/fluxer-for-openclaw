@@ -23,6 +23,7 @@ function settings(account: Account, agentId: string): ShareConfig | undefined {
 
 export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string) => Run | undefined,
   bridge = browserBridge) {
+  registerShareCommands(api);
   api.registerTool({
     contextVersion: 2,
     create(ctx) {
@@ -37,7 +38,7 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
       if (!ids.length) return null;
       return {
         name, label: "Fluxer browser share", ownerOnly: true,
-        description: "On explicit owner request, join a configured Fluxer voice channel silently. Start shares a NEW blank managed host tab; use browser navigate on the returned targetId, profile openclaw, host. Everyone in the call can see subsequent navigation. Never show private pages. Stop keeps the call; leave ends it.",
+        description: "Fluxer voice channel (Sprachkanal) and screen share. On explicit owner request use join to enter silently, status to check, start to share, stop to end video or leave to disconnect. Start shares a NEW blank managed host tab; use browser navigate on the returned targetId, profile openclaw, host. Everyone in the call can see subsequent navigation. Never show private pages. Stop keeps the call; leave ends it.",
         parameters: {
           type: "object", additionalProperties: false, required: ["action"],
           properties: { action: { type: "string", enum: ["join", "start", "status", "stop", "leave"] },
@@ -106,4 +107,52 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
       };
     },
   }, { name, optional: true });
+}
+
+const commands = [
+  ["join", "join", "joined", "Joined the configured voice channel (muted)."],
+  ["share", "start", "sharing", "Sharing a new blank browser tab. Everyone in the call can see subsequent navigation."],
+  ["unshare", "stop", "joined", "Sharing stopped. Still in the voice channel."],
+  ["leave", "leave", "idle", "Disconnected from the voice channel."],
+] as const;
+
+type Invoke = typeof import("openclaw/plugin-sdk/agent-harness-runtime").callGatewayTool;
+
+export function registerShareCommands(api: OpenClawPluginApi, invoke?: Invoke) {
+  if (!listAccountIds(api.config).some(id =>
+    (resolveChannelAccount(api.config, id).browserShare as Partial<ShareConfig> | undefined)?.enabled === true)) return;
+  for (const [command, action, phase, confirmation] of commands) {
+    api.registerCommand({
+      name: command, channels: [channel], requireAuth: true, requiredScopes: ["operator.admin"],
+      description: "Fluxer voice (owner): " + action + " in the configured channel",
+      // Consume malformed invocations rather than forwarding them to a model.
+      acceptsArgs: true,
+      async handler(ctx) {
+        const { accountId, sessionKey, agentId } = ctx;
+        const assertOwnerCurrent = (ctx as { assertOwnerCurrent?: () => void }).assertOwnerCurrent;
+        const unavailable = { text: "Fluxer voice action unavailable or unconfirmed." };
+        if (ctx.channel !== channel || !ctx.isAuthorizedSender || ctx.senderIsOwner !== true ||
+            typeof assertOwnerCurrent !== "function" || !accountId || !sessionKey || !agentId ||
+            ctx.config.commands?.text === false) return unavailable;
+        if (ctx.args?.trim()) return { text: "Usage: /" + command + " (no arguments)." };
+        try {
+          const dispatch = invoke ?? (await import("openclaw/plugin-sdk/agent-harness-runtime")).callGatewayTool;
+          const config = getRuntimeConfigSnapshot() ?? api.config;
+          const policy = settings(resolveChannelAccount(config, accountId), agentId);
+          if (!policy || config.gateway?.mode === "remote" || process.env.OPENCLAW_GATEWAY_URL?.trim()) return unavailable;
+          assertOwnerCurrent();
+          // Let the host build and authorize the same optional tool as for an agent turn.
+          const reply = await dispatch("tools.invoke", { timeoutMs: 55000 }, {
+            name, sessionKey, agentId, args: { accountId, action },
+          }, { scopes: ["operator.admin"], dispatchAuthority: { version: 2, assertCurrent: assertOwnerCurrent } }) as {
+            ok?: boolean; output?: { details?: { accountId?: string; channelId?: string; phase?: string } };
+          };
+          assertOwnerCurrent();
+          const state = reply?.output?.details;
+          return reply?.ok && state?.accountId === accountId && state.channelId === policy.channelId && state.phase === phase
+            ? { text: confirmation } : unavailable;
+        } catch { return unavailable; }
+      },
+    });
+  }
 }

@@ -253,7 +253,7 @@ test("SDK tool: owner, account, agent, caller lifetime and session are all requi
   process.env.OPENCLAW_GATEWAY_PORT = "18923";
   delete process.env.OPENCLAW_GATEWAY_URL;
   let factory, viewerPort;
-  registerBrowserShare({ config, registerTool(value, options) {
+  registerBrowserShare({ config, registerCommand() {}, registerTool(value, options) {
     assert.equal(options.optional, true);
     assert.equal(value.contextVersion, 2);
     factory = value;
@@ -285,4 +285,74 @@ test("SDK tool: owner, account, agent, caller lifetime and session are all requi
   account.enabled = false;
   await delay(200);
   assert.equal(f.events.at(-1), "disconnect");
+});
+
+test("owner commands use the same configured account, session and optional tool without an agent turn", { skip: !sdk }, async t => {
+  const { registerBrowserShare, registerShareCommands } = await import("../src/share-tool.ts");
+  const f = fixture(t);
+  const account = { enabled: true, origin: "https://fluxer.invalid", token: "fixture", guildId: "11", browserShare: policy };
+  const config = { channels: { [channel]: { accounts: { demo: account } } } };
+  const run = { ready: true, account: resolveChannelAccount(config, "demo"), transport: {
+    signal: f.lifetime.signal, botId: "99", voiceGateway: () => f.gateway,
+    async resolveCommunityChannelMetadata() { return { kind: "voice" }; },
+  } };
+  t.after(() => f.lifetime.abort());
+  const routes = new Map();
+  let factory;
+  registerBrowserShare({ config, registerCommand() {}, registerTool(tool) { factory = tool; } }, () => run, () => f.bridge);
+  const ctx = { channel, config, accountId: "demo", agentId: "demo", sessionKey: "agent:demo:fluxer:channel:22",
+    isAuthorizedSender: true, senderIsOwner: true, assertOwnerCurrent: noop };
+  const actions = [];
+  registerShareCommands({ config, registerCommand(def) {
+    assert.deepEqual(def.channels, [channel]);
+    assert.deepEqual(def.requiredScopes, ["operator.admin"]);
+    assert.equal(def.requireAuth, true);
+    routes.set(def.name, def.handler);
+  } }, async (method, _, input, authority) => {
+    assert.equal(method, "tools.invoke");
+    assert.equal(input.name, "fluxer_browser_share");
+    assert.equal(input.agentId, ctx.agentId);
+    assert.equal(input.sessionKey, ctx.sessionKey);
+    assert.equal(input.args.accountId, ctx.accountId);
+    assert.deepEqual(authority.scopes, ["operator.admin"]);
+    assert.equal(authority.dispatchAuthority.assertCurrent, ctx.assertOwnerCurrent);
+    actions.push(input.args.action);
+    const tool = factory.create({ ...ctx, messageChannel: channel, agentAccountId: ctx.accountId, assertInvocationCurrent: noop });
+    return { ok: true, output: await tool.execute("id", input.args) };
+  });
+  assert.deepEqual([...routes.keys()], ["join", "share", "unshare", "leave"]);
+  for (const [command, match] of [["join", /Joined/], ["share", /Sharing a new/], ["unshare", /Sharing stopped/], ["leave", /Disconnected/]]) {
+    assert.match((await routes.get(command)(ctx)).text, match);
+  }
+  assert.deepEqual(actions, ["join", "start", "stop", "leave"]);
+  assert.equal(f.events.at(-1), "disconnect");
+});
+
+test("voice commands reject unauthorized, stale, misrouted and malformed calls without falling through", { skip: !sdk }, async t => {
+  const prior = process.env.FLUXER_BOT_TOKEN;
+  process.env.FLUXER_BOT_TOKEN = "fixture";
+  t.after(() => {
+    if (prior === undefined) delete process.env.FLUXER_BOT_TOKEN;
+    else process.env.FLUXER_BOT_TOKEN = prior;
+  });
+  const { registerShareCommands } = await import("../src/share-tool.ts");
+  const config = { channels: { [channel]: { enabled: true, agentId: "demo", origin: "https://fluxer.invalid", token: "fixture", guildId: "11", browserShare: policy } } };
+  const ctx = { config, channel, accountId: "default", agentId: "demo", sessionKey: "agent:demo:main",
+    isAuthorizedSender: true, senderIsOwner: true, assertOwnerCurrent: noop };
+  let calls = 0;
+  let start;
+  registerShareCommands({ config: {}, registerCommand: () => assert.fail("off by default") });
+  registerShareCommands({ config, registerCommand(def) { if (def.name === "share") start = def.handler; } }, async () => {
+    calls++;
+    throw new Error("private ticket");
+  });
+  for (const override of [{ senderIsOwner: false }, { isAuthorizedSender: false }, { channel: "matrix" },
+    { sessionKey: "" }, { accountId: "other" }, { agentId: "other" }, { args: "https://example.org" },
+    { config: { commands: { text: false } } }, { assertOwnerCurrent: undefined },
+    { assertOwnerCurrent() { throw new Error("expired"); } }]) {
+    assert.match((await start({ ...ctx, ...override })).text, /unavailable|Usage/);
+  }
+  assert.equal(calls, 0);
+  assert.equal((await start(ctx)).text, "Fluxer voice action unavailable or unconfirmed.");
+  assert.equal(calls, 1);
 });

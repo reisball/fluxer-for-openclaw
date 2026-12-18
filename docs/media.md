@@ -77,6 +77,20 @@ LiveKit and Sharp support. Node-routed browsers,
 existing-session profiles, peer-to-peer calls and encrypted grants are not supported.
 Use a dedicated profile without private logins: a new tab still shares profile cookies.
 
+With sharing enabled, reload the plugin to register four Fluxer-only OpenClaw
+text commands. Mention the bot if required (for example, `@Bot /join`). Use the
+same chat and account for the whole call. No arguments, destination overrides or
+model generation are needed. Only an authorized owner may use these commands.
+The local Gateway must authorize `tools.invoke` for the configured optional tool.
+A denied or unconfirmed action is not retried through the agent.
+
+| Command | Effect |
+| --- | --- |
+| `/join` | Join the configured voice channel silently, without sharing. |
+| `/share` | Join if needed and share a new blank managed tab, not an existing page. |
+| `/unshare` | Stop the video but stay connected. |
+| `/leave` | End the call, including any active video. |
+
 - Ask as an owner in an unsandboxed session. Use `accountId` if multiple accounts qualify.
   From Fluxer, use the originating account. Only the starting session controls the call.
 - `join` connects muted without subscribing to incoming tracks. `start` also joins if
