@@ -134,7 +134,7 @@ test("consent requires a direct mention from the configured human in this room a
       { text: "/listen" }, { mentionedIds: [] }, { text: "<@44> /listen 55" }]) assert.equal(receive({ ...msg, ...patch }), false);
     assert.equal(sink, assert.fail);
     assert.equal(receive(msg), true);
-    assert.deepEqual(notices, ["🎙️ Live microphone enabled in <#22>. Mention me with /unlisten to stop."]);
+    assert.deepEqual(notices, ["🎙️ Live microphone enabled in <#22>."]);
     const clip = { bytes: Buffer.from("audio"), startedAt: 1, durationMs: 10 };
     sink(clip);
     sink(clip);
@@ -174,5 +174,39 @@ test("native LiveKit reader preserves 10ms mono PCM from a local audio source", 
     await reader.cancel();
     await track.close();
     await rtc.dispose();
+  }
+});
+
+test("microphone notices inherit reply policy and reference each command separately", async () => {
+  for (const mode of ["off", "first", "all", "category", "class"] as const) {
+    const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
+      enabled: true, origin: "https://fluxer.example", guildId: "11", channelId: "22",
+      browserShare: { enabled: true, guildId: "11", channelId: "22", liveSpeakerId: "33" },
+      behavior: { replyToMode: "off" },
+      communities: { "11": {
+        channelClasses: { voice: { replyToMode: "all" } },
+        categories: mode === "class" ? undefined : { "55": { behavior: { replyToMode: "off" } } },
+        rooms: mode === "category" || mode === "class" ? {} : { "22": { behavior: { replyToMode: mode } } },
+      } },
+    } } }, { FLUXER_BOT_TOKEN: "fixture" });
+    const ctrl = new AbortController();
+    const notices: unknown[] = [];
+    const call = { signal: ctrl.signal, listen() {} };
+    const bot = { signal: ctrl.signal, botId: "44",
+      resolveCommunityChannelMetadata: async () => ({ kind: "voice", categoryId: "55" }),
+      send: async (...args: unknown[]) => { notices.push(args.slice(0, 3)); return "100"; },
+    } as any;
+    const receive = liveIngress(bot, account, () => account, () => call, assert.fail, assert.fail)!;
+    const msg = { guildId: "11", channelId: "22", senderId: "33", senderIsBot: false, mentionedIds: ["44"] };
+    try {
+      receive({ ...msg, id: "80", text: "<@44> /listen" });
+      await Promise.resolve();
+      receive({ ...msg, id: "81", text: "<@44> /unlisten" });
+      await Promise.resolve();
+      assert.deepEqual(notices, [
+        ["22", "🎙️ Live microphone enabled in <#22>.", mode === "off" || mode === "category" ? undefined : "80"],
+        ["22", "🔇 Live microphone disabled in <#22>.", mode === "off" || mode === "category" ? undefined : "81"],
+      ]);
+    } finally { ctrl.abort(); }
   }
 });

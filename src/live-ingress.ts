@@ -1,3 +1,4 @@
+import { behaviorOverrides } from "./behavior.ts";
 import { randomBytes } from "node:crypto";
 import type { FluxerMessage, Transport } from "./transport.ts";
 import type { Listen } from "./live-voice.ts";
@@ -28,8 +29,18 @@ export function liveIngress(transport: Transport, account: Account, current: () 
       policy.liveSpeakerId === userId && acceptsCommunity(active, guildId) && acceptsChannel(active, channelId) &&
       acceptsCommunitySender(active, channelId, userId);
   };
-  const announce = (text: string) => {
-    void transport.send(channelId, text, undefined, { signal: transport.signal, singleAttempt: true }).catch(warn);
+  // Only delay the notice for a category lookup, never microphone revocation.
+  const announce = async (text: string, commandId?: string, enabled?: AbortSignal) => {
+    const metadata = commandId && current()?.behaviorConfig.communities?.[guildId]?.categories
+      ? await transport.resolveCommunityChannelMetadata?.(channelId, guildId) : undefined;
+    if (transport.signal.aborted || enabled?.aborted || (commandId && BigInt(commandId) !== latest)) return;
+    const active = current();
+    if (!active || !allowed()) return;
+    const mode = behaviorOverrides(active.behaviorConfig, {
+      guildId, channelId, metadata: { kind: "voice", categoryId: metadata?.categoryId },
+    }).replyToMode ?? active.replyToMode;
+    await transport.send(channelId, text, mode === "off" ? undefined : commandId,
+      { signal: transport.signal, singleAttempt: true });
   };
   return (msg: FluxerMessage) => {
     if (msg.scope === "direct" || msg.guildId !== guildId || msg.channelId !== channelId ||
@@ -41,13 +52,13 @@ export function liveIngress(transport: Transport, account: Account, current: () 
     latest = BigInt(msg.id);
     if (match[2] === "unlisten") {
       listening?.abort();
-      if (allowed()) announce("Live voice stopped.");
+      void announce(`🔇 Live microphone disabled in <#${channelId}>.`, msg.id).catch(warn);
       return true;
     }
     const call = getCall();
     if (!allowed()) return true;
     if (!call || call.signal.aborted) {
-      announce("Join the configured voice room with the bot first.");
+      void announce("Join the configured voice room with the bot first.", msg.id).catch(warn);
       return true;
     }
     if (listening) return true;
@@ -58,7 +69,7 @@ export function liveIngress(transport: Transport, account: Account, current: () 
     const fail = () => {
       if (signal.aborted) return;
       controller.abort();
-      announce("Live voice stopped or unavailable. Check your connection before opting in again.");
+      void announce("Live voice stopped or unavailable. Check your connection before opting in again.").catch(warn);
     };
     const check = () => {
       try { if (getCall() === call && allowed()) return true; } catch { /* stop below */ }
@@ -85,7 +96,7 @@ export function liveIngress(transport: Transport, account: Account, current: () 
         enqueue({ id, guildId, channelId, senderId: userId, senderName: msg.senderName, senderIsBot: false,
           text: "", mentionedIds: [bot], voiceMessage: { live } });
       }, fail);
-      if (!signal.aborted) announce(`🎙️ Live microphone enabled in <#${channelId}>. Mention me with /unlisten to stop.`);
+      void announce(`🎙️ Live microphone enabled in <#${channelId}>.`, msg.id, signal).catch(warn);
     } catch { fail(); }
     return true;
   };

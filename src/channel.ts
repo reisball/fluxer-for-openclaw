@@ -1,3 +1,4 @@
+import { leaveNotice } from "./leave-notice.ts";
 import { InboundDiagnostic, failureReason, type FailureFields, type FailureReason } from "./inbound-diagnostics.ts";
 import { prepareMessageReactions } from "./message-reactions.ts";
 import { behaviorCommunity, behaviorKeys, behaviorOverrides, mergeBehavior, type BehaviorConfig, type ChannelMetadata, type LiveTranscriptStyle } from "./behavior.ts";
@@ -1344,7 +1345,7 @@ async function dispatchInboundTurn(
       endDispatch = lifecycle?.onDispatch?.();
       reactions = startReactions?.(card?.options);
       diagnostic.stage = "dispatch";
-      const turn = await runtime.inbound.dispatch({
+      const dispatch = () => runtime.inbound.dispatch({
         // Native authorization must see the same snapshot used to prepare the sender.
         cfg: sender.cfg, channel, accountId, route: { agentId: route.agentId, sessionKey: route.sessionKey }, ctxPayload,
         // Core checks authority both before recording and again before dispatch.
@@ -1548,6 +1549,24 @@ async function dispatchInboundTurn(
         },
         record: { onRecordError: () => log("warn", "session_record_failed") },
       });
+      const turn = !suppress && /^\/leave$/i.test(trigger.body) ? await leaveNotice.run({
+        accountId, sessionKey: route.sessionKey,
+        async start(text) {
+          abortSignal.throwIfAborted();
+          assertCommandCurrent();
+          const replyTo = replyPlan ? replyPlan.peek() : anchor;
+          const id = await transport.send(message.channelId, text, replyTo, {
+            signal: AbortSignal.any([abortSignal, AbortSignal.timeout(2000)]), singleAttempt: true,
+          });
+          replyPlan?.markSent();
+          hasConfirmedPost = true;
+          return async final => {
+            abortSignal.throwIfAborted();
+            assertCommandCurrent();
+            await transport.editText(message.channelId, id, final, abortSignal);
+          };
+        },
+      }, dispatch) : await dispatch();
       canReportEviction = !message.senderIsBot;
       // Some runtimes complete without a record callback.
       releaseStoredAttachments(stored);

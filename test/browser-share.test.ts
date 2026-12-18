@@ -4,7 +4,7 @@ import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
 import { createCall } from "../src/share-call.ts";
 import { decodePacket, openCapture } from "../src/share-media.ts";
-import { resolveChannelAccount } from "../src/channel.ts";
+import { dispatchInbound, resolveChannelAccount } from "../src/channel.ts";
 import { channel } from "../src/identity.ts";
 
 const policy = { enabled: true, guildId: "11", channelId: "22", agentId: "demo", mediaOrigin: "wss://rtc.invalid" } as const;
@@ -336,8 +336,13 @@ test("owner commands use the same configured account, session and optional tool 
     return { ok: true, output: await tool.execute("id", input.args) };
   });
   assert.deepEqual([...routes.keys()], ["join", "share", "unshare", "leave"]);
-  for (const [command, match] of [["join", /Joined/], ["share", /Sharing a new/], ["unshare", /Sharing stopped/], ["leave", /Disconnected/]]) {
-    assert.match((await routes.get(command)(ctx)).text, match);
+  for (const [command, text] of [
+    ["join", "🔊 Joined <#22>."],
+    ["share", "🖥️ Screen sharing started in <#22>. Everyone in the call can see subsequent navigation in the new browser tab."],
+    ["unshare", "🖥️ Screen sharing stopped in <#22>."],
+    ["leave", "👋 Left <#22>."],
+  ]) {
+    assert.equal((await routes.get(command)(ctx)).text, text);
   }
   assert.deepEqual(actions, ["join", "start", "stop", "leave"]);
   assert.equal(f.events.at(-1), "disconnect");
@@ -544,4 +549,54 @@ test("SDK applies category and room overrides at the configured voice destinatio
   await delay(20);
   assert.equal((await tool.execute("id", { action: "status" })).details.phase, "joined");
   await tool.execute("id", { action: "leave" });
+});
+
+test("leave edits one reply in the invoking chat only after confirmation", { skip: !sdk }, async t => {
+  const prior = process.env.FLUXER_BOT_TOKEN;
+  process.env.FLUXER_BOT_TOKEN = "fixture";
+  t.after(() => {
+    if (prior === undefined) delete process.env.FLUXER_BOT_TOKEN;
+    else process.env.FLUXER_BOT_TOKEN = prior;
+  });
+  const { registerShareCommands } = await import("../src/share-tool.ts");
+  for (const mode of ["off", "first", "all", "failed", "no-post", "no-edit"]) {
+    const config = { channels: { [channel]: { enabled: true, agentId: "demo", origin: "https://fluxer.invalid",
+      guildId: "11", browserShare: policy, behavior: { replyToMode: "all" },
+      communities: { "11": { rooms: { "23": { behavior: { replyToMode: ["off", "all"].includes(mode) ? mode : "first" } } } } } } } };
+    const events: unknown[] = [];
+    let leave;
+    registerShareCommands({ config, registerCommand(def) { if (def.name === "leave") leave = def.handler; } }, async () => {
+      events.push("leave");
+      if (mode === "failed") throw new Error("unconfirmed");
+      return { ok: true, output: { details: { phase: "idle", accountId: "default", channelId: "22" } } };
+    });
+    const route = { agentId: "demo", sessionKey: "agent:demo:fluxer:channel:23", matchedBy: "binding.peer" };
+    const ctx = { cfg: config, account: resolveChannelAccount(config, "default"), channelRuntime: {
+      routing: { resolveAgentRoute: () => route },
+      inbound: { buildContext: (input: unknown) => input, dispatch: async (input: any) => {
+        const result = await leave({ ...route, config, channel, accountId: "default",
+          isAuthorizedSender: true, senderIsOwner: true, assertOwnerCurrent: noop });
+        if (!result.suppressReply) await input.delivery.deliver(result, { kind: "final" });
+      } },
+    } };
+    const transport = {
+      signal: new AbortController().signal, botId: "99", typing: async () => {},
+      async send(room, text, ref) {
+        if (mode === "no-post" && text.includes("Leaving")) throw new Error("failed");
+        events.push([room, text, ref]); return "555";
+      },
+      async editText(room, id, text) {
+        if (mode === "no-edit") throw new Error("failed");
+        events.push([room, id, text]);
+      },
+    };
+    await dispatchInbound(ctx, transport, { id: "101", guildId: "11", channelId: "23", senderId: "44",
+      senderIsBot: false, text: "<@99> /leave", mentionedIds: ["99"] }, noop);
+    assert.deepEqual(events, [
+      ...(mode === "no-post" ? [] : [["23", "👋 Leaving <#22>.", mode === "off" ? undefined : "101"]]),
+      "leave",
+      mode === "no-post" || mode === "no-edit" ? ["23", "👋 Left <#22>.", mode === "no-post" ? "101" : undefined]
+        : ["23", "555", mode === "failed" ? "Fluxer voice action unavailable or unconfirmed." : "👋 Left <#22>."],
+    ], mode);
+  }
 });

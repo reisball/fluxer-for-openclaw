@@ -1,3 +1,4 @@
+import { leaveNotice } from "./leave-notice.ts";
 import { behaviorOverrides } from "./behavior.ts";
 import { createHash } from "node:crypto";
 import type { AnyAgentTool, OpenClawPluginApi } from "openclaw/plugin-sdk/core";
@@ -126,10 +127,10 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
 }
 
 const commands = [
-  ["join", "join", "joined", "Joined the configured voice channel (muted)."],
-  ["share", "start", "sharing", "Sharing a new blank browser tab. Everyone in the call can see subsequent navigation."],
-  ["unshare", "stop", "joined", "Sharing stopped. Still in the voice channel."],
-  ["leave", "leave", "idle", "Disconnected from the voice channel."],
+  ["join", "join", "joined", "🔊 Joined <#ROOM>."],
+  ["share", "start", "sharing", "🖥️ Screen sharing started in <#ROOM>. Everyone in the call can see subsequent navigation in the new browser tab."],
+  ["unshare", "stop", "joined", "🖥️ Screen sharing stopped in <#ROOM>."],
+  ["leave", "leave", "idle", "👋 Left <#ROOM>."],
 ] as const;
 
 type Invoke = typeof import("openclaw/plugin-sdk/agent-harness-runtime").callGatewayTool;
@@ -151,6 +152,15 @@ export function registerShareCommands(api: OpenClawPluginApi, invoke?: Invoke) {
             typeof assertOwnerCurrent !== "function" || !accountId || !sessionKey || !agentId ||
             ctx.config.commands?.text === false) return unavailable;
         if (ctx.args?.trim()) return { text: "Usage: /" + command + " (no arguments)." };
+        let edit: ((text: string) => Promise<void>) | undefined;
+        const finish = async (result: { text: string }) => {
+          if (!edit) return result;
+          try {
+            assertOwnerCurrent();
+            await edit(result.text);
+            return { suppressReply: true as const };
+          } catch { return result; }
+        };
         try {
           const dispatch = invoke ?? (await import("openclaw/plugin-sdk/agent-harness-runtime")).callGatewayTool;
           const config = getRuntimeConfigSnapshot() ?? api.config;
@@ -162,6 +172,12 @@ export function registerShareCommands(api: OpenClawPluginApi, invoke?: Invoke) {
           const currentPolicy = settings(active, agentId);
           if (!currentPolicy || expectedDestination !== destination(active, currentPolicy)) return unavailable;
           assertOwnerCurrent();
+          const progress = action === "leave" ? leaveNotice.getStore() : undefined;
+          if (progress && progress.accountId === accountId && progress.sessionKey === sessionKey) {
+            // A missing progress post must never prevent disconnection.
+            try { edit = await progress.start(`👋 Leaving <#${policy.channelId}>.`); } catch { /* use normal reply */ }
+            assertOwnerCurrent();
+          }
           // Let the host build and authorize the same optional tool as for an agent turn.
           const reply = await dispatch("tools.invoke", { timeoutMs: 55000 }, {
             name, sessionKey, agentId, args: { accountId, action, expectedDestination },
@@ -170,9 +186,9 @@ export function registerShareCommands(api: OpenClawPluginApi, invoke?: Invoke) {
           };
           assertOwnerCurrent();
           const state = reply?.output?.details;
-          return reply?.ok && state?.accountId === accountId && state.channelId === policy.channelId && state.phase === phase
-            ? { text: confirmation } : unavailable;
-        } catch { return unavailable; }
+          return finish(reply?.ok && state?.accountId === accountId && state.channelId === policy.channelId && state.phase === phase
+            ? { text: confirmation.replace("ROOM", policy.channelId) } : unavailable);
+        } catch { return finish(unavailable); }
       },
     });
   }

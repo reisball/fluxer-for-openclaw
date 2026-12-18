@@ -30,6 +30,15 @@ an authorized owner can send `@Bot /join`, `@Bot /share`, `@Bot /unshare` or
 voice channel, not whichever call the sender happens to be in. Sharing starts with
 a new blank tab. No URL or other argument is accepted.
 
+The six voice notices (including [`/listen` and `/unlisten`](media.md#experimental-live-microphone-input-one-speaker))
+name the configured voice room. Acknowledgements use the invoking chat's
+inherited `replyToMode`: `off` posts without a reference, `first` links the
+first successful post per command, and `all` links every post. With no override,
+the acknowledgement replies to the command. For `/leave` the bot posts
+“Leaving” before disconnecting and edits that post to “Left” on confirmation.
+An edit keeps the original reference. If posting or editing the notice fails,
+the bot uses the normal command response. The bot still joins muted.
+
 ## Session commands
 
 | Command | What it does |
