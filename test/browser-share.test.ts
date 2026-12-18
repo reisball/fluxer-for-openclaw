@@ -321,6 +321,7 @@ test("owner commands use the same configured account, session and optional tool 
     assert.equal(input.args.accountId, ctx.accountId);
     assert.match(input.args.expectedDestination, /^[a-f0-9]{64}$/);
     assert.deepEqual(authority.scopes, ["operator.admin"]);
+    assert.equal(authority.dispatchAuthority.kind, "source-bound");
     assert.equal(authority.dispatchAuthority.assertCurrent, ctx.assertOwnerCurrent);
     actions.push(input.args.action);
     const tool = factory.create({ ...ctx, messageChannel: channel, agentAccountId: ctx.accountId, assertInvocationCurrent: noop });

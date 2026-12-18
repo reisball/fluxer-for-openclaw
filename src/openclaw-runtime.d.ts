@@ -45,3 +45,8 @@ declare module "openclaw/plugin-sdk/approval-reaction-runtime" {
   export function resolveApprovalReactionDecision(params: Choices & { reactionKey: string }):
     { decision: Decision; normalizedEmoji: string } | null;
 }
+
+declare module "openclaw/plugin-sdk/gateway-config-runtime" {
+  import type { OpenClawConfig } from "openclaw/plugin-sdk/account-core";
+  export function resolveGatewayPort(cfg?: OpenClawConfig, env?: NodeJS.ProcessEnv): number;
+}

@@ -164,7 +164,7 @@ export function registerShareCommands(api: OpenClawPluginApi, invoke?: Invoke) {
           // Let the host build and authorize the same optional tool as for an agent turn.
           const reply = await dispatch("tools.invoke", { timeoutMs: 55000 }, {
             name, sessionKey, agentId, args: { accountId, action, expectedDestination },
-          }, { scopes: ["operator.admin"], dispatchAuthority: { version: 2, assertCurrent: assertOwnerCurrent } }) as {
+          }, { scopes: ["operator.admin"], dispatchAuthority: { version: 2, kind: "source-bound", assertCurrent: assertOwnerCurrent } }) as {
             ok?: boolean; output?: { details?: { accountId?: string; channelId?: string; phase?: string } };
           };
           assertOwnerCurrent();
