@@ -26,6 +26,8 @@ test('temporary bot card need not share the answer ID', () => {
   const frame = { author: 'bot', id: '4', text: 'QA Working\n📊 ✅ Session Status ×3' };
   const check = f => checkCard('cards', { frames: [f, { ...reply, author: 'bot' }], reply, input: '3' }, 'bot');
   check(frame);
+  assert.throws(() => check({ ...frame, text: "QA Working\n📊 ✅ Session Status\n\n📊 ⏳ Session Status" }), Blocked);
+  check({ ...frame, text: "QA Working\n💬 Checking\n\n📊 ✅ Session Status" });
   assert.throws(() => check({ ...frame, text: "QA Working\n📊 ⏳ Session Status\n💬 ✅ Session Status pending" }), Blocked);
   assert.throws(() => check({ ...frame, text: "QA Working · Session Status failed" }), assert.AssertionError);
   assert.throws(() => check({ ...frame, text: "QA Working · Session Status" }), Blocked);

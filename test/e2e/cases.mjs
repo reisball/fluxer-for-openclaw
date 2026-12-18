@@ -27,9 +27,10 @@ export class MissingToolEvidence extends Blocked {
 }
 export function checkCard(key, { frames, reply, input }, bot) {
   if (key === 'cards') {
+    // Match the final activity block only, as in withToolStatusIcons.
     const rows = frames.filter(f => f.author === bot && BigInt(f.id) > BigInt(input) &&
       BigInt(f.id) < BigInt(reply.id) && /QA Working/i.test(f.text))
-      .flatMap(f => f.text.split("\n")).filter(line => /session[ _]status/i.test(line));
+      .flatMap(f => f.text.split("\n\n").at(-1).split("\n")).filter(line => /session[ _]status/i.test(line));
     assert.ok(rows.length, "Missing card");
     assert.ok(!rows.some(line => /failed|error|❌|⏸|⏹|⏭/i.test(line)), "Tool failed");
     assert.doesNotMatch(reply.text, /· 0 calls$/);
