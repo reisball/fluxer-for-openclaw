@@ -18,7 +18,7 @@ export async function until(read, timeout = 60000) {
   throw new Error("Missing observation");
 }
 
-// The private fixture resolves the signed-in user and author IDs. Display
+// The browser adapter resolves the signed-in user and author IDs. Display
 // names and accessible labels alone are not authorization or sender proof.
 export async function client(env, key, role = "viewer") {
   const { page, channel, composer, user, guild } = await env.open(key, role);
@@ -68,7 +68,7 @@ export async function client(env, key, role = "viewer") {
     return id;
   }
 
-  async function send(text, { mention = !direct, done = s => !!s, quiet = false, reload = false } = {}) {
+  async function send(text, { mention = !direct, done = s => !!s, reload = false } = {}) {
     await guard();
     const clean = s => s.replace(/Vollständiger Benutzer-Tag: @[^ ]+#[0-9]+/g, "").trim().replace(/\s+/g, " ");
     requireReady(!(await box.innerText()).trim() && !await box.locator('[data-lexical-composer-mention]').count());
@@ -113,15 +113,14 @@ export async function client(env, key, role = "viewer") {
       requireReady(clean(await box.innerText()) === clean(expected) &&
         await box.locator('[data-lexical-composer-mention=user]').count() === Number(mention) &&
         await box.evaluate(e => e.contains(e.ownerDocument.activeElement)));
-      await page.keyboard.press("Enter");
+      const confirmed = await env.submit(page, channel);
       input = await until(async () => {
         const first = (await fresh())[0];
         if (!first?.text) return;
-        requireReady(await author(first) === user && clean(first.text) === clean(expected));
+        requireReady(first.id === confirmed && await author(first) === user && clean(first.text) === clean(expected));
         return first;
       }, 10000);
-      if (quiet) await sleep(3000);
-      else await until(async () => (await fresh()).find(r => r.id !== input.id && done(r.text)));
+      await until(async () => (await fresh()).find(r => r.id !== input.id && done(r.text)));
       await sleep(900);
       frames = await page.evaluate(() => {
         const data = globalThis.qaTurn.frames;
@@ -135,8 +134,7 @@ export async function client(env, key, role = "viewer") {
       await guard();
       const items = await fresh();
       assert.equal(items[0]?.id, input.id);
-      assert.equal(items.length, quiet ? 1 : 2);
-      if (quiet) return;
+      assert.equal(items.length, 2);
       const reply = items[1];
       assert.equal(await author(reply), bot.id);
       assert.ok(done(reply.text));
@@ -159,7 +157,7 @@ export async function client(env, key, role = "viewer") {
     return { input: input.id, reply, frames: frames.filter(r => r.id !== input.id && !(ownCopy && temporary.has(r.id))) };
   }
 
-  async function react(message, emoji, confirm, validate = () => true) {
+  async function react(message, emoji, confirm) {
     await guard();
     requireReady(await author(message) === bot.id);
     const target = article(message.id);
@@ -170,12 +168,14 @@ export async function client(env, key, role = "viewer") {
     const last = (await rows()).at(-1);
     requireReady(last?.id === message.id && last.text === message.text);
     await guard();
-    requireReady(await validate() === true && await author(message) === bot.id);
+    requireReady(await author(message) === bot.id);
     // Pin the click to the original DOM node, not a replacement menu.
-    const handle = await button.elementHandle();
+    const handle = await env.pin(button, target);
     requireReady(handle && await handle.evaluate((b, id) => b.closest("article,[role=article]")?.id === id,
       "chat-messages-" + channel + "-" + message.id));
-    await handle.click();
+    await guard();
+    requireReady((await rows()).at(-1)?.text === message.text && await author(message) === bot.id);
+    await env.click(handle, target);
     const newer = async () => (await rows()).filter(r => BigInt(r.id) > BigInt(last.id));
     await until(async () => (await newer()).some(r => confirm(r.text)));
     await sleep(900);

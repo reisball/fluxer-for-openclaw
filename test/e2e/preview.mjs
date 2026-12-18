@@ -9,14 +9,14 @@ function checkNonce(nonce) {
 
 export function previewPrompt(nonce) {
   checkNonce(nonce);
+  // One sentence per paragraph avoids sentence-boundary fallbacks in block mode.
+  const line = Array.from({ length: 22 }, () => "0,1,2,3,4,5,6,7,8,9").join(";");
   return [
-    "Nutze zuerst dreimal nacheinander ausschließlich session_status für die aktuelle Sitzung, nur lesend.",
-    "Gib keine Sitzungsdetails wieder.",
-    "Erzähle danach eine erfundene Geschichte über einen Leuchtturm in genau acht Absätzen",
-    "mit je etwa 235 Zeichen (insgesamt unter 3000 Zeichen). Nur Klartext, keine Überschrift.",
-    "Schreibe jeden Absatz auf eine Zeile und trenne die Absätze durch eine Leerzeile.",
-    "Kennzeichne die Absätze der Reihe nach mit A1: bis A8: am Anfang und Z1 bis Z8 am Ende.",
-    `Beginne die erste Zeile mit „${nonce} A1: “ und beende die letzte mit „ Z8 ENDE-${nonce}“.`,
+    "Nutze zuerst dreimal session_status nur lesend, keine Sitzungsdetails ausgeben.",
+    "Wiederhole die folgende Musterzeile genau achtmal als Klartext, mit einer Leerzeile zwischen den Absätzen.",
+    "Ersetze in jedem Absatz n in An und Zn mit seiner Nummer von 1 bis 8.",
+    `Die erste Zeile beginnt mit „${nonce} A1: “ und die letzte endet auf „ Z8 ENDE-${nonce}“.`,
+    `Musterzeile: An: ${line} Zn`,
   ].join(" ");
 }
 
