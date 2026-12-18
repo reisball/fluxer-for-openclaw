@@ -1516,6 +1516,16 @@ async function dispatchInboundTurn(
                 await sendPlainText(payload.text);
               }
             } catch (error) {
+              if (spoken && !abortSignal.aborted && !results.length && output !== "both") {
+                const notice = "Could not deliver the spoken reply.";
+                try {
+                  const id = await transport.send(message.channelId, notice, postReplyToId,
+                    { signal: abortSignal, singleAttempt: true });
+                  recordConfirmed(id, postReplyToId, notice);
+                } catch {
+                  if (!abortSignal.aborted) log("warn", "live_speech_notice_failed");
+                }
+              }
               throw results.length ? sdk!.createChannelPartialDeliveryError(error, accepted()) : error;
             }
             if (track) {

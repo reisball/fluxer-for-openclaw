@@ -23,7 +23,18 @@ export async function liveWav(request: Speech, signal: AbortSignal, transport: T
       return loadVoiceBytes(transport, { ...supplement, audioAsVoice: true },
         () => voiceMediaOptions(request.cfg), timeoutSeconds, bound, audioLimits);
     }
-    const result = await synthesize({ ...request, channel, timeoutMs: 45000 });
+    const sdk = await import("openclaw/plugin-sdk/tts-runtime");
+    const config = sdk.resolveTtsConfig(request.cfg, {
+      channelId: channel, agentId: request.agentId, accountId: request.accountId,
+    });
+    const limit = Math.min(config.maxTextLength, sdk.getTtsMaxLength(await sdk.resolveTtsPrefsPathAsync(config)));
+    let text = request.text;
+    if (text.length > limit) {
+      const { truncateUtf16Safe } = await import("openclaw/plugin-sdk/text-utility-runtime");
+      text = truncateUtf16Safe(text, limit - 3) + "...";
+    }
+    bound.throwIfAborted();
+    const result = await synthesize({ ...request, text, channel, timeoutMs: 45000 });
     if (!result.success || !result.audioBuffer) throw new Error("Live speech unavailable");
     return result.audioBuffer;
   });

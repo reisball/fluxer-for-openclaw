@@ -44,6 +44,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
   let pending: ReturnType<typeof Promise.withResolvers<Voice | undefined>> | undefined;
   let media: Media | undefined, video: Video | undefined, capture: Capture | undefined;
   let stream: AbortController | undefined;
+  let speech: AbortController | undefined;
   let muted = true, switchingMute = false;
   let disconnected = false, joinSent = false, busy = false;
   let closing: Promise<boolean> | undefined;
@@ -56,6 +57,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
   let unwatch: (() => void) | undefined;
   const audience = watchAudience(bot, policy, isHuman, signal, shouldLeave => {
     if (shouldLeave) void leave();
+    else if (speech) speech.abort(); // stop video immediately after remute
     else void call.run("stop", check).catch(fail);
   });
   function fail() { void leave(); }
@@ -249,7 +251,9 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       }
       busy = true;
       const timeout = AbortSignal.timeout(Math.ceil(pcm.length / 48) + deadline);
-      const active = AbortSignal.any([signal, consent, timeout]);
+      const stopVideo = new AbortController();
+      speech = stopVideo;
+      const active = AbortSignal.any([signal, consent, timeout, stopVideo.signal]);
       try {
         await setMuted(false);
         check();
@@ -261,7 +265,11 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
         try {
           if (timeout.aborted) fail();
           if (!signal.aborted) await setMuted(true);
-        } finally { busy = false; }
+        } finally {
+          speech = undefined;
+          busy = false;
+          if (stopVideo.signal.aborted && !signal.aborted) void call.run("stop", check).catch(fail);
+        }
       }
     },
     listen: ((userId, consent, emit, failed) => {

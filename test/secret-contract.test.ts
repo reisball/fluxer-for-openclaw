@@ -132,7 +132,8 @@ test("DM scopes accept the behavior fields except mention and voice call rules, 
   skip: !hasSdk && "Requires an installed OpenClaw peer SDK",
 }, async () => {
   const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
-  const { requireMention, voice, liveTranscriptStyle, ...fields } = schema.properties.behavior.properties;
+  const { requireMention, voice, liveTranscriptStyle, liveVoiceOutput, ...fields } = schema.properties.behavior.properties;
+  assert.deepEqual(liveVoiceOutput, { type: "string", enum: ["text", "voice", "call", "both"] });
   assert.deepEqual(liveTranscriptStyle, { type: "string", enum: ["embed", "quote", "text"] });
   assert.deepEqual(schema.properties.dm.properties.behavior.properties, fields);
   for (const wrap of [(dm: unknown) => ({ dm }), (dm: unknown) => ({ accounts: { alpha: { dm } } })]) {
@@ -143,7 +144,7 @@ test("DM scopes accept the behavior fields except mention and voice call rules, 
     assert.ok(accepts({ behavior: {} }));
     assert.equal(accepts({ replyToMode: "off" }), false);
     for (const behavior of [{ replyToMode: "none" }, { replyToMode: null }, { streaming: { progress: { maxLines: 0 } } },
-      { requireMention: false }, { voice: { leaveWhenAlone: true } }, { dmPolicy: "open" }, { allowFrom: ["*"] }, { agentId: "other" }]) {
+      { requireMention: false }, { liveVoiceOutput: "call" }, { voice: { leaveWhenAlone: true } }, { dmPolicy: "open" }, { allowFrom: ["*"] }, { agentId: "other" }]) {
       assert.equal(accepts({ behavior }), false, JSON.stringify(behavior));
     }
   }

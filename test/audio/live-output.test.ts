@@ -87,3 +87,27 @@ test("live output routes a Core-generated speech reply once, without sending its
       mode === "text" || mode === "both" ? [["answer", "999"]] : []);
   }
 });
+
+test("bound speech before invoking the provider even for very long replies", async () => {
+  const request = { text: "a".repeat(5000), cfg: { tts: { maxTextLength: 900 } } };
+  await liveWav(request, new AbortController().signal, {}, 5, undefined, async input => {
+    assert.equal(input.text.length, 900);
+    assert.ok(input.text.endsWith("..."));
+    return { success: true, audioBuffer: wav };
+  });
+});
+
+test("speech failure reports a neutral notice, never the private answer", async () => {
+  for (const liveVoiceOutput of ["call", "voice"] as const) {
+    const p = pipeline();
+    p.account.behaviorConfig.account = { liveVoiceOutput, replyToMode: "all" };
+    const live = { startedAt: 1, durationMs: 1000, signal: p.controller.signal, take: () => wav };
+    p.ctx.channelRuntime.inbound.dispatch = async params => {
+      await assert.rejects(params.delivery.deliver({ text: "not for chat", mediaUrl: "/missing/audio.wav",
+        audioAsVoice: true, ttsSupplement: { spokenText: "not for chat" } }, { kind: "final" }));
+    };
+    await dispatchInbound(p.ctx, p.transport, { ...voice, voiceMessage: { live } },
+      p.log, undefined, async () => ({ text: "hello" }));
+    assert.deepEqual(p.sent.slice(1).map(a => a.slice(1, 3)), [["Could not deliver the spoken reply.", "999"]]);
+  }
+});

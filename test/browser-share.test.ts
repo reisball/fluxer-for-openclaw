@@ -645,3 +645,23 @@ test("refused unmute closes the connection without audio", async t => {
   assert.equal(f.events.includes("audio"), false);
   assert.equal(call.signal.aborted, true);
 });
+
+test("alone policy stops video without leaving during speech cleanup", async t => {
+  const f = fixture(t, true);
+  const call = f.create({ aloneTimeoutSeconds: 0 });
+  await call.run("start", noop);
+  await setImmediate();
+  f.state.hold = true;
+  const consent = new AbortController();
+  const playing = call.play(Buffer.alloc(480), consent.signal);
+  await f.state.waitForFrame.promise;
+  f.state.update([]);
+  const cancelled = assert.rejects(playing);
+  await delay(15);
+  consent.abort();
+  f.state.hold = false;
+  await cancelled;
+  await delay(20);
+  assert.equal(call.status().phase, "joined");
+  assert.equal(call.signal.aborted, false);
+});

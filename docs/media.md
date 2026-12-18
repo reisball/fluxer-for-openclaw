@@ -185,8 +185,10 @@ Chat replies follow the room's reply policy. Transcript visibility is independen
 Spoken modes require OpenClaw speech synthesis and FFmpeg. They reuse automatic
 speech when supplied, otherwise request the configured voice even if automatic
 TTS is off. This can send answer text to the configured provider and incur its
-normal costs. Each clip is limited to 180 seconds and 10 MiB. A speech failure
-does not redirect a call-only answer into chat. With `both`, text goes first.
+normal costs. Automatic TTS may still incur costs in text mode; its audio is
+not posted. Direct synthesis truncates long answers to OpenClaw's speech limit.
+Each clip is limited to 180 seconds and 10 MiB. A speech failure
+posts a neutral notice instead of redirecting a call-only answer into chat. With `both`, text goes first.
 
 For `call` and `both`, grant the bot permission to speak. Everyone in the
 call, including late arrivals, can hear the answer. Use headphones to avoid
