@@ -1702,3 +1702,17 @@ test("voice roster uses matching guild member users, not names or malformed bot 
   }
   await transport.stop();
 });
+
+test("live transcript card is an explicit embed even with link previews disabled", async t => {
+  const { calls, promise } = setup(t, { linkPreview: false });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const text = "🎙️ **Kai:** One.\nTwo.";
+  await transport.send("20", text, undefined, { liveTranscriptEmbed: true });
+  const body = JSON.parse(String(calls.at(-1)!.init.body));
+  assert.deepEqual(body.embeds, [{ description: text, color: 0x33d4bd }]);
+  assert.equal(body.content, undefined);
+  assert.equal(body.flags, 0);
+  assert.deepEqual(body.allowed_mentions, { parse: [], replied_user: false });
+});

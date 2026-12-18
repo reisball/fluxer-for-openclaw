@@ -132,7 +132,8 @@ test("DM scopes accept the behavior fields except mention and voice call rules, 
   skip: !hasSdk && "Requires an installed OpenClaw peer SDK",
 }, async () => {
   const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
-  const { requireMention, voice, ...fields } = schema.properties.behavior.properties;
+  const { requireMention, voice, liveTranscriptStyle, ...fields } = schema.properties.behavior.properties;
+  assert.deepEqual(liveTranscriptStyle, { type: "string", enum: ["embed", "quote"] });
   assert.deepEqual(schema.properties.dm.properties.behavior.properties, fields);
   for (const wrap of [(dm: unknown) => ({ dm }), (dm: unknown) => ({ accounts: { alpha: { dm } } })]) {
     const accepts = (dm: unknown) => validateJsonSchemaValue({ schema, value: wrap(dm) }).ok;

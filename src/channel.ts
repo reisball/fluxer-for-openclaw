@@ -1,6 +1,6 @@
 import { InboundDiagnostic, failureReason, type FailureFields, type FailureReason } from "./inbound-diagnostics.ts";
 import { prepareMessageReactions } from "./message-reactions.ts";
-import { behaviorCommunity, behaviorKeys, behaviorOverrides, mergeBehavior, type BehaviorConfig, type ChannelMetadata } from "./behavior.ts";
+import { behaviorCommunity, behaviorKeys, behaviorOverrides, mergeBehavior, type BehaviorConfig, type ChannelMetadata, type LiveTranscriptStyle } from "./behavior.ts";
 import { untilAborted } from "./abortable-wait.ts";
 import { randomUUID } from "node:crypto";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
@@ -358,6 +358,7 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
     captionedFinalText: raw?.captionedFinalText === undefined ? false : raw.captionedFinalText,
     showVoiceTranscript: raw?.showVoiceTranscript === true,
     voiceTranscriptReply: raw?.voiceTranscriptReply === true,
+    liveTranscriptStyle: (raw?.liveTranscriptStyle === "quote" ? "quote" : "embed") as LiveTranscriptStyle,
     linkPreview: raw?.linkPreview === undefined ? true : raw.linkPreview,
     agentId: raw?.agentId,
     logLevel: levels.includes(raw?.logLevel) ? raw.logLevel : "info",
@@ -1122,7 +1123,7 @@ async function dispatchInboundTurn(
           diagnostic.stage = "voice_transcription";
           failure = "voice_transcription_failed";
           reason = "empty";
-          transcript = await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber);
+          transcript = await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber, !!live);
         }
       }
     } catch (error) {
@@ -1153,12 +1154,19 @@ async function dispatchInboundTurn(
     }
     if (account.showVoiceTranscript) {
       const speaker = live && (message.senderName?.trim() || message.senderId);
-      const label = speaker ? "📝 **" + speaker.replace(/[\\*`_~|<>[\]]/gu, "\\$&") + ":** " : "📝 ";
+      const label = speaker ? "🎙️ **" + speaker.replace(/[\r\n]+/g, " ").replace(/[\\*`_~|<>[\]]/gu, "\\$&") + ":** " : "📝 ";
+      const quote = live && account.liveTranscriptStyle === "quote";
+      const limit = textChunkLimit - label.length - (quote ? 2 : 0);
+      // Each newline needs another "> ". Never reserve more than the worst
+      // case, where each input character expands to three characters.
+      const chunkLimit = quote ? Math.max(Math.floor(limit / 3), limit - 2 * (transcript.split("\n").length - 1)) : limit;
       try {
-        for (const chunk of runtime.text.chunkText(transcript, textChunkLimit - label.length)) {
+        for (const chunk of runtime.text.chunkText(transcript, chunkLimit)) {
           abortSignal.throwIfAborted();
-          const posted = await transport.send(message.channelId, label + chunk,
-            !live && account.voiceTranscriptReply ? anchor : undefined, { signal: abortSignal });
+          const text = quote ? "> " + label + chunk.replaceAll("\n", "\n> ") : label + chunk;
+          const posted = await transport.send(message.channelId, text,
+            !live && account.voiceTranscriptReply ? anchor : undefined,
+            live && !quote ? { signal: abortSignal, liveTranscriptEmbed: true } : { signal: abortSignal });
           if (live) anchor ??= posted;
         }
       } catch (error) {

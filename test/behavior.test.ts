@@ -459,3 +459,25 @@ test("voice policies inherit by field through bot, community, voice class, categ
   assert.deepEqual(resolve("11", "34"), { aloneTimeoutSeconds: 21, leaveWhenAlone: false, stopShareWhenAlone: false });
   assert.deepEqual(resolve("11", "33", "22"), { aloneTimeoutSeconds: 0, leaveWhenAlone: false, stopShareWhenAlone: true });
 });
+
+test("live transcript style inherits independently through all voice scopes", () => {
+  const account = namedAccount({ liveTranscriptStyle: "quote", showVoiceTranscript: true }, {
+    behavior: { liveTranscriptStyle: "embed" },
+    communities: { "11": {
+      behavior: { liveTranscriptStyle: "quote" },
+      channelClasses: { voice: { liveTranscriptStyle: "embed" } },
+      categories: { "22": { behavior: { liveTranscriptStyle: "quote" } } },
+      rooms: { "33": { behavior: { liveTranscriptStyle: "embed" } } },
+    } },
+  });
+  const resolve = (guildId: string, channelId: string, metadata?: { kind: "voice"; categoryId?: string }) =>
+    behaviorOverrides(account.behaviorConfig, { guildId, channelId, metadata });
+  assert.equal(resolve("12", "34").liveTranscriptStyle, "embed");
+  assert.equal(resolve("11", "34").liveTranscriptStyle, "quote");
+  assert.equal(resolve("11", "34", { kind: "voice" }).liveTranscriptStyle, "embed");
+  assert.equal(resolve("11", "34", { kind: "voice", categoryId: "22" }).liveTranscriptStyle, "quote");
+  assert.deepEqual(resolve("11", "33", { kind: "voice", categoryId: "22" }),
+    { liveTranscriptStyle: "embed", showVoiceTranscript: true });
+  const inherited = namedAccount({ liveTranscriptStyle: "quote" }, {});
+  assert.equal(behaviorOverrides(inherited.behaviorConfig, { channelId: "34" }).liveTranscriptStyle, "quote");
+});

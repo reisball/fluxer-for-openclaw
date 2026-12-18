@@ -79,7 +79,9 @@ try {
   assert.deepEqual(cfg.schema.properties.replyToMode, {
     type: "string", enum: ["off", "first", "all"],
   });
-  const { requireMention, voice, ...dmFields } = legacyFields.behavior.properties;
+  const { requireMention, voice, liveTranscriptStyle, ...dmFields } = legacyFields.behavior.properties;
+  assert.deepEqual(liveTranscriptStyle, { type: "string", enum: ["embed", "quote"] });
+  assert.deepEqual(legacyFields.liveTranscriptStyle, liveTranscriptStyle);
   assert.deepEqual(voice, {
     type: "object", additionalProperties: false,
     properties: {

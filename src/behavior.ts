@@ -10,10 +10,13 @@ export type FluxerStreaming = {
 // Fields also accepted on a flat account.
 export const behaviorKeys = [
   "requireMention", "replyToMode", "linkPreview", "includeReplyContext",
-  "showVoiceTranscript", "voiceTranscriptReply", "captionedFinalText",
+  "showVoiceTranscript", "voiceTranscriptReply", "liveTranscriptStyle", "captionedFinalText",
 ] as const;
 
-type LegacyBehavior = Partial<Record<typeof behaviorKeys[number], any>>;
+export type LiveTranscriptStyle = "embed" | "quote";
+type LegacyBehavior = Partial<Record<Exclude<typeof behaviorKeys[number], "liveTranscriptStyle">, any>> & {
+  liveTranscriptStyle?: LiveTranscriptStyle;
+};
 export type VoiceBehavior = {
   stopShareWhenAlone?: boolean;
   leaveWhenAlone?: boolean;

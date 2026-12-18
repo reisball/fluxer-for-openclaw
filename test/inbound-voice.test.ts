@@ -643,7 +643,7 @@ for (const mode of ["visible", "hidden", "failed", "multiple", "reply-off"]) {
     const live = { startedAt: 10000, durationMs: 2000, signal: new AbortController().signal, take: () => wav };
     const posts: [string, string | undefined][] = [];
     p.transport.send = async (_, text, replyTo) => {
-      if (mode === "failed" && text.startsWith("📝")) throw new Error("unavailable");
+      if (mode === "failed" && text.startsWith("🎙️")) throw new Error("unavailable");
       posts.push([text, replyTo]);
       return String(800 + posts.length);
     };
@@ -655,9 +655,49 @@ for (const mode of ["visible", "hidden", "failed", "multiple", "reply-off"]) {
       p.log, undefined, async () => ({ text: "one" }));
     const visible = mode !== "hidden" && mode !== "failed";
     assert.deepEqual(posts, [
-      ...(visible ? [["📝 **Kai:** one", undefined]] : []),
-      ...(mode === "multiple" ? [["📝 **Kai:** two", undefined]] : []),
+      ...(visible ? [["🎙️ **Kai:** one", undefined]] : []),
+      ...(mode === "multiple" ? [["🎙️ **Kai:** two", undefined]] : []),
       ["answer", visible && mode !== "reply-off" ? "801" : undefined],
     ]);
   });
 }
+
+for (const style of ["embed", "quote"] as const) {
+  test("visible live transcript preserves paragraphs and inline speaker: " + style, async () => {
+    const p = pipeline({ showVoiceTranscript: true });
+    if (style === "quote") p.account.behaviorConfig.account = { liveTranscriptStyle: "quote" };
+    const live = { startedAt: 10000, durationMs: 2000, signal: new AbortController().signal, take: () => wav };
+    await dispatchInbound(p.ctx, p.transport, { ...voice, senderName: "Kai", voiceMessage: { live } },
+      p.log, undefined, async () => ({ text: "One.\r\n\r\nTwo.\nThree." }));
+    assert.equal(p.sent.length, 1);
+    const [, text, replyTo, options] = p.sent[0];
+    assert.equal(text, style === "embed" ? "🎙️ **Kai:** One.\n\nTwo.\nThree." : "> 🎙️ **Kai:** One.\n> \n> Two.\n> Three.");
+    assert.equal((options as { liveTranscriptEmbed?: boolean }).liveTranscriptEmbed, style === "embed" ? true : undefined);
+    assert.equal(replyTo, undefined);
+  });
+}
+
+test("long live quotes reserve space for each line and retain the first post as the reply target", async () => {
+  const p = pipeline({ showVoiceTranscript: true });
+  p.account.behaviorConfig.account = { liveTranscriptStyle: "quote" };
+  const live = { startedAt: 10000, durationMs: 2000, signal: new AbortController().signal, take: () => wav };
+  const transcript = "A\n".repeat(3000) + "B";
+  p.ctx.channelRuntime.text.chunkText = (text, limit) => {
+    const parts: string[] = [];
+    for (let i = 0; i < text.length; i += limit) parts.push(text.slice(i, i + limit));
+    return parts;
+  };
+  p.ctx.channelRuntime.inbound.dispatch = async params => {
+    await params.delivery.deliver({ text: "answer" }, { kind: "final" });
+  };
+  await dispatchInbound(p.ctx, p.transport, { ...voice, senderName: "Kai", voiceMessage: { live } },
+    p.log, undefined, async () => ({ text: transcript }));
+  const answer = p.sent.pop()!;
+  assert.equal(answer[2], "999");
+  assert.ok(p.sent.length > 1);
+  const label = "> 🎙️ **Kai:** ";
+  assert.equal(p.sent.map(([, text]) => {
+    assert.ok(typeof text === "string" && text.startsWith(label) && text.length <= textChunkLimit);
+    return text.slice(label.length).replaceAll("\n> ", "\n");
+  }).join(""), transcript);
+});

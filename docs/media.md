@@ -168,6 +168,16 @@ and the agent's tool privileges before enabling it.
    `/leave` ends both. Leaving, losing the track or changing connection requires
    a new opt-in. Pending audio is discarded; prior processing cannot be undone.
 
+To show live transcripts, enable `showVoiceTranscript`. Set
+`behavior.liveTranscriptStyle` to `embed` (default, a teal card) or `quote`
+(a Markdown block quote). Both start with 🎙️ **Speaker:** and the first words
+on the same line. Provider line breaks are preserved; the client wraps text
+to fit. Each part of a long transcript repeats the speaker label. The style
+inherits [like other behavior fields](behavior.md#behavior-precedence).
+For example, set `"liveTranscriptStyle": "quote"` in
+`communities.<id>.rooms.<id>.behavior` to change only one room. It does not
+enable recording or transcript posting, or change ordinary voice notes.
+
 LiveKit active-speaker changes delimit 48 kHz mono PCM with up to 500 ms of
 in-memory lead-in and a 300 ms tail. Continuous speech splits at 60 seconds;
 at most three waiting clips are retained before reception stops. The ordinary

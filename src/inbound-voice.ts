@@ -235,6 +235,7 @@ export async function transcribeVoice(
   chatType: NonNullable<TranscribeParams["scopeContext"]>["chatType"],
   lifetime: AbortSignal,
   transcribe: VoiceTranscriber = transcribeWithSdk,
+  preserveLines = false,
 ) {
   if (transcribingAccounts.has(accountId)) throw new VoiceTranscriptionBusy();
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(TRANSCRIPTION_TIMEOUT_MS)]);
@@ -249,7 +250,9 @@ export async function transcribeVoice(
       scopeContext: { channel, chatType, sessionKey: route.sessionKey },
     }, signal, transcribe);
     signal.throwIfAborted();
-    const transcript = result?.text?.slice(0, MAX_TRANSCRIPT_CHARS).replace(/[\p{Cc}\p{Cf}]/gu, " ").trim();
+    const raw: string | undefined = result?.text?.slice(0, MAX_TRANSCRIPT_CHARS);
+    const lines = preserveLines ? raw?.replace(/\r\n?/g, "\n") : raw;
+    const transcript = lines?.replace(/[\p{Cc}\p{Cf}]/gu, c => preserveLines && c === "\n" ? c : " ").trim();
     return transcript || undefined;
   } finally {
     await cleanupVoiceDirectory(dir);
