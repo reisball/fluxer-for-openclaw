@@ -10,7 +10,7 @@ export type FluxerStreaming = {
 // Fields also accepted on a flat account.
 export const behaviorKeys = [
   "requireMention", "replyToMode", "linkPreview", "includeReplyContext",
-  "liveVoiceInterruption", "liveVoiceSilenceMs", "liveVoiceResumeTimeoutSeconds",
+  "liveVoiceInterruption", "liveVoiceEndSilenceMs", "liveVoiceSilenceMs", "liveVoiceResumeTimeoutSeconds",
   "showVoiceTranscript", "voiceTranscriptReply", "voiceTranscriptStyle", "liveTranscriptStyle", "liveVoiceOutput", "captionedFinalText",
 ] as const;
 
@@ -18,6 +18,7 @@ export type TranscriptStyle = "embed" | "quote" | "text";
 export type LiveVoiceOutput = "text" | "voice" | "call" | "both";
 export type InterruptionSettings = {
   liveVoiceInterruption?: "pause" | "cancel" | "ignore";
+  liveVoiceEndSilenceMs?: number;
   liveVoiceSilenceMs?: number;
   liveVoiceResumeTimeoutSeconds?: number;
 };

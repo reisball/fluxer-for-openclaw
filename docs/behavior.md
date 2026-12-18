@@ -43,6 +43,7 @@ The bot’s settings are at `channels.fluxer-for-openclaw` for the default bot a
 | `voiceTranscriptStyle` | `quote` | [Voice note transcripts](media.md#use-voice-notes-and-transcripts): `quote`, `embed` or `text`, including DMs |
 | `liveVoiceOutput` | `text` | [Replies to live speech](media.md#replies-to-live-speech): chat text, voice note (`voice`), room audio (`call`), or room audio and text (`both`). |
 | `liveVoiceInterruption` | `pause` | [Live interruptions](media.md#live-interruptions): `pause`, `cancel`, or `ignore`. |
+| `liveVoiceEndSilenceMs` | `1500` | Wait after the speaker stops before closing a live input clip, 0–10000 ms. Not a DM override. |
 | `liveVoiceSilenceMs` | `1500` | Continuous quiet before playback or resume, 0–60000 ms. |
 | `liveVoiceResumeTimeoutSeconds` | `15` | Discard waiting speech after 1–300 seconds. |
 | `liveTranscriptStyle` | `quote` | [Live microphone transcripts](media.md#experimental-live-microphone-input-one-speaker): `embed`, `quote` or `text`; not a DM override |

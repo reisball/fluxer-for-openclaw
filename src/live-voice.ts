@@ -3,18 +3,25 @@ import { wrapPcmInWav } from "./voice-normalization.ts";
 
 export type Clip = { bytes: Buffer; startedAt: number; durationMs: number };
 type Sink = (clip: Clip) => void;
+type CaptureOptions = {
+  endSilenceMs?: number;
+  finishing?: (waiting: boolean) => void;
+  deferSubscription?: (subscribe: () => void) => void;
+};
 const rate = 48000;
 const samples = 480; // LiveKit delivers 10 ms mono frames.
 const maxFrames = 6000;
 
 // A stopped microphone may stop producing frames, so finish on wall time too.
-export function segmentSpeech(emit: Sink, signal: AbortSignal) {
+export function segmentSpeech(emit: Sink, signal: AbortSignal, options: CaptureOptions = {}) {
+  const { finishing } = options;
   let frames: Buffer[] = [];
   let active = false;
   let tail: ReturnType<typeof setTimeout> | undefined;
   let start = 0;
   let last = 0;
   function flush() {
+    const closing = !!tail;
     clearTimeout(tail);
     tail = undefined;
     const blocks = frames;
@@ -22,18 +29,31 @@ export function segmentSpeech(emit: Sink, signal: AbortSignal) {
     if (!signal.aborted && blocks.length) {
       emit({ bytes: wrapPcmInWav(Buffer.concat(blocks), rate), startedAt: start, durationMs: blocks.length * 10 });
     }
+    // Enqueue before releasing the floor: the question detector may take
+    // over this wait at the very same instant the quiet timer expires.
+    if (closing) finishing?.(false);
   }
-  signal.addEventListener("abort", () => { clearTimeout(tail); frames = []; }, { once: true });
+  signal.addEventListener("abort", () => {
+    clearTimeout(tail);
+    frames = [];
+    if (tail) finishing?.(false);
+    tail = undefined;
+  }, { once: true });
   return {
     speaking(value: boolean) {
       if (signal.aborted || value === active) return;
+      const endSilenceMs = options.endSilenceMs ?? 1500;
       active = value;
       if (active) {
         if (!tail && Date.now() - last > 500) frames = [];
         clearTimeout(tail);
+        if (tail) finishing?.(false);
         tail = undefined;
+      } else if (endSilenceMs === 0) {
+        flush();
       } else {
-        tail = setTimeout(flush, 300);
+        tail = setTimeout(flush, endSilenceMs);
+        finishing?.(true);
       }
     },
     frame(data: Int16Array) {
@@ -56,22 +76,23 @@ export function segmentSpeech(emit: Sink, signal: AbortSignal) {
 }
 
 type RTC = typeof import("@livekit/rtc-node");
-export type Listen = (userId: string, signal: AbortSignal, emit: Sink, failed: () => void) => void;
+export type Listen = (userId: string, signal: AbortSignal, emit: Sink, failed: () => void, options?: CaptureOptions) => void;
 
 // Bind consent to one current connection object, never to a display name,
 // screen audio, future reconnect or a second device on the same account.
 export function microphone(room: Room, rtc: RTC): Listen {
-  return (userId, signal, emit, failed) => {
+  return (userId, signal, emit, failed, options) => {
     signal.throwIfAborted();
     const matches = [...room.remoteParticipants.values()].filter(p =>
       /^user_([1-9][0-9]{0,19})_.+$/.exec(p.identity ?? "")?.[1] === userId);
     if (matches.length !== 1) throw new Error("Expected one voice connection");
     const person = matches[0];
-    const turns = segmentSpeech(emit, signal);
+    const turns = segmentSpeech(emit, signal, options);
+    let ready = false;
     let mic: RemoteTrackPublication | undefined;
     let reader: ReadableStreamDefaultReader<import("@livekit/rtc-node").AudioFrame> | undefined;
     function published(pub: RemoteTrackPublication, p: RemoteParticipant) {
-      if (signal.aborted || p !== person || pub.source !== rtc.TrackSource.SOURCE_MICROPHONE ||
+      if (!ready || signal.aborted || p !== person || pub.source !== rtc.TrackSource.SOURCE_MICROPHONE ||
           pub.kind !== rtc.TrackKind.KIND_AUDIO || pub === mic) return;
       if (mic) return failed();
       mic = pub;
@@ -90,7 +111,7 @@ export function microphone(room: Room, rtc: RTC): Listen {
       } catch { /* fail closed below */ }
       if (!signal.aborted) failed();
     };
-    const speakers = (list: import("@livekit/rtc-node").Participant[]) => turns.speaking(list.includes(person));
+    const speakers = (list: import("@livekit/rtc-node").Participant[]) => { if (ready) turns.speaking(list.includes(person)); };
     const gone = (p: RemoteParticipant) => { if (p === person) failed(); };
     const lost = (pub: RemoteTrackPublication) => { if (mic && pub === mic) failed(); };
     const unsubscribed = (_track: unknown, pub: RemoteTrackPublication) => lost(pub);
@@ -105,6 +126,13 @@ export function microphone(room: Room, rtc: RTC): Listen {
       void reader?.cancel().catch(() => {});
       try { mic?.setSubscribed(false); } catch { /* publication already gone */ }
     }, { once: true });
-    for (const pub of person.trackPublications.values()) published(pub, person);
+    const subscribe = () => {
+      if (signal.aborted || ready) return;
+      if (room.remoteParticipants.get(person.identity) !== person) return failed();
+      ready = true;
+      for (const pub of person.trackPublications.values()) published(pub, person);
+    };
+    if (options?.deferSubscription) options.deferSubscription(subscribe);
+    else subscribe();
   };
 }

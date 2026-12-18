@@ -37,15 +37,17 @@ export function liveIngress(transport: Transport, account: Account, current: () 
       policy.liveSpeakerId === userId && acceptsCommunity(active, guildId) && acceptsChannel(active, channelId) &&
       acceptsCommunitySender(active, channelId, userId);
   };
-  // Only delay the notice for a category lookup, never microphone revocation.
-  const announce = async (text: string, commandId?: string, enabled?: AbortSignal) => {
-    const metadata = commandId && current()?.behaviorConfig.communities?.[guildId]?.categories
-      ? await transport.resolveCommunityChannelMetadata?.(channelId, guildId) : undefined;
+  const categoryLookup = () => current()?.behaviorConfig.communities?.[guildId]?.categories
+    ? transport.resolveCommunityChannelMetadata?.(channelId, guildId) : undefined;
+  // Resolve the category once per command, never delaying revocation.
+  const announce = async (text: string, commandId?: string, enabled?: AbortSignal, categoryId?: string) => {
+    const lookup = commandId && !enabled && categoryLookup();
+    if (lookup) categoryId = (await lookup)?.categoryId;
     if (transport.signal.aborted || enabled?.aborted || (commandId && BigInt(commandId) !== latest)) return;
     const active = current();
     if (!active || !allowed()) return;
     const mode = behaviorOverrides(active.behaviorConfig, {
-      guildId, channelId, metadata: { kind: "voice", categoryId: metadata?.categoryId },
+      guildId, channelId, metadata: { kind: "voice", categoryId },
     }).replyToMode ?? active.replyToMode;
     await transport.send(channelId, text, mode === "off" ? undefined : commandId,
       { signal: transport.signal, singleAttempt: true });
@@ -91,7 +93,15 @@ export function liveIngress(transport: Transport, account: Account, current: () 
       pending.clear();
       listening = undefined;
     }, { once: true });
-    try {
+    const start = async () => {
+      const lookup = categoryLookup();
+      // Pin the participant synchronously; never transfer an opt-in to a
+      // reconnection while resolving the category. Subscribe only once ready.
+      let subscribe: (() => void) | undefined;
+      const options = {
+        endSilenceMs: undefined as number | undefined, finishing: turns.finishing,
+        deferSubscription: (activate: () => void) => { subscribe = activate; },
+      };
       call.listen(userId, signal, clip => {
         if (signal.aborted || !check()) return;
         if (pending.size >= 3) return fail();
@@ -131,9 +141,16 @@ export function liveIngress(transport: Transport, account: Account, current: () 
         };
         enqueue({ id, guildId, channelId, senderId: userId, senderName: msg.senderName, senderIsBot: false,
           text: "", mentionedIds: [bot], voiceMessage: { live } });
-      }, fail);
-      void announce(`🎙️ Live microphone enabled in <#${channelId}>.`, msg.id, signal).catch(warn);
-    } catch { fail(); }
+      }, fail, options);
+      const categoryId = lookup ? (await lookup)?.categoryId : undefined;
+      if (signal.aborted || !check()) return;
+      options.endSilenceMs = behaviorOverrides(current()?.behaviorConfig, {
+        guildId, channelId, metadata: { kind: "voice", categoryId },
+      }).liveVoiceEndSilenceMs;
+      subscribe?.();
+      void announce(`🎙️ Live microphone enabled in <#${channelId}>.`, msg.id, signal, categoryId).catch(warn);
+    };
+    void start().catch(fail);
     return true;
   };
 }

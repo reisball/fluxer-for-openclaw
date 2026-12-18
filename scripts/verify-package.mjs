@@ -79,9 +79,10 @@ try {
   assert.deepEqual(cfg.schema.properties.replyToMode, {
     type: "string", enum: ["off", "first", "all"],
   });
-  const { requireMention, voice, liveTranscriptStyle, liveVoiceOutput, liveVoiceInterruption, liveVoiceSilenceMs, liveVoiceResumeTimeoutSeconds, ...dmFields } = legacyFields.behavior.properties;
+  const { requireMention, voice, liveTranscriptStyle, liveVoiceOutput, liveVoiceInterruption, liveVoiceEndSilenceMs, liveVoiceSilenceMs, liveVoiceResumeTimeoutSeconds, ...dmFields } = legacyFields.behavior.properties;
   assert.deepEqual(liveTranscriptStyle, { type: "string", enum: ["embed", "quote", "text"] });
   assert.deepEqual(liveVoiceInterruption, { type: "string", enum: ["ignore", "pause", "cancel"] });
+  assert.deepEqual(liveVoiceEndSilenceMs, { type: "integer", minimum: 0, maximum: 10000 });
   assert.deepEqual(liveVoiceSilenceMs, { type: "integer", minimum: 0, maximum: 60000 });
   assert.deepEqual(liveVoiceResumeTimeoutSeconds, { type: "integer", minimum: 1, maximum: 300 });
   assert.deepEqual(liveVoiceOutput, { type: "string", enum: ["text", "voice", "call", "both"] });

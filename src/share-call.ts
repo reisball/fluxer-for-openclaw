@@ -292,11 +292,11 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
         }
       }
     },
-    listen: ((userId, consent, emit, failed) => {
+    listen: ((userId, consent, emit, failed, options) => {
       check();
       if (!media?.listen || userId === bot || config.liveSpeakerId !== userId ||
           (phase !== "joined" && phase !== "sharing")) throw new Error("Live voice unavailable");
-      media.listen(userId, AbortSignal.any([signal, consent]), emit, failed);
+      media.listen(userId, AbortSignal.any([signal, consent]), emit, failed, options);
     }) satisfies Listen,
     signal,
     status: () => ({ phase: closing ? "leaving" : phase, targetId: capture?.targetId }),

@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { microphone, segmentSpeech, type Clip } from "../src/live-voice.ts";
+import { liveTurns, SpeechDecision } from "../src/live-floor.ts";
 import { liveIngress } from "../src/live-ingress.ts";
 import type { FluxerMessage } from "../src/transport.ts";
 import { resolveAccount } from "../src/channel.ts";
@@ -17,12 +18,12 @@ test("500ms pre-roll, bridged pauses, post-roll and sample-exact 48k mono WAV", 
   speech.speaking(true);
   speech.frame(frame(-300));
   speech.speaking(false);
-  t.mock.timers.tick(200);
+  t.mock.timers.tick(1200);
   speech.speaking(true);
   speech.frame(frame(123));
   speech.speaking(false);
   speech.frame(frame(999));
-  t.mock.timers.tick(299);
+  t.mock.timers.tick(1499);
   assert.equal(clips.length, 0);
   t.mock.timers.tick(1);
   assert.equal(clips.length, 1);
@@ -40,7 +41,7 @@ test("500ms pre-roll, bridged pauses, post-roll and sample-exact 48k mono WAV", 
   speech.frame(frame(10));
   speech.speaking(false);
   ctrl.abort();
-  t.mock.timers.tick(500);
+  t.mock.timers.tick(2000);
   assert.equal(clips.length, 1);
 });
 
@@ -93,7 +94,7 @@ test("existing and newly published mics use full identity, ignore other speakers
     push(41);
     await tick();
     room.emit("activeSpeakersChanged", [other]);
-    t.mock.timers.tick(300);
+    t.mock.timers.tick(1500);
     assert.equal(clips.length, 1);
     assert.equal(clips[0].bytes.readInt16LE(clips[0].bytes.length - 2), 41);
     room.emit("participantDisconnected", p);
@@ -184,14 +185,15 @@ test("microphone notices inherit reply policy and reference each command separat
       browserShare: { enabled: true, guildId: "11", channelId: "22", liveSpeakerId: "33" },
       behavior: { replyToMode: "off" },
       communities: { "11": {
-        channelClasses: { voice: { replyToMode: "all" } },
-        categories: mode === "class" ? undefined : { "55": { behavior: { replyToMode: "off" } } },
-        rooms: mode === "category" || mode === "class" ? {} : { "22": { behavior: { replyToMode: mode } } },
+        channelClasses: { voice: { replyToMode: "all", liveVoiceEndSilenceMs: 2000 } },
+        categories: mode === "class" ? undefined : { "55": { behavior: { replyToMode: "off", liveVoiceEndSilenceMs: 1100 } } },
+        rooms: mode === "category" || mode === "class" ? {} : { "22": { behavior: { replyToMode: mode, liveVoiceEndSilenceMs: 0 } } },
       } },
     } } }, { FLUXER_BOT_TOKEN: "fixture" });
     const ctrl = new AbortController();
     const notices: unknown[] = [];
-    const call = { signal: ctrl.signal, listen() {} };
+    let tail: number | undefined;
+    const call = { signal: ctrl.signal, listen(_id, _signal, _emit, _fail, options) { options.deferSubscription(() => { tail = options.endSilenceMs; }); } };
     const bot = { signal: ctrl.signal, botId: "44",
       resolveCommunityChannelMetadata: async () => ({ kind: "voice", categoryId: "55" }),
       send: async (...args: unknown[]) => { notices.push(args.slice(0, 3)); return "100"; },
@@ -201,12 +203,91 @@ test("microphone notices inherit reply policy and reference each command separat
     try {
       receive({ ...msg, id: "80", text: "<@44> /listen" });
       await Promise.resolve();
+      assert.equal(tail, mode === "category" ? 1100 : mode === "class" ? 2000 : 0);
       receive({ ...msg, id: "81", text: "<@44> /unlisten" });
       await Promise.resolve();
       assert.deepEqual(notices, [
         ["22", "🎙️ Live microphone enabled in <#22>.", mode === "off" || mode === "category" ? undefined : "80"],
         ["22", "🔇 Live microphone disabled in <#22>.", mode === "off" || mode === "category" ? undefined : "81"],
       ]);
+    } finally { ctrl.abort(); }
+  }
+});
+
+test("end silence starts over on each stop, including without arriving PCM", t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 10000 });
+  for (const endSilenceMs of [undefined, 0, 300, 900, 10000]) {
+    const ms = endSilenceMs ?? 1500;
+    const clips: Clip[] = [];
+    const ctrl = new AbortController();
+    const speech = segmentSpeech(c => clips.push(c), ctrl.signal, { endSilenceMs });
+    for (let i = 0; i < 3; i++) {
+      speech.speaking(true);
+      speech.frame(frame(i + 1));
+      speech.speaking(false);
+      if (ms) t.mock.timers.tick(ms - 1);
+      assert.equal(clips.length, ms ? 0 : i + 1);
+    }
+    t.mock.timers.tick(1);
+    assert.deepEqual(clips.map(c => c.durationMs), ms ? [30] : [10, 10, 10]);
+    speech.speaking(true);
+    speech.frame(frame(4));
+    speech.speaking(false);
+    t.mock.timers.tick(ms);
+    assert.equal(clips.at(-1)?.bytes.readInt16LE(44), 4);
+    ctrl.abort();
+  }
+});
+
+test("capture tail hands pending playback to question detection before releasing the floor", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 10000 });
+  const ctrl = new AbortController();
+  const turns = liveTurns(ctrl.signal);
+  const speech = segmentSpeech(clip => {
+    turns.clips.set("next", { bytes: clip.bytes });
+    turns.admitted("next", () => {});
+  }, ctrl.signal, { finishing: turns.finishing });
+  speech.speaking(true);
+  speech.frame(frame(1));
+  speech.speaking(false);
+  const decision = new SpeechDecision();
+  const text = Promise.withResolvers<string>();
+  const unwatch = turns.watch({ agentId: "a", sessionKey: "s" }, () => text.promise, ctrl.signal, decision);
+  assert.equal(decision.finishing, true);
+  decision.changed = () => assert.ok(decision.finishing || decision.pending || decision.superseded);
+  t.mock.timers.tick(1500);
+  assert.equal(decision.finishing, false);
+  assert.equal(decision.pending, 1);
+  text.resolve("What happened?");
+  await tick();
+  assert.equal(decision.superseded, true);
+  unwatch();
+  ctrl.abort();
+});
+
+test("category lookup pins the current connection and cannot subscribe after revoke or reconnect", async () => {
+  for (const scenario of ["ready", "revoked", "replaced"]) {
+    const { listen, room, subs, p, person } = fixture();
+    const ctrl = new AbortController();
+    const lookup = Promise.withResolvers<{ categoryId: string }>();
+    const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
+      enabled: true, origin: "https://fluxer.example", guildId: "11", channelId: "22",
+      browserShare: { enabled: true, guildId: "11", channelId: "22", liveSpeakerId: "33" },
+      communities: { "11": { categories: { "55": { behavior: { liveVoiceEndSilenceMs: 1000 } } } } },
+    } } }, { FLUXER_BOT_TOKEN: "fixture" });
+    const call = { signal: ctrl.signal, listen };
+    const bot = { signal: ctrl.signal, botId: "44", resolveCommunityChannelMetadata: () => lookup.promise,
+      send: async () => "100" } as any;
+    const receive = liveIngress(bot, account, () => account, () => call, assert.fail, assert.fail)!;
+    const msg = { guildId: "11", channelId: "22", senderId: "33", senderIsBot: false, mentionedIds: ["44"] };
+    try {
+      receive({ ...msg, id: "80", text: "<@44> /listen" });
+      assert.deepEqual(subs, []);
+      if (scenario === "revoked") receive({ ...msg, id: "81", text: "<@44> /unlisten" });
+      if (scenario === "replaced") room.remoteParticipants.set(p.identity, person(p.identity));
+      lookup.resolve({ categoryId: "55" });
+      await tick();
+      assert.deepEqual(subs, scenario === "ready" ? ["user_33_foo_1:true"] : []);
     } finally { ctrl.abort(); }
   }
 });

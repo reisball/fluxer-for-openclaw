@@ -32,9 +32,18 @@ export function liveTurns(signal: AbortSignal) {
   const clips = new Map<string, Pending>();
   let observe: ((clip: Pending) => void) | undefined;
   let chain = Promise.resolve();
+  let finishing = false;
+  let playing: SpeechDecision | undefined;
   signal.addEventListener("abort", () => { clips.clear(); observe = undefined; }, { once: true });
   return {
     clips,
+    finishing(waiting: boolean) {
+      finishing = waiting;
+      if (playing) {
+        playing.finishing = waiting;
+        playing.changed?.();
+      }
+    },
     admitted(id: string, track: TrackRead) {
       const clip = clips.get(id);
       if (clip && !clip.admitted) { clip.admitted = track; observe?.(clip); }
@@ -59,14 +68,17 @@ export function liveTurns(signal: AbortSignal) {
         clip.prepared = { ...scope, text, controller };
         decision.inspect(text);
       };
+      playing = decision;
+      decision.finishing = finishing;
       observe = inspect;
       for (const clip of clips.values()) inspect(clip);
-      return () => { if (observe === inspect) observe = undefined; };
+      return () => { if (observe === inspect) { observe = undefined; playing = undefined; } };
     },
   };
 }
 
 export class SpeechDecision {
+  finishing = false;
   pending = 0;
   superseded = false;
   changed?: () => void;
@@ -111,7 +123,7 @@ export function speakerFloor(room: Room) {
       let wake: (() => void) | undefined;
       let started = false, discarded = false;
       let pausedAt: number | undefined;
-      const delay = () => speakers.size || decision?.pending ? Infinity : quietSince + quietMs - Date.now();
+      const delay = () => speakers.size || decision?.finishing || decision?.pending ? Infinity : quietSince + quietMs - Date.now();
       const change = () => {
         if (mode === "ignore") return;
         if (decision?.superseded || (started && mode === "cancel" && speakers.size)) discarded = true;

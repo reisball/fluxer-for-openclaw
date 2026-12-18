@@ -236,9 +236,17 @@ For example, set `"liveTranscriptStyle": "embed"` in
 enable recording or transcript posting, or change ordinary voice notes.
 
 LiveKit active-speaker changes delimit 48 kHz mono PCM with up to 500 ms of
-in-memory lead-in and a 300 ms tail. Continuous speech splits at 60 seconds;
+in-memory lead-in. Set `behavior.liveVoiceEndSilenceMs` (0–10000 ms, default
+1500) to wait after the last inactive-speaker signal. Speaking again before
+the timer expires keeps the same clip open. Zero closes immediately; 300
+restores the shorter tail. Longer waits also delay transcription. The setting
+inherits down to the room and is resolved at `/listen`. It does not change
+`liveVoiceSilenceMs`: in pause mode playback waits for both quiet and any
+pending clip/question check, not the sum of the two timers.
+
+Continuous speech splits at 60 seconds;
 at most three waiting clips are retained before reception stops. The ordinary
 voice path uses a temporary WAV for OpenClaw. No audio is uploaded to Fluxer.
 Check first/last syllables, a bystander's silence in the bot's input, and that
-a new connection needs fresh consent. This prototype does not mix speakers,
-support simultaneous capture, or speak back into the call.
+a new connection needs fresh consent. This prototype does not mix speakers
+or support simultaneous capture.
