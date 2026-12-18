@@ -245,6 +245,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     } catch (error) {
       if (error instanceof UnmuteRefused) throw error;
       fail();
+      // eslint-disable-next-line preserve-caught-error -- Do not propagate private gateway diagnostics into reply delivery.
       throw new Error("Voice mute change unconfirmed");
     } finally {
       switchingMute = false;
