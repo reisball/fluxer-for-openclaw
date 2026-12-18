@@ -11,6 +11,8 @@ import { after, before, test, type TestContext } from "node:test";
 import type { MediaStreamWriter } from "../src/inbound-attachments.ts";
 import { SendRejectedError, createTransport, explicitMentionUsers, type FluxerMessage, type FluxerReaction } from "../src/transport.ts";
 import { dispatchInbound, inboundTrigger, resolveAccount } from "../src/channel.ts";
+import { createReactionEngine } from "../src/reaction-engine.ts";
+import { createQuestionReactions } from "../src/question-reactions.ts";
 import { nativeWav } from "./fixtures/voice.ts";
 
 test("explicit user mentions are limited to leading tags on the first line", () => {
@@ -272,6 +274,48 @@ test("admits only explicitly typed one-to-one DMs among guild-less gateway messa
 const reaction = {
   user_id: "40", channel_id: "20", message_id: "10", guild_id: "30", emoji: { name: "1️⃣" },
 };
+
+test("ask_user posts the question then PUTs each offered keycap on that exact message", async t => {
+  try { import.meta.resolve("openclaw/plugin-sdk/question-gateway-runtime"); }
+  catch (error) {
+    if (error.code !== "ERR_MODULE_NOT_FOUND" || process.env.OPENCLAW_SDK_ROOT) throw error;
+    return t.skip("Requires an installed OpenClaw peer SDK");
+  }
+  const { questionGatewayRuntime: sdk } = await import("openclaw/plugin-sdk/question-gateway-runtime");
+  const chosen = Promise.withResolvers<string>();
+  t.mock.method(sdk, "resolveOption", async ({ optionValue }) => {
+    chosen.resolve(optionValue);
+    return { status: "answered" };
+  });
+  const { calls, promise } = setup(t, { onReaction: event => engine.react(event) });
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  const transport = await promise;
+  const engine = createReactionEngine(transport);
+  const questions = createQuestionReactions(engine, "2026.12.14", () => true);
+  const questionId = "ask_" + "a".repeat(32);
+  const buttons = ["Left", "Middle", "Right"].map((label, index) => ({
+    label, action: { type: "question" as const, questionId, optionValue: "choice-" + index },
+  }));
+  await questions.deliver({
+    channelData: { askUser: { questionId } },
+    presentation: { blocks: [{ type: "text", text: "Which direction?" }, { type: "buttons", buttons }] },
+  }, {
+    cfg: {}, accountId: "default", senderId: "40", sessionKey: "agent:main:fixture", signal: transport.signal,
+    message: { id: "10", channelId: "20", guildId: "30", senderId: "40", senderIsBot: false, text: "Go", mentionedIds: [] },
+    authorize: async () => true,
+  }, text => transport.send("20", text, "10"));
+  await nextTurn();
+  const url = origin + "/api/v1/channels/20/messages";
+  assert.deepEqual(calls.slice(2).map(c => [c.init.method, decodeURIComponent(c.url)]), [
+    ["POST", url], ...["1️⃣", "2️⃣", "3️⃣"].map(emoji => ["PUT", url + "/101/reactions/" + emoji + "/@me"]),
+  ]);
+  assert.match(JSON.parse(String(calls[2].init.body)).content, /Which direction\?[\s\S]*2️⃣ Middle/);
+  socket.dispatch("MESSAGE_REACTION_ADD", { ...reaction, message_id: "101", emoji: { name: "2️⃣" } });
+  assert.equal(await chosen.promise, "choice-1");
+  await transport.stop();
+});
 
 test("delivers only opted-in wire reaction additions from a READY shard without changing messages", async (t) => {
   const reactions: FluxerReaction[] = [];

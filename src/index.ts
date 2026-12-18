@@ -1,5 +1,6 @@
 import { registerBrowserShare, type ActiveShare } from "./share-tool.ts";
 import { createReactionEngine, type ReactionEngine } from "./reaction-engine.ts";
+import { createQuestionReactions } from "./question-reactions.ts";
 import { directory, resolver, resolveNamedTarget } from "./directory.ts";
 import { validatePoll } from "./transport.ts";
 import { randomUUID } from "node:crypto";
@@ -56,7 +57,7 @@ function parseMessageMutation({ action, params, toolContext }: ChannelMessageAct
 }
 
 type CommunityTurn = Parameters<NonNullable<FluxerCommandIngress["onAdmittedCommunityDispatch"]>>[0];
-let reactionApprovalsSupported = false;
+let runtimeVersion = "";
 type AccountRun = {
   share?: ActiveShare;
   reactions?: ReturnType<typeof createApprovalReactions>;
@@ -209,7 +210,9 @@ export const plugin = {
     } },
   } as const,
   agentPrompt: {
+    questionInputMode: "buttons" as const,
     messageToolHints: () => [
+      "- When you need a single choice from the user, use ask_user with one question and up to four options. Fluxer adds clickable number reactions automatically. Keep ordinary lists as text.",
       "- Fluxer replies: let `replyToMode` handle automatic links. For an explicit link, set `replyTo` to the message ID. Keep IDs as strings. Do not send the same reply twice.",
       "- In Fluxer DMs only `send` is available. In the current DM, `replyTo` can only reference the triggering message. To start a DM, use `user:<ID>` for a recipient in this account's `outboundDmRecipients`, without `replyTo` or a thread.",
       "- Fluxer targets: if the respective directory is enabled, use `#channel`, `Community/#channel` or `@username` (same DM rules). Match full names; ask if ambiguous. Check the recipient ID before sending sensitive content.",
@@ -373,13 +376,15 @@ export const plugin = {
         if (ctx.abortSignal.aborted) return;
         const run = transport;
         engine = createReactionEngine(run);
+        const current = () => state.ready && !run.signal.aborted && accountRuns.get(accountId) === state;
         const menus = createFluxerReactionMenus(ctx, run, log, engine);
         const dmReplies = createDmReplyAuthority(ctx.account, run.signal,
           resolveStable, establishedDms(ctx.account, run.botId, () => log("warn", "established_dm_migration_skipped")),
           () => log("warn", "established_dm_state_write_failed"));
         state.dmReplies = dmReplies;
         enqueue = createInboundQueue({ ...ctx, isDiagnosticFlagEnabled }, run, log, isStop, allowBot, statusToolPresentation, {
-          ...menus, onAdmittedDmDispatch: dmReplies.beginTurn, readConfig: getRuntimeConfigSnapshot,
+          ...menus, questions: createQuestionReactions(engine, runtimeVersion, current),
+          onAdmittedDmDispatch: dmReplies.beginTurn, readConfig: getRuntimeConfigSnapshot,
           onAdmittedCommunityDispatch(turn) {
             state.communityTurns.set(turn.target, turn);
             return () => {
@@ -388,9 +393,8 @@ export const plugin = {
           },
         });
         state.transport = run;
-        if (reactionApprovalsSupported) {
-          state.reactions = createApprovalReactions(ctx, run, engine,
-            () => state.ready && !run.signal.aborted && accountRuns.get(accountId) === state);
+        if (supportsApprovalReactions(runtimeVersion)) {
+          state.reactions = createApprovalReactions(ctx, run, engine, current);
         }
         if (state.ready) setConnected(true);
         for (const msg of startupMessages.splice(0)) {
@@ -743,7 +747,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
 
 export default defineChannelPluginEntry({
   id: channel, name: displayName, description: "Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.", plugin,
-  setRuntime(runtime) { reactionApprovalsSupported = supportsApprovalReactions(runtime?.version); },
+  setRuntime(runtime) { runtimeVersion = runtime?.version ?? ""; },
   registerFull(api) {
     registerBrowserShare(api, id => accountRuns.get(id));
     api.on("reply_payload_sending", async (event, ctx) => {

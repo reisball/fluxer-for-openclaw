@@ -20,6 +20,6 @@ Start with [one bot in one channel](setup.md). For an existing installation, rea
 
 - [Community messages](messaging.md) — Destination lookup, mentions, stickers, pins and polls.
 - [Files and voice notes](media.md) — Transfer limits, transcription and spoken replies.
-- [Reactions](reactions.md) — Acknowledgements, progress emoji and explicit reactions.
+- [Reactions](reactions.md) — Clickable answers to agent questions, acknowledgements, progress emoji and explicit reactions.
 
 [Project home](../README.md) · [Configuration reference](configuration.md)

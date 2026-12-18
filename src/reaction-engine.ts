@@ -9,7 +9,7 @@ type Binding = {
 };
 type Lifetime =
   | { kind: "menu"; timeoutSeconds?: number }
-  | { kind: "approval"; expiresAtMs: number; current(): boolean; onRelease(): void };
+  | { kind: "approval" | "question"; expiresAtMs: number; current(): boolean; onRelease(): void };
 export type ReactionSlot = {
   active(): boolean;
   release(): void;
@@ -23,7 +23,7 @@ export type ReactionEngine = ReturnType<typeof createReactionEngine>;
 export function createReactionEngine(transport: Pick<Transport, "signal" | "botId" | "setOwnReaction">) {
   const { signal } = transport;
   const messages = new Map<string, { slot: ReactionSlot; binding: Binding }>();
-  const pools = { menu: new Set<ReactionSlot>(), approval: new Set<ReactionSlot>() };
+  const pools = { menu: new Set<ReactionSlot>(), approval: new Set<ReactionSlot>(), question: new Set<ReactionSlot>() };
   signal.addEventListener("abort", () => {
     for (const pool of Object.values(pools)) for (const slot of pool) slot.release();
   }, { once: true });
@@ -35,9 +35,9 @@ export function createReactionEngine(transport: Pick<Transport, "signal" | "botI
     // displace approvals or prevent their delivery.
     for (const entry of pool) if (!entry.active()) entry.release();
     if (pool.size >= 256) return;
-    // Menu TTL starts at delivery. Approval expiry is fixed by the host;
+    // Menu TTL starts at delivery. Other deadlines are fixed by the host;
     // moving the wall clock back must not extend it.
-    let expiresAt = lifetime.kind === "approval" ? lifetime.expiresAtMs : Infinity;
+    let expiresAt = lifetime.kind === "menu" ? Infinity : lifetime.expiresAtMs;
     const deadline = performance.now() + (expiresAt - Date.now());
     let boundId: string | undefined;
     const slot: ReactionSlot = {
@@ -45,7 +45,7 @@ export function createReactionEngine(transport: Pick<Transport, "signal" | "botI
       release() {
         if (!pool.delete(slot)) return;
         if (boundId !== undefined) messages.delete(boundId);
-        if (lifetime.kind === "approval") lifetime.onRelease();
+        if (lifetime.kind !== "menu") lifetime.onRelease();
       },
       async bind(binding) {
         if (boundId !== undefined) return;
@@ -57,7 +57,7 @@ export function createReactionEngine(transport: Pick<Transport, "signal" | "botI
         boundId = messageId;
         messages.set(messageId, { slot, binding });
         for (const emoji of emojis) {
-          if (!slot.active() || (lifetime.kind === "approval" && !lifetime.current())) return;
+          if (!slot.active() || (lifetime.kind !== "menu" && !lifetime.current())) return;
           try { await transport.setOwnReaction(channelId, messageId, emoji, false); }
           catch { /* Missing permissions must not disable manual reactions or text fallback. */ }
         }

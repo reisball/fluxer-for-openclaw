@@ -2,7 +2,17 @@
 
 [Documentation](README.md)
 
-[Automatic reactions](#automatic-reactions) · [React to a community message](#react-to-a-community-message) · [Command menus](commands.md#reaction-menus)
+[Agent questions](#agent-questions) · [Automatic reactions](#automatic-reactions) · [React to a community message](#react-to-a-community-message) · [Command menus](commands.md#reaction-menus)
+
+## Agent questions
+
+When an agent uses OpenClaw’s `ask_user` for one single-choice question with up to four options, the bot adds the numbers directly below the question in a community channel or one-to-one DM. For three options, tap 1️⃣, 2️⃣ or 3️⃣. Tapping 2️⃣ sends the second option to the waiting agent. No menu setting is required.
+
+Only the person who started the turn can answer in that conversation. A selection applies once to the open question. Clicks after expiry, cancellation or a session reset are ignored.
+
+If a number is missing, use Fluxer’s **Reply** on the question and type the option number. For multiple questions, multiple selections or a custom answer, reply to the prompt following its text instructions. In communities, check **Read Message History** and **Add Reactions** if the bot cannot attach the numbers.
+
+Ordinary numbered lists stay plain text. [Command menus](commands.md#reaction-menus) and [exec approvals](approvals.md) keep their own permissions.
 
 ## Automatic reactions
 
