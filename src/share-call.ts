@@ -1,0 +1,256 @@
+import { watchAudience, type IsHuman } from "./share-audience.ts";
+import type { VoiceBehavior } from "./behavior.ts";
+import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { WebSocketManager } from "@fluxerjs/ws";
+import { untilAborted } from "./abortable-wait.ts";
+
+export type ShareConfig = {
+  enabled: true; agentId: string; guildId: string; channelId: string; mediaOrigin: string;
+};
+export type Check = () => void;
+export type Capture = { targetId: string; take(): Buffer | undefined; close(): void };
+export type Video = { frame(jpeg: Buffer | undefined, check: Check): Promise<void>; close(): Promise<void> };
+export type Media = {
+  connect(url: string, token: string): Promise<void>;
+  watchParticipants(update: (ids: Iterable<string>) => void): () => void;
+  publish(): Promise<Video>;
+  disconnect(): Promise<void>;
+};
+export type Bridge = {
+  media(fail: () => void): Promise<Media>;
+  capture(signal: AbortSignal, check: Check, fail: () => void): Promise<Capture>;
+};
+
+type Voice = { connection_id: string; token: string; endpoint: string; p2p?: boolean; e2ee_key?: string; shard?: unknown };
+type Phase = "join" | "connect" | "joined" | "publish" | "announce" | "sharing" | "stop" | "leave" | "closed";
+
+// Own exactly one voice connection, never the account WebSocket or the process-wide RTC runtime.
+export function createCall(gateway: WebSocketManager, bot: string, config: ShareConfig, lifetime: AbortSignal,
+  bridge: Bridge, authorized: Check, finished: (confirmed: boolean) => void, deadline = 15000,
+  policy: VoiceBehavior = {}, isHuman: IsHuman = async () => undefined) {
+  const { guildId, channelId } = config;
+  const shard = gateway.getShard(0);
+  const session = shard?.session;
+  if (!shard || !session || gateway.getShardCount() !== 1) throw new Error("Unsupported Fluxer session");
+  lifetime.throwIfAborted();
+  const controller = new AbortController();
+  const signal = controller.signal;
+  let phase: Phase = "join";
+  let connection: string | undefined, mutation: string | undefined;
+  let pending: ReturnType<typeof Promise.withResolvers<Voice | undefined>> | undefined;
+  let media: Media | undefined, video: Video | undefined, capture: Capture | undefined;
+  let stream: AbortController | undefined;
+  let disconnected = false, joinSent = false, busy = false;
+  let closing: Promise<boolean> | undefined;
+  const current = () => !disconnected && !lifetime.aborted && gateway.getShard(0) === shard && shard.session === session;
+  const check = () => {
+    signal.throwIfAborted();
+    if (!current()) throw new Error("Fluxer session ended");
+    authorized();
+  };
+  let unwatch: (() => void) | undefined;
+  const audience = watchAudience(bot, policy, isHuman, signal, shouldLeave => {
+    if (shouldLeave) void leave();
+    else void call.run("stop", check).catch(fail);
+  });
+  function fail() { void leave(); }
+  function lost() { disconnected = true; pending?.reject(new Error("Session lost")); fail(); }
+  function dispatch({ shardId, payload }: { shardId: number; payload: any }) {
+    if (shardId !== 0 || payload?.op !== 0 || disconnected) return;
+    const { t, d } = payload;
+    if (t === "READY" || t === "RESUMED") return lost();
+    if (!d) return;
+    if (t === "VOICE_STATE_ACK" && mutation && d.mutation_id === mutation && d.error_code) {
+      pending?.reject(new Error("Voice request refused"));
+      return fail();
+    }
+    if (t === "GUILD_DELETE" && d.id === guildId) return fail();
+    if (d.guild_id !== guildId) return;
+    if (t === "VOICE_SERVER_UPDATE" && d.channel_id === channelId) {
+      if (connection && d.connection_id === connection) return;
+      if (phase !== "join" || connection || !joinSent || typeof d.connection_id !== "string" || !d.connection_id) return fail();
+      connection = d.connection_id;
+      return pending?.resolve(d);
+    }
+    if (t !== "VOICE_STATE_UPDATE" || d.user_id !== bot) return;
+    if (!connection || d.connection_id !== connection) {
+      if (d.channel_id && connection) fail();
+      return;
+    }
+    if (d.session_id != null && d.session_id !== session) return fail();
+    if (phase === "leave") {
+      if (d.channel_id === null) pending?.resolve(undefined);
+      return;
+    }
+    if (d.channel_id !== channelId || d.self_mute !== true || d.self_video || d.p2p || d.suppress) return fail();
+    if (phase === "announce" && d.self_stream === true) {
+      phase = "sharing";
+      pending?.resolve(undefined);
+    }
+    if (phase === "sharing" && d.self_stream !== true) fail();
+    if (phase === "stop" && d.self_stream === false) {
+      phase = "joined";
+      pending?.resolve(undefined);
+    }
+    if (["connect", "joined", "publish"].includes(phase)) {
+      if (d.self_stream) return fail();
+      if (phase === "connect") pending?.resolve(undefined);
+    }
+  }
+
+  async function exchange(next: Phase, effect: () => void | Promise<void>) {
+    phase = next;
+    const event = Promise.withResolvers<Voice | undefined>();
+    pending = event;
+    const timeout = AbortSignal.timeout(next === "leave" ? Math.min(2500, deadline) : deadline);
+    const bound = next === "leave" ? timeout : AbortSignal.any([signal, timeout]);
+    try {
+      return await untilAborted(bound, async () => {
+        const [, result] = await Promise.all([Promise.resolve().then(() => {
+          bound.throwIfAborted();
+          return effect();
+        }), event.promise]);
+        return result;
+      });
+    } finally {
+      if (pending === event) pending = undefined;
+    }
+  }
+  function send(sharing: boolean, leaving = false) {
+    if (!current()) throw new Error("Stale Fluxer voice connection");
+    mutation = randomUUID();
+    joinSent = true;
+    shard!.send({ op: 4, d: {
+      guild_id: guildId, channel_id: leaving ? null : channelId, mutation_id: mutation,
+      ...(connection ? { connection_id: connection } : {}),
+      self_mute: true, self_deaf: false, self_video: false, self_stream: sharing,
+    } });
+  }
+  async function join(guard: Check) {
+    const room = await bridge.media(fail);
+    if (signal.aborted) { await room.disconnect(); return signal.throwIfAborted(); }
+    media = room;
+    const grant = await exchange("join", () => { guard(); send(false); });
+    if (!grant || grant.p2p || grant.e2ee_key || !grant.token || grant.shard != null) throw new Error("Unsupported grant");
+    const endpoint = new URL(grant.endpoint);
+    if (endpoint.protocol === "https:") endpoint.protocol = "wss:";
+    if (endpoint.protocol !== "wss:" || endpoint.origin !== config.mediaOrigin ||
+        endpoint.username || endpoint.password) throw new Error("Unexpected media server");
+    await exchange("connect", async () => {
+      guard();
+      await room.connect(endpoint.href, grant.token);
+      if (signal.aborted) await room.disconnect();
+    });
+    guard();
+    if (policy.stopShareWhenAlone !== false || policy.leaveWhenAlone) {
+      unwatch = room.watchParticipants(audience.participants);
+    }
+    phase = "joined";
+  }
+  async function start(guard: Check) {
+    const room = media!;
+    phase = "publish";
+    const source = new AbortController();
+    stream = source;
+    const active = AbortSignal.any([signal, source.signal]);
+    const input = await bridge.capture(active, guard, () => { if (!active.aborted) fail(); });
+    if (active.aborted) { input.close(); return active.throwIfAborted(); }
+    capture = input;
+    guard();
+    const track = await room.publish();
+    if (active.aborted) { await track.close(); return active.throwIfAborted(); }
+    video = track;
+    await exchange("announce", () => { guard(); send(true); });
+    guard();
+    phase = "sharing";
+    const live = () => { active.throwIfAborted(); check(); };
+    await track.frame(input.take(), () => { live(); guard(); });
+    guard();
+    // The owner started a bounded session. Subsequent frames use its own lifetime,
+    // not the already completed tool invocation. Never queue browser repaints.
+    void (async () => {
+      while (!active.aborted) {
+        await sleep(100, undefined, { signal: active });
+        live();
+        await track.frame(input.take(), live);
+      }
+    })().catch(() => { if (!active.aborted) fail(); });
+  }
+  async function unpublish() {
+    stream?.abort();
+    stream = undefined;
+    const input = capture, track = video;
+    capture = video = undefined;
+    input?.close();
+    if (track) await untilAborted(AbortSignal.timeout(2500), track.close);
+  }
+  function leave() {
+    if (closing) return closing;
+    closing = Promise.resolve().then(async () => {
+      let ok = !joinSent || !!connection;
+      try { await unpublish(); } catch { ok = false; }
+      if (connection) {
+        try { await exchange("leave", () => send(false, true)); } catch { ok = false; }
+      }
+      try {
+        if (media) await untilAborted(AbortSignal.timeout(2500), media.disconnect);
+      } catch { ok = false; }
+      phase = "closed";
+      clearInterval(watch);
+      clearTimeout(limit);
+      lifetime.removeEventListener("abort", lost);
+      gateway.off("dispatch", dispatch);
+      for (const name of lossEvents) gateway.off(name, lost);
+      finished(ok);
+      return ok;
+    });
+    controller.abort();
+    unwatch?.();
+    return closing;
+  }
+  const lossEvents = ["close", "error", "resumed"] as const;
+  gateway.on("dispatch", dispatch);
+  for (const name of lossEvents) gateway.on(name, lost);
+  lifetime.addEventListener("abort", lost, { once: true });
+  const watch = setInterval(() => { try { check(); } catch { fail(); } }, 1000);
+  const limit = setTimeout(fail, 30 * 60_000);
+
+  const call = {
+    status: () => ({ phase: closing ? "leaving" : phase, targetId: capture?.targetId }),
+    leave,
+    async run(action: "join" | "start" | "stop", assertCurrent: Check, abort?: AbortSignal) {
+      if (busy || closing || (action === "join" && phase !== "join") ||
+          (action === "stop" && phase !== "sharing") ||
+          (action === "start" && phase !== "joined" && phase !== "join")) throw new Error("Invalid voice transition");
+      busy = true;
+      audience.pause();
+      const bound = AbortSignal.any([signal, AbortSignal.timeout(deadline * 3), ...(abort ? [abort] : [])]);
+      const guard = () => { bound.throwIfAborted(); check(); assertCurrent(); };
+      try {
+        await untilAborted(bound, async () => {
+          guard();
+          if (phase === "join") await join(guard);
+          guard();
+          if (action === "start") await start(guard);
+          if (action === "stop") {
+            phase = "stop";
+            await unpublish();
+            await exchange("stop", () => { guard(); send(false); });
+            phase = "joined";
+          }
+          guard();
+        });
+        guard();
+        return this.status();
+      } catch {
+        const confirmed = await leave();
+        throw new Error(confirmed ? "Voice action failed" : "Voice action failed; cleanup unconfirmed");
+      } finally {
+        busy = false;
+        if (!signal.aborted) audience.settled(this.status().phase === "sharing");
+      }
+    },
+  };
+  return call;
+}

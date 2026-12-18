@@ -14,7 +14,14 @@ export const behaviorKeys = [
 ] as const;
 
 type LegacyBehavior = Partial<Record<typeof behaviorKeys[number], any>>;
+export type VoiceBehavior = {
+  stopShareWhenAlone?: boolean;
+  leaveWhenAlone?: boolean;
+  aloneTimeoutSeconds?: number;
+};
+
 export type Behavior = LegacyBehavior & {
+  voice?: VoiceBehavior;
   streaming?: FluxerStreaming;
   fluxer?: {
     minimal?: boolean;
@@ -80,8 +87,9 @@ export function mergeBehavior(...scopes: (Behavior | undefined)[]): Behavior {
   const result: Behavior = {};
   for (const scope of scopes) {
     if (!scope) continue;
-    const { streaming, fluxer, statusReactions, ...flat } = scope;
+    const { streaming, fluxer, statusReactions, voice, ...flat } = scope;
     Object.assign(result, flat);
+    if (voice) result.voice = { ...result.voice, ...voice };
     if (streaming) {
       const previous = result.streaming;
       result.streaming = { ...previous, ...streaming };

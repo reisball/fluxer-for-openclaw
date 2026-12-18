@@ -38,6 +38,7 @@ The bot’s settings are at `channels.fluxer-for-openclaw` for the default bot a
 | `fluxer.reactionMenus.model`, `think`, `reasoning`, `verbose` | `true` when menus are enabled | [Choose commands](commands.md#reaction-menus) |
 | `fluxer.reactionMenus.timeoutSeconds` | `120` | [Time per menu page](commands.md#reaction-menus) |
 | `fluxer.summary.enabled`, `fluxer.summary.placement` | `true`, `append` | [Live status cards](streaming.md) |
+| `voice.stopShareWhenAlone`, `voice.leaveWhenAlone`, `voice.aloneTimeoutSeconds` | `true`, `false`, `10` | [Empty voice channels](media.md#when-the-last-person-leaves); not DM overrides |
 | `showVoiceTranscript`, `voiceTranscriptReply`, `captionedFinalText` | `false` | [Voice notes and transcripts](media.md#use-voice-notes-and-transcripts) |
 
 Set `streaming`, `fluxer` and automatic reaction overrides only in the behavior scopes above, not as flat bot settings. Other fields use the same types and ranges as the matching bot settings. `replyToMode` cannot be reset: once a scope sets it, a more specific scope can choose `off`, `first` or `all` but not the unset default. All other settings, including access filters, DM policy, attachment limits, voice timeouts, `botRequireMention` and `botLoop`, exist only at bot level.
@@ -83,7 +84,7 @@ To turn off automatic reply links in DMs without changing community replies, mer
 
 For each field, the named bot’s `dm.behavior` wins over shared `dm.behavior`, which wins over the bot’s ordinary settings. The default bot uses the shared DM block directly. Omit both DM blocks to keep existing behavior. Private community channels are **not** DMs.
 
-All [behavior fields](#chat-behavior-and-replies) except `requireMention` are available. This does not [enable DMs](direct-messages.md#incoming-dms), grant access or change pairing.
+All [behavior fields](#chat-behavior-and-replies) except `requireMention` and `voice` are available. This does not [enable DMs](direct-messages.md#incoming-dms), grant access or change pairing.
 
 The [usual reply rules](#reply-links-and-quoted-text) apply to automatic text, file and voice replies, including [command acknowledgements and reaction menus](commands.md#command-reply-links). They also apply when OpenClaw adds a link to a `message` send in the current DM. An explicit `replyTo` in that DM can reference only the triggering message. The `fluxer.reply`, `voiceTranscriptReply` and `includeReplyContext` settings remain independent.
 

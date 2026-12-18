@@ -41,3 +41,104 @@ The first three settings are [behavior fields](behavior.md) and can vary by scop
 | `voiceTranscriptReply` | `false` | Link a visible transcript to the recording. Otherwise it appears as a standalone post. |
 | `captionedFinalText` | `false` | Post final text separately after an automatic spoken reply. Native voice cannot carry a caption. Send text alone if no voice is produced or preparation fails. Excludes explicit sends, transcripts and ACP streaming/order. |
 | `voiceMediaLoadTimeoutSeconds` | `15` | Source audio read/download deadline for explicit and automatic voice (integer, 1–2,147,483). Independent of synthesis, conversion, upload and ordinary attachments. |
+
+## Share a new browser tab in a voice channel
+
+Experimental and off by default. This is separate from voice notes and text streaming.
+Add `browserShare` to **one bot's settings** (default or named), not to a behavior override.
+Set `enabled` only for an authorized `agentId`. Set `guildId` to an allowed community,
+`channelId` to a regular voice channel there, and `mediaOrigin` to the exact trusted
+LiveKit WSS origin (no path or trailing slash). This is an explicit voice destination,
+not the text channel filter. Grant View Channel, Connect and Stream to the bot.
+Use a dedicated bot with a single gateway shard and no other voice client.
+
+```json
+{
+  "browserShare": {
+    "enabled": true,
+    "agentId": "demo",
+    "guildId": "123",
+    "channelId": "456",
+    "mediaOrigin": "wss://rtc.example.org"
+  }
+}
+```
+
+Allow the optional `fluxer_browser_share` tool in OpenClaw's tool policy only for
+trusted operators. The tool uses OpenClaw's native `callGatewayTool` to open the tab
+and request the [browser stream](https://docs.openclaw.ai/tools/browser-control#screencast-stream).
+The Gateway must authorize `browser.request` (`operator.admin`) in the tool context.
+The plugin does not pair a device or start a separate operator client.
+It requires a local, non-TLS loopback Gateway without an
+`OPENCLAW_GATEWAY_URL` override. The viewer uses the SDK-resolved Gateway port,
+including `OPENCLAW_GATEWAY_PORT`. It also requires
+the managed host profile `openclaw` with Chromium and Playwright, and native
+LiveKit and Sharp support. Node-routed browsers,
+existing-session profiles, peer-to-peer calls and encrypted grants are not supported.
+Use a dedicated profile without private logins: a new tab still shares profile cookies.
+
+With sharing enabled, reload the plugin to register four Fluxer-only OpenClaw
+text commands. Mention the bot if required (for example, `@Bot /join`). Use the
+same chat and account for the whole call. No arguments, destination overrides or
+model generation are needed. Only an authorized owner may use these commands.
+The local Gateway must authorize `tools.invoke` for the configured optional tool.
+A denied or unconfirmed action is not retried through the agent.
+
+| Command | Effect |
+| --- | --- |
+| `/join` | Join the configured voice channel silently, without sharing. |
+| `/share` | Join if needed and share a new blank managed tab, not an existing page. |
+| `/unshare` | Stop the video but stay connected. |
+| `/leave` | End the call, including any active video. |
+
+- Ask as an owner in an unsandboxed session. Use `accountId` if multiple accounts qualify.
+  From Fluxer, use the originating account. Only the starting session controls the call.
+- `join` connects muted without subscribing to incoming tracks. `start` also joins if
+  needed and shares a new blank tab. Use the regular browser tool with the returned
+  `targetId`, host and profile `openclaw` to navigate. Everyone watching, including
+  late joiners, can see the tab and subsequent navigation. Never open sensitive pages.
+  No desktop, microphone, camera, audio track or remote control is shared.
+- `status` reports local state, not viewer reception. `stop` ends video but stays in
+  the call. `leave` ends both. Close the dedicated tab when done; stopping does not
+  close browser work. Closing the tab during sharing ends the call. So do capture
+  failure, loss of the connection or stream permission, and a 30-minute call limit.
+  There is no automatic rejoin. If departure is unconfirmed, check the voice channel.
+
+### When the last person leaves
+
+By default, ten seconds after the last human leaves, the bot stops sharing
+but stays in the call. Closing the viewer does not count as leaving. Returning
+before the deadline cancels the timer; returning later does not restart video.
+A new share in an already empty channel gets the same grace period.
+
+Set `behavior.voice` on a bot or use the existing [behavior precedence](behavior.md#behavior-precedence).
+Each field inherits independently from shared defaults through bot, community,
+voice class, category and room. The **configured voice destination** at join
+time matters, not the chat that issued the command. These options do not
+enable sharing, grant access or change the 30-minute call limit.
+
+- `stopShareWhenAlone` (default `true`): stop the video like `/unshare`.
+- `leaveWhenAlone` (default `false`): leave even without video. Leaving also
+  ends any share, regardless of the stop setting. Disable both to do neither.
+- `aloneTimeoutSeconds` (default `10`): whole seconds from 0 to 3600.
+  Zero means no grace period for a confirmed empty room.
+
+The bot uses LiveKit presence and Fluxer guild member lookups, not audio.
+Other bots do not count. Pending lookups can add up to three seconds before
+stopping video. An unrecognized identity or failed lookup does not keep a
+share alive, but prevents automatic departure until the room is confirmed empty.
+
+Example: leave after 30 seconds in one room, but only stop video elsewhere.
+
+```json
+{
+  "behavior": { "voice": { "stopShareWhenAlone": true, "leaveWhenAlone": false } },
+  "communities": {
+    "123": {
+      "rooms": {
+        "456": { "behavior": { "voice": { "leaveWhenAlone": true, "aloneTimeoutSeconds": 30 } } }
+      }
+    }
+  }
+}
+```

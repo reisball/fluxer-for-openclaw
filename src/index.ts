@@ -1,3 +1,4 @@
+import { registerBrowserShare, type ActiveShare } from "./share-tool.ts";
 import { createReactionEngine, type ReactionEngine } from "./reaction-engine.ts";
 import { directory, resolver, resolveNamedTarget } from "./directory.ts";
 import { validatePoll } from "./transport.ts";
@@ -57,6 +58,7 @@ function parseMessageMutation({ action, params, toolContext }: ChannelMessageAct
 type CommunityTurn = Parameters<NonNullable<FluxerCommandIngress["onAdmittedCommunityDispatch"]>>[0];
 let reactionApprovalsSupported = false;
 type AccountRun = {
+  share?: ActiveShare;
   reactions?: ReturnType<typeof createApprovalReactions>;
   account: Account;
   transport?: Transport;
@@ -213,6 +215,7 @@ export const plugin = {
       "- Fluxer targets: if the respective directory is enabled, use `#channel`, `Community/#channel` or `@username` (same DM rules). Match full names; ask if ambiguous. Check the recipient ID before sending sensitive content.",
       "- Fluxer handles reaction menus for bare `/model`, `/think`, `/reasoning` and `/verbose` when enabled. Do not simulate menus or selections.",
       "- Fluxer formatting: use Markdown. Keep tables short; long messages split at " + textChunkLimit + " characters.",
+      "- Fluxer voice channels (Sprachkanal): on explicit owner request use fluxer_browser_share directly: join (silent), start (share a new blank browser tab), status, stop (video only), leave. Native commands: /join, /share, /unshare, /leave. Never use shell, nodes or talk_voice to join. If unavailable, say so. Never share private content.",
       "- Fluxer voice notes: send audio as `media` with `asVoice=true`.",
       "- Fluxer mentions: to ping a user or bot, use `message` with `action=send`. Start with `<@USER_ID>` and include the same ID in `fluxerMentionUserIds`. A tag alone does not ping. Only for a single text message in a community channel, not DMs or media.",
       "- Fluxer communities: use `action=react` with `messageId` and `emoji` (Unicode or `name:id`); `remove=true` removes your reaction. For `action=sticker`, pass 1–3 IDs in a `stickerId` array without text.",
@@ -405,6 +408,7 @@ export const plugin = {
         startupMessages.length = 0;
         ctx.abortSignal.removeEventListener("abort", onAbort);
         state.ready = false;
+        await state.share?.call.leave();
         try {
           await transport?.stop();
         } catch {
@@ -741,6 +745,7 @@ export default defineChannelPluginEntry({
   id: channel, name: displayName, description: "Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.", plugin,
   setRuntime(runtime) { reactionApprovalsSupported = supportsApprovalReactions(runtime?.version); },
   registerFull(api) {
+    registerBrowserShare(api, id => accountRuns.get(id));
     api.on("reply_payload_sending", async (event, ctx) => {
       if (event.kind !== "final" || event.channel !== channel || ctx.channelId !== channel ||
           !ctx.accountId || !event.sessionKey || event.sessionKey !== ctx.sessionKey) return;
