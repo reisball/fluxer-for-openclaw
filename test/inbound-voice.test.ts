@@ -636,10 +636,11 @@ test("revoked live audio cannot start transcription or emit a late turn", async 
   }
 });
 
-for (const mode of ["visible", "hidden", "failed", "multiple", "reply-off"]) {
+for (const mode of ["visible", "hidden", "failed", "multiple", "reply-off", "text"]) {
   test("live reply targets only its own published transcript: " + mode, async () => {
     const p = pipeline({ showVoiceTranscript: mode !== "hidden", voiceTranscriptReply: true });
     if (mode === "reply-off") p.account.replyToMode = "off";
+    if (mode === "text") p.account.behaviorConfig.account = { liveTranscriptStyle: "text" };
     const live = { startedAt: 10000, durationMs: 2000, signal: new AbortController().signal, take: () => wav };
     const posts: [string, string | undefined][] = [];
     p.transport.send = async (_, text, replyTo) => {
@@ -662,16 +663,16 @@ for (const mode of ["visible", "hidden", "failed", "multiple", "reply-off"]) {
   });
 }
 
-for (const style of ["embed", "quote"] as const) {
+for (const style of ["embed", "quote", "text"] as const) {
   test("visible live transcript preserves paragraphs and inline speaker: " + style, async () => {
     const p = pipeline({ showVoiceTranscript: true });
-    if (style === "quote") p.account.behaviorConfig.account = { liveTranscriptStyle: "quote" };
+    if (style !== "embed") p.account.behaviorConfig.account = { liveTranscriptStyle: style };
     const live = { startedAt: 10000, durationMs: 2000, signal: new AbortController().signal, take: () => wav };
     await dispatchInbound(p.ctx, p.transport, { ...voice, senderName: "Kai", voiceMessage: { live } },
       p.log, undefined, async () => ({ text: "One.\r\n\r\nTwo.\nThree." }));
     assert.equal(p.sent.length, 1);
     const [, text, replyTo, options] = p.sent[0];
-    assert.equal(text, style === "embed" ? "🎙️ **Kai:** One.\n\nTwo.\nThree." : "> 🎙️ **Kai:** One.\n> \n> Two.\n> Three.");
+    assert.equal(text, style !== "quote" ? "🎙️ **Kai:** One.\n\nTwo.\nThree." : "> 🎙️ **Kai:** One.\n> \n> Two.\n> Three.");
     assert.equal((options as { liveTranscriptEmbed?: boolean }).liveTranscriptEmbed, style === "embed" ? true : undefined);
     assert.equal(replyTo, undefined);
   });

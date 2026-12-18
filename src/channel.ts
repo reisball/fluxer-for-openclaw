@@ -359,7 +359,8 @@ export function resolveAccount(cfg: any, env = process.env, id = accountId) {
     captionedFinalText: raw?.captionedFinalText === undefined ? false : raw.captionedFinalText,
     showVoiceTranscript: raw?.showVoiceTranscript === true,
     voiceTranscriptReply: raw?.voiceTranscriptReply === true,
-    liveTranscriptStyle: (raw?.liveTranscriptStyle === "quote" ? "quote" : "embed") as LiveTranscriptStyle,
+    liveTranscriptStyle: (raw?.liveTranscriptStyle === "quote" || raw?.liveTranscriptStyle === "text"
+      ? raw.liveTranscriptStyle : "embed") as LiveTranscriptStyle,
     linkPreview: raw?.linkPreview === undefined ? true : raw.linkPreview,
     agentId: raw?.agentId,
     logLevel: levels.includes(raw?.logLevel) ? raw.logLevel : "info",
@@ -1167,7 +1168,7 @@ async function dispatchInboundTurn(
           const text = quote ? "> " + label + chunk.replaceAll("\n", "\n> ") : label + chunk;
           const posted = await transport.send(message.channelId, text,
             !live && account.voiceTranscriptReply ? anchor : undefined,
-            live && !quote ? { signal: abortSignal, liveTranscriptEmbed: true } : { signal: abortSignal });
+            live && account.liveTranscriptStyle === "embed" ? { signal: abortSignal, liveTranscriptEmbed: true } : { signal: abortSignal });
           if (live) anchor ??= posted;
         }
       } catch (error) {

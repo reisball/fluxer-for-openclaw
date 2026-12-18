@@ -478,6 +478,9 @@ test("live transcript style inherits independently through all voice scopes", ()
   assert.equal(resolve("11", "34", { kind: "voice", categoryId: "22" }).liveTranscriptStyle, "quote");
   assert.deepEqual(resolve("11", "33", { kind: "voice", categoryId: "22" }),
     { liveTranscriptStyle: "embed", showVoiceTranscript: true });
+  const flat = namedAccount({ liveTranscriptStyle: "quote" }, { liveTranscriptStyle: "text" });
+  assert.equal(flat.liveTranscriptStyle, "text");
+  assert.equal(behaviorOverrides(flat.behaviorConfig, { channelId: "34" }).liveTranscriptStyle, "text");
   const inherited = namedAccount({ liveTranscriptStyle: "quote" }, {});
   assert.equal(behaviorOverrides(inherited.behaviorConfig, { channelId: "34" }).liveTranscriptStyle, "quote");
 });

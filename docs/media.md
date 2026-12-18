@@ -169,8 +169,8 @@ and the agent's tool privileges before enabling it.
    a new opt-in. Pending audio is discarded; prior processing cannot be undone.
 
 To show live transcripts, enable `showVoiceTranscript`. Set
-`behavior.liveTranscriptStyle` to `embed` (default, a teal card) or `quote`
-(a Markdown block quote). Both start with 🎙️ **Speaker:** and the first words
+`behavior.liveTranscriptStyle` to `embed` (default, a teal card), `quote`
+(a Markdown block quote) or `text` (a regular chat message). All three start with 🎙️ **Speaker:** and the first words
 on the same line. Provider line breaks are preserved; the client wraps text
 to fit. Each part of a long transcript repeats the speaker label. The style
 inherits [like other behavior fields](behavior.md#behavior-precedence).

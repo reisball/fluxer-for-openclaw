@@ -80,7 +80,7 @@ try {
     type: "string", enum: ["off", "first", "all"],
   });
   const { requireMention, voice, liveTranscriptStyle, ...dmFields } = legacyFields.behavior.properties;
-  assert.deepEqual(liveTranscriptStyle, { type: "string", enum: ["embed", "quote"] });
+  assert.deepEqual(liveTranscriptStyle, { type: "string", enum: ["embed", "quote", "text"] });
   assert.deepEqual(legacyFields.liveTranscriptStyle, liveTranscriptStyle);
   assert.deepEqual(voice, {
     type: "object", additionalProperties: false,

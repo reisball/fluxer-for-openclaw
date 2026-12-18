@@ -13,7 +13,7 @@ export const behaviorKeys = [
   "showVoiceTranscript", "voiceTranscriptReply", "liveTranscriptStyle", "captionedFinalText",
 ] as const;
 
-export type LiveTranscriptStyle = "embed" | "quote";
+export type LiveTranscriptStyle = "embed" | "quote" | "text";
 type LegacyBehavior = Partial<Record<Exclude<typeof behaviorKeys[number], "liveTranscriptStyle">, any>> & {
   liveTranscriptStyle?: LiveTranscriptStyle;
 };
