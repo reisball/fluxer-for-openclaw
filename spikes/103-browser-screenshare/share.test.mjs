@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { WebSocketManager } from "@fluxerjs/ws";
 import { dispose, LocalVideoTrack, RoomEvent, TrackSource } from "@livekit/rtc-node";
-import { share, testFrame } from "./share.mjs";
+import { publishPattern, share, testFrame } from "./share.mjs";
 
 after(() => dispose());
 
@@ -14,11 +14,12 @@ const grant = { guild_id: "22", channel_id: "33", connection_id: "abc",
 
 function fixture(options = {}) {
   const events = [], updates = [], connections = [], tracks = [];
-  let dispatch;
+  let dispatch, socket;
   class Socket extends EventEmitter {
     readyState = 1;
     constructor() {
       super();
+      socket = this;
       if (options.opening) {
         this.readyState = 0;
         queueMicrotask(() => options.opening(this));
@@ -80,7 +81,7 @@ function fixture(options = {}) {
     linger: 1, camera: options.camera, publish: options.publish, signal: options.signal,
     report(step) {
       events.push(step);
-      if (step === "sharing") options.during?.({ room, gateway, state, dispatch });
+      if (step === "sharing") options.during?.({ room, gateway, state, dispatch, socket });
     },
   });
   return { run, events, updates, connections, tracks };
@@ -180,6 +181,30 @@ test("gateway lost: no mutation on a new session or false leave confirmation", a
   await assert.rejects(f.run(), { message: "Failed: sharing, leave" });
   assert.equal(f.updates.length, 2);
   assert.deepEqual(f.events.slice(-3), ["destroy", "unpublish:local", "disconnect"]);
+});
+
+test("socket error after the first frame stops sharing without claiming a confirmed leave", async () => {
+  const frames = [];
+  let socket;
+  const f = fixture({
+    during(context) { socket = context.socket; },
+    async publish(room, camera) {
+      const video = await publishPattern(room, camera);
+      return {
+        ...video,
+        frame(index) {
+          video.frame(index);
+          frames.push(index);
+          if (index === 0) socket.emit("error", new Error("private transport detail"));
+        },
+      };
+    },
+  });
+  await assert.rejects(f.run(), { message: "Failed: sharing, leave" });
+  assert.deepEqual(frames, [0]);
+  assert.deepEqual(f.events, ["connected", "sharing", "destroy", "unpublish:local", "disconnect"]);
+  assert.deepEqual(f.updates.map(d => d.self_stream), [false, true]);
+  assert.doesNotThrow(() => socket.emit("error", new Error("late socket error")));
 });
 
 test("missing leave confirmation is reported", async () => {
