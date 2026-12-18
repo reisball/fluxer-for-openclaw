@@ -299,6 +299,25 @@ test("delivers only opted-in wire reaction additions from a READY shard without 
   assert.equal(reactions.length, 2);
 });
 
+test("approval reviewers must be human guild members or the sole human DM recipient", async t => {
+  let user: object = { id: "40" };
+  const { promise } = setup(t, { onPrivacyRead(url) {
+    if (url.endsWith("/guilds/11/members/40")) return Response.json({ user });
+    if (url.endsWith("/channels/22")) return Response.json({ id: "22", type: 1, recipients: [user] });
+    return new Response(null, { status: 404 });
+  } });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  for (const guild of ["11", undefined]) {
+    user = { id: "40" };
+    assert.equal(await transport.isHumanReviewer("22", guild, "40"), true);
+    for (user of [{ id: "40", bot: true }, { id: "40", system: true }, { id: "41" }, {}]) {
+      assert.equal(await transport.isHumanReviewer("22", guild, "40"), false);
+    }
+  }
+});
+
 test("sends a DM menu reply and delivers single and batched additions without guild scope", async (t) => {
   const reactions: FluxerReaction[] = [];
   const channelUrl = origin + "/api/v1/channels/22";
