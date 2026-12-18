@@ -18,6 +18,7 @@ import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.
 import { createBotLoopGuard } from "./bot-loop.ts";
 import { assertNoDmReplyMarker, createDmReplyAuthority, dmSendDenied, type PrepareSend } from "./dm-reply-authority.ts";
 import { establishedDms } from "./established-dms.ts";
+import { createApprovalReactions, supportsApprovalReactions } from "./approval-reactions.ts";
 import { fluxerApprovals } from "./approvals.ts";
 import { accountStatus, describeAccount } from "./account-status.ts";
 import { doctor, security } from "./access-policy.ts";
@@ -53,7 +54,9 @@ function parseMessageMutation({ action, params, toolContext }: ChannelMessageAct
 }
 
 type CommunityTurn = Parameters<NonNullable<FluxerCommandIngress["onAdmittedCommunityDispatch"]>>[0];
+let reactionApprovalsSupported = false;
 type AccountRun = {
+  reactions?: ReturnType<typeof createApprovalReactions>;
   account: Account;
   transport?: Transport;
   ready: boolean;
@@ -218,7 +221,7 @@ export const plugin = {
   },
   directory, resolver, doctor, security,
   pairing: { idLabel: "Fluxer user ID" },
-  approvalCapability: fluxerApprovals(id => accountRuns.get(id)?.dmReplies),
+  approvalCapability: fluxerApprovals(id => accountRuns.get(id)?.dmReplies, id => accountRuns.get(id)),
   config: {
     listAccountIds,
     defaultAccountId: (cfg: unknown) => {
@@ -356,7 +359,9 @@ export const plugin = {
             }
             log("warn", event === "fluxer_gateway_error" ? event : "transport_event_failed");
           },
-          onReaction: (reaction) => menus?.react(reaction),
+          onReaction: async reaction => {
+            await Promise.all([menus?.react(reaction), state.reactions?.react(reaction)]);
+          },
           onMessage: (msg) => {
             if (enqueue) enqueue(msg);
             else if (startupMessages.length < 32) startupMessages.push(msg);
@@ -380,6 +385,10 @@ export const plugin = {
           },
         });
         state.transport = run;
+        if (reactionApprovalsSupported) {
+          state.reactions = createApprovalReactions(ctx, run,
+            () => state.ready && !run.signal.aborted && accountRuns.get(accountId) === state);
+        }
         if (state.ready) setConnected(true);
         for (const msg of startupMessages.splice(0)) {
           // The transport isolates live handler errors per message; keep that
@@ -481,7 +490,13 @@ export const plugin = {
       const sources = voice ? [] : attachmentSources(payload);
       const outbound = await resolveOutboundTarget(ctx);
       if (!voice && !sources.length) {
-        return sendOutboundText({ ...ctx, text: payload.text ?? "" }, outbound);
+        const sent = await sendOutboundText({ ...ctx, text: payload.text ?? "" }, outbound);
+        const live = accountRuns.get(ctx.accountId ?? accountId);
+        if (live && live.transport === outbound.transport) {
+          void live.reactions?.delivered(payload, outbound.target, outbound.verifiedGuildId, sent.messageId)
+            .catch(() => { /* Never replay a delivered prompt because adding controls failed. */ });
+        }
+        return sent;
       }
       const { transport, target, outboundAttachmentSettings, voiceMediaLoadTimeoutSeconds, assertConnected, beforeSend } = outbound;
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, transport.signal]) : transport.signal;
@@ -724,6 +739,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
 
 export default defineChannelPluginEntry({
   id: channel, name: displayName, description: "Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.", plugin,
+  setRuntime(runtime) { reactionApprovalsSupported = supportsApprovalReactions(runtime?.version); },
   registerFull(api) {
     api.on("reply_payload_sending", async (event, ctx) => {
       if (event.kind !== "final" || event.channel !== channel || ctx.channelId !== channel ||

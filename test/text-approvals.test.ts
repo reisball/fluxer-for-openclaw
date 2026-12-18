@@ -46,7 +46,7 @@ test("native Fluxer text approvals", {
   const bind = await nativeFixture(sdkRoot);
   const { version } = JSON.parse(await readFile(join(sdkRoot, "package.json"), "utf8"));
   // Both November fixtures omit the conversation ID required for a safe decision.
-  const legacy = ["2026.11.12", "2026.11.33"].includes(version);
+  const legacy = /^(2026\.11\.|2026\.12\.[1-6](?:-|$))/.test(version);
   const setRegistry = await bind("runtime", "setActivePluginRegistry");
   const empty = await bind("registry-empty", "createEmptyPluginRegistry");
   const withGateway = await bind("approval-gateway-runtime-context", "withGatewayNativeApprovalRuntime");
@@ -162,6 +162,108 @@ test("native Fluxer text approvals", {
       await drained.promise;
       assert.deepEqual(seen, ["101", "103", "106", "102"]);
     });
+  });
+
+  await t.test("only hosts carrying the approval conversation may enable controls", async () => {
+    const { supportsApprovalReactions } = await import("../src/approval-reactions.ts");
+    for (const v of [undefined, "unknown", "2026.11.33", "2026.12.6", "2026.12.7-beta.1"]) {
+      assert.equal(supportsApprovalReactions(v), false);
+    }
+    assert.equal(supportsApprovalReactions(version), !legacy);
+  });
+
+  if (!legacy) for (const dm of [false, true]) await t.test("approval reactions: " + (dm ? "DM" : "community"), async t => {
+    const { createApprovalReactions } = await import("../src/approval-reactions.ts");
+    const { createDmReplyAuthority } = await import("../src/dm-reply-authority.ts");
+    const { fluxerApprovals } = await import("../src/approvals.ts");
+    const target = dm ? "77" : "22";
+    const guildId = dm ? undefined : "11";
+    const key = dm ? sessionKey : resolveAgentRoute({ cfg, channel, accountId: "default",
+      peer: { kind: "channel", id: target }, guildId }).sessionKey;
+    const controller = new AbortController();
+    const seeds: unknown[] = [];
+    let human = true;
+    let beforeReview: (() => void) | undefined;
+    const transport = {
+      signal: controller.signal, botId: "44", async isHumanReviewer() { beforeReview?.(); return human; },
+      async setOwnReaction(...args: unknown[]) {
+        seeds.push(args);
+        if (args[2] === "👍") throw new Error("no permission");
+      },
+    } as unknown as Transport;
+    const ctx = { cfg, account, channelRuntime: { routing: { resolveAgentRoute },
+      inbound: { ingress: { resolveStable: resolveStableChannelMessageIngress } } } };
+    const reactions = createApprovalReactions(ctx, transport, () => true);
+    const replies = createDmReplyAuthority(account, controller.signal, resolveStableChannelMessageIngress,
+      { remember() {}, participant: () => "33" }, () => assert.fail());
+    const communityTurns = new Map<string, { senderIsBot: boolean; sessionKey: string }>();
+    const end = dm ? replies.beginTurn({ target, anchor: "101", senderIsBot: false, senderId: "33",
+      requesterId: "33", agentId: "fixture", sessionKey: key })! : () => communityTurns.clear();
+    if (!dm) communityTurns.set(target, { senderIsBot: false, sessionKey: key });
+    const render = fluxerApprovals(() => replies, () => ({ communityTurns, reactions })).render!.exec!;
+    const destination = { source: "session" as const, to: target, channel, accountId: "default" };
+    const origin = { ...request.request, sessionKey: key, turnSourceTo: channel + ":" + target,
+      warningText: "inspect first" };
+    const prompt = (approvalId: string, persistent = false) => render.buildPendingPayload!({
+      cfg, target: destination, nowMs: Date.now(), request: { ...request, id: approvalId,
+        request: { ...origin, allowedDecisions: persistent ? ["allow-once", "allow-always", "deny"] : origin.allowedDecisions } },
+    })!;
+    const first = prompt(id);
+    assert.ok(first.text?.includes("echo fixture") && first.text.includes("inspect first"));
+    assert.ok(first.text.includes("/approve " + id + " deny"));
+    assert.match(first.text, /👍 Allow Once[\s\S]*👎 Deny/);
+    assert.doesNotMatch(first.text, /♾|allow-always/);
+    if (dm) assert.ok(replies.resolveSend(cfg, target, undefined, first));
+    await reactions.delivered(first, "999", guildId, "300");
+    await reactions.delivered({ ...first, text: "changed" }, target, guildId, "301");
+    await createApprovalReactions(ctx, transport, () => true).delivered(first, target, guildId, "302");
+    await reactions.delivered(first, target, guildId, "303");
+    await reactions.delivered(first, target, guildId, "304");
+    assert.deepEqual(seeds, ["👍", "👎"].map(e => [target, "303", e, false]));
+    const other = "98765432-2222-4444-8888-0123456789ab";
+    await reactions.delivered(prompt(other, true), target, guildId, "305");
+    assert.deepEqual(seeds.slice(2), ["👍", "♾️", "👎"].map(e => [target, "305", e, false]));
+    const third = "98765432-2222-4444-8888-0123456789ac";
+    await reactions.delivered(prompt(third), target, guildId, "306");
+    const fourth = "98765432-2222-4444-8888-0123456789ad";
+    await reactions.delivered(prompt(fourth), target, guildId, "307");
+    end();
+    const click = { channelId: target, guildId, userId: "33", messageId: "303", emoji: "👍" };
+    const calls: unknown[] = [];
+    await withGateway({ async request(method: string, params: unknown) {
+      calls.push({ method, params });
+      return { ok: true };
+    } }, async () => {
+      for (const change of [{ messageId: "304" }, { channelId: "999" }, { guildId: "88" }, { userId: "34" },
+        { userId: "44" }, { userId: "35" }, { emoji: "♾️" }, { emoji: "1️⃣" }]) await reactions.react({ ...click, ...change });
+      human = false;
+      await reactions.react(click);
+      human = true;
+      setRuntimeConfigSnapshot({ ...cfg, commands: { ...cfg.commands, text: false } });
+      try { await reactions.react(click); } finally { setRuntimeConfigSnapshot(cfg); }
+      assert.equal(calls.length, 0);
+      await Promise.all([reactions.react(click), reactions.react(click)]);
+      await reactions.react({ ...click, emoji: "👎" });
+      await reactions.react({ ...click, messageId: "305", emoji: "♾️" });
+      const reviewer = { channel, accountId: "default", senderId: "33", conversationId: channel + ":" + target };
+      assert.deepEqual(calls, [
+        { method: "approval.resolve", params: { id, kind: "exec", decision: "allow-once", reviewer } },
+        { method: "approval.resolve", params: { id: other, kind: "exec", decision: "allow-always", reviewer } },
+      ]);
+      // Core can also settle a prompt via /approve or another review surface.
+      beforeReview = () => {
+        render.buildResolvedPayload!({ cfg, target: destination,
+          resolved: { id: fourth, request: origin, decision: "deny", ts: Date.now() } });
+      };
+      await reactions.react({ ...click, messageId: "307" });
+      beforeReview = undefined;
+      await reactions.react({ ...click, messageId: "307" });
+      assert.equal(calls.length, 2);
+      t.mock.method(Date, "now", () => request.expiresAtMs);
+      await reactions.react({ ...click, messageId: "306" });
+      assert.equal(calls.length, 2);
+    });
+    controller.abort();
   });
 
   await t.test("only the current DM turn can receive its own forwarded exec prompt", async () => {
