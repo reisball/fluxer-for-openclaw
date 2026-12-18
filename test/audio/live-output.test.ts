@@ -119,7 +119,7 @@ test("speech failure reports a neutral notice, never the private answer", async 
   }
 });
 
-for (const scenario of ["normal", "queued", "slow", "changed"] as const)
+for (const scenario of ["normal", "queued", "slow", "changed", "reroute", "staging"] as const)
 test("a new question interrupts a live reply: " + scenario, { timeout: 10000 }, async t => {
   const mediaUrl = await speechFile(t);
   const p = pipeline();
@@ -129,7 +129,13 @@ test("a new question interrupts a live reply: " + scenario, { timeout: 10000 }, 
   const events: string[] = [];
   const done = Promise.withResolvers<void>();
   let config = p.ctx.cfg;
-  if (scenario === "changed") {
+  const reload = ["changed", "reroute", "staging"].includes(scenario);
+  if (scenario === "reroute") {
+    const resolve = p.ctx.channelRuntime.routing.resolveAgentRoute;
+    p.ctx.channelRuntime.routing.resolveAgentRoute = () => config === p.ctx.cfg
+      ? resolve() : { ...resolve(), sessionKey: "agent:voice-agent:main" };
+  }
+  if (reload) {
     const old = process.env.FLUXER_BOT_TOKEN;
     process.env.FLUXER_BOT_TOKEN = "test-hidden";
     t.after(() => { if (old === undefined) delete process.env.FLUXER_BOT_TOKEN; else process.env.FLUXER_BOT_TOKEN = old; });
@@ -150,8 +156,9 @@ test("a new question interrupts a live reply: " + scenario, { timeout: 10000 }, 
         if (!policy.decision.pending) check.resolve();
       };
       if (mixed) enqueue({ ...voice, id: "102", voiceMessage: { attachment: {} } } as any);
-      if (scenario === "changed") config = { ...config };
+      if (reload && scenario !== "staging") config = { ...config };
       emit(clip);
+      if (scenario === "staging") queueMicrotask(() => { config = { ...config }; });
       assert.ok(policy.decision.pending || policy.decision.superseded);
       if (scenario === "slow") {
         await started.promise;
@@ -186,7 +193,7 @@ test("a new question interrupts a live reply: " + scenario, { timeout: 10000 }, 
   emit(clip);
   await done.promise;
   assert.deepEqual(events, ["read 1", "turn 1", "play",
-    ...(scenario === "changed" ? ["discard", "read 2"] : scenario === "slow" ? ["read 2"] : ["read 2", "discard"]),
+    ...(reload ? ["discard", "read 2"] : scenario === "slow" ? ["read 2"] : ["read 2", "discard"]),
     ...(mixed ? ["read 3", "turn 2", "turn 3"] : ["turn 2"]) ]);
 });
 

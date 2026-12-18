@@ -106,13 +106,15 @@ export function liveIngress(transport: Transport, account: Account, current: () 
             if (!item) return;
             // Bind to this clip's stop signal only once its own turn starts.
             // A new config snapshot alone does not invalidate the transcript.
-            if (turn.aborted || !sameRoute(scope, item)) {
+            if (turn.aborted) {
               item.controller.abort();
               return Promise.resolve(undefined);
             }
             const listener = addAbortListener(turn, () => item.controller.abort());
             void item.text.then(() => listener[Symbol.dispose]());
-            return item.text;
+            // Never forward an earlier session's text to a new route. A
+            // deferred read (null) carries no text and still needs admission.
+            return sameRoute(scope, item) ? item.text : item.text.then(value => value === null ? null : undefined);
           },
           async play(pcm, turn, policy) {
             const active = AbortSignal.any([signal, turn]);

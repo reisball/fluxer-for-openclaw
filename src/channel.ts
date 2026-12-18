@@ -1148,7 +1148,7 @@ async function dispatchInboundTurn(
           reason = "empty";
           const cached = prepared ? await untilAborted(abortSignal, () => prepared) : null;
           transcript = cached === null
-            ? await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber, true)
+            ? await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber, true, live ? assertCommandCurrent : undefined)
             : cached;
         }
       }
@@ -1483,16 +1483,16 @@ async function dispatchInboundTurn(
                   // while this serial turn waits on audio. Do not start a
                   // second agent dispatch or transcribe that clip twice.
                   const unwatch = policy.mode === "pause" ? live.watch?.(voiceScope, async (bytes, lifetime) => {
-                    try { assertCommandCurrent(); }
-                    catch (error) {
+                    try {
+                      assertCommandCurrent();
+                      return await transcribeVoice(accountId, { format: "wav", bytes }, cfg, route,
+                        peer.kind, lifetime, transcriber, true, assertCommandCurrent);
+                    } catch (error) {
                       // No provider was invoked. Retire the stale playback
                       // and let this clip's own fresh admission do the read.
                       if (error instanceof InboundConfigChangedError) return null;
                       throw error;
                     }
-                    lifetime.throwIfAborted();
-                    return transcribeVoice(accountId, { format: "wav", bytes }, cfg, route,
-                      peer.kind, lifetime, transcriber, true);
                   }, abortSignal, decision) : undefined;
                   try {
                     const result = await live.play(wav.subarray(44), abortSignal, { ...policy, decision });
