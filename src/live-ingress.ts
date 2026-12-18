@@ -1,4 +1,5 @@
-import { liveTurns, type Scope } from "./live-floor.ts";
+import { addAbortListener } from "node:events";
+import { liveTurns, sameRoute, type Scope } from "./live-floor.ts";
 import type { Play } from "./live-playback.ts";
 import { behaviorOverrides } from "./behavior.ts";
 import { randomBytes } from "node:crypto";
@@ -12,7 +13,7 @@ export type LiveInput = {
   play?: Play;
   admitted?(): void;
   watch?: ReturnType<typeof liveTurns>["watch"];
-  prepared?(scope: Scope): Promise<string | undefined> | undefined;
+  prepared?(scope: Scope, turn: AbortSignal): Promise<string | undefined> | undefined;
   take(): Buffer | undefined;
 };
 type Call = { signal: AbortSignal; listen: Listen; play?: Play };
@@ -100,11 +101,18 @@ export function liveIngress(transport: Transport, account: Account, current: () 
           signal, startedAt: clip.startedAt, durationMs: clip.durationMs,
           admitted: () => turns.admitted(id),
           watch: turns.watch,
-          prepared(scope) {
+          prepared(scope, turn) {
             const item = pending.get(id)?.prepared;
-            if (item && item.cfg === scope.cfg && item.sessionKey === scope.sessionKey && item.agentId === scope.agentId) {
-              return item.text;
+            if (!item) return;
+            // Bind to this clip's stop signal only once its own turn starts.
+            // A new config snapshot alone does not invalidate the transcript.
+            if (turn.aborted || !sameRoute(scope, item)) {
+              item.controller.abort();
+              return Promise.resolve(undefined);
             }
+            const listener = addAbortListener(turn, () => item.controller.abort());
+            void item.text.then(() => listener[Symbol.dispose]());
+            return item.text;
           },
           async play(pcm, turn, policy) {
             const active = AbortSignal.any([signal, turn]);

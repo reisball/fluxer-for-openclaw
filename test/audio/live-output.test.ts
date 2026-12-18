@@ -1,3 +1,4 @@
+import { SpeechDecision } from "../../src/live-floor.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { liveIngress } from "../../src/live-ingress.ts";
@@ -165,3 +166,59 @@ test("a new question interrupts a live reply, reuses transcription and dispatche
   await done.promise;
   assert.deepEqual(events, ["read 1", "turn 1", "play", "read 2", "discard", "turn 2"]);
 });
+
+test("read-ahead cannot overtake an earlier queued voice note", async t => {
+  const p = pipeline();
+  t.after(() => p.controller.abort());
+  const release = Promise.withResolvers<void>();
+  t.after(release.resolve);
+  const started = Promise.withResolvers<void>();
+  p.ctx.channelRuntime.inbound.dispatch = async () => { started.resolve(); await release.promise; };
+  const enqueue = createInboundQueue(p.ctx, p.transport, p.log, () => false);
+  enqueue({ ...voice, text: "hello" });
+  await started.promise;
+  enqueue({ ...voice, id: "102", voiceMessage: { attachment: {} } } as any);
+  let admitted = false;
+  const live = { startedAt: 1, durationMs: 1000, signal: p.controller.signal, take: () => wav,
+    admitted() { admitted = true; } };
+  enqueue({ ...voice, id: "103", voiceMessage: { live } });
+  assert.equal(admitted, false);
+});
+
+for (const scenario of ["reload", "stop"] as const) {
+  test("prepared transcript follows the active clip across " + scenario, async t => {
+    const p = pipeline();
+    t.after(() => p.controller.abort());
+    p.account.browserShare = { enabled: true, guildId: "11", channelId: "22", liveSpeakerId: "33" };
+    let emit, live;
+    const call = { signal: p.controller.signal, listen(_id, _signal, send) { emit = send; } };
+    const receive = liveIngress(p.transport, p.account, () => p.account, () => call,
+      msg => { live = msg.voiceMessage!.live!; }, assert.fail)!;
+    receive({ ...voice, mentionedIds: ["44"], text: "<@44> /listen" });
+    emit({ startedAt: 1, durationMs: 1000, bytes: wav });
+    live.admitted();
+    const scope = { agentId: "voice-agent", sessionKey: "channel:22", cfg: {} };
+    const read = Promise.withResolvers<string>();
+    const started = Promise.withResolvers<AbortSignal>();
+    const previous = new AbortController();
+    const unwatch = live.watch(scope, (_bytes, signal) => {
+      started.resolve(signal);
+      return read.promise;
+    }, previous.signal, new SpeechDecision());
+    const provider = await started.promise;
+    unwatch();
+    previous.abort();
+    const current = new AbortController();
+    if (scenario === "reload") read.resolve("hello");
+    const prepared = live.prepared(scenario === "reload" ? { ...scope, cfg: {} } : scope, current.signal);
+    assert.ok(prepared);
+    assert.equal(provider.aborted, false);
+    if (scenario === "stop") {
+      current.abort();
+      assert.equal(provider.aborted, true);
+      assert.equal(p.controller.signal.aborted, false);
+      read.resolve("hello");
+    }
+    await prepared;
+  });
+}

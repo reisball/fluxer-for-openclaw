@@ -18,9 +18,12 @@ export function isNewQuestion(text: string) {
 
 // One instance per listening connection. Only admitted clips participate.
 // Serial lookahead shares one transcription with normal, ordered dispatch.
-type ReadAhead = (bytes: Buffer) => Promise<string | undefined>;
-type Pending = { admitted?: boolean; bytes: Buffer; prepared?: Scope & { text: Promise<string | undefined> } };
-export type Scope = { cfg: unknown; sessionKey: string; agentId: string };
+type ReadAhead = (bytes: Buffer, signal: AbortSignal) => Promise<string | undefined>;
+type Pending = { admitted?: boolean; bytes: Buffer; prepared?: Scope & { controller: AbortController; text: Promise<string | undefined> } };
+export type Scope = { sessionKey: string; agentId: string };
+export function sameRoute(a: Scope, b: Scope) {
+  return a.agentId === b.agentId && a.sessionKey === b.sessionKey;
+}
 export function liveTurns(signal: AbortSignal) {
   const clips = new Map<string, Pending>();
   let observe: ((clip: Pending) => void) | undefined;
@@ -30,23 +33,25 @@ export function liveTurns(signal: AbortSignal) {
     clips,
     admitted(id: string) {
       const clip = clips.get(id);
-      if (clip) { clip.admitted = true; observe?.(clip); }
+      if (clip && !clip.admitted) { clip.admitted = true; observe?.(clip); }
     },
     watch(scope: Scope, read: ReadAhead, turn: AbortSignal, decision: SpeechDecision) {
       const inspect = (clip: Pending) => {
         if (!clip.admitted || turn.aborted || signal.aborted) return;
         if (clip.prepared) {
-          decision.inspect(clip.prepared.text);
+          if (sameRoute(scope, clip.prepared)) decision.inspect(clip.prepared.text);
           return;
         }
+        const controller = new AbortController();
+        const lifetime = AbortSignal.any([signal, controller.signal]);
         const text = chain.then(async () => {
           // This is the next turn's audio. Revoking the listening session
           // cancels it; stopping the previous answer does not.
-          if (signal.aborted) return;
-          return read(clip.bytes);
+          if (lifetime.aborted) return;
+          return read(clip.bytes, lifetime);
         }).catch(() => undefined);
         chain = text.then(() => {});
-        clip.prepared = { ...scope, text };
+        clip.prepared = { ...scope, text, controller };
         decision.inspect(text);
       };
       observe = inspect;

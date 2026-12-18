@@ -551,7 +551,9 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
   signal: AbortSignal,
   consume: (message: T, diagnostic: InboundDiagnostic) => Promise<void | "retry">,
   report: (level: "warn" | "error", event: string, details?: FailureFields) => void,
-  { rememberDropped = false } = {},
+  { rememberDropped = false, onWaiting }: {
+    rememberDropped?: boolean; onWaiting?: (waiting: readonly T[]) => void;
+  } = {},
 ) {
   const waiting: T[] = [];
   const seen = new Set<string>();
@@ -562,6 +564,7 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
     try {
       while (!signal.aborted && waiting.length) {
         const message = waiting.shift()!;
+        onWaiting?.(waiting);
         const diagnostic = new InboundDiagnostic();
         try {
           if (await consume(message, diagnostic) === "retry") seen.delete(message.id);
@@ -591,6 +594,7 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
     }
     remember(message.id);
     waiting.push(message);
+    onWaiting?.(waiting);
     void drain();
     return "queued";
   };
@@ -817,7 +821,20 @@ export function createInboundQueue(
         return () => { if (active === current) active = undefined; };
       }, isStop, ctx.cfg, diagnostic);
   }
-  const dispatch = createQueue(transport.signal, consume, log);
+  const dispatch = createQueue(transport.signal, consume, log, {
+    onWaiting(waiting) {
+      // Only a contiguous run of live clips from one listening connection
+      // can share the account transcription slot ahead of ordered dispatch.
+      let session: AbortSignal | undefined;
+      for (const message of waiting) {
+        if (!message.voiceMessage) continue;
+        const live = message.voiceMessage.live;
+        if (!live || (session && session !== live.signal)) break;
+        session = live.signal;
+        live.admitted?.();
+      }
+    },
+  });
   // Cancel this dispatch through its own SDK signal, never through a host-wide session stop.
   const stop = createQueue(transport.signal, async ({ message, target }: {
     id: string; message: FluxerMessage; target?: ActiveTurn;
@@ -869,9 +886,7 @@ export function createInboundQueue(
     if (isApprovalDecision(message, cfg, body)) {
       return approvals(message);
     }
-    const result = dispatch(message);
-    if (result === "queued") message.voiceMessage?.live?.admitted?.();
-    return result;
+    return dispatch(message);
   }
   // A slow turn must not let unadmitted DMs consume the community's dispatch
   // capacity. Bound SDK admission/pairing separately from admitted turns.
@@ -1117,7 +1132,7 @@ async function dispatchInboundTurn(
     channelIngress = refreshed.channelIngress;
     return true;
   };
-  const voiceScope = { cfg, agentId: route.agentId, sessionKey: route.sessionKey };
+  const voiceScope = { agentId: route.agentId, sessionKey: route.sessionKey };
   let transcript: string | undefined;
   if (message.voiceMessage) {
     diagnostic.stage = "voice_input";
@@ -1127,7 +1142,7 @@ async function dispatchInboundTurn(
       if (cfg.tools?.media?.audio?.enabled !== false && (live || message.voiceMessage.attachment)) {
         diagnostic.stage = "voice_download";
         failure = "voice_download_failed";
-        const prepared = live?.prepared?.(voiceScope);
+        const prepared = live?.prepared?.(voiceScope, abortSignal);
         const bytes = live?.take();
         if (live && !bytes) return;
         const audio = bytes ? { format: "wav" as const, bytes } : await transport.downloadVoice(message, abortSignal);
@@ -1470,11 +1485,11 @@ async function dispatchInboundTurn(
                   // The same consenting speaker can finish a new question
                   // while this serial turn waits on audio. Do not start a
                   // second agent dispatch or transcribe that clip twice.
-                  const unwatch = policy.mode === "pause" ? live.watch?.(voiceScope, async bytes => {
+                  const unwatch = policy.mode === "pause" ? live.watch?.(voiceScope, async (bytes, lifetime) => {
                     assertCommandCurrent();
-                    live.signal.throwIfAborted();
+                    lifetime.throwIfAborted();
                     return transcribeVoice(accountId, { format: "wav", bytes }, cfg, route,
-                      peer.kind, live.signal, transcriber, true);
+                      peer.kind, lifetime, transcriber, true);
                   }, abortSignal, decision) : undefined;
                   try {
                     const result = await live.play(wav.subarray(44), abortSignal, { ...policy, decision });
