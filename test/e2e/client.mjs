@@ -38,11 +38,24 @@ export async function client(env, key, role = "viewer") {
   }
   await guard();
   async function rows() {
-    return articles.evaluateAll(list => list.map(a => ({
-      id: a.id.split("-").at(-1),
-      text: (a.querySelector('[class*=messageContent] [class*=markup]')?.innerText ?? "")
-        .replace(/\s*\(bearbeitet\)\s*$/, "").trim(),
-    })));
+    return articles.evaluateAll(list => list.map(a => {
+      const body = a.querySelector('[class*=messageContent] [class*=markup]');
+      let text = body?.innerText ?? "";
+      // Keycap images have no innerText. Only augment plain, visible menu
+      // lines when their DOM text agrees with the rendered layout.
+      if (body && body.textContent === text && body.querySelector("img")) {
+        const copy = body.cloneNode(true);
+        const originals = body.querySelectorAll("img");
+        copy.querySelectorAll("img").forEach((img, i) => {
+          if (/^(?:[1-9]\uFE0F?\u20E3|🔟)$/u.test(img.alt) && originals[i].checkVisibility()) img.replaceWith(img.alt);
+        });
+        text = copy.textContent;
+      }
+      return {
+        id: a.id.split("-").at(-1),
+        text: text.replace(/\s*\(bearbeitet\)\s*$/, "").trim(),
+      };
+    }));
   }
 
   const article = id => {
@@ -84,7 +97,7 @@ export async function client(env, key, role = "viewer") {
           const id = a.id.split("-").at(-1);
           if (!/^\d+$/.test(id) || BigInt(id) <= BigInt(last)) continue;
           const text = a.querySelector('[class*=messageContent] [class*=markup]')?.innerText?.trim();
-          if (text && frames.length < 500 && (frames.at(-1)?.text !== text || frames.at(-1)?.id !== id)) frames.push({ id, text });
+          if (text && frames.length < 500 && (frames.at(-1)?.text !== text || frames.at(-1)?.id !== id)) frames.push({ id, text, author: a.getAttribute("data-flx-author-id") });
         }
       });
       observer.observe(globalThis.document.body, { childList: true, characterData: true, subtree: true });
@@ -134,9 +147,16 @@ export async function client(env, key, role = "viewer") {
       await page.reload();
       await article(input.id).waitFor();
       await article(reply.id).waitFor();
+      // A cached working card may be painted before refreshed history.
+      await until(async () => (await rows()).some(r => r.id === reply.id && r.text === reply.text), 5000);
       assert.deepEqual(await check(), reply);
     }
-    return { input: input.id, reply, frames: frames.filter(r => r.id !== input.id) };
+    // The local optimistic input can have a temporary ID. Exclude only
+    // a single vanished copy with the exact current sender and input.
+    const candidates = frames.filter(r => r.id !== input.id && r.id !== reply?.id);
+    const temporary = new Set(candidates.map(r => r.id));
+    const ownCopy = temporary.size === 1 && candidates.every(r => r.author === user && clean(r.text) === clean(expected));
+    return { input: input.id, reply, frames: frames.filter(r => r.id !== input.id && !(ownCopy && temporary.has(r.id))) };
   }
 
   async function react(message, emoji, confirm, validate = () => true) {
