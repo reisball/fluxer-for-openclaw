@@ -314,10 +314,12 @@ test("owner commands use the same configured account, session and optional tool 
     assert.equal(input.agentId, ctx.agentId);
     assert.equal(input.sessionKey, ctx.sessionKey);
     assert.equal(input.args.accountId, ctx.accountId);
+    assert.match(input.args.expectedDestination, /^[a-f0-9]{64}$/);
     assert.deepEqual(authority.scopes, ["operator.admin"]);
     assert.equal(authority.dispatchAuthority.assertCurrent, ctx.assertOwnerCurrent);
     actions.push(input.args.action);
     const tool = factory.create({ ...ctx, messageChannel: channel, agentAccountId: ctx.accountId, assertInvocationCurrent: noop });
+    await assert.rejects(tool.execute("id", { ...input.args, expectedDestination: "other" }), /destination changed/);
     return { ok: true, output: await tool.execute("id", input.args) };
   });
   assert.deepEqual([...routes.keys()], ["join", "share", "unshare", "leave"]);
@@ -346,7 +348,9 @@ test("voice commands reject unauthorized, stale, misrouted and malformed calls w
     calls++;
     throw new Error("private ticket");
   });
-  for (const override of [{ senderIsOwner: false }, { isAuthorizedSender: false }, { channel: "matrix" },
+  const previous = structuredClone(config);
+  previous.channels[channel].browserShare.channelId = "33";
+  for (const override of [{ config: previous }, { senderIsOwner: false }, { isAuthorizedSender: false }, { channel: "matrix" },
     { sessionKey: "" }, { accountId: "other" }, { agentId: "other" }, { args: "https://example.org" },
     { config: { commands: { text: false } } }, { assertOwnerCurrent: undefined },
     { assertOwnerCurrent() { throw new Error("expired"); } }]) {

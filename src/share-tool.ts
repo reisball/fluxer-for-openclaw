@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { AnyAgentTool, OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { jsonResult } from "openclaw/plugin-sdk/channel-actions";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -21,6 +22,12 @@ function settings(account: Account, agentId: string): ShareConfig | undefined {
   return { enabled: true, agentId, guildId: value.guildId!, channelId: value.channelId, mediaOrigin: value.mediaOrigin };
 }
 
+// A command can cross a Gateway reload before tools.invoke reaches this factory.
+// This is a precondition on the configured destination, never a routing override.
+function destination(account: Account, policy: ShareConfig) {
+  return createHash("sha256").update(JSON.stringify([account.origin, policy])).digest("hex");
+}
+
 export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string) => Run | undefined,
   bridge = browserBridge) {
   registerShareCommands(api);
@@ -42,18 +49,22 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
         parameters: {
           type: "object", additionalProperties: false, required: ["action"],
           properties: { action: { type: "string", enum: ["join", "start", "status", "stop", "leave"] },
-            accountId: { type: "string", enum: ids } },
+            accountId: { type: "string", enum: ids },
+            expectedDestination: { type: "string", description: "Internal command precondition. Omit for agent calls." } },
         } as AnyAgentTool["parameters"],
         async execute(_id: string, args: unknown, abort?: AbortSignal) {
           ctx.assertInvocationCurrent();
           abort?.throwIfAborted();
-          const { action, accountId = ids.length === 1 ? ids[0] : undefined } =
-            args as { action?: string; accountId?: string };
+          const { action, expectedDestination, accountId = ids.length === 1 ? ids[0] : undefined } =
+            args as { action?: string; accountId?: string; expectedDestination?: string };
           if (!accountId || !ids.includes(accountId)) throw new Error("Choose a configured Fluxer share account");
           const run = lookup(accountId);
           const transport = run?.transport;
           const policy = run && settings(run.account, agentId);
           if (!run?.ready || !transport?.voiceGateway || !policy) throw new Error("Fluxer share unavailable");
+          if (expectedDestination !== undefined && expectedDestination !== destination(run.account, policy)) {
+            throw new Error("Fluxer voice destination changed");
+          }
           const current = () => {
             const account = resolveChannelAccount(config(), accountId);
             if (lookup(accountId) !== run || !run.ready || transport.signal.aborted ||
@@ -138,12 +149,17 @@ export function registerShareCommands(api: OpenClawPluginApi, invoke?: Invoke) {
         try {
           const dispatch = invoke ?? (await import("openclaw/plugin-sdk/agent-harness-runtime")).callGatewayTool;
           const config = getRuntimeConfigSnapshot() ?? api.config;
-          const policy = settings(resolveChannelAccount(config, accountId), agentId);
+          const account = resolveChannelAccount(ctx.config, accountId);
+          const policy = settings(account, agentId);
           if (!policy || config.gateway?.mode === "remote" || process.env.OPENCLAW_GATEWAY_URL?.trim()) return unavailable;
+          const expectedDestination = destination(account, policy);
+          const active = resolveChannelAccount(config, accountId);
+          const currentPolicy = settings(active, agentId);
+          if (!currentPolicy || expectedDestination !== destination(active, currentPolicy)) return unavailable;
           assertOwnerCurrent();
           // Let the host build and authorize the same optional tool as for an agent turn.
           const reply = await dispatch("tools.invoke", { timeoutMs: 55000 }, {
-            name, sessionKey, agentId, args: { accountId, action },
+            name, sessionKey, agentId, args: { accountId, action, expectedDestination },
           }, { scopes: ["operator.admin"], dispatchAuthority: { version: 2, assertCurrent: assertOwnerCurrent } }) as {
             ok?: boolean; output?: { details?: { accountId?: string; channelId?: string; phase?: string } };
           };
