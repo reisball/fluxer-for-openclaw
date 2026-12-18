@@ -67,7 +67,7 @@ See [streaming](../../docs/streaming.md) for settings. Keep prompts and
 answers in a single message; allow roughly 3,600 characters for previews.
 For **dm**, the client must expose a zstd-stream READY event identifying
 the sole recipient. Unsupported formats block the run before sending.
-For **cards**, require a visible ✅ Session Status row; missing completion evidence blocks this check.
+For **cards**, require a visible 📊 ✅ Session Status tool row; missing completion evidence blocks this check.
 For **off**, neither the absence of a card nor a total call count proves
 successful session_status activity. Confirm that separately for the turn.
 This check stays BLOCKED even if later menu checks pass. A blocked or failed

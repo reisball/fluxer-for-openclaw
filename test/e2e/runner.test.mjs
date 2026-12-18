@@ -23,9 +23,10 @@ test('no false off pass from missing card alone', () => {
 });
 test('temporary bot card need not share the answer ID', () => {
   const reply = { id: '5', text: 'QA' };
-  const frame = { author: 'bot', id: '4', text: 'QA Working · ✅ Session Status' };
+  const frame = { author: 'bot', id: '4', text: 'QA Working\n📊 ✅ Session Status ×3' };
   const check = f => checkCard('cards', { frames: [f, { ...reply, author: 'bot' }], reply, input: '3' }, 'bot');
   check(frame);
+  assert.throws(() => check({ ...frame, text: "QA Working\n📊 ⏳ Session Status\n💬 ✅ Session Status pending" }), Blocked);
   assert.throws(() => check({ ...frame, text: "QA Working · Session Status failed" }), assert.AssertionError);
   assert.throws(() => check({ ...frame, text: "QA Working · Session Status" }), Blocked);
   assert.throws(() => check({ ...frame, author: 'user' }));

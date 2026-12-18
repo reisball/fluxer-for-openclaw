@@ -33,7 +33,7 @@ export function checkCard(key, { frames, reply, input }, bot) {
     assert.ok(rows.length, "Missing card");
     assert.ok(!rows.some(line => /failed|error|❌|⏸|⏹|⏭/i.test(line)), "Tool failed");
     assert.doesNotMatch(reply.text, /· 0 calls$/);
-    if (!rows.some(line => /✅\s+session[ _]status/i.test(line)))
+    if (!rows.some(line => /^📊 ✅ Session Status(?: ×[1-9]\d*)?$/.test(line.trim())))
       throw Object.assign(new MissingToolEvidence(), { input, reply: reply.id });
   } else {
     if (!frames.length || frames.some(f => f.id !== reply.id || f.text !== reply.text))
