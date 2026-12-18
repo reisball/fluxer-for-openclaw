@@ -79,7 +79,14 @@ try {
   assert.deepEqual(cfg.schema.properties.replyToMode, {
     type: "string", enum: ["off", "first", "all"],
   });
-  const { requireMention, ...dmFields } = legacyFields.behavior.properties;
+  const { requireMention, voice, ...dmFields } = legacyFields.behavior.properties;
+  assert.deepEqual(voice, {
+    type: "object", additionalProperties: false,
+    properties: {
+      stopShareWhenAlone: { type: "boolean" }, leaveWhenAlone: { type: "boolean" },
+      aloneTimeoutSeconds: { type: "integer", minimum: 0, maximum: 3600 },
+    },
+  });
   assert.deepEqual(legacyFields.dm, {
     type: "object", additionalProperties: false,
     properties: { behavior: { type: "object", additionalProperties: false, properties: dmFields } },
