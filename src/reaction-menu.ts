@@ -3,7 +3,7 @@ const pageSize = 8;
 
 export type MenuOwner = { scope?: "direct"; channelId: string; userId: string; sessionKey: string; sessionId: string; lifecycleRevision?: string };
 export type MenuChoice<T> = { label: string; value: T };
-type Selection<T> = { kind: "choose"; value: T } | { kind: "page"; index: number };
+export type Selection<T> = { kind: "choose"; value: T } | { kind: "page"; index: number };
 
 export function reactionMenuPage<T>(choices: readonly MenuChoice<T>[], index = 0) {
   const count = Math.ceil(choices.length / pageSize);
@@ -25,52 +25,7 @@ export function reactionMenuPage<T>(choices: readonly MenuChoice<T>[], index = 0
     "React to this message with the corresponding number."].filter(Boolean).join("\n") };
 }
 
-export function createReactionMenus<T, Context = undefined>(ttlMs = 120_000, now = Date.now) {
-  const active = new Map<string, { owner: MenuOwner; actions: ReadonlyMap<string, Selection<T>>; context?: Context; expiresAt: number }>();
-  let pending = 0;
-  function getActive(messageId: string) {
-    const menu = active.get(messageId);
-    if (menu && menu.expiresAt <= now()) {
-      active.delete(messageId);
-      return;
-    }
-    return menu;
-  }
-  function reserve(timeoutSeconds?: number) {
-    const t = now();
-    for (const [id, menu] of active) if (menu.expiresAt <= t) active.delete(id);
-    if (active.size + pending >= 256) return;
-    pending++;
-    let reserved = true;
-    function release() {
-      if (!reserved) return false;
-      reserved = false;
-      pending--;
-      return true;
-    }
-    return {
-      release,
-      add(messageId: string, owner: MenuOwner, actions: ReadonlyMap<string, Selection<T>>, context?: Context) {
-        if (!release()) return false;
-        active.set(messageId, { owner: { ...owner }, actions, context, expiresAt: now() + (timeoutSeconds === undefined ? ttlMs : timeoutSeconds * 1000) });
-        return true;
-      },
-    };
-  }
-  return {
-    reserve,
-    isActive(messageId: string) { return getActive(messageId) !== undefined; },
-    add(messageId: string, owner: MenuOwner, actions: ReadonlyMap<string, Selection<T>>, context?: Context) {
-      return reserve()?.add(messageId, owner, actions, context) ?? false;
-    },
-    claim(messageId: string, actor: { channelId: string; userId: string; emoji: string }, accept?: (context: Context) => boolean) {
-      const menu = getActive(messageId);
-      if (!menu) return;
-      if (menu.owner.channelId !== actor.channelId || menu.owner.userId !== actor.userId) return;
-      const selection = menu.actions.get(numbers.find(n => n.replaceAll("\uFE0F", "") === actor.emoji.replaceAll("\uFE0F", "")) ?? "");
-      if (!selection || (accept && (menu.context === undefined || !accept(menu.context)))) return;
-      active.delete(messageId);
-      return { owner: menu.owner, selection, ...(menu.context !== undefined ? { context: menu.context } : {}) };
-    },
-  };
+export function menuSelection<T>(actions: ReadonlyMap<string, Selection<T>>, emoji: string) {
+  const key = numbers.find(n => n.replaceAll("\uFE0F", "") === emoji.replaceAll("\uFE0F", ""));
+  return key && actions.get(key);
 }

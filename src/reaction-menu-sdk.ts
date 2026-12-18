@@ -1,3 +1,4 @@
+import type { ReactionEngine } from "./reaction-engine.ts";
 import {
   createLogger, dispatchFluxerMenuSelection, readFluxerCommandSession, recheckFluxerMenu, resolveAccount, textChunkLimit,
   type FluxerMenuRequest,
@@ -60,7 +61,7 @@ async function prepareSetting(cfg: Config, agentId: string, sessionKey: string, 
   };
 }
 
-export function createFluxerReactionMenus(ctx: any, transport: Transport, log: ReturnType<typeof createLogger>) {
+export function createFluxerReactionMenus(ctx: any, transport: Transport, log: ReturnType<typeof createLogger>, engine: ReactionEngine) {
   async function currentContext() {
     const { getRuntimeConfigSnapshot } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
     const cfg = getRuntimeConfigSnapshot() ?? ctx.cfg;
@@ -116,8 +117,7 @@ export function createFluxerReactionMenus(ctx: any, transport: Transport, log: R
 
   const controller = createReactionMenuController<FluxerMenuRequest>({
     signal: transport.signal,
-    botId: transport.botId,
-    addReaction: (channelId, messageId, emoji) => transport.setOwnReaction(channelId, messageId, emoji, false),
+    engine,
     async resolve(source, stage, interaction) {
       const result = await authorizedTarget(source, stage, interaction);
       if (!result) return;
@@ -244,6 +244,5 @@ export function createFluxerReactionMenus(ctx: any, transport: Transport, log: R
         return false;
       }
     },
-    react: controller.react,
   };
 }

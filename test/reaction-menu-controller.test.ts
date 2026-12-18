@@ -1,3 +1,4 @@
+import { createReactionEngine } from "../src/reaction-engine.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
@@ -11,13 +12,16 @@ function fixture(options: { count?: number; addReaction?: (emoji: string) => Pro
   const posts: string[] = [];
   const applied: string[] = [];
   const reactions: string[][] = [];
-  const controller = createReactionMenuController({
+  const engine = createReactionEngine({
     signal: abort.signal,
     botId: "99",
-    async addReaction(channelId, messageId, emoji) {
+    async setOwnReaction(channelId, messageId, emoji) {
       reactions.push([channelId, messageId, emoji]);
       await options.addReaction?.(emoji);
     },
+  });
+  const controller = createReactionMenuController({
+    signal: abort.signal, engine,
     async resolve(_, stage) {
       if (!allowed) return;
       const values = options.count ? Array.from({ length: options.count }, (_, i) => String(i)) :
@@ -31,7 +35,7 @@ function fixture(options: { count?: number; addReaction?: (emoji: string) => Pro
     async send(_, text) { posts.push(text); return String(posts.length + 100); },
     async apply(_, stage, value) { applied.push([stage.command, stage.provider, value].filter(Boolean).join(" ")); },
   });
-  return { ...controller, applied, posts, reactions, stop: () => abort.abort(),
+  return { ...controller, react: engine.react, applied, posts, reactions, stop: () => abort.abort(),
     revoke: () => { allowed = false; }, reset: () => { sessionId = "session-b"; } };
 }
 const reaction = { ...source, messageId: "101", emoji: "1️⃣" };

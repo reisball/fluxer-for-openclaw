@@ -1,3 +1,4 @@
+import { createReactionEngine } from "../src/reaction-engine.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
@@ -75,9 +76,10 @@ function fixture(replyToMode?: "off" | "first" | "all") {
   const transport: any = { botId: "99", signal: new AbortController().signal,
     async setOwnReaction(...args: unknown[]) { reactions.push(args); },
     async send(_channel: string, value: string, replyTo?: string) { links.push(replyTo); posts.push(value); return String(100 + posts.length); } };
+  const engine = createReactionEngine(transport);
   const menus = createFluxerReactionMenus({ cfg, account: resolveAccount(cfg), channelRuntime: {
     routing: { resolveAgentRoute: () => route },
-  } }, transport, (_level: string, event: string) => log.push(event));
+  } }, transport, (_level: string, event: string) => log.push(event), engine);
   return {
     notice, posts, links, requests, log, reactions, catalog, setUnavailable: () => { unavailable = true; },
     setRejected: () => { rejected = true; },
@@ -85,7 +87,7 @@ function fixture(replyToMode?: "off" | "first" | "all") {
     open: (name: "model" | "reasoning" | "verbose") => menus.onMenu({ replyToMode, timeoutSeconds: 120, name, route,
       message: { id: "1", channelId: "20", guildId: "10", senderId: "30",
         senderIsBot: false, text: "/" + name, mentionedIds: [] }, assertAuthorizedCurrent() {} }),
-    react: (messageId: string, emoji = "1️⃣") => menus.react({ messageId, emoji,
+    react: (messageId: string, emoji = "1️⃣") => engine.react({ messageId, emoji,
       channelId: "20", guildId: "10", userId: "30" }),
   };
 }

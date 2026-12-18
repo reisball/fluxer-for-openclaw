@@ -63,6 +63,8 @@ Each field inherits independently across [behavior scopes](behavior.md#behavior-
 
 If a number is missing, add the matching reaction yourself. The menu stays active even if Fluxer prevents the bot from adding reactions. In communities, check the bot's **Read Message History** and **Add Reactions** permissions.
 
+Menus and [exec approvals](approvals.md#respond-to-a-request) share reaction handling, not permissions. Numbers select options only on the matching menu page. An approval emoji cannot select a menu item, and a number cannot approve a command.
+
 Fluxer checks access and session state again on selection. In a DM, the requester still needs [DM access](direct-messages.md#incoming-dms) and command permission. A reaction never starts pairing.
 
 Available choices depend on OpenClaw and the selected model. A new session, locked model, missing catalog or unknown thinking levels can lead to a text response. Reopen the menu after a catalog change, configuration reload or reset. A reset during selection can apply the change to the new session.
