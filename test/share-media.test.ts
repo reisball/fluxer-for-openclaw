@@ -47,9 +47,17 @@ test("a local screen track shows changing JPEGs, preserves aspect ratio and repe
     assert.equal(options.source, rtc.TrackSource.SOURCE_SCREENSHARE);
     assert.equal(options.simulcast, false);
     const reader = new rtc.VideoStream(track).getReader();
+    let starting = true;
+    t.signal.addEventListener("abort", () => { void reader.cancel(); }, { once: true });
     async function expectFrame(input: Buffer | undefined, color: "red" | "blue") {
       await video.frame(input, noop);
-      const { value } = await reader.read();
+      // LiveKit can enqueue empty black frames before the first capture.
+      // Only discard these at startup. Never skip a frame after the first color.
+      let { value } = await reader.read();
+      while (starting && value && value.frame.data.subarray(0, value.frame.width * value.frame.height).every(v => v === 0)) {
+        ({ value } = await reader.read());
+      }
+      starting = false;
       assert.ok(value);
       const { width, height, data } = value.frame.convert(rtc.VideoBufferType.RGBA);
       assert.deepEqual([width, height], [1280, 720]);
