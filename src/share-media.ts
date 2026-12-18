@@ -3,8 +3,8 @@ import type { Bridge, Capture, Check } from "./share-call.ts";
 import { untilAborted } from "./abortable-wait.ts";
 
 const width = 1280, height = 720;
-type Client = { start(): void; stop(): void; request(method: string, params: object): Promise<any> };
-type Connect = (callbacks: { onHelloOk(): void; onConnectError(): void; onClose(): void }) => Client;
+type RequestBrowser = (method: "browser.request", options: { timeoutMs: number }, params: object,
+  authority: { scopes: ["operator.admin"]; signal: AbortSignal }) => Promise<any>;
 
 export function decodePacket(data: Buffer) {
   const size = data.readUInt32BE();
@@ -17,22 +17,21 @@ export function decodePacket(data: Buffer) {
   return jpeg;
 }
 
-// Tickets are bound to a persistent local operator client. Do not pass a URL,
+// Use the current tool invocation for both requests. Do not pass a URL,
 // profile, target, ticket or gateway address from the model into this adapter.
-export async function openCapture(url: string, connect: Connect, viewer: (url: string) => WebSocket,
+export async function openCapture(url: string, requestBrowser: RequestBrowser, viewer: (url: string) => WebSocket,
   signal: AbortSignal, check: Check, fail: () => void, sessionKey: string): Promise<Capture> {
-  const hello = Promise.withResolvers<void>();
   const first = Promise.withResolvers<void>();
   const lost = new AbortController();
   const startup = AbortSignal.any([signal, lost.signal, AbortSignal.timeout(15000)]);
   let socket: WebSocket | undefined, latest: Buffer | undefined;
-  let closed = false, ready = false, connected = false;
+  let closed = false, ready = false;
   function close() {
     if (closed) return;
     closed = true;
     latest = undefined;
     signal.removeEventListener("abort", close);
-    try { socket?.close(); } finally { client.stop(); }
+    socket?.close();
   }
   function stop() {
     if (closed) return;
@@ -40,25 +39,17 @@ export async function openCapture(url: string, connect: Connect, viewer: (url: s
     close();
     fail();
   }
-  const client = connect({
-    onHelloOk() {
-      if (connected) return stop();
-      connected = true;
-      hello.resolve();
-    },
-    onConnectError: stop, onClose: stop,
-  });
   const guard = () => { startup.throwIfAborted(); check(); };
   const request = (path: string, body: object) => {
     guard();
-    return client.request("browser.request", { method: "POST", path, query: { profile: "openclaw" }, target: "host", ...(path === "/tabs/open" ? { tabScope: { sessionKey } } : {}), body });
+    return requestBrowser("browser.request", { timeoutMs: 14000 }, {
+      method: "POST", path, query: { profile: "openclaw" }, target: "host",
+      ...(path === "/tabs/open" ? { tabScope: { sessionKey } } : {}), body,
+    }, { scopes: ["operator.admin"], signal: startup });
   };
   signal.addEventListener("abort", close, { once: true });
   try {
     return await untilAborted(startup, async () => {
-      guard();
-      client.start();
-      await hello.promise;
       const tab = await request("/tabs/open", { url: "about:blank", managedOnly: true });
       const targetId = tab?.targetId;
       if (tab?.resolvedProfile !== "openclaw" || typeof targetId !== "string" || !/^[0-9A-F]{32}$/.test(targetId)) {
@@ -99,13 +90,12 @@ export async function openCapture(url: string, connect: Connect, viewer: (url: s
 export function browserBridge(port: number, sessionKey: string): Bridge {
   return {
     async capture(signal, check, fail) {
-      const { GatewayClient } = await import("openclaw/plugin-sdk/gateway-runtime");
-      // Use the same Node transport as the Gateway client, with a bounded JPEG envelope.
+      const { callGatewayTool } = await import("openclaw/plugin-sdk/agent-harness-runtime");
+      // Only the frame viewer needs a persistent socket. Never retry with device credentials.
       const Viewer = createRequire(import.meta.url)("ws") as new (address: string, options: { maxPayload: number }) => WebSocket;
       const url = "ws://127.0.0.1:" + port;
-      return openCapture(url, callbacks => new GatewayClient({
-        url, clientName: "cli", mode: "cli", sharedStateMode: "read-only", scopes: ["operator.admin"], ...callbacks,
-      }), address => new Viewer(address, { maxPayload: 2100000 }), signal, check, fail, sessionKey);
+      return openCapture(url, callGatewayTool,
+        address => new Viewer(address, { maxPayload: 2100000 }), signal, check, fail, sessionKey);
     },
     async media(fail) {
       const rtc = await import("@livekit/rtc-node");

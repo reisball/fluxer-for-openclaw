@@ -173,7 +173,7 @@ for (const mode of ["success", "wrong tab", "wrong ticket", "early frame", "revo
   test("managed host tab: " + mode, async () => {
     let stopped = 0, failed = 0;
     const controller = new AbortController();
-    const socket: any = { close: noop };
+    const socket: any = { close: () => { stopped++; } };
     const viewer = address => {
       assert.match(address, /^ws:\/\/127\.0\.0\.1:18789\/browser\/screencast\?token=[a-f]{48}$/);
       queueMicrotask(() => {
@@ -183,21 +183,23 @@ for (const mode of ["success", "wrong tab", "wrong ticket", "early frame", "revo
       });
       return socket;
     };
-    const promise = openCapture("ws://127.0.0.1:18789", callbacks => ({
-      start: callbacks.onHelloOk, stop: () => { stopped++; },
-      async request(method, params) {
-        assert.equal(method, "browser.request");
-        assert.equal(params.target, "host");
-        assert.equal(params.query.profile, "openclaw");
-        if (params.path === "/tabs/open") {
-          assert.equal(params.tabScope.sessionKey, "agent:demo:main");
-          assert.deepEqual(params.body, { url: "about:blank", managedOnly: true });
-          return { targetId, resolvedProfile: "openclaw" };
-        }
-        assert.equal(params.body.targetId, targetId);
-        return { targetId, wsPath: mode === "wrong ticket" ? "//elsewhere" : "/browser/screencast?token=" + "a".repeat(48) };
-      },
-    }), viewer, controller.signal, noop, () => { failed++; }, "agent:demo:main");
+    const promise = openCapture("ws://127.0.0.1:18789", async (method, options, params, authority) => {
+      assert.equal(method, "browser.request");
+      assert.deepEqual(options, { timeoutMs: 14000 });
+      assert.deepEqual(authority.scopes, ["operator.admin"]);
+      assert.equal(authority.signal.aborted, false);
+      assert.equal(params.method, "POST");
+      assert.equal(params.target, "host");
+      assert.equal(params.query.profile, "openclaw");
+      if (params.path === "/tabs/open") {
+        assert.equal(params.tabScope.sessionKey, "agent:demo:main");
+        assert.deepEqual(params.body, { url: "about:blank", managedOnly: true });
+        return { targetId, resolvedProfile: "openclaw" };
+      }
+      assert.equal(params.path, "/screencast");
+      assert.equal(params.body.targetId, targetId);
+      return { targetId, wsPath: mode === "wrong ticket" ? "//elsewhere" : "/browser/screencast?token=" + "a".repeat(48) };
+    }, viewer, controller.signal, noop, () => { failed++; }, "agent:demo:main");
     if (mode === "success" || mode === "revoked") {
       const capture = await promise;
       assert.deepEqual(capture.take(), Buffer.from([255, 216, 2]));
@@ -206,7 +208,25 @@ for (const mode of ["success", "wrong tab", "wrong ticket", "early frame", "revo
       else socket.onclose({ code: 4006 });
       assert.equal(failed, mode === "success" ? 0 : 1);
     } else await assert.rejects(promise);
-    assert.equal(stopped, 1);
+    assert.equal(stopped, mode === "wrong ticket" ? 0 : 1);
+  });
+}
+
+for (const mode of ["denied", "aborted"]) {
+  test("native request: " + mode + " never opens a viewer or retries", async () => {
+    const controller = new AbortController();
+    const paths = [];
+    let viewers = 0;
+    await assert.rejects(openCapture("ws://127.0.0.1:18789", async (_method, _options, params) => {
+      paths.push(params.path);
+      if (mode === "denied") throw new Error("sensitive details");
+      controller.abort();
+      return { targetId, resolvedProfile: "openclaw" };
+    }, () => { viewers++; throw new Error("unexpected viewer"); }, controller.signal, noop, noop, "agent:demo:main"),
+    { message: "Browser capture unavailable" });
+    await setImmediate();
+    assert.deepEqual(paths, ["/tabs/open"]);
+    assert.equal(viewers, 0);
   });
 }
 

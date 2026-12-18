@@ -65,11 +65,13 @@ Use a dedicated bot with a single gateway shard and no other voice client.
 ```
 
 Allow the optional `fluxer_browser_share` tool in OpenClaw's tool policy only for
-trusted operators. Enabling this feature authorizes a separate local Gateway client
-to request `operator.admin` for the [browser stream](https://docs.openclaw.ai/tools/browser-control#screencast-stream).
-It requires an already authorized local device, a loopback WebSocket Gateway,
+trusted operators. The tool uses OpenClaw's native `callGatewayTool` to open the tab
+and request the [browser stream](https://docs.openclaw.ai/tools/browser-control#screencast-stream).
+The Gateway must authorize `browser.request` (`operator.admin`) in the tool context.
+The plugin does not pair a device or start a separate operator client.
+It requires a loopback WebSocket Gateway,
 the managed host profile `openclaw` with Chromium and Playwright, and native
-LiveKit and Sharp support. It does not configure pairing. Node-routed browsers,
+LiveKit and Sharp support. Node-routed browsers,
 existing-session profiles, peer-to-peer calls and encrypted grants are not supported.
 Use a dedicated profile without private logins: a new tab still shares profile cookies.
 
