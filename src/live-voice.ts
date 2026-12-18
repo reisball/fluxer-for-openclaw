@@ -92,14 +92,17 @@ export function microphone(room: Room, rtc: RTC): Listen {
     let mic: RemoteTrackPublication | undefined;
     let reader: ReadableStreamDefaultReader<import("@livekit/rtc-node").AudioFrame> | undefined;
     function published(pub: RemoteTrackPublication, p: RemoteParticipant) {
-      if (!ready || signal.aborted || p !== person || pub.source !== rtc.TrackSource.SOURCE_MICROPHONE ||
+      if (signal.aborted || p !== person || pub.source !== rtc.TrackSource.SOURCE_MICROPHONE ||
           pub.kind !== rtc.TrackKind.KIND_AUDIO || pub === mic) return;
       if (mic) return failed();
       mic = pub;
+      if (ready) subscribeMic(pub);
+    }
+    function subscribeMic(pub: RemoteTrackPublication) {
       try { pub.setSubscribed(true); } catch { failed(); }
     }
     const subscribed = async (track: import("@livekit/rtc-node").RemoteTrack, pub: RemoteTrackPublication, p: RemoteParticipant) => {
-      if (signal.aborted || p !== person || !mic || mic !== pub || reader) return;
+      if (!ready || signal.aborted || p !== person || !mic || mic !== pub || reader) return;
       try {
         reader = new rtc.AudioStream(track, { sampleRate: rate, numChannels: 1, frameSizeMs: 10 }).getReader();
         while (!signal.aborted) {
@@ -124,13 +127,16 @@ export function microphone(room: Room, rtc: RTC): Listen {
         .off("participantDisconnected", gone).off("trackUnpublished", lost).off("trackUnsubscribed", unsubscribed)
         .off("trackSubscriptionFailed", refused);
       void reader?.cancel().catch(() => {});
-      try { mic?.setSubscribed(false); } catch { /* publication already gone */ }
+      try { if (ready) mic?.setSubscribed(false); } catch { /* publication already gone */ }
     }, { once: true });
+    // Pin an existing publication now, not after category resolution.
+    for (const pub of person.trackPublications.values()) published(pub, person);
     const subscribe = () => {
       if (signal.aborted || ready) return;
       if (room.remoteParticipants.get(person.identity) !== person) return failed();
+      if (mic && ![...person.trackPublications.values()].includes(mic)) return failed();
       ready = true;
-      for (const pub of person.trackPublications.values()) published(pub, person);
+      if (mic) subscribeMic(mic);
     };
     if (options?.deferSubscription) options.deferSubscription(subscribe);
     else subscribe();

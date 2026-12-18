@@ -266,7 +266,7 @@ test("capture tail hands pending playback to question detection before releasing
 });
 
 test("category lookup pins the current connection and cannot subscribe after revoke or reconnect", async () => {
-  for (const scenario of ["ready", "revoked", "replaced"]) {
+  for (const scenario of ["ready", "revoked", "replaced", "new-track"]) {
     const { listen, room, subs, p, person } = fixture();
     const ctrl = new AbortController();
     const lookup = Promise.withResolvers<{ categoryId: string }>();
@@ -285,6 +285,14 @@ test("category lookup pins the current connection and cannot subscribe after rev
       assert.deepEqual(subs, []);
       if (scenario === "revoked") receive({ ...msg, id: "81", text: "<@44> /unlisten" });
       if (scenario === "replaced") room.remoteParticipants.set(p.identity, person(p.identity));
+      if (scenario === "new-track") {
+        const original = p.trackPublications.get("mic");
+        p.trackPublications.delete("mic");
+        room.emit("trackUnpublished", original, p);
+        const replacement = person("replacement").trackPublications.get("mic")!;
+        p.trackPublications.set("mic", replacement);
+        room.emit("trackPublished", replacement, p);
+      }
       lookup.resolve({ categoryId: "55" });
       await tick();
       assert.deepEqual(subs, scenario === "ready" ? ["user_33_foo_1:true"] : []);
