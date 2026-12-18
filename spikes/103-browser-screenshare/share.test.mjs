@@ -89,6 +89,12 @@ test("generated frames move and wrap", () => {
   assert.deepEqual(first.data, testFrame(80).data);
 });
 
+test("HTTPS media grant maps to the pinned secure WebSocket origin, preserving the path", async () => {
+  const f = fixture({ grant: { endpoint: "https://rtc.invalid/livekit" } });
+  await f.run();
+  assert.equal(f.connections[0][0], "wss://rtc.invalid/livekit");
+});
+
 for (const camera of [false, true]) {
   test(camera ? "camera comparison" : "silent screen track, stop in room, scoped leave", async () => {
     const f = fixture({ camera });
@@ -113,6 +119,8 @@ for (const [name, opts, phase] of [
   ["guild unavailable", { unavailable: true }, "ready"],
   ["join denied", { denied: true }, "join"],
   ["wrong room", { grant: { channel_id: "77" } }, "join"],
+  ["wrong HTTPS origin", { grant: { endpoint: "https://other.invalid" } }, "connect"],
+  ["insecure media server", { grant: { endpoint: "http://rtc.invalid" } }, "connect"],
   ["untrusted media server", { grant: { endpoint: "wss://rtc.invalid.example" } }, "connect"],
   ["P2P", { grant: { p2p: true } }, "connect"],
   ["encrypted", { grant: { e2ee_key: "secret" } }, "connect"],

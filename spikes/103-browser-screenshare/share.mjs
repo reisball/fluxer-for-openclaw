@@ -158,6 +158,8 @@ export async function share({ gateway, room, bot, guild, channel, mediaOrigin,
     phase = "connect";
     if (grant.p2p || grant.e2ee_key || !grant.token || grant.shard != null) throw new Error("grant");
     const endpoint = new URL(grant.endpoint);
+    // Some self-hosted gateways return the HTTPS base URL for LiveKit.
+    if (endpoint.protocol === "https:") endpoint.protocol = "wss:";
     if (endpoint.protocol !== "wss:" || endpoint.origin !== mediaOrigin ||
         endpoint.username || endpoint.password) throw new Error("endpoint");
     await exchange("connect", () => room.connect(endpoint.href, grant.token, { autoSubscribe: false }));
