@@ -54,7 +54,7 @@ Presence applies to **everyone who can see this bot**, not just the requesting c
 
 Choose `online`, `idle`, `dnd` (do not disturb) or `invisible` (appears offline). The optional `activity` is Fluxer’s custom status text: one nonblank line, at most 128 UTF-16 code units. Use only text explicitly intended for public display. Never copy private messages or session details into it.
 
-An OpenClaw owner can use the `set-presence` message action from an authorized community text channel. Specify the bot’s `accountId` and the current numeric `channelId` (not `target`) for authorization. No message is posted. For example:
+An OpenClaw owner can use the `set-presence` message action from an authorized community text channel. Specify the bot’s `accountId` and the current numeric `channelId` (not `target`) for authorization. No message is posted. If the command policy changes during a request, ask again under the new policy. For example:
 
 > Set the lab bot’s presence to idle with the public activity “Back at 14:00 UTC”.
 

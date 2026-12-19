@@ -71,9 +71,17 @@ function fixture(t: TestContext) {
     }
   });
   const run = (action: Request["action"], params = {}, overrides: Partial<Request> = {}) =>
-    readCommunityInfo({ action, account, channelId: "20", guildId: "10", senderId: "60", params, ...overrides });
+    readCommunityInfo({ action, account, botId: "50", channelId: "20", guildId: "10", senderId: "60", params, ...overrides });
   return { run, responses, roles, calls, account };
 }
+
+test("matching REST identities cannot authorize a different gateway bot", async t => {
+  const { run, calls } = fixture(t);
+  for (const action of ["channel-info", "permissions"] as const) {
+    await assert.rejects(run(action, {}, { botId: "51" }), denied);
+  }
+  assert.ok(!calls.includes(guild));
+});
 
 test("member-info resolves role IDs within the current guild, not names or cached memberships", async t => {
   const { run, responses, calls } = fixture(t);

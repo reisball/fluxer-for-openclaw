@@ -519,18 +519,24 @@ export async function createTransport({
     };
     // Send through this manager's in-process SDK shard. The manager-level send
     // discards the strategy promise, including any socket write error.
-    function publishPresence(shardId: number, data: ReturnType<typeof gatewayPresence>) {
+    function openPresenceShard(shardId: number) {
       const shard = gateway?.getShard(shardId);
       // SDK status 2 is open; shard.send silently skips a closing socket.
       if (shard?.status !== 2) throw new TransportError("fluxer_gateway_disconnected");
+      return shard;
+    }
+    function publishPresence(shardId: number, data: ReturnType<typeof gatewayPresence>) {
+      const shard = openPresenceShard(shardId);
       try { shard.send({ op: GatewayOpcodes.PresenceUpdate, d: data }); }
       catch { throw new TransportError("fluxer_presence_send_failed"); }
     }
+    function restorePresence(shardId: number) {
+      if (!desiredPresence) return;
+      try { publishPresence(shardId, desiredPresence); }
+      catch { report("fluxer_presence_send_failed"); }
+    }
     const markOnline = (shardId: number) => {
-      if (desiredPresence) {
-        try { publishPresence(shardId, desiredPresence); }
-        catch { report("fluxer_presence_send_failed"); }
-      }
+      restorePresence(shardId);
       const recovering = startupComplete && online.size < shards;
       online.add(shardId);
       if (online.size !== shards || !botId) return;
@@ -707,7 +713,23 @@ export async function createTransport({
         const next = value === undefined
           ? defaultPresence ?? gatewayPresence({ status: "online" })
           : gatewayPresence(value);
-        for (const shardId of online) publishPresence(shardId, next);
+        // A socket can already be closing before the SDK emits close.
+        for (const shardId of online) openPresenceShard(shardId);
+        const sent: number[] = [];
+        try {
+          for (const shardId of online) {
+            publishPresence(shardId, next);
+            sent.push(shardId);
+          }
+        } catch (error) {
+          // Shard writes are not atomic. Compensate earlier writes now and
+          // replay the same baseline on reconnect, even for a first update.
+          if (sent.length) {
+            desiredPresence ??= gatewayPresence({ status: "online" });
+            sent.forEach(restorePresence);
+          }
+          throw error;
+        }
         desiredPresence = next;
       },
       voiceGateway() { requireActive(); return gateway!; },

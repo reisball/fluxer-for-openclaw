@@ -67,7 +67,7 @@ class Socket extends EventEmitter {
   }
 }
 
-function mockGateway(t: TestContext) {
+function mockGateway(t: TestContext, shards = 1) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   sockets.length = 0;
   const original = globalThis.WebSocket;
@@ -75,7 +75,7 @@ function mockGateway(t: TestContext) {
   t.after(() => { globalThis.WebSocket = original; });
   t.mock.method(globalThis, "fetch", async (url: string) => {
     if (url === origin + "/.well-known/fluxer") return Response.json({ endpoints: { api_public: origin + "/api", gateway } });
-    if (url === origin + "/api/v1/gateway/bot") return Response.json({ url: gateway, shards: 1 });
+    if (url === origin + "/api/v1/gateway/bot") return Response.json({ url: gateway, shards });
     throw new Error("Unexpected request");
   });
   async function connect(presence?: FluxerPresence) {
@@ -86,10 +86,13 @@ function mockGateway(t: TestContext) {
       saveMediaStream: async () => { throw new Error("unexpected media"); },
     });
     await nextTurn();
-    const socket = sockets.at(-1)!;
-    assert.deepEqual(socket.sent, []);
-    socket.dispatch("READY");
-    return { socket, transport: await starting };
+    const connected = sockets.slice(-shards);
+    assert.equal(connected.length, shards);
+    for (const socket of connected) {
+      assert.deepEqual(socket.sent, []);
+      socket.dispatch("READY");
+    }
+    return { socket: connected[0], connected, transport: await starting };
   }
   async function reconnect(socket: Socket, type: "READY" | "RESUMED") {
     socket.close(1006);
@@ -151,4 +154,40 @@ test("closing sockets and failed writes do not report success or publish private
   assert.throws(() => transport.setPresence({ status: "dnd" }), /^Error: fluxer_presence_send_failed$/);
   const resumed = await reconnect(socket, "RESUMED");
   assert.deepEqual(resumed.sent, []);
+});
+
+test("two-shard presence checks every socket before publishing even if close has not fired", async t => {
+  const { connect, reconnect } = mockGateway(t, 2);
+  const { transport, connected: [first, second] } = await connect();
+  second.readyState = 2;
+  assert.throws(() => transport.setPresence({ status: "idle" }), /disconnected/);
+  assert.deepEqual(first.sent, []);
+  assert.deepEqual(second.sent, []);
+  assert.deepEqual((await reconnect(second, "RESUMED")).sent, []);
+});
+
+test("two-shard presence restores the last successful override after a partial write", async t => {
+  const { connect, reconnect } = mockGateway(t, 2);
+  const { transport, connected: [first, second] } = await connect({ status: "idle" });
+  transport.setPresence({ status: "online", activity: "Available" });
+  const previous = { op: 3, d: { status: "online", custom_status: { text: "Available" } } };
+  assert.deepEqual(first.sent.at(-1), previous);
+  assert.deepEqual(second.sent.at(-1), previous);
+  t.mock.method(second, "send", () => { throw new Error("private socket details"); });
+  assert.throws(() => transport.setPresence(undefined), /^Error: fluxer_presence_send_failed$/);
+  assert.deepEqual(first.sent.slice(-2), [{ op: 3, d: { status: "idle", custom_status: null } }, previous]);
+  assert.deepEqual((await reconnect(second, "RESUMED")).sent, [previous]);
+  assert.deepEqual((await reconnect(first, "READY")).sent, [previous]);
+});
+
+test("two-shard presence clears a partial first update on reconnect even if compensation failed", async t => {
+  const { connect, reconnect } = mockGateway(t, 2);
+  const { transport, connected: [first, second] } = await connect();
+  t.mock.method(second, "send", () => {
+    first.readyState = 2;
+    throw new Error("private socket details");
+  });
+  assert.throws(() => transport.setPresence({ status: "idle", activity: "Away" }), /^Error: fluxer_presence_send_failed$/);
+  assert.deepEqual(first.sent, [{ op: 3, d: { status: "idle", custom_status: { text: "Away" } } }]);
+  assert.deepEqual((await reconnect(first, "RESUMED")).sent, [{ op: 3, d: { status: "online", custom_status: null } }]);
 });

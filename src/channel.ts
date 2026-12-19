@@ -418,7 +418,7 @@ export function configurationError(account: Account) {
       (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId))) {
     return errors.agentId.message;
   }
-  if (account.presence !== undefined && !validPresence(account.presence)) return "invalid Fluxer presence";
+  if (account.presence !== undefined && !validPresence(account.presence)) return errors.presence.message;
   if (typeof account.linkPreview !== "boolean") return errors.linkPreview.message;
   if (account.replyToMode !== undefined && !["off", "first", "all"].includes(account.replyToMode)) {
     return errors.replyToMode.message;

@@ -31,6 +31,7 @@ test("native account status explains local configuration failures without exposi
     absent: { ...named, origin: undefined },
     invalid: { ...named, origin: "https://user:secret-password@secret-host.invalid/path" },
     policy: { ...named, dm: { policy: "open", allowFrom: ["123456789012345678"] } },
+    presence: { ...named, presence: { status: "online", activity: "😀".repeat(65) } },
     disabled: { enabled: false },
     paused: { ...named, enabled: false },
     valid: named,
@@ -60,13 +61,16 @@ test("native account status explains local configuration failures without exposi
   const issues = collect({ channelAccounts: { [channel]: accounts } }, [plugin]);
   assert.deepEqual(issues.map(({ accountId, kind }: any) => [accountId, kind]), [
     ["absent", "config"], ["absent_token", "auth"], ["invalid", "config"], ["missing", "auth"], ["policy", "config"],
+    ["presence", "config"],
   ]);
   assert.match(issues[1].fix, /SecretRef/);
   assert.match(issues[0].message, /origin is required/);
   assert.match(issues[2].fix, /HTTPS/);
   assert.match(issues[3].fix, /SecretRef/);
   assert.match(issues[4].fix, /allowFrom/);
-  assert.doesNotMatch(JSON.stringify(issues), /secret-|123456789012345678/);
+  assert.match(issues[5].message, /presence/);
+  assert.match(issues[5].fix, /presence.activity.*128 UTF-16 code units/);
+  assert.doesNotMatch(JSON.stringify(issues), /secret-|123456789012345678|😀/);
   const stale = { accountId: "stale", enabled: true, configured: false, stateReason: "secret-other" };
   assert.deepEqual(plugin.status.collectStatusIssues([
     stale, { ...stale, stateReason: issues[0].message, enabled: false },

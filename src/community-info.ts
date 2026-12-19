@@ -10,6 +10,7 @@ type Access = ReturnType<NonNullable<ReturnType<typeof channelPermissions>>>;
 type Request = {
   action: "channel-info" | "channel-list" | "member-info" | "role-info" | "permissions";
   account: Account;
+  botId: string;
   channelId: string;
   guildId: string;
   senderId?: string;
@@ -106,7 +107,7 @@ export async function readCommunityInfo(request: Request): Promise<object> {
   }
 
   const bot = record(await read(Routes.currentUser()));
-  if (!isId(bot?.id) || bot.bot !== true) unavailable();
+  if (!isId(bot?.id) || bot.id !== request.botId || bot.bot !== true) unavailable();
   const guild = record(await read(Routes.guild(guildId)));
   if (guild?.id !== guildId) unavailable();
   if (guild.roles === undefined) guild.roles = await read(Routes.guildRoles(guildId));

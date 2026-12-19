@@ -92,7 +92,8 @@ Use the OpenClaw `message` tool in an allowed community text channel. These
 actions read live data without posting messages or changing roles or permissions.
 The current channel selects the community. Delegated calls require an active
 turn for the same sender, agent, account and channel. Both the bot and the
-requester must be able to see the channel. DMs and threads are not supported.
+requester must be able to see the channel. If the API identifies a different
+bot than the connected gateway, the lookup stops. DMs and threads are not supported.
 
 Use `target` for `channel-info` and `permissions`. Example (use your own IDs as strings):
 

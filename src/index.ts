@@ -137,6 +137,11 @@ async function authorizedCommunityTarget(ctx: ChannelMessageActionContext, useCu
     assertConnected();
     if (!delegated) return;
     const cfg = getRuntimeConfigSnapshot() ?? ctx.cfg;
+    // The host's owner decision was made against the original command policy.
+    // Do not carry that decision across a policy reload during target resolution.
+    if (ctx.action === "set-presence" && !isDeepStrictEqual(cfg.commands, ctx.cfg.commands)) {
+      throw new Error("Fluxer owner authorization changed; retry the presence update");
+    }
     const account = resolveChannelAccount(cfg, sourceAccount.accountId);
     if (!senderId || !admitted || accountRuns.get(account.accountId) !== sourceRun ||
         sourceRun?.communityTurns.get(target) !== admitted ||
@@ -156,7 +161,7 @@ type InfoAction = typeof infoActions[number];
 
 async function communityInfoAction(ctx: ChannelMessageActionContext, action: InfoAction) {
   const { params } = ctx;
-  const { target, assertCurrent, guildId, senderId, account } = await authorizedCommunityTarget(ctx, true);
+  const { target, transport, assertCurrent, guildId, senderId, account } = await authorizedCommunityTarget(ctx, true);
   assertCurrent();
   if ((params.guildId != null && params.guildId !== guildId) ||
       [params.channelId, params.to, params.target].some(id => id != null && normalizeTarget(id) !== target)) {
@@ -166,7 +171,7 @@ async function communityInfoAction(ctx: ChannelMessageActionContext, action: Inf
   // A list or parent category may cover more than the current channel.
   const current = () => resolveChannelAccount(getRuntimeConfigSnapshot() ?? ctx.cfg, account.accountId);
   const scope = current();
-  const result = await readCommunityInfo({ action, account: scope, channelId: target, guildId, senderId,
+  const result = await readCommunityInfo({ action, account: scope, botId: transport.botId, channelId: target, guildId, senderId,
     params, signal: ctx.abortSignal });
   assertCurrent();
   const latest = current();
