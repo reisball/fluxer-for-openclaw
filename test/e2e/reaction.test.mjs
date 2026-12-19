@@ -35,3 +35,20 @@ test('pin after Fluxer remounts on hover', async (t) => {
   const h = await env.pin(target, p.locator("article"));
   await env.click(h, p.locator("article"));
 });
+
+test("the synthetic question cannot select a different prompt or a verbose menu", async t => {
+  const b = await chromium.launch({ channel: process.env.QA_BROWSER || "chrome" });
+  t.after(() => b.close());
+  const p = await b.newPage({ offline: true });
+  const nonce = "QA0123456789ab";
+  await p.setContent('<article id="test" data-flx-author-id="4"><button class="reactionButton">2️⃣</button>' +
+    '<div class="messageContent"><div class="markup">Obst ' + nonce + '?<ol><li>Apfel</li><li>Birne</li></ol>' +
+    'Tap 1️⃣ 2️⃣ below or use Reply to answer in text.</div></div></article>');
+  const article = p.locator("article");
+  const handle = await env.pin(await env.reaction(article, "2️⃣"));
+  await assert.rejects(env.click(handle, article));
+  await assert.rejects(env.click(handle, article, "QA000000000000"));
+  await env.click(handle, article, nonce);
+  await p.locator(".markup").evaluate(e => e.innerText = "2️⃣ off");
+  await assert.rejects(env.click(handle, article, nonce));
+});

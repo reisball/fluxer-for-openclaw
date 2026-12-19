@@ -1,7 +1,9 @@
+import { isQuestion } from "./question.mjs";
 import { observeDM } from "./direct.mjs";
 import { requireReady } from "./client.mjs";
 
 const scopes = {
+  question: ["commands"], media: ["media"], off: ["off"],
   smoke: ["commands"],
   preview: ["partial", "block"],
   chat: ["commands", "cards", "off", "dm"],
@@ -130,17 +132,20 @@ export function reactions(bot) {
       await target.hover({ timeout: 3000 });
       return target.elementHandle();
     },
-    async click(handle, el) {
+    async click(handle, el, nonce) {
       const message = await el.getAttribute("id");
-      const menu = await el.locator('[class*=messageContent] [class*=markup]').evaluate(b => {
+      const { menu, text } = await el.locator('[class*=messageContent] [class*=markup]').evaluate(b => {
         const copy = b.cloneNode(true);
         for (const i of copy.querySelectorAll("img"))
           i.replaceWith(i.alt);
-        if (!/^2️⃣ off\s*$/m.test(copy.textContent))
-          throw Error();
-        return b.innerHTML;
+        const ol = copy.querySelector("ol");
+        if (ol && ol.start === 1 && !ol.reversed &&
+            [...ol.children].every(li => li.tagName === "LI" && !li.hasAttribute("value"))) {
+          ol.replaceWith("\n" + [...ol.children].map((li, i) => (i + 1) + ". " + li.textContent.trim()).join("\n") + "\n");
+        }
+        return { menu: b.innerHTML, text: copy.textContent.trim() };
       });
-      if (!message)
+      if (!message || (nonce === undefined ? !/^2️⃣ off\s*$/m.test(text) : !isQuestion(text, nonce)))
         throw Error();
       await handle.evaluate((b, { message, bot, menu }) => {
         const guard = e => {

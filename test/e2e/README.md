@@ -60,6 +60,7 @@ Only rooms for the chosen groups are required.
 
 | Key | Expected behavior |
 | --- | --- |
+| media | Uploads enabled, text files and image understanding available; no extra caption or summary in answers |
 | commands | Mentions, all four reaction menus enabled, verbose already off |
 | dm | Existing one-to-one thread with the bot, verbose menu enabled and verbose already off |
 | cards | `streaming.mode: progress`, `streaming.progress.label: QA Working`, `streaming.progress.toolProgress: true`, no minimal mode, `statusCard.showToolStatusIcons: true` and rolling status rows |
@@ -132,6 +133,14 @@ before repeating interrupted checks.
   (`preview-final`), too few edits (`preview-growth`) and incorrect boundaries
   (`partial-boundary`, `block-boundary`). A missing completion marker can
   time out at `send-reload` before the final text can be assessed.
+- **question**: in commands, ask for a two-option fruit question via
+  `ask_user`. Requires the English reaction footer, two matching controls
+  and a fresh question ID. Chooses pear and checks one matching answer.
+- **media**: upload one generated PNG and one text file together, check the
+  actual attachments and both independent six-digit codes after reload.
+- **off**: isolate the disabled-card case. See [tool evidence](acceptance.md#tool-evidence).
+- **extended**: chat, preview, question and media once each. Continues
+  after blocked groups, not failures; blocked evidence stays blocked.
 - **changed**: selected groups in order. Additional required evidence
   remains pending; the runner never turns a partial run into a pass.
 
@@ -140,20 +149,8 @@ and numeric evidence, not message content. Require exit 0 and a final
 `result` of PASS. Exit 1 indicates a failed check; 2 means blocked, invalid
 invocation or interrupted setup. Missing final results never count as a pass.
 
-### Additional evidence
+### Full release acceptance
 
-For each pending group record separate evidence against the same candidate:
-
-- **share**: use a dedicated voice room, authorized owner and separate viewer.
-  Check viewer denial, muted join, start, moving video without audio,
-  late join, parallel chat, stop, leave, natural-language commands, tab
-  loss and empty-room policy. Confirm cleanup. Offline video checks do
-  not verify live delivery.
-- **approvals**: verify decisions only on inert, non-executing fixtures.
-  Never react to real approval requests.
-- **media**: check affected upload, download, voice note or sticker paths
-  with non-sensitive fixtures.
-- **manual**: cover remaining affected behavior such as routing, reply
-  policy, cancellation and upgrade compatibility.
-
-Keep unresolved evidence open. Do not edit the generated report.
+Follow the [complete test procedure](acceptance.md), including the
+operator steps for real approval prompts, speech, sharing and greetings.
+The browser runner alone cannot sign off a release.
