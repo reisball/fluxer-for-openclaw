@@ -1255,11 +1255,40 @@ test("tool status icons preserve plan, patch counts, raw opt-in and answer text"
   await c.close();
 });
 
-test("tool status icons respect explicit opt-out, quiet operation visibility and minimal mode", async t => {
+test("tool status icons only decorate operations visible in the SDK's quiet view", async t => {
   const tick = mockClock(t);
-  for (const mode of ["off", "quiet", "minimal", "no preview"]) {
+  async function render(toolStatusIcons: boolean, toolProgress?: boolean) {
+    const c = fixture({ behavior: {
+      streaming: { mode: "progress", progress: toolProgress === undefined ? {} : { toolProgress } },
+      fluxer: { toolStatusIcons },
+    } });
+    c.start();
+    c.tool("read", "running");
+    await setImmediate();
+    tick(10_000);
+    await setImmediate();
+    const texts = c.operations.map(op => op.text);
+    await c.close();
+    return texts;
+  }
+
+  assert.match((await render(true))[0]!, /📖 ⏳ Read/);
+  // openclaw/openclaw#216048 hides operations on explicit false, not omission.
+  const native = await render(false, false);
+  const decorated = await render(true, false);
+  if (native[0] === "Working") {
+    assert.deepEqual(decorated, native);
+  } else {
+    assert.match(native[0]!, /📖 Read/);
+    assert.match(decorated[0]!, /📖 ⏳ Read/);
+  }
+});
+
+test("tool status icons respect explicit opt-out, minimal mode and disabled previews", async t => {
+  const tick = mockClock(t);
+  for (const mode of ["off", "minimal", "no preview"]) {
     const c = fixture({ behavior: { streaming: { mode: mode === "no preview" ? "partial" : "progress",
-      preview: { toolProgress: false }, progress: { toolProgress: mode !== "quiet" } },
+      preview: { toolProgress: false }, progress: { toolProgress: true } },
       fluxer: { toolStatusIcons: mode !== "off", minimal: mode === "minimal" } } });
     c.start();
     c.tool("read", "running");
@@ -1267,7 +1296,6 @@ test("tool status icons respect explicit opt-out, quiet operation visibility and
     tick(10_000);
     await setImmediate();
     if (mode === "off") assert.match(c.operations[0].text!, /📖 Read: running/);
-    else if (mode === "quiet") assert.match(c.operations[0].text!, /📖 ⏳ Read/);
     else assert.equal(c.operations.length, 0);
     await c.close();
   }

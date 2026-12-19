@@ -121,7 +121,7 @@ The card shows a checklist only when OpenClaw supplies structured steps through 
 
 | Setting under `streaming.progress` | Default | Behavior |
 | --- | --- | --- |
-| `toolProgress` | `false` | Show the current activity, which can include a tool name. Set to `true` for a rolling list of tool calls. |
+| `toolProgress` | unset | Omit for current activity, which can include a tool name. Set to `true` for a rolling list of tool calls. With explicit `false`, OpenClaw 2026.12.16 hides tool and task names in the activity rows; older SDKs such as 2026.12.14 can still show the current operation. |
 | `commandText` | `status` | Show command activity or choose `raw` to include command text supplied by OpenClaw. |
 | `commentary` | `false` | A complete assistant preamble can become the current headline. Set to `true` to interleave notes with progress rows. |
 | `narration` | `false` | Request generated progress updates for visible cards. OpenClaw can make additional model calls and incur usage costs. |
