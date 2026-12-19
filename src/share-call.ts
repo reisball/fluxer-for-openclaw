@@ -1,3 +1,4 @@
+import { configurationError, type Account } from "./channel.ts";
 import type { Listen } from "./live-voice.ts";
 import { watchAudience, type IsHuman } from "./share-audience.ts";
 import type { VoiceBehavior } from "./behavior.ts";
@@ -7,8 +8,24 @@ import type { WebSocketManager } from "@fluxerjs/ws";
 import { untilAborted } from "./abortable-wait.ts";
 
 export type ShareConfig = {
-  enabled: true; agentId: string; guildId: string; channelId: string; mediaOrigin: string; liveSpeakerId?: string;
+  agentId: string; guildId: string; channelId: string; mediaOrigin: string;
+  screenShare: boolean; liveSpeakerId?: string;
 };
+
+// Pin the destination and both media grants by value, not by reference to
+// mutable configuration. Sender filters govern messages, not joining a call.
+export function callSettings(account: Account, agentId: string | undefined): ShareConfig | undefined {
+  const value = account.voiceCall;
+  // configurationError validates both access filters, the account agent,
+  // the media origin and the single-user microphone allowlist.
+  if (!account.enabled || value?.enabled !== true || configurationError(account) ||
+      !agentId || value.agentId !== agentId || !value.communityId || !value.channelId || !value.mediaOrigin) return;
+  const mic = value.microphone;
+  const liveSpeakerId = mic?.enabled === true ? mic.allowFrom?.[0] : undefined;
+  return { agentId, guildId: value.communityId, channelId: value.channelId, mediaOrigin: value.mediaOrigin,
+    screenShare: value.screenShare?.enabled === true, liveSpeakerId };
+}
+
 export type Check = () => void;
 export type Capture = { targetId: string; take(): Buffer | undefined; close(): void };
 export type Video = { frame(jpeg: Buffer | undefined, check: Check): Promise<void>; close(): Promise<void> };
@@ -162,7 +179,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       if (signal.aborted) await room.disconnect();
     });
     guard();
-    if (policy.stopShareWhenAlone !== false || policy.leaveWhenAlone) {
+    if ((config.screenShare && policy.stopShareWhenAlone !== false) || policy.leaveWhenAlone) {
       unwatch = room.watchParticipants(audience.participants);
     }
     phase = "joined";
@@ -302,6 +319,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     status: () => ({ phase: closing ? "leaving" : phase, targetId: capture?.targetId }),
     leave,
     async run(action: "join" | "start" | "stop", assertCurrent: Check, abort?: AbortSignal) {
+      if (action === "start" && config.screenShare !== true) throw new Error("Screen sharing disabled");
       if (busy || closing || (action === "join" && phase !== "join") ||
           (action === "stop" && phase !== "sharing") ||
           (action === "start" && phase !== "joined" && phase !== "join")) throw new Error("Invalid voice transition");

@@ -16,9 +16,9 @@ const reasons = {
   unavailable: "The Fluxer API is unavailable. Check the instance and its discovery endpoints.",
   identity: "Fluxer did not return a valid bot identity.",
   inactive: "Account disabled or not configured.",
-  no_targets: "No explicit channelId or channels configured.",
+  no_targets: "No explicit access.channelIds configured.",
   unsupported: "Only community text channels are checked.",
-  outside: "Community excluded by guildId or guildIds.",
+  outside: "Community excluded by access.communityIds.",
   incomplete: "Missing or inconsistent channel, membership or role data.",
   cannot_view: "Missing View Channel permission.",
   cannot_send: "Missing Send Messages permission.",
@@ -92,7 +92,7 @@ export async function auditAccount({ account, timeoutMs, probe }: {
   const context = contexts.get(probe);
   if (!context || context.account !== account) return { channels: [], reason: "incomplete" };
   contexts.delete(probe);
-  const targets = account.channelId ? [account.channelId] : Object.keys(account.channels ?? {});
+  const targets = account.channelIds ?? [];
   if (!targets.length) return { channels: [], reason: "no_targets" };
   const signal = AbortSignal.any([context.signal, deadline(timeoutMs)]);
   const read = (path: string) => get(context.read, path, signal);

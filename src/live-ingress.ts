@@ -5,8 +5,8 @@ import { behaviorOverrides } from "./behavior.ts";
 import { randomBytes } from "node:crypto";
 import type { FluxerMessage, Transport } from "./transport.ts";
 import type { Listen } from "./live-voice.ts";
-import type { ShareConfig } from "./share-call.ts";
-import { acceptsChannel, acceptsCommunity, acceptsCommunitySender, isId, type Account } from "./channel.ts";
+import { callSettings } from "./share-call.ts";
+import { acceptsCommunitySender, isId, type Account } from "./channel.ts";
 
 export type LiveInput = {
   signal: AbortSignal; startedAt: number; durationMs: number;
@@ -23,18 +23,18 @@ type Call = { signal: AbortSignal; listen: Listen; play?: Play };
 // manufacture the speaker's opt-in. The bot must already be in this room.
 export function liveIngress(transport: Transport, account: Account, current: () => Account | undefined,
   getCall: () => Call | undefined, enqueue: (msg: FluxerMessage) => void, warn: () => void) {
-  const settings = account.browserShare as ShareConfig | undefined;
-  if (!settings?.enabled || !isId(settings.liveSpeakerId)) return;
+  const settings = callSettings(account, account.voiceCall?.agentId);
+  if (!settings?.liveSpeakerId) return;
   const { guildId, channelId, liveSpeakerId: userId } = settings;
   const bot = transport.botId;
   let listening: AbortController | undefined;
   let latest = 0n;
   const allowed = () => {
     const active = current();
-    const policy = active?.browserShare as ShareConfig | undefined;
-    return active?.enabled && active.token === account.token && active.origin === account.origin &&
-      policy?.enabled === true && policy.channelId === channelId && policy.guildId === guildId &&
-      policy.liveSpeakerId === userId && acceptsCommunity(active, guildId) && acceptsChannel(active, channelId) &&
+    if (!active || active.token !== account.token || active.origin !== account.origin) return false;
+    const policy = callSettings(active, settings.agentId);
+    return policy?.channelId === channelId && policy.guildId === guildId &&
+      policy.mediaOrigin === settings.mediaOrigin && policy.liveSpeakerId === userId &&
       acceptsCommunitySender(active, channelId, userId);
   };
   const categoryLookup = () => current()?.behaviorConfig.communities?.[guildId]?.categories
@@ -111,7 +111,8 @@ export function liveIngress(transport: Transport, account: Account, current: () 
         const live: LiveInput = {
           signal, startedAt: clip.startedAt, durationMs: clip.durationMs,
           admitted: track => turns.admitted(id, track),
-          watch: turns.watch,
+          watch: (scope, read, turn, decision) => turns.watch(scope,
+            async (bytes, lifetime) => check() ? read(bytes, lifetime) : undefined, turn, decision),
           prepared(scope, turn) {
             const item = pending.get(id)?.prepared;
             if (!item) return;

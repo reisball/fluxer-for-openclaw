@@ -11,9 +11,14 @@ const voice = { id: "101", channelId: "22", guildId: "11", senderId: "33",
   senderIsBot: false, text: "", mentionedIds: [] };
 
 function pipeline() {
-  const cfg = { channels: { "fluxer-for-openclaw": { enabled: true, origin: "https://fluxer.example",
-    guildId: "11", channelId: "22", agentId: "voice-agent", requireMention: false, showVoiceTranscript: true } } };
-  const account = resolveAccount(cfg, { FLUXER_BOT_TOKEN: "test-hidden" });
+  const cfg = { channels: { "fluxer-for-openclaw": { accounts: { fixture: {
+    enabled: true, origin: "https://fluxer.example", token: "test-hidden",
+    access: { communityIds: ["11"], channelIds: ["22"] },
+    voiceCall: { enabled: true, communityId: "11", channelId: "22", agentId: "voice-agent",
+      mediaOrigin: "wss://rtc.example", microphone: { enabled: true, allowFrom: ["33"] } },
+    behavior: { requireMention: false, voiceCall: { input: { showTranscript: true } } },
+  } } } } };
+  const account = resolveAccount(cfg);
   const controller = new AbortController();
   const sent: unknown[][] = [];
   const transport = {
@@ -27,6 +32,18 @@ function pipeline() {
   } };
   return { account, controller, sent, ctx, transport, log: () => {} };
 }
+
+test("a live clip cannot follow another agent binding on the same account", async () => {
+  const p = pipeline();
+  p.ctx.channelRuntime.routing.resolveAgentRoute = () => ({
+    agentId: "other", matchedBy: "binding.peer", sessionKey: "other-session",
+  });
+  let read = false;
+  const live = { startedAt: 1, durationMs: 1000, signal: p.controller.signal, take() { read = true; return wav; } };
+  await dispatchInbound(p.ctx, p.transport, { ...voice, voiceMessage: { live } }, p.log, undefined, async () => ({ text: "test" }));
+  assert.equal(read, false);
+  assert.deepEqual(p.sent, []);
+});
 
 test("plain final text uses scoped synthesis and cancelled synthesis cannot yield audio", async () => {
   const controller = new AbortController();
@@ -65,9 +82,9 @@ async function speechFile(t) {
 
 test("live output routes a Core-generated speech reply once, without sending its media twice", async t => {
   const mediaUrl = await speechFile(t);
-  for (const mode of ["text", "voice", "call", "both"] as const) {
+  for (const mode of ["text", "voiceNote", "call", "textAndCall"] as const) {
     const p = pipeline();
-    p.account.behaviorConfig.account = { liveVoiceOutput: mode, replyToMode: "all" };
+    p.account.behaviorConfig.account = { voiceCall: { output: { mode } }, messages: { replyToMode: "all" } };
     const events: string[] = [];
     const live = { startedAt: 1, durationMs: 1000, signal: p.controller.signal, take: () => wav,
       async play(pcm: Buffer) { assert.equal(pcm.length, 48000); events.push("play"); } };
@@ -89,9 +106,9 @@ test("live output routes a Core-generated speech reply once, without sending its
     };
     await dispatchInbound(p.ctx, p.transport, { ...voice, voiceMessage: { live } },
       p.log, undefined, async () => ({ text: "hello" }));
-    assert.deepEqual(events, [...(mode === "text" ? [] : [mode === "voice" ? "voice" : "play"]), "done"], mode);
+    assert.deepEqual(events, [...(mode === "text" ? [] : [mode === "voiceNote" ? "voice" : "play"]), "done"], mode);
     assert.deepEqual(p.sent.slice(1).map(a => a.slice(1, 3)),
-      mode === "text" || mode === "both" ? [["answer", "999"]] : []);
+      mode === "text" || mode === "textAndCall" ? [["answer", "999"]] : []);
   }
 });
 
@@ -105,9 +122,9 @@ test("bound speech before invoking the provider even for very long replies", asy
 });
 
 test("speech failure reports a neutral notice, never the private answer", async () => {
-  for (const liveVoiceOutput of ["call", "voice"] as const) {
+  for (const mode of ["call", "voiceNote"] as const) {
     const p = pipeline();
-    p.account.behaviorConfig.account = { liveVoiceOutput, replyToMode: "all" };
+    p.account.behaviorConfig.account = { voiceCall: { output: { mode } }, messages: { replyToMode: "all" } };
     const live = { startedAt: 1, durationMs: 1000, signal: p.controller.signal, take: () => wav };
     p.ctx.channelRuntime.inbound.dispatch = async params => {
       await assert.rejects(params.delivery.deliver({ text: "not for chat", mediaUrl: "/missing/audio.wav",
@@ -124,8 +141,7 @@ test("a new question interrupts a live reply: " + scenario, { timeout: 10000 }, 
   const mediaUrl = await speechFile(t);
   const p = pipeline();
   t.after(() => p.controller.abort());
-  p.account.browserShare = { enabled: true, guildId: "11", channelId: "22", liveSpeakerId: "33" };
-  p.account.behaviorConfig.account = { liveVoiceOutput: "call" };
+  p.account.behaviorConfig.account = { voiceCall: { output: { mode: "call" } } };
   const events: string[] = [];
   const done = Promise.withResolvers<void>();
   let config = p.ctx.cfg;
@@ -133,12 +149,7 @@ test("a new question interrupts a live reply: " + scenario, { timeout: 10000 }, 
   if (scenario === "reroute") {
     const resolve = p.ctx.channelRuntime.routing.resolveAgentRoute;
     p.ctx.channelRuntime.routing.resolveAgentRoute = () => config === p.ctx.cfg
-      ? resolve() : { ...resolve(), sessionKey: "agent:voice-agent:main" };
-  }
-  if (reload) {
-    const old = process.env.FLUXER_BOT_TOKEN;
-    process.env.FLUXER_BOT_TOKEN = "test-hidden";
-    t.after(() => { if (old === undefined) delete process.env.FLUXER_BOT_TOKEN; else process.env.FLUXER_BOT_TOKEN = old; });
+      ? resolve() : { ...resolve(), agentId: "another" };
   }
   const mixed = scenario === "queued" || scenario === "slow";
   const release = Promise.withResolvers<void>();
@@ -182,6 +193,7 @@ test("a new question interrupts a live reply: " + scenario, { timeout: 10000 }, 
     } else if (turns === (mixed ? 3 : 2)) done.resolve();
   };
   const enqueue = createInboundQueue(p.ctx, p.transport, (_level, event) => {
+    if (scenario === "reroute" && event === "agent_binding_missing_or_mismatched") return done.resolve();
     if (scenario === "submitted" && event === "inbound_voice_unavailable") return done.resolve();
     if (event === "inbound_dispatch_failed" || event === "inbound_voice_unavailable") done.reject(new Error(event));
   }, () => false, undefined, undefined, { readConfig: () => config }, async (_params, execution) => {
@@ -197,6 +209,11 @@ test("a new question interrupts a live reply: " + scenario, { timeout: 10000 }, 
   receive({ ...voice, mentionedIds: ["44"], text: "<@44> /listen" });
   emit(clip);
   await done.promise;
+  if (scenario === "reroute") {
+    assert.equal(reads, 1);
+    assert.equal(turns, 1);
+    return;
+  }
   if (scenario === "submitted") {
     assert.equal(reads, 2);
     return;
@@ -210,7 +227,6 @@ for (const scenario of ["reload", "stop"] as const) {
   test("prepared transcript follows the active clip across " + scenario, async t => {
     const p = pipeline();
     t.after(() => p.controller.abort());
-    p.account.browserShare = { enabled: true, guildId: "11", channelId: "22", liveSpeakerId: "33" };
     let emit, live;
     const call = { signal: p.controller.signal, listen(_id, _signal, send) { emit = send; } };
     const receive = liveIngress(p.transport, p.account, () => p.account, () => call,
@@ -247,7 +263,6 @@ for (const scenario of ["reload", "stop"] as const) {
 test("rejected live clips cannot interrupt a later reply", { timeout: 5000 }, async t => {
   const p = pipeline();
   t.after(() => p.controller.abort());
-  p.account.browserShare = { enabled: true, guildId: "11", channelId: "22", liveSpeakerId: "33" };
   const rejected = Promise.withResolvers<void>();
   p.ctx.channelRuntime.routing.resolveAgentRoute = () => ({ matchedBy: "default", sessionKey: "22", agentId: "voice-agent" });
   const enqueue = createInboundQueue(p.ctx, p.transport, (_level, event) => {

@@ -44,15 +44,15 @@ function fixture(t: TestContext) {
   });
   const run = async (ids = ["20"], settings = {}, timeoutMs = 5000) => {
     calls.length = 0;
-    const targets = ids.length === 1 ? { channelId: ids[0] } :
-      ids.length ? { channels: Object.fromEntries(ids.map(id => [id, {}])) } : {};
-    const cfg = { channels: { [channel]: { enabled: true, origin, agentId: "test", ...targets, ...settings } } };
-    const account = resolveAccount(cfg, { FLUXER_BOT_TOKEN: "secret-token" });
+    const cfg = { channels: { [channel]: { accounts: { bot: {
+      enabled: true, origin, agentId: "test", token: "secret-token", access: { channelIds: ids }, ...settings,
+    } } } } };
+    const account = resolveAccount(cfg);
     const before = JSON.stringify(account);
     const probe = await probeAccount({ account, timeoutMs });
     const audit = await auditAccount({ account, probe, timeoutMs });
     const issues: any[] = [];
-    probeIssues({ accountId: "default", probe, audit }, "default", issues);
+    probeIssues({ accountId: "bot", probe, audit }, "bot", issues);
     assert.equal(JSON.stringify(account), before);
     assert.doesNotMatch(JSON.stringify({ probe, audit, issues }), /secret-|instance\.invalid/);
     return { probe, audit, issues };
@@ -88,8 +88,8 @@ test("identity errors never start channel lookups or retry a rate limit", async 
 
 test("the audit cannot restart the identity check's expired time budget", async t => {
   const { calls } = fixture(t);
-  const cfg = { channels: { [channel]: { enabled: true, origin, agentId: "test", channelId: "20" } } };
-  const account = resolveAccount(cfg, { FLUXER_BOT_TOKEN: "secret-token" });
+  const cfg = { channels: { [channel]: { accounts: { bot: { enabled: true, origin, agentId: "test", token: "secret-token", access: { channelIds: ["20"] } } } } } };
+  const account = resolveAccount(cfg);
   const timer = new AbortController();
   const timeout = t.mock.method(AbortSignal, "timeout", () => timer.signal);
   const probe = await probeAccount({ account, timeoutMs: 2000 });
@@ -133,7 +133,7 @@ test("missing evidence and unsupported channels never count as a successful audi
   const { responses, run, calls } = fixture(t);
   assert.equal((await run([])).audit?.reason, "no_targets");
   assert.deepEqual(calls, [discovery, identity]);
-  assert.equal((await run(["20"], { guildId: "99" })).audit?.channels[0].reason, "outside");
+  assert.equal((await run(["20"], { access: { channelIds: ["20"], communityIds: ["99"] } })).audit?.channels[0].reason, "outside");
   assert.ok(!calls.includes(guild));
   for (const [path, data] of [
     ["/channels/20", { ...target("20"), permission_overwrites: undefined }],

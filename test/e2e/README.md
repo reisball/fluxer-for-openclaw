@@ -51,7 +51,10 @@ Allow the viewer to mention the bot, use the tested commands, react and DM
 it. See [access control](../../docs/access-control.md) and
 [commands](../../docs/commands.md).
 
-Use [room behavior overrides](../../docs/behavior.md) on the test bot.
+Use [room behavior overrides](../../docs/behavior.md) under
+`accounts.<id>.communities.<communityId>.channels.<channelId>.behavior` on
+the bound test bot. Set direct-message behavior under `accounts.<id>.dm.behavior` and
+allow the viewer in `accounts.<id>.dm.allowFrom` with `dm.policy: allowlist`.
 The keys below refer to [config.example.json](config.example.json).
 Only rooms for the chosen groups are required.
 
@@ -59,8 +62,8 @@ Only rooms for the chosen groups are required.
 | --- | --- |
 | commands | Mentions, all four reaction menus enabled, verbose already off |
 | dm | Existing one-to-one thread with the bot, verbose menu enabled and verbose already off |
-| cards | `streaming.mode: progress`, `streaming.progress.label: QA Working`, `streaming.progress.toolProgress: true`, no minimal mode, `fluxer.toolStatusIcons: true` and rolling status rows |
-| off | `streaming.mode: off`, `fluxer.reactionMenus.enabled: false`, verbose off |
+| cards | `streaming.mode: progress`, `streaming.progress.label: QA Working`, `streaming.progress.toolProgress: true`, no minimal mode, `statusCard.showToolStatusIcons: true` and rolling status rows |
+| off | `streaming.mode: off`, `reactionMenus.enabled: false`, verbose off |
 | partial, block | Corresponding streaming mode, `streaming.preview.toolProgress: true`, linked reply to input, no summary or recap |
 
 See [streaming](../../docs/streaming.md) for settings. Keep prompts and

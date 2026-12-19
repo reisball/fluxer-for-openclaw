@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import test, { type TestContext } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { interruptionSettings, SpeechDecision, isNewQuestion } from "../src/live-floor.ts";
+import { behaviorOverrides } from "../src/behavior.ts";
 import { playback } from "../src/live-playback.ts";
 
 const bot = { identity: "user_3_bot" }, a = { identity: "user_1_a" }, b = { identity: "user_2_b" };
@@ -42,9 +43,18 @@ function setup(t: TestContext, mode: "pause" | "ignore" | "cancel" = "pause") {
   return { speak, events, decision, control, room, closed: () => unpublishes,
     start(interrupt = true) {
       hold = interrupt;
-      return play(pcm, control.signal, { ...interruptionSettings({ liveVoiceInterruption: mode }), decision });
+      const policy = behaviorOverrides({ account: { voiceCall: { output: { interruption: mode } } } }, { channelId: "22" });
+      return play(pcm, control.signal, { ...interruptionSettings(policy), decision });
     } };
 }
+
+test("output resumption settings inherit independently of the microphone tail", () => {
+  const resolved = behaviorOverrides({
+    defaults: { voiceCall: { input: { endSilenceMs: 1200 }, output: { resumeTimeoutSeconds: 8 } } },
+    account: { voiceCall: { output: { resumeSilenceMs: 700 } } },
+  }, { channelId: "22" });
+  assert.deepEqual(interruptionSettings(resolved), { mode: "pause", quietMs: 700, timeoutMs: 8000 });
+});
 
 test("a speaker already active before playout delays start; all must fall quiet, excluding self", async t => {
   const f = setup(t, "cancel");

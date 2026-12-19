@@ -16,10 +16,10 @@ async function checkAccountLifecycle() {
   const gatewayUrl = site => site.replace("https:", "wss:") + "/ws";
   const token = "fixture-lifecycle-token";
   const guildId = "30";
-  const named = site => ({ enabled: true, origin: site, guildId, token });
+  const named = site => ({ enabled: true, origin: site, access: { communityIds: [guildId] }, token });
   const cfg = { channels: { [channel]: { accounts: {
     primary: named(origin),
-    dm: { ...named(origin), dmPolicy: "allowlist", allowFrom: ["42"] },
+    dm: { ...named(origin), dm: { policy: "allowlist", allowFrom: ["42"] } },
     duplicate: named("https://LifeCycle.Fluxer.invalid:443/"),
     independent: named(otherOrigin),
   } } } };

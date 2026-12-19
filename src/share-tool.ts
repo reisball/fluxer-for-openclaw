@@ -4,26 +4,25 @@ import { createHash } from "node:crypto";
 import type { AnyAgentTool, OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { jsonResult } from "openclaw/plugin-sdk/channel-actions";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { acceptsCommunity, configurationError, isId, listAccountIds, resolveChannelAccount, type Account } from "./channel.ts";
+import { listAccountIds, resolveChannelAccount, type Account } from "./channel.ts";
 import { channel } from "./identity.ts";
 import type { Transport } from "./transport.ts";
-import { createCall, type ShareConfig } from "./share-call.ts";
+import { callSettings, createCall, type ShareConfig } from "./share-call.ts";
 import { browserBridge } from "./share-media.ts";
 
 export type ActiveShare = { sessionKey: string; call: ReturnType<typeof createCall> };
 type Run = { ready: boolean; account: Account; transport?: Transport; share?: ActiveShare };
 const name = "fluxer_browser_share";
 
-function settings(account: Account, agentId: string): ShareConfig | undefined {
-  const value = account.browserShare as Partial<ShareConfig> | undefined;
-  if (!account.enabled || configurationError(account) || value?.enabled !== true ||
-      !agentId || value.agentId !== agentId || (account.agentId && account.agentId !== agentId) ||
-      !isId(value.channelId) || !acceptsCommunity(account, value.guildId) ||
-      typeof value.mediaOrigin !== "string" || !value.mediaOrigin.startsWith("wss://") ||
-      !URL.canParse(value.mediaOrigin) || new URL(value.mediaOrigin).origin !== value.mediaOrigin) return;
-  return { enabled: true, agentId, guildId: value.guildId!, channelId: value.channelId, mediaOrigin: value.mediaOrigin,
-    ...(isId(value.liveSpeakerId) ? { liveSpeakerId: value.liveSpeakerId } : {}) };
-}
+export type VoiceCallConfig = {
+  enabled?: boolean;
+  agentId?: string;
+  communityId?: string;
+  channelId?: string;
+  mediaOrigin?: string;
+  screenShare?: { enabled?: boolean };
+  microphone?: { enabled?: boolean; allowFrom?: string[] };
+};
 
 // A command can cross a Gateway reload before tools.invoke reaches this factory.
 // This is a precondition on the configured destination, never a routing override.
@@ -44,7 +43,7 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
       const cfg = config();
       const ids = listAccountIds(cfg).filter(id =>
         (ctx.messageChannel !== channel || ctx.agentAccountId === id) &&
-        settings(resolveChannelAccount(cfg, id), agentId));
+        callSettings(resolveChannelAccount(cfg, id), agentId));
       if (!ids.length) return null;
       return {
         name, label: "Fluxer browser share", ownerOnly: true,
@@ -63,7 +62,7 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
           if (!accountId || !ids.includes(accountId)) throw new Error("Choose a configured Fluxer share account");
           const run = lookup(accountId);
           const transport = run?.transport;
-          const policy = run && settings(run.account, agentId);
+          const policy = run && callSettings(run.account, agentId);
           if (!run?.ready || !transport?.voiceGateway || !policy) throw new Error("Fluxer share unavailable");
           if (expectedDestination !== undefined && expectedDestination !== destination(run.account, policy)) {
             throw new Error("Fluxer voice destination changed");
@@ -72,7 +71,7 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
             const account = resolveChannelAccount(config(), accountId);
             if (lookup(accountId) !== run || !run.ready || transport.signal.aborted ||
                 account.origin !== run.account.origin || account.token !== run.account.token ||
-                JSON.stringify(settings(account, agentId)) !== JSON.stringify(policy)) {
+                JSON.stringify(callSettings(account, agentId)) !== JSON.stringify(policy)) {
               throw new Error("Fluxer share authorization changed");
             }
           };
@@ -85,6 +84,7 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
             return result({ phase: "idle" });
           }
           if (action !== "join" && action !== "start" && action !== "stop") throw new Error("Unknown share action");
+          if (action === "start" && !policy.screenShare) throw new Error("Screen sharing disabled");
           if (!run.share) {
             if (action === "stop") throw new Error("Not sharing");
             const info = await transport.resolveCommunityChannelMetadata?.(policy.channelId, policy.guildId);
@@ -137,7 +137,7 @@ type Invoke = typeof import("openclaw/plugin-sdk/agent-harness-runtime").callGat
 
 export function registerShareCommands(api: OpenClawPluginApi, invoke?: Invoke) {
   if (!listAccountIds(api.config).some(id =>
-    (resolveChannelAccount(api.config, id).browserShare as Partial<ShareConfig> | undefined)?.enabled === true)) return;
+    resolveChannelAccount(api.config, id).voiceCall?.enabled === true)) return;
   for (const [command, action, phase, confirmation] of commands) {
     api.registerCommand({
       name: command, channels: [channel], requireAuth: true, requiredScopes: ["operator.admin"],
@@ -165,11 +165,12 @@ export function registerShareCommands(api: OpenClawPluginApi, invoke?: Invoke) {
           const dispatch = invoke ?? (await import("openclaw/plugin-sdk/agent-harness-runtime")).callGatewayTool;
           const config = getRuntimeConfigSnapshot() ?? api.config;
           const account = resolveChannelAccount(ctx.config, accountId);
-          const policy = settings(account, agentId);
-          if (!policy || config.gateway?.mode === "remote" || process.env.OPENCLAW_GATEWAY_URL?.trim()) return unavailable;
+          const policy = callSettings(account, agentId);
+          if (!policy || (action === "start" && !policy.screenShare) ||
+              config.gateway?.mode === "remote" || process.env.OPENCLAW_GATEWAY_URL?.trim()) return unavailable;
           const expectedDestination = destination(account, policy);
           const active = resolveChannelAccount(config, accountId);
-          const currentPolicy = settings(active, agentId);
+          const currentPolicy = callSettings(active, agentId);
           if (!currentPolicy || expectedDestination !== destination(active, currentPolicy)) return unavailable;
           assertOwnerCurrent();
           const progress = action === "leave" ? leaveNotice.getStore() : undefined;
@@ -186,7 +187,7 @@ export function registerShareCommands(api: OpenClawPluginApi, invoke?: Invoke) {
           };
           assertOwnerCurrent();
           const state = reply?.output?.details;
-          return finish(reply?.ok && state?.accountId === accountId && state.channelId === policy.channelId && state.phase === phase
+          return finish(reply?.ok && state && state.accountId === accountId && state.channelId === policy.channelId && state.phase === phase
             ? { text: confirmation.replace("ROOM", policy.channelId) } : unavailable);
         } catch { return finish(unavailable); }
       },

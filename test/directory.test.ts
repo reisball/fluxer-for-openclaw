@@ -7,8 +7,8 @@ import { nativeFixture } from "./fixtures/sdk-bindings.mjs";
 
 function setup(t: any) {
   const account = { enabled: true, origin: "https://a.example", token: "alpha",
-    directory: { channels: true, dms: true }, outboundDmRecipients: ["45", "90", "45"] };
-  const b = { ...account, origin: "https://b.example", token: "beta", guildIds: ["2"], outboundDmRecipients: ["46"] };
+    directory: { channels: true, dms: true }, dm: { outboundRecipients: ["45", "90", "45"] } };
+  const b = { ...account, origin: "https://b.example", token: "beta", access: { communityIds: ["2"] }, dm: { outboundRecipients: ["46"] } };
   const cfg = { channels: { [channel]: { accounts: { a: account, b } } } };
   const calls: string[] = [];
   const guild = { id: "1", name: "One", permissions: "3072" };
@@ -68,7 +68,7 @@ test("DM usernames come only from outbound recipients; no self, display names, h
   assert.equal(await resolve("@eve"), null);
   assert.ok(calls.every(path => path.startsWith("/.well-known/") || ["/users/@me", "/users/45"].includes(path)));
   assert.equal((await resolve("@alice", "b"))?.to, "user:46");
-  account.outboundDmRecipients.push("46");
+  account.dm.outboundRecipients.push("46");
   await assert.rejects(resolve("@alice"), /Ambiguous/);
   const batch = await resolver.resolveTargets({ ...ctx, inputs: ["alice", "45", "47"], kind: "user" });
   assert.deepEqual(batch.map(x => x.id), [undefined, "user:45", undefined]);
@@ -88,14 +88,14 @@ test("exact qualified groups; denied names neither leak nor create ambiguity", a
   first.permission_overwrites = [{ type: 1, id: "90", allow: "0", deny: "2048" }];
   assert.equal((await resolve("#general"))?.to, "20");
   assert.equal(await resolve("One/#general"), null);
-  Object.assign(account, { channels: { "10": {} } });
+  Object.assign(account, { access: { channelIds: ["10"] } });
   assert.deepEqual(await directory.listGroupsLive(ctx), []);
   assert.ok(!calls.includes("/users/45"));
 });
 
 test("channel overwrite precedence, timeout, disabled operations and missing permissions", async t => {
   const { ctx, data, first, guild, account } = setup(t);
-  Object.assign(account, { guildId: "1" });
+  Object.assign(account, { access: { communityIds: ["1"] } });
   const check = async (count: number) => assert.equal((await directory.listGroupsLive(ctx)).length, count);
   const overwrite = (id: string, allow: string, deny: string) => ({ id, allow, deny, type: id === "90" ? 1 : 0 });
   first.permission_overwrites = [overwrite("11", "2048", "0"), overwrite("12", "0", "2048"), overwrite("1", "0", "2048")];
@@ -116,13 +116,13 @@ test("channel overwrite precedence, timeout, disabled operations and missing per
 test("incomplete second page or DM response never produces a unique match", async t => {
   const { data, resolve, account, calls } = setup(t);
   const page = data["/users/@me/guilds?limit=200"];
-  Object.assign(account, { guildIds: ["1", "201"] });
+  Object.assign(account, { access: { communityIds: ["1", "201"] } });
   while (page.length < 200) page.push({ id: String(page.length + 1) });
   await assert.rejects(resolve("#general"), /unavailable/);
   assert.equal(calls.at(-1), "/users/@me/guilds?limit=200&after=200");
   data[calls.at(-1)!] = [];
   assert.equal((await resolve("#general"))?.to, "10");
-  account.outboundDmRecipients.push("47");
+  account.dm.outboundRecipients.push("47");
   await assert.rejects(resolve("@alice"), /unavailable/);
 });
 

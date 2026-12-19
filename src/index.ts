@@ -31,7 +31,7 @@ import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
 import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import {
-  acceptsAgentBinding, acceptsChannel, acceptsCommunity, acceptsCommunitySender, accountCommandScope, accountConversationSessionKey, accountId, configurationError, createLogger,
+  acceptsAgentBinding, acceptsChannel, acceptsCommunity, acceptsCommunitySender, accountCommandScope, accountConversationSessionKey, defaultAccountId, configurationError, createLogger,
   createInboundQueue, boundDirectRoute, isId, listAccountIds, loadFluxerStopDetector, normalizeTarget, resolveChannelAccount, textChunkLimit, type Account, type FluxerCommandIngress,
 } from "./channel.ts";
 
@@ -79,19 +79,6 @@ const mentionSchema = [{
   } },
 }];
 const accountRuns = new Map<string, AccountRun>();
-
-async function flatOutboundSessionKey(cfg: Parameters<typeof accountConversationSessionKey>[0],
-  account: Account, agentId: string, peer: { kind: "channel"; id: string }) {
-  const { resolveAgentRoute, buildOutboundBaseSessionKey } = await import("openclaw/plugin-sdk/routing");
-  // Only an exclusive community filter identifies the guild of a successful
-  // send. With several possible guilds resolve only the known account/peer.
-  const guildId = account.guildId ?? (account.guildIds?.length === 1 ? account.guildIds[0] : undefined);
-  const target = { cfg, channel, accountId: account.accountId, peer };
-  const route = resolveAgentRoute({ ...target, defaultAgentId: agentId, guildId });
-  // An explicit outbound agent owns its transcript even if a different
-  // agent would receive messages from this peer.
-  return route.agentId === agentId ? route.sessionKey : buildOutboundBaseSessionKey({ ...target, agentId });
-}
 
 async function authorizedCommunityTarget(ctx: ChannelMessageActionContext) {
   const { params, toolContext } = ctx;
@@ -211,8 +198,8 @@ export const plugin = {
   } as const,
   agentPrompt: {
     messageToolHints: () => [
-      "- Fluxer replies: let `replyToMode` handle automatic links. For an explicit link, set `replyTo` to the message ID. Keep IDs as strings. Do not send the same reply twice.",
-      "- In Fluxer DMs only `send` is available. In the current DM, `replyTo` can only reference the triggering message. To start a DM, use `user:<ID>` for a recipient in this account's `outboundDmRecipients`, without `replyTo` or a thread.",
+      "- Fluxer replies: let `behavior.messages.replyToMode` handle automatic links. For an explicit link, set `replyTo` to the message ID. Keep IDs as strings. Do not send the same reply twice.",
+      "- In Fluxer DMs only `send` is available. In the current DM, `replyTo` can only reference the triggering message. To start a DM, use `user:<ID>` for a recipient in this account's `dm.outboundRecipients`, without `replyTo` or a thread.",
       "- Fluxer targets: if the respective directory is enabled, use `#channel`, `Community/#channel` or `@username` (same DM rules). Match full names; ask if ambiguous. Check the recipient ID before sending sensitive content.",
       "- Fluxer handles reaction menus for bare `/model`, `/think`, `/reasoning` and `/verbose` when enabled. Do not simulate menus or selections.",
       "- Fluxer formatting: use Markdown. Keep tables short; long messages split at " + textChunkLimit + " characters.",
@@ -229,10 +216,7 @@ export const plugin = {
   approvalCapability: fluxerApprovals(id => accountRuns.get(id)?.dmReplies, id => accountRuns.get(id)),
   config: {
     listAccountIds,
-    defaultAccountId: (cfg: unknown) => {
-      const ids = listAccountIds(cfg);
-      return ids.length === 1 ? ids[0] : accountId;
-    },
+    defaultAccountId,
     resolveAccount: resolveChannelAccount,
     isEnabled: (account: Account) => account.enabled,
     isConfigured: (account: Account) => !configurationError(account),
@@ -277,16 +261,12 @@ export const plugin = {
       }
       if (!acceptsChannel(account, id)) return null;
       const peer = { kind: "channel" as const, id };
-      // The hook replaces Core's fallback even when it returns null. Keep the
-      // native legacy session key so confirmed cron/gateway sends are recorded.
-      const sessionKey = account.named
-        ? await accountConversationSessionKey(ctx.cfg, account, ctx.agentId, id)
-        : await flatOutboundSessionKey(ctx.cfg, account, ctx.agentId, peer);
+      const sessionKey = await accountConversationSessionKey(ctx.cfg, account, ctx.agentId, id);
       return {
         sessionKey, baseSessionKey: sessionKey, recipientSessionExact: false,
         peer, chatType: "channel" as const,
-        from: account.named ? `${targetPrefix}${id}` : `${targetPrefix}channel:${id}`,
-        to: account.named ? `${targetPrefix}${id}` : id,
+        from: `${targetPrefix}${id}`,
+        to: `${targetPrefix}${id}`,
       };
     },
   },
@@ -459,7 +439,7 @@ export const plugin = {
     },
     async prepareSendPayload(input: Parameters<PrepareSend>[0]) {
       assertNoDmReplyMarker(input.payload);
-      const prepared = await accountRuns.get(input.ctx.accountId ?? accountId)?.dmReplies?.prepareSendPayload(input);
+      const prepared = await accountRuns.get(input.ctx.accountId ?? defaultAccountId(input.ctx.cfg))?.dmReplies?.prepareSendPayload(input);
       const ids = input.ctx.params?.fluxerMentionUserIds;
       if (ids !== undefined) {
         if (prepared || normalizeTarget(input.to)?.startsWith("user:") ||
@@ -471,7 +451,7 @@ export const plugin = {
         const key = randomUUID();
         const to = normalizeTarget(input.to);
         if (!to || mentionProofs.size >= 256) throw new Error("Cannot prepare Fluxer mention");
-        mentionProofs.set(key, { users, text: input.payload.text, to, account: input.ctx.accountId ?? accountId });
+        mentionProofs.set(key, { users, text: input.payload.text, to, account: input.ctx.accountId ?? defaultAccountId(input.ctx.cfg) });
         setTimeout(() => mentionProofs.delete(key), 30_000).unref();
         return copyReplyPayloadMetadata(input.payload, {
           ...input.payload, channelData: { ...input.payload.channelData, [mentionIntent]: key },
@@ -503,7 +483,7 @@ export const plugin = {
       const outbound = await resolveOutboundTarget(ctx);
       if (!voice && !sources.length) {
         const sent = await sendOutboundText({ ...ctx, text: payload.text ?? "" }, outbound);
-        const live = accountRuns.get(ctx.accountId ?? accountId);
+        const live = accountRuns.get(ctx.accountId ?? defaultAccountId(ctx.cfg));
         if (live && live.transport === outbound.transport) {
           void live.reactions?.delivered(payload, outbound.target, outbound.verifiedGuildId, sent.messageId)
             .catch(() => { /* Never replay a delivered prompt because adding controls failed. */ });
@@ -537,7 +517,7 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
   const proof = key === undefined ? undefined : mentionProofs.get(key);
   if (key !== undefined) {
     if (!proof || proof.text !== ctx.text || proof.to !== target ||
-        proof.account !== (ctx.accountId ?? accountId)) {
+        proof.account !== (ctx.accountId ?? defaultAccountId(ctx.cfg))) {
       throw new PlatformMessageNotDispatchedError("Invalid Fluxer mention intent", { retryable: false, cause: undefined });
     }
     // Never replay a prepared ping. A new explicit send must prepare a new intent.

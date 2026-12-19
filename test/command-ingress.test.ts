@@ -1,3 +1,4 @@
+import "./offline-routing.ts";
 import assert from "node:assert/strict";
 import { stat } from "node:fs/promises";
 import { registerHooks } from "node:module";
@@ -12,8 +13,15 @@ import type { FluxerCommandIngress } from "../src/channel.ts";
 import type { FluxerMessage, FluxerReaction, Transport } from "../src/transport.ts";
 import { channel } from "../src/identity.ts";
 
-const cfg = { channels: { [channel]: { guildId: "11", channelId: "22", agentId: "example", botAllowFrom: ["55"] } } };
-const route = { agentId: "example", sessionKey: "agent:example:fluxer-for-openclaw:channel:22", matchedBy: "binding.peer" };
+const lab = {
+  enabled: true, origin: "https://first.invalid", token: "synthetic-fluxer-token", agentId: "example",
+  access: { communityIds: ["11"], channelIds: ["22"], bots: { allowFrom: ["55"] } },
+};
+function channelsFor<T extends object>(settings: T) {
+  return { [channel]: { accounts: { lab: settings } } };
+}
+const cfg = { channels: channelsFor(lab) };
+const route = { agentId: "example", sessionKey: "agent:example:fluxer-for-openclaw:channel:lab-22", matchedBy: "binding.peer" };
 const message: FluxerMessage = {
   id: "101", guildId: "11", channelId: "22", senderId: "33",
   senderIsBot: false, text: "<@44> /model", mentionedIds: ["44"],
@@ -25,7 +33,7 @@ function harness(config: any = cfg) {
   const dispatched: any[] = [];
   const authorization: any[] = [];
   const state = { allowed: true, session: expected.sessionId, revision: expected.lifecycleRevision, route };
-  const ctx = { account: resolveAccount(config), cfg: config, channelRuntime: {
+  const ctx = { account: resolveAccount(config, {}, "lab"), cfg: config, channelRuntime: {
     routing: { resolveAgentRoute: () => state.route },
     inbound: { buildContext: (input: unknown) => input, dispatch: async (input: any) => {
       input.assertAuthority();
@@ -48,18 +56,10 @@ function harness(config: any = cfg) {
   return { ctx, transport, deps, state, dispatched, authorization };
 }
 const log = () => {};
-function withFixtureToken(t: { after: (fn: () => void) => void }) {
-  const prior = process.env.FLUXER_BOT_TOKEN;
-  process.env.FLUXER_BOT_TOKEN = "synthetic-fluxer-token";
-  t.after(() => {
-    if (prior === undefined) delete process.env.FLUXER_BOT_TOKEN;
-    else process.env.FLUXER_BOT_TOKEN = prior;
-  });
-}
 
 test("only authorized, scoped, text-only bare commands can open menus", async () => {
   const { ctx, transport, deps, state, dispatched, authorization } = harness({
-    channels: { [channel]: { ...cfg.channels[channel], behavior: { fluxer: { reactionMenus: { enabled: true } } } } },
+    channels: channelsFor({ ...lab, behavior: { reactionMenus: { enabled: true } } }),
   });
   const open: string[] = [];
   deps.onMenu = async ({ name, message: inbound, route: selected }) => {
@@ -161,7 +161,7 @@ test("reaction dispatch uses verified actor and exact route/session; denies stal
   assert.equal(await recheckFluxerMenu(ctx, transport, reaction, expected, "model", deps), undefined);
   assert.equal(await apply(), false);
   state.allowed = true;
-  state.route = { ...route, sessionKey: "agent:example:wrong" };
+  state.route = { ...route, agentId: "other", sessionKey: "agent:other:wrong" };
   assert.equal(await apply(), false);
   state.route = route;
   state.session = "replaced";
@@ -192,10 +192,9 @@ test("replacement during context preparation fails the last read before dispatch
 test("a change from raw to scoped grants invalidates a prepared reaction before dispatch", async () => {
   const config = structuredClone(cfg) as any;
   const settings = config.channels[channel];
-  Object.assign(settings, { enabled: true, origin: "https://first.invalid" });
   const { ctx, transport, deps, dispatched, authorization } = harness(config);
   ctx.channelRuntime.inbound.buildContext = input => {
-    settings.accounts = { other: { enabled: true, origin: "https://second.invalid" } };
+    settings.accounts.other = { enabled: true, origin: "https://second.invalid", token: "other" };
     return input;
   };
   await assert.rejects(dispatchFluxerMenuSelection(ctx, transport, reaction, expected, "/verbose on", log, deps),
@@ -206,10 +205,10 @@ test("a change from raw to scoped grants invalidates a prepared reaction before 
 
 test("multi-origin DM admission and the SDK context builder receive the raw ID", async () => {
   const config = structuredClone(cfg) as any;
-  Object.assign(config.channels[channel], {
-    enabled: true, origin: "https://first.invalid", dmPolicy: "allowlist", allowFrom: ["33"],
-    accounts: { other: { enabled: true, origin: "https://second.invalid" } },
-  });
+  config.channels[channel].accounts = {
+    lab: { ...lab, dm: { policy: "allowlist", allowFrom: ["33"] } },
+    other: { enabled: true, origin: "https://second.invalid", token: "other" },
+  };
   const { ctx, transport, deps, dispatched } = harness(config);
   const input = { ...message, scope: "direct", guildId: undefined, text: "/status" } satisfies FluxerMessage;
   const ingress = { ingress: { admission: "dispatch" } };
@@ -226,21 +225,16 @@ test("multi-origin DM admission and the SDK context builder receive the raw ID",
   const [{ ctxPayload }] = dispatched;
   assert.equal(ctxPayload.channelIngress, ingress);
   assert.equal(ctxPayload.sender.id, message.senderId);
-  assert.equal(ctxPayload.extra.SenderId, "default:33");
+  assert.equal(ctxPayload.extra.SenderId, "lab:33");
   assert.equal(ctxPayload.extra.NativeDirectUserId, message.senderId);
 });
 
 test("the top-level disable switch invalidates prepared named-account text and reaction commands", async (t) => {
-  const hooks = registerHooks({ resolve(specifier, context, next) {
-    if (specifier !== "openclaw/plugin-sdk/routing") return next(specifier, context);
-    return { url: "data:text/javascript,export const buildAgentSessionKey = () => 'fixture:named:22';", shortCircuit: true };
-  } });
-  t.after(() => hooks.deregister());
   for (const kind of ["text", "reaction"] as const) {
     await t.test(kind, async () => {
       const config = structuredClone(cfg) as any;
       const settings = config.channels[channel];
-      settings.accounts = { "work-bot": { ...settings, enabled: true, origin: "https://work.invalid" } };
+      settings.accounts = { "work-bot": { ...lab, origin: "https://work.invalid" } };
       const { ctx, transport, deps, dispatched, authorization } = harness(config);
       ctx.account = resolveAccount(config, {}, "work-bot");
       ctx.channelRuntime.inbound.buildContext = input => {
@@ -250,7 +244,7 @@ test("the top-level disable switch invalidates prepared named-account text and r
       };
       const pending = kind === "text"
         ? dispatchInbound(ctx, transport, { ...message, text: "/verbose on" }, log, undefined, undefined, undefined, deps)
-        : dispatchFluxerMenuSelection(ctx, transport, reaction, { ...expected, sessionKey: "fixture:named:22" }, "/verbose on", log, deps);
+        : dispatchFluxerMenuSelection(ctx, transport, reaction, { ...expected, sessionKey: "agent:example:fluxer-for-openclaw:channel:work-bot-22" }, "/verbose on", log, deps);
       await assert.rejects(pending, /command account scope changed/);
       assert.equal(authorization.length, 1);
       assert.equal(dispatched.length, 0);
@@ -268,18 +262,18 @@ test("real SDK keeps command and owner authorization scoped on final context", {
   const { resolveStableChannelMessageIngress } = await sdk("channel-ingress-runtime");
   const scenarios = [
     { name: "same-origin bare", origin: "https://first.invalid/", grant: "33", sender: "33", owner: true, command: true },
-    { name: "multi-origin bare", origin: "https://second.invalid", grant: "33", sender: "default:33", owner: false, command: false },
-    { name: "multi-origin other account", origin: "https://second.invalid", grant: "other:33", sender: "default:33", owner: false, command: false },
-    { name: "multi-origin scoped", origin: "https://second.invalid", grant: "default:33", sender: "default:33", owner: true, command: true },
+    { name: "multi-origin bare", origin: "https://second.invalid", grant: "33", sender: "lab:33", owner: false, command: false },
+    { name: "multi-origin other account", origin: "https://second.invalid", grant: "other:33", sender: "lab:33", owner: false, command: false },
+    { name: "multi-origin scoped", origin: "https://second.invalid", grant: "lab:33", sender: "lab:33", owner: true, command: true },
   ];
   for (const { name, origin, grant, sender, owner, command } of scenarios) {
     await t.test(name, async () => {
       const config = structuredClone(cfg) as any;
       config.commands = { allowFrom: { [channel]: [grant] }, ownerAllowFrom: [grant] };
-      Object.assign(config.channels[channel], {
-        enabled: true, origin: "https://first.invalid", dmPolicy: "allowlist", allowFrom: ["33"],
-        accounts: { other: { enabled: false, origin } },
-      });
+      config.channels[channel].accounts = {
+        lab: { ...lab, dm: { policy: "allowlist", allowFrom: ["33"] } },
+        other: { enabled: false, origin, token: "other" },
+      };
       const { ctx, transport, deps, dispatched } = harness(config);
       ctx.channelRuntime.inbound.buildContext = buildChannelInboundEventContext;
       Object.assign(ctx.channelRuntime.inbound, { ingress: { resolveStable: resolveStableChannelMessageIngress } });
@@ -311,7 +305,6 @@ test("real SDK keeps command and owner authorization scoped on final context", {
 test("inbound authority follows the SDK live snapshot before and during turn preparation", {
   skip: !sdkRoot && "Set OPENCLAW_SDK_ROOT to a pinned OpenClaw SDK checkout.",
 }, async (t) => {
-  withFixtureToken(t);
   const snapshotUrl = pathToFileURL(join(sdkRoot!, "dist", "plugin-sdk", "runtime-config-snapshot.js")).href;
   const { setRuntimeConfigSnapshot, getRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } = await import(snapshotUrl);
   const sdkUrl = (module: string) => pathToFileURL(join(sdkRoot!, "dist", "plugin-sdk", module + ".js")).href;
@@ -325,7 +318,6 @@ test("inbound authority follows the SDK live snapshot before and during turn pre
   t.after(() => { hooks.deregister(); clearRuntimeConfigSnapshot(); });
 
   const config = structuredClone(cfg) as any;
-  Object.assign(config.channels[channel], { enabled: true, origin: "https://first.invalid" });
   const launch = () => {
     setRuntimeConfigSnapshot(config);
     return harness(getRuntimeConfigSnapshot());
@@ -335,7 +327,7 @@ test("inbound authority follows the SDK live snapshot before and during turn pre
       log, undefined, undefined, undefined, {});
   const addOrigin = () => {
     const changed = structuredClone(config);
-    changed.channels[channel].accounts = { other: { enabled: true, origin: "https://second.invalid" } };
+    changed.channels[channel].accounts.other = { enabled: true, origin: "https://second.invalid", token: "other" };
     setRuntimeConfigSnapshot(changed);
   };
 
@@ -392,8 +384,8 @@ test("inbound authority follows the SDK live snapshot before and during turn pre
 
   await t.test("recognize a newly published reset trigger on a multi-origin account", async () => {
     const initial = structuredClone(config);
-    initial.channels[channel].accounts = { other: { enabled: true, origin: "https://second.invalid" } };
-    initial.commands = { allowFrom: { [channel]: ["default:33"] } };
+    initial.channels[channel].accounts.other = { enabled: true, origin: "https://second.invalid", token: "other" };
+    initial.commands = { allowFrom: { [channel]: ["lab:33"] } };
     setRuntimeConfigSnapshot(initial);
     const fixture = harness(getRuntimeConfigSnapshot());
     fixture.ctx.channelRuntime.inbound.buildContext = buildChannelInboundEventContext;
@@ -414,7 +406,7 @@ test("inbound authority follows the SDK live snapshot before and during turn pre
     addOrigin();
     await dispatch(fixture, "ordinary chat");
     assert.equal(fixture.dispatched.length, 1);
-    assert.equal(fixture.dispatched[0].ctxPayload.extra.SenderId, "default:33");
+    assert.equal(fixture.dispatched[0].ctxPayload.extra.SenderId, "lab:33");
   });
 
   await t.test("publish second origin during turn preparation", async () => {
@@ -450,11 +442,9 @@ test("stop command normalization applies text transformations without changing t
   ]);
 });
 
-test("DM handoff rejects a cleared snapshot and admission rejects invalid refreshed policy", async t => {
-  withFixtureToken(t);
-  const account = { origin: "https://fluxer.example", enabled: true, agentId: "example",
-    dmPolicy: "open", allowFrom: ["*"] };
-  const initial = { channels: { [channel]: account } };
+test("DM handoff rejects a cleared snapshot and admission rejects invalid refreshed policy", async () => {
+  const account = { ...lab, origin: "https://fluxer.example", dm: { policy: "open", allowFrom: ["*"] } };
+  const initial = { channels: channelsFor(account) };
   const refreshed = structuredClone(initial);
   const direct = { ...message, scope: "direct" as const, guildId: undefined, text: "hello" };
   const { ctx, transport, deps, dispatched } = harness(initial);
@@ -471,14 +461,13 @@ test("DM handoff rejects a cleared snapshot and admission rejects invalid refres
   assert.equal(dispatched.length, 0);
   assert.equal(ingressCalls, 1);
 
-  live = { channels: { [channel]: { ...account, allowFrom: [] } } };
+  live = { channels: channelsFor({ ...account, dm: { ...account.dm, allowFrom: [] } }) };
   await dispatchInbound(ctx, transport, direct, log, undefined, undefined, undefined, commands);
   assert.equal(ingressCalls, 1);
   assert.equal(dispatched.length, 0);
 });
 
 test("queued reload failures identify the rejected turn and respect attachment ownership", { timeout: 10000 }, async t => {
-  withFixtureToken(t);
   const { mkdtemp, writeFile, rm, readFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { storeAttachments } = await import("../src/inbound-attachments.ts");
@@ -493,7 +482,7 @@ test("queued reload failures identify the rejected turn and respect attachment o
     for (const trace of [false, true]) {
       await t.test(stage + (trace ? " with trace" : " without trace"), async () => {
         const path = join(dir, stage + "-" + trace);
-        const initial = { channels: { [channel]: { ...cfg.channels[channel], enabled: true, origin, dmPolicy: "pairing" } } };
+        const initial = { channels: channelsFor({ ...lab, origin, dm: { policy: "pairing" } }) };
         let live = initial;
         const { ctx, transport, deps } = harness(initial);
         const direct = stage === "before record" || stage === "after record";
@@ -518,7 +507,7 @@ test("queued reload failures identify the rejected turn and respect attachment o
           staged = result.stored.length === 1;
           if (stage === "preparation") {
             live = structuredClone(initial);
-            live.channels[channel].enabled = false;
+            live.channels[channel].accounts.lab.enabled = false;
           }
           return result;
         };
@@ -534,7 +523,7 @@ test("queued reload failures identify the rejected turn and respect attachment o
               await input.afterRecord();
             }
             live = structuredClone(initial);
-            if (stage === "before record") live.channels[channel].origin = "https://other.invalid";
+            if (stage === "before record") live.channels[channel].accounts.lab.origin = "https://other.invalid";
           }
           input.assertAuthority();
           accepted.push(input.ctxPayload.messageId);
@@ -572,10 +561,9 @@ test("queued reload failures identify the rejected turn and respect attachment o
   }
 });
 
-test("the approval queue reports a changed snapshot once without a stop target", async t => {
-  withFixtureToken(t);
+test("the approval queue reports a changed snapshot once without a stop target", async () => {
   for (const trace of [false, true]) {
-    let live = { channels: { [channel]: { ...cfg.channels[channel], enabled: true, origin: "https://first.invalid" } } };
+    let live = structuredClone(cfg);
     const { ctx, transport, deps } = harness(live);
     Object.assign(ctx, { isDiagnosticFlagEnabled: () => trace });
     const errors: string[] = [];
@@ -593,9 +581,8 @@ test("the approval queue reports a changed snapshot once without a stop target",
   }
 });
 
-test("inbound handoff cannot dispatch a late-classified stop", { timeout: 5000 }, async t => {
-  withFixtureToken(t);
-  const initial = { channels: { [channel]: { enabled: true, origin: "https://first.invalid", guildId: "11", agentId: "example" } } };
+test("inbound handoff cannot dispatch a late-classified stop", { timeout: 5000 }, async () => {
+  const initial = { channels: channelsFor({ ...lab, access: { communityIds: ["11"] } }) };
   const { ctx, transport, deps } = harness(initial);
   const started = Promise.withResolvers<void>();
   const settled = Promise.withResolvers<void>();
@@ -638,7 +625,7 @@ test("inbound handoff cannot dispatch a late-classified stop", { timeout: 5000 }
 
 test("/stop cancels only the active conversation dispatch and remembers idle replays", { timeout: 5000 }, async () => {
   const { ctx, transport, deps, state, authorization } = harness({
-    channels: { [channel]: { enabled: true, guildId: "11", agentId: "example", requireMention: true } },
+    channels: channelsFor({ ...lab, access: { communityIds: ["11"] }, behavior: { requireMention: true } }),
   });
   const errors: string[] = [];
   const ready = Promise.withResolvers<AbortSignal>();
@@ -684,13 +671,14 @@ test("/stop cancels only the active conversation dispatch and remembers idle rep
 
 test("mention-free stop only cancels a turn in a confirmed private text channel", { timeout: 5000 }, async () => {
   const { ctx, transport, deps } = harness({
-    channels: { [channel]: { enabled: true, guildId: "11", agentId: "example", mentionFreePrivateChannels: true } },
+    channels: channelsFor({ ...lab, access: { communityIds: ["11"] },
+      channelTypes: { privateText: { behavior: { requireMention: false } } } }),
   });
   const ready = Promise.withResolvers<AbortSignal>();
   const running = Promise.withResolvers<void>();
   const stopped = Promise.withResolvers<string>();
   let privateRoom = false;
-  transport.isPrivateTextChannel = async () => privateRoom;
+  transport.resolveCommunityChannelMetadata = async () => ({ kind: "text", textVisibility: privateRoom ? "private" : "visible" });
   transport.send = async (_channelId, _text, replyTo) => { stopped.resolve(replyTo!); return "9345"; };
   ctx.channelRuntime.inbound.dispatch = async (input: any) => {
     ready.resolve(input.replyOptions.abortSignal);
@@ -765,14 +753,13 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
     assert.deepEqual(await dispatched.promise, [text, "ordinary follow-up"]);
   });
   for (const snapshot of ["reloaded", "launch", "cleared"] as const) {
-    await t.test(`a flat main-scoped DM stops its active native route with a ${snapshot} snapshot and current token`, { timeout: 5000 }, async t => {
-      withFixtureToken(t);
+    await t.test(`a named main-scoped DM stops its active native route with a ${snapshot} snapshot and current token`, { timeout: 5000 }, async () => {
       const { resolveAgentRoute } = await import(sdkUrl("routing"));
       const { resolveStableChannelMessageIngress } = await import(sdkUrl("channel-ingress-runtime"));
       const { ctx, transport } = harness({
-        ...cfg, channels: { [channel]: { ...cfg.channels[channel], origin: "https://fluxer.example", enabled: true, dmPolicy: "open", allowFrom: ["*"] } },
+        channels: channelsFor({ ...lab, origin: "https://fluxer.example", dm: { policy: "open", allowFrom: ["*"] } }),
         agents: { list: [{ id: route.agentId, default: true }] },
-        bindings: [{ agentId: route.agentId, match: { channel, accountId: "default" } }],
+        bindings: [{ agentId: route.agentId, match: { channel, accountId: "lab" } }],
         session: snapshot === "reloaded"
           ? { dmScope: "main", identityLinks: { linked: [`${channel}:${message.senderId}`] } }
           : { dmScope: "main" },
@@ -804,7 +791,7 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
         async authorize(input) {
           const result = await resolveCommandAuthorizationAsync(input);
           if (rotateDuringAuthorization) {
-            process.env.FLUXER_BOT_TOKEN = "synthetic-rotated-token";
+            currentAccount().token = "synthetic-rotated-token";
             rotated.resolve();
           }
           return result;
@@ -813,27 +800,27 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
         onAdmittedDmDispatch(turn) { proofKey = turn.sessionKey; },
       });
       if (snapshot === "reloaded") liveConfig = { ...liveConfig, session: { dmScope: "main" },
-        channels: { [channel]: { ...liveConfig.channels[channel], replyToMode: "all",
-          dm: { behavior: { replyToMode: "off" } } } } };
+        channels: channelsFor({ ...lab, origin: "https://fluxer.example", behavior: { messages: { replyToMode: "all" } },
+          dm: { policy: "open", allowFrom: ["*"], behavior: { messages: { replyToMode: "off" } } } }) };
+      const currentAccount = () => (liveConfig ?? ctx.cfg).channels[channel].accounts.lab;
       enqueue(direct);
       const sessionKey = await active.promise;
-      assert.equal(sessionKey, `agent:${route.agentId}:${channel}:default:direct:${message.senderId}`);
+      assert.equal(sessionKey, `agent:${route.agentId}:${channel}:lab:direct:${message.senderId}`);
       if (snapshot === "cleared") liveConfig = undefined;
-      const launchToken = process.env.FLUXER_BOT_TOKEN;
-      // Run each stop while the legacy environment differs from the launch account.
+      const launchToken = currentAccount().token;
+      // A stale or missing account token must not authorize stopping the launch session.
       for (const [id, token] of [["103", "synthetic-rotated-token"], ["104", undefined]]) {
-        if (token === undefined) delete process.env.FLUXER_BOT_TOKEN;
-        else process.env.FLUXER_BOT_TOKEN = token;
+        currentAccount().token = token;
         enqueue({ ...direct, id: id!, text: "/stop" });
         await new Promise<void>(resolve => setImmediate(resolve));
       }
-      process.env.FLUXER_BOT_TOKEN = launchToken!;
+      currentAccount().token = launchToken;
       rotateDuringAuthorization = true;
       enqueue({ ...direct, id: "105", text: "/stop" });
       await rotated.promise;
       await new Promise<void>(resolve => setImmediate(resolve));
       rotateDuringAuthorization = false;
-      process.env.FLUXER_BOT_TOKEN = launchToken!;
+      currentAccount().token = launchToken;
       enqueue({ ...direct, id: "102", text: "/stop" });
       assert.deepEqual(await ack.promise, ["22", "Stop requested.", snapshot === "reloaded" ? undefined : "102"]);
       await stopped.promise;
@@ -842,7 +829,7 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
     });
   }
   const { ctx, transport, state } = harness({
-    ...cfg, channels: { [channel]: { ...cfg.channels[channel], enabled: true, dmPolicy: "open", allowFrom: ["*"] } }, session: { store: join(dir, "sessions.json") },
+    channels: channelsFor({ ...lab, dm: { policy: "open", allowFrom: ["*"] } }), session: { store: join(dir, "sessions.json") },
     commands: { text: true, allowFrom: { [channel]: [message.senderId] } },
   });
   state.route = { ...route, sessionKey: "agent:example:main" };
@@ -910,12 +897,11 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
   } finally { foreignWork.abort(); }
 });
 
-test("queued and fresh community messages follow the current binding without restarting", { timeout: 5000 }, async t => {
-  withFixtureToken(t);
-  const initial = { channels: { [channel]: { enabled: true, origin: "https://first.invalid",
-    channelId: "22", agentId: "example" } }, bindings: [{ agentId: "example", match: { channel } }] };
+test("queued and fresh community messages follow the current binding without restarting", { timeout: 5000 }, async () => {
+  const initial = { channels: channelsFor({ ...lab, access: { channelIds: ["22"] } }),
+    bindings: [{ agentId: "example", match: { channel, accountId: "lab" } }] };
   const changed = structuredClone(initial);
-  changed.bindings[0].agentId = changed.channels[channel].agentId = "second";
+  changed.bindings[0].agentId = changed.channels[channel].accounts.lab.agentId = "second";
   const removed = { ...changed, bindings: [] };
   let live = initial;
   const { ctx, deps, transport } = harness(initial);
@@ -960,9 +946,9 @@ test("plain text reports confirmed chunks through native delivery receipts with 
   t.after(() => hooks.deregister());
   for (const direct of [false, true]) for (const outcome of ["success", "first chunk fails", "second chunk fails", "cancel after first chunk"]) {
     await t.test(`${direct ? "DM" : "community"}: ${outcome}`, async () => {
-      const { ctx, deps, transport } = harness(direct ? { channels: { [channel]: {
-        ...cfg.channels[channel], dmPolicy: "allowlist", allowFrom: ["33"], replyToMode: "first",
-      } } } : cfg);
+      const { ctx, deps, transport } = harness(direct ? { channels: channelsFor({
+        ...lab, dm: { policy: "allowlist", allowFrom: ["33"] }, behavior: { messages: { replyToMode: "first" } },
+      }) } : cfg);
       const input: FluxerMessage = direct
         ? { ...message, scope: "direct", channelId: "77", guildId: undefined, mentionedIds: [], text: "hello" }
         : { ...message, text: "hello" };
@@ -1011,10 +997,9 @@ test("plain text reports confirmed chunks through native delivery receipts with 
 });
 
 for (const kind of ["attachment", "voice"] as const) {
-  test(`/stop during ${kind} preparation releases the queue without dispatching the cancelled turn`, { timeout: 5000 }, async t => {
-    withFixtureToken(t);
+  test(`/stop during ${kind} preparation releases the queue without dispatching the cancelled turn`, { timeout: 5000 }, async () => {
     const { ctx, transport, deps, dispatched } = harness({
-      channels: { [channel]: { enabled: true, guildId: "11", agentId: "example" } },
+      channels: channelsFor({ ...lab, access: { communityIds: ["11"] } }),
     });
     const started = Promise.withResolvers<AbortSignal | undefined>();
     const release = Promise.withResolvers<void>();
@@ -1071,7 +1056,7 @@ for (const kind of ["attachment", "voice"] as const) {
 for (const kind of ["attachment notice", "voice transcript"] as const) {
   test(`DM handoff checks pairing after an awaited ${kind}`, async () => {
     const { ctx, transport, deps, dispatched } = harness({
-      channels: { [channel]: { ...cfg.channels[channel], dmPolicy: "pairing", showVoiceTranscript: true } },
+      channels: channelsFor({ ...lab, dm: { policy: "pairing" }, behavior: { voiceNote: { showTranscript: true } } }),
     });
     let approved = true;
     Object.assign(ctx.channelRuntime.inbound, { ingress: { resolveStable: async () => ({
@@ -1099,7 +1084,6 @@ for (const kind of ["attachment notice", "voice transcript"] as const) {
 }
 
 test("DM stop releases a staged file and the queue before a pending pairing read settles", async t => {
-  withFixtureToken(t);
   const { mkdtemp, writeFile, rm, readFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { storeAttachments } = await import("../src/inbound-attachments.ts");
@@ -1110,7 +1094,7 @@ test("DM stop releases a staged file and the queue before a pending pairing read
     contentType: "text/plain", url: origin + "/attachments/22/77/note.txt" };
   t.mock.method(globalThis, "fetch", async () => new Response("a"));
   const { ctx, transport, deps, dispatched } = harness({
-    channels: { [channel]: { ...cfg.channels[channel], origin: "https://fluxer.example", enabled: true, dmPolicy: "pairing" } },
+    channels: channelsFor({ ...lab, origin, dm: { policy: "pairing" } }),
   });
   const held = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
   let staged = false;
@@ -1146,9 +1130,8 @@ test("DM stop releases a staged file and the queue before a pending pairing read
   assert.deepEqual(dispatched.map(x => x.ctxPayload.messageId), ["103"]);
 });
 
-test("a voice note after /stop gets linked busy feedback until the stopped provider settles", { timeout: 5000 }, async t => {
-  withFixtureToken(t);
-  const { ctx, transport, deps, dispatched } = harness({ channels: { [channel]: { ...cfg.channels[channel], enabled: true } } });
+test("a voice note after /stop gets linked busy feedback until the stopped provider settles", { timeout: 5000 }, async () => {
+  const { ctx, transport, deps, dispatched } = harness();
   const started = Promise.withResolvers<string>();
   const release = Promise.withResolvers<void>();
   const busy = Promise.withResolvers<void>();
@@ -1188,11 +1171,10 @@ test("a voice note after /stop gets linked busy feedback until the stopped provi
 
 test("DM menus require direct admission and command rights on opening and selection", async () => {
   const { ctx, transport, deps, state, dispatched, authorization } = harness({
-    channels: { [channel]: { ...cfg.channels[channel], dmPolicy: "pairing",
-      dm: { behavior: { fluxer: { reactionMenus: { enabled: true } } } } } },
+    channels: channelsFor({ ...lab, dm: { policy: "pairing", behavior: { reactionMenus: { enabled: true } } } }),
   });
   const direct = { ...message, scope: "direct" as const, guildId: undefined, channelId: "66", mentionedIds: [] };
-  state.route = { ...route, sessionKey: "agent:example:fluxer-for-openclaw:direct:33" };
+  state.route = { ...route, sessionKey: "agent:example:fluxer-for-openclaw:lab:direct:33" };
   let admitted = true;
   const proof = { ingress: { admission: "dispatch" } };
   Object.assign(ctx.channelRuntime.inbound, { ingress: { resolveStable: async (input: any) => {
@@ -1241,10 +1223,10 @@ test("DM menus require direct admission and command rights on opening and select
 });
 
 test("DM commands stay on native text by default and respect a DM-specific opt-out", async () => {
-  for (const behavior of [undefined, { fluxer: { reactionMenus: { enabled: true } } }]) {
+  for (const behavior of [undefined, { reactionMenus: { enabled: true } }]) {
     const { ctx, transport, deps, dispatched } = harness({
-      channels: { [channel]: { ...cfg.channels[channel], dmPolicy: "allowlist", allowFrom: ["33"], behavior,
-        dm: behavior && { behavior: { fluxer: { reactionMenus: { model: false } } } } } },
+      channels: channelsFor({ ...lab, behavior, dm: { policy: "allowlist", allowFrom: ["33"],
+        behavior: behavior && { reactionMenus: { commands: { model: false } } } } }),
     });
     Object.assign(ctx.channelRuntime.inbound, { ingress: {
       resolveStable: async () => ({ ingress: { admission: "dispatch" } }),
@@ -1260,16 +1242,16 @@ test("DM commands stay on native text by default and respect a DM-specific opt-o
 
 test("menus are opt-in and disabled commands use native text even with a command grant", async () => {
   for (const name of ["model", "think", "reasoning", "verbose"]) {
-    for (const reactionMenus of [undefined, { [name]: true }, { enabled: false }, { enabled: true, [name]: false },
-      { enabled: true }, { enabled: true, [name]: true, timeoutSeconds: 37 }]) {
+    for (const reactionMenus of [undefined, { commands: { [name]: true } }, { enabled: false }, { enabled: true, commands: { [name]: false } },
+      { enabled: true }, { enabled: true, commands: { [name]: true }, timeoutSeconds: 37 }]) {
       const { ctx, transport, deps, dispatched } = harness({
-        channels: { [channel]: { ...cfg.channels[channel], behavior: { fluxer: { reactionMenus } } } },
+        channels: channelsFor({ ...lab, behavior: { reactionMenus } }),
       });
       const opened: number[] = [];
       deps.onMenu = async request => { opened.push(request.timeoutSeconds); return true; };
       await dispatchInbound(ctx, transport, { ...message, text: "<@44> /" + name }, log,
         undefined, undefined, undefined, deps);
-      if (reactionMenus?.enabled && reactionMenus[name] !== false) {
+      if (reactionMenus?.enabled && reactionMenus.commands?.[name] !== false) {
         assert.deepEqual(opened, [reactionMenus.timeoutSeconds ?? 120]);
         assert.equal(dispatched.length, 0);
       } else {

@@ -1,3 +1,4 @@
+import "./offline-routing.ts";
 import { transferClock } from "./fixtures/transfer-clock.ts";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -694,9 +695,11 @@ test("verified current images reach stock SDK media facts only after all inbound
   const [socket] = Socket.sockets;
   socket.ready();
   const transport = await promise;
-  const cfg = { channels: { "fluxer-for-openclaw": { enabled: true, origin, guildId: "30", channelId: "20",
-    agentId: "fixture", botAllowFrom: ["40"] } } };
-  const account = resolveAccount(cfg, { FLUXER_BOT_TOKEN: token });
+  const cfg = { channels: { "fluxer-for-openclaw": { accounts: { fixture: {
+    enabled: true, origin, token, agentId: "fixture",
+    access: { communityIds: ["30"], channelIds: ["20"], bots: { allowFrom: ["40"] } },
+  } } } } };
+  const account = resolveAccount(cfg);
   let matchedBy = "binding.peer";
   const contexts: any[] = [];
   const logs: string[] = [];
@@ -790,11 +793,13 @@ test("admitted turns get one safe attachment failure notice while usable input s
   const [socket] = Socket.sockets;
   socket.ready();
   const transport = await promise;
-  const cfg = { channels: { "fluxer-for-openclaw": { enabled: true, origin, guildId: "30", channelId: "20",
-    agentId: "fixture", botAllowFrom: ["40"] } } };
+  const cfg = { channels: { "fluxer-for-openclaw": { accounts: { fixture: {
+    enabled: true, origin, token, agentId: "fixture",
+    access: { communityIds: ["30"], channelIds: ["20"], bots: { allowFrom: ["40"] } },
+  } } } } };
   let matchedBy = "binding.peer";
   const contexts: any[] = [];
-  const account = resolveAccount(cfg, { FLUXER_BOT_TOKEN: token });
+  const account = resolveAccount(cfg);
   const ctx = { account, cfg, channelRuntime: {
     routing: { resolveAgentRoute: () => ({ agentId: "fixture", sessionKey: "fixture", matchedBy }) },
     inbound: { buildContext: (facts: any) => facts,
@@ -861,7 +866,7 @@ test("voice gateway detection needs the native flag and empty text; approved dow
   socket.dispatch("MESSAGE_CREATE", { ...raw, id: "54", flags: 8192, attachments: [audio, audio] });
   socket.dispatch("MESSAGE_CREATE", { ...raw, id: "55", flags: 8192, attachments: [{ ...audio,
     url: clientBase + "/channels/20/attachments/55/voice.wav?mid=55" }] });
-  const account = resolveAccount({ channels: { "fluxer-for-openclaw": { guildId: "30" } } });
+  const account = resolveAccount({ channels: { "fluxer-for-openclaw": { accounts: { fixture: { access: { communityIds: ["30"] }, behavior: { requireMention: false } } } } } });
   // Ordinary audio may trigger as a generic file, but only native voice uses downloadVoice.
   assert.deepEqual(messages.map(msg => [msg.id, !!msg.voiceMessage, !!msg.voiceMessage?.attachment,
     !!inboundTrigger(msg, account, transport.botId)]), [
@@ -951,14 +956,16 @@ test("terminal socket closure cancels voice ingress without waiting for the host
     attachments: [{ id: "55", filename: "voice.wav", size: wav.length, content_type: "audio/wav",
       url: origin + "/media/attachments/20/55/voice.wav" }],
   });
-  const cfg = { channels: { "fluxer-for-openclaw": { enabled: true, origin, guildId: "30", agentId: "fixture" } } };
+  const cfg = { channels: { "fluxer-for-openclaw": { accounts: { fixture: {
+      enabled: true, origin, token, agentId: "fixture", access: { communityIds: ["30"] }, behavior: { requireMention: false },
+    } } } } };
   const entered = Promise.withResolvers<void>();
   const provider = Promise.withResolvers<{ text: string }>();
   let scratch!: string;
   let providerSignal!: AbortSignal;
   const contexts: unknown[] = [];
   const ctx = {
-    account: resolveAccount(cfg, { FLUXER_BOT_TOKEN: token }), cfg, abortSignal: controller.signal,
+    account: resolveAccount(cfg), cfg, abortSignal: controller.signal,
     channelRuntime: {
       routing: { resolveAgentRoute: () => ({ agentId: "fixture", sessionKey: "fixture-session", matchedBy: "binding.peer" }) },
       inbound: {
@@ -996,13 +1003,15 @@ for (const stage of ["session admission", "reply execution"] as const) {
     socket.ready();
     const transport = await promise;
     socket.dispatch("MESSAGE_CREATE", message);
-    const cfg = { channels: { "fluxer-for-openclaw": { enabled: true, origin, guildId: "30", agentId: "fixture" } } };
+    const cfg = { channels: { "fluxer-for-openclaw": { accounts: { fixture: {
+      enabled: true, origin, token, agentId: "fixture", access: { communityIds: ["30"] }, behavior: { requireMention: false },
+    } } } } };
     const entered = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
     const effects: string[] = [];
     let signal: AbortSignal | undefined;
     const ctx = {
-      account: resolveAccount(cfg, { FLUXER_BOT_TOKEN: token }), cfg, abortSignal: controller.signal,
+      account: resolveAccount(cfg), cfg, abortSignal: controller.signal,
       channelRuntime: {
         routing: { resolveAgentRoute: () => ({ agentId: "fixture", sessionKey: "fixture-session", matchedBy: "binding.peer" }) },
         inbound: {

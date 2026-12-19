@@ -1,9 +1,10 @@
+import type { VoiceCallConfig } from "./share-tool.ts";
 import { interruptionSettings, SpeechDecision } from "./live-floor.ts";
 import { liveWav } from "./live-output.ts";
 import { leaveNotice } from "./leave-notice.ts";
 import { InboundDiagnostic, failureReason, type FailureFields, type FailureReason } from "./inbound-diagnostics.ts";
 import { prepareMessageReactions } from "./message-reactions.ts";
-import { behaviorCommunity, behaviorKeys, behaviorOverrides, mergeBehavior, type BehaviorConfig, type ChannelMetadata, type TranscriptStyle } from "./behavior.ts";
+import { behaviorCommunity, behaviorOverrides, mergeBehavior, type BehaviorConfig, type ChannelMetadata, type TranscriptStyle } from "./behavior.ts";
 import { untilAborted } from "./abortable-wait.ts";
 import { randomUUID } from "node:crypto";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
@@ -90,13 +91,13 @@ function normalizedOrigin(origin: unknown) {
 export function accountCommandScope(cfg: RoutingConfig, account: Account) {
   type AccountOrigin = { enabled?: boolean; origin?: unknown };
   const root = cfg.channels?.[channel] as (AccountOrigin & { accounts?: Record<string, AccountOrigin> }) | undefined;
-  const configured = account.named ? root?.accounts?.[account.accountId] : root;
+  const configured = root?.accounts?.[account.accountId];
   const origin = normalizedOrigin(account.origin);
   // A stale event must not acquire a grant for an account whose origin changed.
   if (root?.enabled === false || normalizedOrigin(configured?.origin) !== origin ||
       (account.enabled && configured?.enabled !== true)) return;
-  const accounts = [root, ...Object.entries(root?.accounts ?? {})
-    .filter(([id]) => isNamedAccountId(id)).map(([, config]) => config)];
+  const accounts = Object.entries(root?.accounts ?? {})
+    .filter(([id]) => isNamedAccountId(id)).map(([, config]) => config);
   // Disabling a configured bot must not silently restore bare grants on a different origin.
   const origins = new Set(accounts.map(config => normalizedOrigin(config?.origin)).filter(Boolean));
   return origins.size > 1 ? "qualified" : "raw";
@@ -313,71 +314,68 @@ export const isId = (value: unknown): value is string =>
 
 export function listAccountIds(cfg: any) {
   const root = cfg?.channels?.[channel];
-  const named = Object.keys(root?.accounts ?? {}).filter(isNamedAccountId).sort();
-  const hasLegacy = root?.enabled === true || root?.origin !== undefined;
-  return hasLegacy || named.length === 0 ? [accountId, ...named] : named;
+  return Object.keys(root?.accounts ?? {}).filter(isNamedAccountId).sort();
+}
+
+export function defaultAccountId(cfg: unknown) {
+  const ids = listAccountIds(cfg);
+  return ids.length === 1 ? ids[0] : accountId;
 }
 
 function transcriptStyle(value: unknown): TranscriptStyle {
   return value === "embed" || value === "text" ? value : "quote";
 }
 
-export function resolveAccount(cfg: any, env = process.env, id = accountId) {
+export function resolveAccount(cfg: any, _env = process.env, id = defaultAccountId(cfg)) {
   const root = cfg?.channels?.[channel];
-  const named = id !== accountId;
-  const raw = named
-    ? (isNamedAccountId(id) && root?.accounts && Object.hasOwn(root.accounts, id) ? root.accounts[id] : undefined)
-    : root;
-  const legacyAccount = Object.fromEntries(behaviorKeys.filter(key => raw?.[key] !== undefined)
-    .map(key => [key, raw[key]]));
+  const raw = isNamedAccountId(id) && root?.accounts && Object.hasOwn(root.accounts, id)
+    ? root.accounts[id] : undefined;
+  const access = raw?.access;
+  const dm = raw?.dm;
+  const behaviorConfig: BehaviorConfig = {
+    defaults: root?.behavior, account: raw?.behavior, channelTypes: raw?.channelTypes,
+    dmDefaults: root?.dm?.behavior, dm: dm?.behavior, communities: raw?.communities,
+  };
+  const base = mergeBehavior(behaviorConfig.defaults, behaviorConfig.account);
   return {
-    behaviorConfig: {
-      defaults: named ? root?.behavior : undefined,
-      legacyAccount, account: raw?.behavior,
-      dm: named ? mergeBehavior(root?.dm?.behavior, raw?.dm?.behavior) : raw?.dm?.behavior,
-      communities: raw?.communities,
-    } as BehaviorConfig,
+    behaviorConfig,
     accountId: id,
-    named,
+    named: isNamedAccountId(id),
     enabled: root?.enabled !== false && raw?.enabled === true,
     origin: raw?.origin,
-    guildId: raw?.guildId,
-    guildIds: raw?.guildIds as string[] | undefined,
-    dmPolicy: raw?.dmPolicy === undefined ? "disabled" : raw.dmPolicy,
-    allowFrom: raw?.allowFrom === undefined ? [] : raw.allowFrom,
-    browserShare: raw?.browserShare as unknown,
+    guildIds: access?.communityIds as string[] | undefined,
+    channelIds: access?.channelIds as string[] | undefined,
+    channelAllowFrom: access?.channelAllowFrom as Record<string, string[]> | undefined,
+    dmPolicy: dm?.policy === undefined ? "disabled" : dm.policy,
+    allowFrom: dm?.allowFrom === undefined ? [] : dm.allowFrom,
+    outboundDmRecipients: (dm?.outboundRecipients === undefined ? [] : dm.outboundRecipients) as string[],
+    voiceCall: raw?.voiceCall as VoiceCallConfig | undefined,
     directory: { channels: raw?.directory?.channels === true, dms: raw?.directory?.dms === true },
-    outboundDmRecipients: (raw?.outboundDmRecipients === undefined ? [] : raw.outboundDmRecipients) as string[],
-    channelId: raw?.channelId,
-    channels: raw?.channels as Record<string, { requireMention?: boolean }> | undefined,
-    channelAllowFrom: raw?.channelAllowFrom as Record<string, string[]> | undefined,
-    mentionFreePrivateChannelGuildIds: raw?.mentionFreePrivateChannelGuildIds as string[] | undefined,
-    mentionFreePrivateChannels: raw?.mentionFreePrivateChannels ?? false,
-    requireMention: raw?.requireMention ?? (raw?.channelId !== undefined),
-    botAllowFrom: (raw?.botAllowFrom ?? []) as string[],
-    botRequireMention: raw?.botRequireMention ?? true,
-    botLoop: raw?.botLoop,
-    replyToMode: raw?.replyToMode,
-    includeReplyContext: raw?.includeReplyContext === undefined ? false : raw.includeReplyContext,
-    inboundAttachmentLimits: resolveAttachmentLimits(raw?.inboundAttachments),
-    outboundAttachmentSettings: resolveOutboundAttachmentSettings(raw?.outboundAttachments),
-    voiceMediaLoadTimeoutSeconds: resolveVoiceMediaLoadTimeoutSeconds(raw?.voiceMediaLoadTimeoutSeconds),
-    captionedFinalText: raw?.captionedFinalText === undefined ? false : raw.captionedFinalText,
-    showVoiceTranscript: raw?.showVoiceTranscript === true,
-    voiceTranscriptReply: raw?.voiceTranscriptReply === true,
-    liveVoiceOutput: raw?.liveVoiceOutput ?? "text",
-    liveTranscriptStyle: transcriptStyle(raw?.liveTranscriptStyle),
-    voiceTranscriptStyle: transcriptStyle(raw?.voiceTranscriptStyle),
-    linkPreview: raw?.linkPreview === undefined ? true : raw.linkPreview,
+    requireMention: base.requireMention ?? true,
+    botAllowFrom: (access?.bots?.allowFrom ?? []) as string[],
+    botRequireMention: access?.bots?.requireMention ?? true,
+    botLoop: access?.bots?.loopProtection,
+    replyToMode: base.replyToMode,
+    includeReplyContext: base.includeReplyContext ?? false,
+    inboundAttachmentLimits: resolveAttachmentLimits(raw?.attachments?.inbound),
+    outboundAttachmentSettings: resolveOutboundAttachmentSettings(raw?.attachments?.outbound),
+    voiceMediaLoadTimeoutSeconds: resolveVoiceMediaLoadTimeoutSeconds(raw?.attachments?.voice?.loadTimeoutSeconds),
+    captionedFinalText: base.captionedFinalText ?? false,
+    showVoiceTranscript: base.showVoiceTranscript ?? false,
+    showLiveTranscript: base.showLiveTranscript ?? false,
+    voiceTranscriptReply: base.voiceTranscriptReply ?? false,
+    liveVoiceOutput: base.liveVoiceOutput ?? "text",
+    liveTranscriptStyle: transcriptStyle(base.liveTranscriptStyle),
+    voiceTranscriptStyle: transcriptStyle(base.voiceTranscriptStyle),
+    linkPreview: raw?.outbound?.linkPreview ?? true,
     agentId: raw?.agentId,
     logLevel: levels.includes(raw?.logLevel) ? raw.logLevel : "info",
-    token: named ? (typeof raw?.token === "string" ? raw.token.trim() : undefined) : env.FLUXER_BOT_TOKEN?.trim(),
+    token: typeof raw?.token === "string" ? raw.token.trim() : undefined,
   };
 }
 
-// OpenClaw passes accountId as the second positional argument, never an environment.
 export function resolveChannelAccount(cfg: unknown, id?: string | null) {
-  return resolveAccount(cfg, process.env, id ?? accountId);
+  return resolveAccount(cfg, process.env, id ?? undefined);
 }
 
 export type Account = ReturnType<typeof resolveAccount>;
@@ -394,36 +392,25 @@ export function configurationError(account: Account) {
   } catch {
     return errors.origin.message;
   }
-  if (account.guildId !== undefined && !isId(account.guildId)) return errors.guildId.message;
   if (account.guildIds !== undefined && !isIdList(account.guildIds)) return errors.guildIds.message;
-  if (account.mentionFreePrivateChannelGuildIds !== undefined && !isIdList(account.mentionFreePrivateChannelGuildIds)) {
-    return errors.mentionFreePrivateChannelGuildIds.message;
-  }
+  if (account.channelIds !== undefined && !isIdList(account.channelIds)) return errors.channels.message;
   if (!dmPolicies.includes(account.dmPolicy) || !Array.isArray(account.allowFrom) ||
-      !account.allowFrom.every((entry: unknown) => isId(entry) || entry === "*")) {
+      !account.allowFrom.every((entry: unknown) => isId(entry) || (account.dmPolicy === "open" && entry === "*"))) {
     return errors.dmPolicy.message;
   }
   if (account.dmPolicy === "open" && !account.allowFrom.includes("*")) return errors.open.message;
   if (account.dmPolicy === "allowlist" && !account.allowFrom.length) return errors.allowlist.message;
   if (!isIdList(account.outboundDmRecipients)) return errors.outboundDmRecipients.message;
-  if (account.channelId !== undefined && !isId(account.channelId)) return errors.channelId.message;
-  if (account.channels !== undefined && (account.channelId !== undefined || !account.channels ||
-      Array.isArray(account.channels) || typeof account.channels !== "object" ||
-      !Object.entries(account.channels).every(([id, value]) => isId(id) && value &&
-        typeof value === "object" && (value.requireMention === undefined || typeof value.requireMention === "boolean")))) {
-    return errors.channels.message;
-  }
   if (account.channelAllowFrom !== undefined && (!account.channelAllowFrom ||
       Array.isArray(account.channelAllowFrom) || typeof account.channelAllowFrom !== "object" ||
       !Object.entries(account.channelAllowFrom).every(([id, senders]) => isId(id) && isIdList(senders)))) {
     return errors.channelAllowFrom.message;
   }
   if (!Array.isArray(account.botAllowFrom) || !account.botAllowFrom.every(isId) ||
-      typeof account.botRequireMention !== "boolean" || typeof account.requireMention !== "boolean" ||
-      typeof account.mentionFreePrivateChannels !== "boolean") {
+      typeof account.botRequireMention !== "boolean" || typeof account.requireMention !== "boolean") {
     return errors.mention.message;
   }
-  if ((!account.named || account.agentId !== undefined) &&
+  if (account.agentId !== undefined &&
       (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId))) {
     return errors.agentId.message;
   }
@@ -442,7 +429,19 @@ export function configurationError(account: Account) {
     return errors.voiceMediaLoadTimeoutSeconds.message;
   }
   if (typeof account.captionedFinalText !== "boolean") return errors.captionedFinalText.message;
-  if (!account.token) return account.named ? errors.namedToken.message : errors.defaultToken.message;
+  const call = account.voiceCall;
+  if (call?.enabled === true) {
+    const users = call.microphone?.allowFrom;
+    if (!call.agentId || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(call.agentId) ||
+        (account.agentId !== undefined && call.agentId !== account.agentId) ||
+        !acceptsCommunity(account, call.communityId) || !isId(call.channelId) || !acceptsChannel(account, call.channelId) ||
+        typeof call.mediaOrigin !== "string" || !call.mediaOrigin.startsWith("wss://") ||
+        !URL.canParse(call.mediaOrigin) || new URL(call.mediaOrigin).origin !== call.mediaOrigin ||
+        (call.microphone?.enabled === true && (!isIdList(users) || users.length !== 1))) {
+      return errors.voiceCall.message;
+    }
+  }
+  if (!account.token) return errors.namedToken.message;
 }
 
 export function createLogger(ctx: any) {
@@ -456,13 +455,11 @@ export function createLogger(ctx: any) {
 }
 
 export function acceptsChannel(account: Account, id: string) {
-  return isId(id) && (account.channelId === undefined || id === account.channelId) &&
-    (account.channels === undefined || Object.hasOwn(account.channels, id));
+  return isId(id) && (account.channelIds === undefined || account.channelIds.includes(id));
 }
 
 export function acceptsCommunity(account: Account, id: unknown) {
-  return isId(id) && (account.guildId === undefined || id === account.guildId) &&
-    (account.guildIds === undefined || account.guildIds.includes(id));
+  return isId(id) && (account.guildIds === undefined || account.guildIds.includes(id));
 }
 
 export function acceptsCommunitySender(account: Account, channelId: string, senderId: string) {
@@ -472,26 +469,11 @@ export function acceptsCommunitySender(account: Account, channelId: string, send
 
 type BehaviorTarget = Pick<FluxerMessage, "scope" | "guildId" | "channelId">;
 
-function usesLegacyPrivateMention(account: Account, message: BehaviorTarget) {
-  return message.scope !== "direct" && account.mentionFreePrivateChannels &&
-    (account.mentionFreePrivateChannelGuildIds === undefined ||
-      (message.guildId !== undefined && account.mentionFreePrivateChannelGuildIds.includes(message.guildId)));
-}
-
-// Doctor evaluates the same precedence as ingress, including the legacy
-// private-channel setting that takes priority over the old channel map.
-export function inboundBehavior(account: Account, message: BehaviorTarget,
-  privateVisibility: "pending" | "private" | "unknown", metadata?: ChannelMetadata,
-) {
+export function inboundBehavior(account: Account, message: BehaviorTarget, metadata?: ChannelMetadata) {
   const direct = message.scope === "direct";
-  const privateMode = usesLegacyPrivateMention(account, message);
-  const behavior = behaviorOverrides(account.behaviorConfig, {
-    direct, guildId: direct ? undefined : message.guildId,
-    channelId: message.channelId, metadata,
-    legacyPrivateMention: privateMode ? privateVisibility !== "private" : undefined,
-    legacyRoomMention: direct || privateMode ? undefined : account.channels?.[message.channelId]?.requireMention,
+  return behaviorOverrides(account.behaviorConfig, {
+    direct, guildId: direct ? undefined : message.guildId, channelId: message.channelId, metadata,
   });
-  return { behavior, privateMode };
 }
 
 export function inboundTrigger(message: FluxerMessage, account: Account, botId: string,
@@ -508,15 +490,16 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
   if (!direct && !acceptsCommunitySender(account, message.channelId, message.senderId)) return;
   const mention = message.mentionedIds.includes(botId);
   const reply = isId(message.referenceId) && message.referencedAuthorId === botId;
-  const { behavior, privateMode } = inboundBehavior(account, message, privateVisibility, metadata);
-  const community = !direct && behaviorCommunity(account.behaviorConfig, message.guildId);
-  const pendingBehavior = privateVisibility === "pending" && !!community &&
-    (Object.values(community.channelClasses ?? {}).some(value => value?.requireMention === false) ||
-      Object.values(community.categories ?? {}).some(value => value?.behavior?.requireMention === false));
+  const behavior = inboundBehavior(account, message, metadata);
+  const community = direct ? undefined : behaviorCommunity(account.behaviorConfig, message.guildId);
+  const pendingBehavior = privateVisibility === "pending" && !direct &&
+    (account.behaviorConfig.channelTypes?.privateText?.behavior?.requireMention === false ||
+      Object.values(community?.channelTypes ?? {}).some(value => value?.behavior?.requireMention === false) ||
+      Object.values(community?.categories ?? {}).some(value => value?.behavior?.requireMention === false));
   const requireMention = !direct && (message.senderIsBot ? account.botRequireMention :
     behavior.requireMention ?? account.requireMention);
   const needsPrivateVisibility = requireMention && !mention && !reply && !message.senderIsBot &&
-    (privateMode || pendingBehavior);
+    pendingBehavior;
   if (requireMention && !mention && !reply && !(needsPrivateVisibility && privateVisibility === "pending")) return;
   const body = message.text.replaceAll(`<@${botId}>`, "").replaceAll(`<@!${botId}>`, "").trim();
   const inbound = message.inboundAttachments;
@@ -530,18 +513,13 @@ export async function resolveInboundTrigger(message: FluxerMessage, account: Acc
   const candidate = inboundTrigger(message, account, transport.botId, "pending");
   if (!candidate || !message.guildId || message.scope === "direct") return candidate;
   const community = behaviorCommunity(account.behaviorConfig, message.guildId);
-  const needsMetadata = !!(community?.channelClasses || community?.categories);
-  if (!candidate.needsPrivateVisibility && !needsMetadata) return candidate;
+  const classifyText = !!(account.behaviorConfig.channelTypes?.privateText ||
+    community?.channelTypes?.text || community?.channelTypes?.privateText);
+  if (!classifyText && !community?.channelTypes?.voice && !community?.categories) return candidate;
   if (transport.signal.aborted) return;
-  const legacyVisibility = candidate.needsPrivateVisibility && usesLegacyPrivateMention(account, message);
-  const classifyText = !!(community?.channelClasses?.text || community?.channelClasses?.privateText);
-  const metadata = needsMetadata
-    ? await transport.resolveCommunityChannelMetadata?.(message.channelId, message.guildId, classifyText || !!legacyVisibility)
-    : undefined;
-  const privateText = needsMetadata ? metadata?.textVisibility === "private"
-    : legacyVisibility && await transport.isPrivateTextChannel?.(message.channelId, message.guildId);
+  const metadata = await transport.resolveCommunityChannelMetadata?.(message.channelId, message.guildId, classifyText);
   if (transport.signal.aborted) return;
-  return inboundTrigger(message, account, transport.botId, privateText ? "private" : "unknown", metadata);
+  return inboundTrigger(message, account, transport.botId, "unknown", metadata);
 }
 
 // Private to the queue boundary; standalone callers still receive the original error.
@@ -631,8 +609,8 @@ export async function accountConversationSessionKey(cfg: RoutingConfig, account:
   // identity is qualified; otherwise Core can share history between two bots.
   return buildAgentSessionKey({
     agentId, mainKey: cfg.session?.mainKey, channel, accountId: account.accountId,
-    peer: { kind: "channel", id: account.named ? `${account.accountId}-${channelId}` : channelId },
-    groupScope: account.named ? "per-group" : cfg.session?.groupScope,
+    peer: { kind: "channel", id: `${account.accountId}-${channelId}` },
+    groupScope: "per-group",
   });
 }
 
@@ -665,13 +643,14 @@ async function resolveInboundRoute(
 ): Promise<ResolvedAgentRoute | undefined> {
   const { cfg, account } = ctx;
   const route = resolveBaseInboundRoute(ctx, peer, message);
-  if (!acceptsAgentBinding(account, route)) {
+  if (!acceptsAgentBinding(account, route) ||
+      (message.voiceMessage?.live && account.voiceCall?.agentId !== route.agentId)) {
     log("warn", "agent_binding_missing_or_mismatched");
     return;
   }
-  if (peer.kind !== "direct") return account.named ? { ...route,
+  if (peer.kind !== "direct") return { ...route,
     sessionKey: await accountConversationSessionKey(cfg, account, route.agentId, peer.id),
-  } : route;
+  };
   return scopeDirectRoute(cfg, account, route, peer);
 }
 
@@ -691,10 +670,7 @@ export function acceptsAgentBinding(account: Account, route: ResolvedAgentRoute)
 }
 
 export async function scopeDirectRoute(cfg: RoutingConfig, account: Account, route: ResolvedAgentRoute, peer: RoutePeer) {
-  if (!account.named && route.sessionKey !== route.mainSessionKey) return route;
-  // Core scopes a direct main route to the account and peer when minting a
-  // native message capability. Use that same key from admission onward. Named
-  // bots also keep their existing separate sessions under explicit DM scopes.
+  // Keep the account and participant in the session key from admission onward.
   const { buildAgentSessionKey, deriveLastRoutePolicy } = await import("openclaw/plugin-sdk/routing");
   const dmScope = "per-account-channel-peer" as const;
   const sessionKey = buildAgentSessionKey({
@@ -846,7 +822,7 @@ export function createInboundQueue(
     if (!matches()) return;
     const sender = await prepareInboundSender(ctx, message.senderId, commands);
     if (!sender || transport.signal.aborted) return;
-    // The legacy token can change even when the config object is unchanged.
+    // Recheck the selected account before allowing a stop.
     const current = message.scope === "direct" ? inboundSnapshotContext(ctx, sender.cfg, true)
       : { ...ctx, cfg: sender.cfg, account: resolveChannelAccount(sender.cfg, ctx.account.accountId) };
     if (!current) return;
@@ -1020,10 +996,10 @@ async function dispatchPreparedInbound(
   });
   try {
     const behavior = trigger.behavior;
-    const turnTransport = behavior?.linkPreview === undefined ? transport : {
+    const turnTransport = (behavior?.linkPreview ?? true) === account.linkPreview ? transport : {
       ...transport,
       send: (id: string, text: string, replyTo?: string, options?: Parameters<Transport["send"]>[3]) =>
-        transport.send(id, text, replyTo, { ...options, linkPreview: behavior.linkPreview }),
+        transport.send(id, text, replyTo, { ...options, linkPreview: behavior?.linkPreview ?? true }),
     };
     await dispatchInboundTurn(behavior ? { ...ctx, account: { ...account, ...behavior } } : ctx,
       turnTransport, message, log, route, trigger, transcriber, toolPresentation, {
@@ -1185,7 +1161,7 @@ async function dispatchInboundTurn(
       }
       return;
     }
-    if (account.showVoiceTranscript) {
+    if (live ? account.showLiveTranscript : account.showVoiceTranscript) {
       const speaker = live && (message.senderName?.trim() || message.senderId);
       const style = live ? account.liveTranscriptStyle : account.voiceTranscriptStyle;
       const label = speaker ? "🎙️ **" + speaker.replace(/[\r\n]+/g, " ").replace(/[\\*`_~|<>[\]]/gu, "\\$&") + ":** " : "🎙️ ";

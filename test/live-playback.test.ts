@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { behaviorOverrides } from "../src/behavior.ts";
+
+test("voice output modes resolve to the existing playback and delivery modes", () => {
+  for (const [mode, delivery] of [["text", "text"], ["voiceNote", "voice"], ["call", "call"], ["textAndCall", "both"]] as const) {
+    const policy = behaviorOverrides({ account: { voiceCall: { output: { mode } } } }, { channelId: "22" });
+    assert.equal(policy.liveVoiceOutput, delivery);
+  }
+});
 
 test("native speech publishes mono PCM, pads the tail and releases only its own track", { timeout: 5000 }, async t => {
   const rtc = await import("@livekit/rtc-node");

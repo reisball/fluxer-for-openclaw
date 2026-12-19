@@ -1,3 +1,4 @@
+import "./offline-routing.ts";
 import { createReactionEngine } from "../src/reaction-engine.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -28,9 +29,11 @@ test.after(() => hook.deregister());
 
 function fixture(replyToMode?: "off" | "first" | "all") {
   const channel = "fluxer-for-openclaw";
-  const cfg = { channels: { [channel]: { enabled: true, origin: "https://example.invalid",
-    guildId: "10", channelId: "20", agentId: "fixture" } } };
-  const route = { agentId: "fixture", sessionKey: "fixture:20", matchedBy: "binding.guild" };
+  const cfg = { channels: { [channel]: { accounts: { fixture: {
+    enabled: true, origin: "https://example.invalid", token: "test", agentId: "fixture",
+    access: { communityIds: ["10"], channelIds: ["20"] },
+  } } } } };
+  const route = { agentId: "fixture", sessionKey: "agent:fixture:fluxer-for-openclaw:channel:fixture-20", matchedBy: "binding.guild" };
   const entry = { sessionId: "one", lifecycleRevision: "rev", reasoningLevel: "on", verboseLevel: "off" };
   const notice = "API-key usage is billed separately from a Claude subscription.";
   const catalog = {

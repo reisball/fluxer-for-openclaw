@@ -16,7 +16,6 @@ import { nativeFixture } from "../test/fixtures/sdk-bindings.mjs";
 const [staged, stateDir] = process.argv.slice(2);
 process.env.OPENCLAW_STATE_DIR = stateDir;
 process.env.OPENCLAW_CONFIG_PATH = join(stateDir, "openclaw.json");
-process.env.FLUXER_BOT_TOKEN = "fixture-token-not-a-secret";
 const sdkPath = join(staged, "node_modules/openclaw");
 const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8"));
 if (process.env.OPENCLAW_SDK_VERSION) assert.equal(version, process.env.OPENCLAW_SDK_VERSION, "Use the pinned SDK fixture");
@@ -370,7 +369,10 @@ const channel = "fluxer-for-openclaw";
 assert.equal(entry.id, channel);
 assert.equal(entry.name, "Fluxer for OpenClaw");
 assert.equal(plugin.id, channel);
-assert.deepEqual(plugin.meta, JSON.parse(await readFile(join(staged, "package.json"), "utf8")).openclaw.channel);
+const { doctorCapabilities, ...channelMeta } = JSON.parse(await readFile(join(staged, "package.json"), "utf8")).openclaw.channel;
+assert.deepEqual(plugin.meta, channelMeta);
+assert.equal(doctorCapabilities.dmAllowFromMode, "nestedOnly");
+assert.equal(plugin.doctor.dmAllowFromMode, doctorCapabilities.dmAllowFromMode);
 assert.equal(plugin.messaging.targetResolver.hint, "fluxer-for-openclaw:<channel-id> or user:<user-id>; if enabled: #channel, community/#channel or @username");
 assert.deepEqual(await plugin.directory.listGroups({ cfg: {} }), []);
 assert.deepEqual(await plugin.directory.listPeers({ cfg: {} }), []);
@@ -383,13 +385,16 @@ assert.deepEqual(plugin.capabilities.tts.voice, {
   captionedFinalText: false,
 });
 assert.equal(typeof plugin.outbound.sendMedia, "function");
-const cfg = {
-  channels: { [channel]: {
-    enabled: true, origin, guildId: "30", channelId: "20", agentId: "fixture", voiceMediaLoadTimeoutSeconds: 37, botAllowFrom: ["41"],
-  } },
-  bindings: [{ agentId: "fixture", match: { channel, accountId: "default", guildId: "30" } }],
+const primary = {
+  enabled: true, origin, token: "fixture-token-not-a-secret", agentId: "fixture",
+  access: { communityIds: ["30"], channelIds: ["20"], bots: { allowFrom: ["41"] } },
+  attachments: { voice: { loadTimeoutSeconds: 37 } },
 };
-const routeInput = { cfg, channel, accountId: "default", peer: { kind: "channel", id: "20" }, guildId: "30" };
+const cfg = {
+  channels: { [channel]: { accounts: { primary } } },
+  bindings: [{ agentId: "fixture", match: { channel, accountId: "primary", guildId: "30" } }],
+};
+const routeInput = { cfg, channel, accountId: "primary", peer: { kind: "channel", id: "20" }, guildId: "30" };
 const route = resolveAgentRoute(routeInput);
 assert.equal(route.matchedBy, "binding.guild");
 assert.equal(route.sessionKey, "agent:fixture:fluxer-for-openclaw:channel:20");
@@ -405,10 +410,10 @@ const inbound = Promise.withResolvers();
 const resolved = plugin.config.resolveAccount(cfg);
 assert.equal(resolved.showVoiceTranscript, false);
 assert.equal(resolved.behaviorConfig.account?.streaming, undefined);
-assert.equal(resolved.behaviorConfig.account?.fluxer, undefined);
+assert.equal(resolved.behaviorConfig.account?.statusCard, undefined);
 
 const started = plugin.gateway.startAccount({
-  cfg, accountId: "default", account: resolved, abortSignal: controller.signal,
+  cfg, accountId: "primary", account: resolved, abortSignal: controller.signal,
   getStatus: () => status, setStatus: (s) => { status = s; },
   channelRuntime: {
     routing: { resolveAgentRoute },
@@ -432,7 +437,7 @@ const started = plugin.gateway.startAccount({
         assert.equal(ctxPayload.Surface, channel);
         assert.equal(ctxPayload.From, "fluxer-for-openclaw:20");
         assert.equal(ctxPayload.To, "fluxer-for-openclaw:20");
-        assert.equal(ctxPayload.SessionKey, route.sessionKey);
+        assert.equal(ctxPayload.SessionKey, `agent:fixture:${channel}:channel:primary-20`);
         if (["191", "192"].includes(ctxPayload.MessageSid)) {
           voiceTurns.set(ctxPayload.MessageSid, ctxPayload.BodyForAgent);
           return { queuedFinal: false, counts: {} };
@@ -588,12 +593,12 @@ async function checkNativePins(ctxPayload, toolContext) {
   const registry = empty();
   registry.channels.push({ pluginId: channel, plugin, source: join(staged, "dist/index.js") });
   const source = { agentId: "fixture", sessionId: "pin-fixture", sessionKey: ctxPayload.SessionKey,
-    runId: "pin-run", requesterAccountId: "default", requesterSenderId: ctxPayload.SenderId, toolContext };
+    runId: "pin-run", requesterAccountId: "primary", requesterSenderId: ctxPayload.SenderId, toolContext };
   const token = mint(source);
   setRegistry(registry, "fluxer-pin-fixture");
   try {
     const invoke = async (action, params = {}) => (await run({ cfg, ...source, actionOrigin: "message-tool",
-      messageActionTurnCapability: token, action, defaultAccountId: "default",
+      messageActionTurnCapability: token, action, defaultAccountId: "primary",
       params: { channel, target: "20", ...params } })).toolResult.details;
     assert.deepEqual((await invoke("list-pins")).pins, []);
     assert.equal((await invoke("pin", { messageId: "501" })).pinned, true);
@@ -624,7 +629,7 @@ try {
   async function checkPollReads(ctxPayload) {
     const pollSource = { currentChannelProvider: channel, currentChatType: "channel",
       currentChannelId: "20", currentMessagingTarget: channel + ":20", currentMessageId: ctxPayload.MessageSid };
-    const pollRead = { cfg, action: "read", accountId: "default", requesterAccountId: "default",
+    const pollRead = { cfg, action: "read", accountId: "primary", requesterAccountId: "primary",
       requesterSenderId: ctxPayload.SenderId, agentId: "fixture", conversationReadOrigin: "delegated", toolContext: pollSource,
       params: { target: "20", messageId: "501" } };
     if (ctxPayload.SenderId === "40") {
@@ -673,9 +678,9 @@ try {
     const pollResult = await readPoll({ params: { target: "20", message_id: "501" } });
     assert.deepEqual(pollResult.details.poll.counts, [{ answerId: 1, count: 2 }]);
     for (const revoke of [
-      changed => { changed.channels[channel].channelAllowFrom = { "20": ["42"] }; },
+      changed => { changed.channels[channel].accounts.primary.access.channelAllowFrom = { "20": ["42"] }; },
       changed => { changed.bindings = []; },
-      ...(ctxPayload.SenderId === "41" ? [changed => { changed.channels[channel].botAllowFrom = []; }] : []),
+      ...(ctxPayload.SenderId === "41" ? [changed => { changed.channels[channel].accounts.primary.access.bots.allowFrom = []; }] : []),
     ]) {
       const changed = structuredClone(cfg);
       revoke(changed);
@@ -701,7 +706,7 @@ try {
       registry.channels.push({ pluginId: channel, plugin, source: join(staged, "dist/index.js") });
       setActivePluginRegistry(registry, "fluxer-poll-fixture");
       const nativeRead = toolContext => runMessageAction({
-        cfg, agentId: "fixture", defaultAccountId: "default", requesterAccountId: "default", requesterSenderId: ctxPayload.SenderId,
+        cfg, agentId: "fixture", defaultAccountId: "primary", requesterAccountId: "primary", requesterSenderId: ctxPayload.SenderId,
         actionOrigin: "message-tool", action: "read", params: { channel, target: "20", message_id: "501" }, toolContext,
       });
       try {
@@ -722,13 +727,13 @@ try {
   }
   const deniedOutsideTurn = /Fluxer poll read requires/;
   await assert.rejects(plugin.actions.handleAction({
-    cfg, action: "read", accountId: "default", requesterAccountId: "default",
+    cfg, action: "read", accountId: "primary", requesterAccountId: "primary",
     requesterSenderId: "42", agentId: "fixture", conversationReadOrigin: "delegated",
     toolContext: { currentChannelProvider: channel, currentChatType: "channel", currentChannelId: "20" },
     params: { target: "20", messageId: "501" },
   }), deniedOutsideTurn);
   const directPollRead = () => plugin.actions.handleAction({
-    cfg, action: "read", accountId: "default", conversationReadOrigin: "direct-operator",
+    cfg, action: "read", accountId: "primary", conversationReadOrigin: "direct-operator",
     params: { target: "20", messageId: "501" },
   });
   const readySocket = socket;
@@ -809,7 +814,7 @@ try {
   // and delivery observer. Only progress and model reply production are faked.
   resolved.behaviorConfig.account = {
     streaming: { mode: "progress", progress: { commentary: true, toolProgress: true, maxLines: 10 } },
-    fluxer: { recap: true, summary: { placement: "reply" } },
+    statusCard: { showRecap: true, summary: { placement: "reply" } },
   };
   cfg.messages = { ackReaction: "💜", statusReactions: { enabled: true } };
   socket.message("11");
@@ -844,7 +849,7 @@ try {
   assert.doesNotMatch(summary.content, /Checking public references/);
   resolved.behaviorConfig.account = {
     streaming: { mode: "progress", progress: { commentary: false, toolProgress: true, maxLines: 10 } },
-    fluxer: { reply: true, recap: true },
+    statusCard: { replyToMessage: true, showRecap: true },
   };
   socket.message("12");
   await waitFor(() => posts.length === 14 && deletes.length === 2 && edits.length === 1);
@@ -895,9 +900,12 @@ try {
   await waitFor(() => posts.length === 16);
   await assertImage(15, "14", "Automatic image caption");
 
-  const cappedCfg = { ...cfg, channels: { ...cfg.channels, [channel]: {
-    ...cfg.channels[channel], outboundAttachments: { maxCount: 2, maxFileBytes: maxBytes, maxTotalBytes: maxBytes },
-  } } };
+  function withOutboundLimits(outbound) {
+    const config = structuredClone(cfg);
+    config.channels[channel].accounts.primary.attachments.outbound = outbound;
+    return config;
+  }
+  const cappedCfg = withOutboundLimits({ maxCount: 2, maxFileBytes: maxBytes, maxTotalBytes: maxBytes });
   const imageHandoffs = [];
   const explicitImage = {
     cfg, to: "fluxer-for-openclaw:20", replyToId: "10", mediaUrl: explicitPng, text: "Explicit image caption",
@@ -1201,9 +1209,7 @@ try {
     resolved.outboundAttachmentSettings = oldLimits;
   }
 
-  const oneByteCfg = { ...cfg, channels: { ...cfg.channels, [channel]: {
-    ...cfg.channels[channel], outboundAttachments: { maxCount: 2, maxFileBytes: 1, maxTotalBytes: 1 },
-  } } };
+  const oneByteCfg = withOutboundLimits({ maxCount: 2, maxFileBytes: 1, maxTotalBytes: 1 });
   for (const mediaUrls of [[emptyText, oneByteText], [oneByteText, emptyText]]) {
     await plugin.outbound.sendPayload({ ...explicitDocument, cfg: oneByteCfg, payload: { mediaUrls } });
     assert.deepEqual([0, 1].map(i => posts.at(-1).get("files[" + i + "]").size),
@@ -1240,9 +1246,7 @@ try {
   const timedSettings = {
     preparationTimeoutSeconds: 17, uploadBaseTimeoutSeconds: 7, assumedUploadBitsPerSecond: 4_000,
   };
-  const timedCfg = { ...cfg, channels: { ...cfg.channels, [channel]: {
-    ...cfg.channels[channel], outboundAttachments: timedSettings,
-  } } };
+  const timedCfg = withOutboundLimits(timedSettings);
   const deadlinesStart = posts.length;
   try {
     preparationDeadline = new AbortController();
@@ -1397,10 +1401,12 @@ try {
   await waitFor(() => voiceTurns.has("191"));
   assert.equal(voiceTurns.get("191"), agentVoiceBody);
   assert.equal(posts.length, beforeTranscript, "Display defaults to off regardless of tools.media.audio.echoTranscript");
-  resolved.showVoiceTranscript = plugin.config.resolveAccount({
-    ...cfg, channels: { [channel]: { ...cfg.channels[channel], showVoiceTranscript: true } },
-  }).showVoiceTranscript;
-  assert.equal(resolved.showVoiceTranscript, true);
+  const transcriptCfg = structuredClone(cfg);
+  transcriptCfg.channels[channel].accounts.primary.behavior = { voiceNote: { showTranscript: true } };
+  const transcriptAccount = plugin.config.resolveAccount(transcriptCfg);
+  assert.equal(transcriptAccount.showVoiceTranscript, true);
+  resolved.behaviorConfig.account = transcriptAccount.behaviorConfig.account;
+  resolved.showVoiceTranscript = transcriptAccount.showVoiceTranscript;
   socket.message("192", voiceFields);
   await waitFor(() => voiceTurns.has("192"));
   assert.equal(voiceTurns.get("192"), agentVoiceBody);
@@ -1480,20 +1486,21 @@ const quoteExpected = (ctx, enabled) => {
 const replyFixtureText = (...lines) => lines.map((line, i) =>
   i === lines.length - 1 ? line : line.padEnd(3900, "x")).join("\n");
 for (const [mode, accountId] of [
-  [undefined, "default"], ["off", "default"], ["first", "default"], ["all", "default"], ["first", "card-bot"],
+  [undefined, "primary"], ["off", "primary"], ["first", "primary"], ["all", "primary"], ["first", "card-bot"],
 ]) {
-  const named = accountId !== "default";
+  const linkCard = accountId === "card-bot";
   const withQuote = mode !== undefined;
   const withCard = mode === "first";
-  const settings = { ...cfg.channels[channel], replyToMode: mode,
-    includeReplyContext: withQuote, behavior: {
+  const settings = { ...primary,
+    access: { ...primary.access, bots: { allowFrom: ["57"] } },
+    behavior: {
+      messages: { replyToMode: mode, includeReplyContext: withQuote },
       streaming: { mode: withCard ? "progress" : "off", progress: { toolProgress: true } },
-      fluxer: { reply: named, recap: withCard, summary: { enabled: false } },
-    }, botAllowFrom: ["57"],
+      statusCard: { replyToMessage: linkCard, showRecap: withCard, summary: { enabled: false } },
+    },
   };
   const modeConfig = {
-    ...cfg, channels: { [channel]: named
-      ? { accounts: { [accountId]: { ...settings, token: process.env.FLUXER_BOT_TOKEN } } } : settings },
+    ...cfg, channels: { [channel]: { accounts: { [accountId]: settings } } },
     bindings: [{ agentId: "fixture", match: { channel, accountId, guildId: "30" } }],
   };
   const cancel = new AbortController();
@@ -1595,7 +1602,7 @@ for (const [mode, accountId] of [
     ]) {
       const expected = mode === undefined ? legacy : legacy.map((_, i) => mode === "all" ||
         (mode === "first" && i === 0) ? id : undefined);
-      assert.deepEqual(actual, withCard && id === "301" ? [named ? id : undefined, ...expected] : expected, mode + " " + id);
+      assert.deepEqual(actual, withCard && id === "301" ? [linkCard ? id : undefined, ...expected] : expected, mode + " " + id);
     }
     assertReceiptRefs(attachmentReply.receipts[0], attachmentReply.ids.slice(0, 2), `${mode} file and caption`);
     assertReceiptRefs(voice.receipts[0], voice.ids.slice(0, 3), `${mode} voice and captions`);
@@ -1676,32 +1683,35 @@ function assertMenuReplies(mode, channelId, commandId, menuId, menu, final) {
   assert.deepEqual(final.message_reference, mode === undefined ? legacy : mode === "all" ? command : undefined);
 }
 for (const [scenario, mode] of [
-  ["default"], ["same-origin", "off"], ["bare"], ["other-account"], ["scoped", "first"], ["wildcard", "all"],
+  ["primary"], ["same-origin", "off"], ["bare"], ["other-account"], ["scoped", "first"], ["wildcard", "all"],
 ]) {
-  const accountId = scenario === "default" ? "default" : "commands-bot";
-  const multiOrigin = scenario !== "default" && scenario !== "same-origin";
+  const accountId = scenario === "primary" ? "primary" : "commands-bot";
+  const multiOrigin = scenario !== "primary" && scenario !== "same-origin";
   const authorized = scenario !== "bare" && scenario !== "other-account";
-  const grant = scenario === "scoped" ? accountId + ":40" : scenario === "other-account" ? "default:40" : "40";
+  const grant = scenario === "scoped" ? accountId + ":40" : scenario === "other-account" ? "primary:40" : "40";
   const allowFrom = scenario === "wildcard" ? { "*": ["*"] } :
     scenario === "bare" ? { "*": [grant] } : { [channel]: [grant] };
-  const options = { ...cfg.channels[channel], guildId: undefined, guildIds: ["30", "31"],
-    behavior: { fluxer: { reactionMenus: { enabled: true } } },
-    ...(mode && { replyToMode: mode === "all" ? "off" : "all",
-      communities: { "30": { behavior: { replyToMode: mode } } } }),
-    channelAllowFrom: { "20": ["40", "41"] } };
-  const named = accountId !== "default";
-  const sessionKey = named ? `agent:fixture:${channel}:channel:${accountId}-20` : route.sessionKey;
+  const options = { ...primary,
+    access: { ...primary.access, communityIds: ["30", "31"], channelAllowFrom: { "20": ["40", "41"] } },
+    behavior: {
+      reactionMenus: { enabled: true },
+      ...(mode && { messages: { replyToMode: mode === "all" ? "off" : "all" } }),
+    },
+    ...(mode && { communities: { "30": { behavior: { messages: { replyToMode: mode } } } } }),
+  };
+  const sessionKey = `agent:fixture:${channel}:channel:${accountId}-20`;
   const independentOrigin = "https://independent-fluxer.invalid";
   const commandCfg = {
     ...cfg, commands: { allowFrom, ownerAllowFrom: [grant] },
-    channels: { [channel]: named
-      ? { ...options,
+    channels: { [channel]: { accounts: {
+      [accountId]: options,
+      ...(scenario !== "primary" && { primary: {
+        enabled: true, token: "another-fixture-token",
         origin: multiOrigin && scenario !== "other-account" ? independentOrigin : options.origin + "/",
-        accounts: {
-          [accountId]: { ...options, token: process.env.FLUXER_BOT_TOKEN },
-          // A configured but disabled origin must not re-enable bare grants.
-          ...(scenario === "other-account" ? { "other-bot": { enabled: false, origin: independentOrigin } } : {}),
-        } } : options },
+      } }),
+      // A configured but disabled origin must not re-enable bare grants.
+      ...(scenario === "other-account" && { "other-bot": { enabled: false, origin: independentOrigin } }),
+    } } },
     bindings: [{ agentId: "fixture", match: { channel, accountId, guildId: "30" } }],
   };
   const { upsertSessionEntry, resolveStorePath } = await import(
@@ -1796,19 +1806,21 @@ for (const [scenario, mode] of [
 // Keep the policy, routing, inbound context and pairing storage in the pinned
 // SDK. Only the Fluxer wire and the agent's deterministic reply are fixtures.
 for (const [accountId, dmPolicy, mode] of [
-  ["default", undefined], ["default", "allowlist", "first"], ["default", "pairing"],
+  ["primary", undefined], ["primary", "allowlist", "first"], ["primary", "pairing"],
   ["direct-bot", "allowlist", "all"], ["direct-bot", "pairing", "off"],
 ]) {
-  const named = accountId !== "default";
-  const settings = { ...cfg.channels[channel], dmPolicy, allowFrom: ["40"],
-    ...(mode && { replyToMode: mode === "all" ? "off" : "all" }),
-    dm: { behavior: { ...(mode && { replyToMode: mode }), fluxer: { reactionMenus: { enabled: true } } } } };
+  const settings = { ...primary,
+    ...(mode && { behavior: { messages: { replyToMode: mode === "all" ? "off" : "all" } } }),
+    dm: {
+      policy: dmPolicy, allowFrom: ["40"],
+      behavior: { ...(mode && { messages: { replyToMode: mode } }), reactionMenus: { enabled: true } },
+    },
+  };
   const dmConfig = {
     ...cfg,
     commands: { allowFrom: { [channel]: ["40"] } },
-    session: { dmScope: named ? "main" : "per-channel-peer" },
-    channels: { [channel]: named
-      ? { accounts: { [accountId]: { ...settings, token: process.env.FLUXER_BOT_TOKEN } } } : settings },
+    session: { dmScope: accountId === "direct-bot" ? "main" : "per-channel-peer" },
+    channels: { [channel]: { accounts: { [accountId]: settings } } },
     // The guild binding stays in place. The account fallback also routes the
     // unlisted sender, so a denied DM cannot be mistaken for missing routing.
     bindings: [{ agentId: "fixture", match: { channel, accountId, guildId: "30" } },
@@ -1886,7 +1898,7 @@ for (const [accountId, dmPolicy, mode] of [
 
     assert.deepEqual(dispatched.map(ctx => ctx.MessageSid).sort(), dmPolicy ? ["403", "409"] : ["409"]);
     assert.equal(dispatched.find(ctx => ctx.MessageSid === "409").SessionKey,
-      named ? `agent:fixture:${channel}:channel:${accountId}-20` : route.sessionKey,
+      `agent:fixture:${channel}:channel:${accountId}-20`,
       "The community binding still routes normally");
     const dmAddress = channel + ":" + dmChannelId;
     if (dmPolicy) {
@@ -1901,8 +1913,7 @@ for (const [accountId, dmPolicy, mode] of [
       assert.equal(dm.SenderId, "40");
       assert.equal(dm.ConversationRoutePeerId, "40");
       assert.equal(dm.AccountId, accountId);
-      assert.equal(dm.SessionKey, named
-        ? `agent:fixture:${channel}:${accountId}:direct:40` : `agent:fixture:${channel}:direct:40`);
+      assert.equal(dm.SessionKey, `agent:fixture:${channel}:${accountId}:direct:40`);
       assert.equal(dm.BodyForAgent, "Unmentioned DM 403");
     }
     const trafficKinds = dmPolicy === "pairing" ? ["message", "typing", "message"] :
@@ -1928,11 +1939,8 @@ for (const [accountId, dmPolicy, mode] of [
     if (dmPolicy === "allowlist") {
       // Allow the target past the local channel filter, then prove that
       // an unprepared adapter call to a known DM fails before platform lookup.
-      const explicitConfig = { ...dmConfig, channels: {
-        [channel]: named ? { accounts: { [accountId]: {
-          ...dmConfig.channels[channel].accounts[accountId], channelId: undefined,
-        } } } : { ...settings, channelId: undefined },
-      } };
+      const explicitConfig = structuredClone(dmConfig);
+      delete explicitConfig.channels[channel].accounts[accountId].access.channelIds;
       await assert.rejects(plugin.outbound.sendText({
         cfg: explicitConfig, accountId, to: dmAddress, text: "Not an explicit DM",
       }), { name: "PlatformMessageNotDispatchedError", retryable: false });
@@ -1990,29 +1998,33 @@ const { createJsonSchemaValidatorProvider } = await import(
 const manifest = JSON.parse(await readFile(join(staged, "openclaw.plugin.json"), "utf8"));
 const validator = createJsonSchemaValidatorProvider({ dialect: "draft7", formats: new Map() })
   .getValidator(manifest.channelConfigs[channel].schema);
-const base = { enabled: true, origin, agentId: "fixture" };
+const base = { enabled: true, origin, agentId: "fixture", token: primary.token, behavior: { requireMention: false } };
 const senderFilter = { channelAllowFrom: { "801": ["40", "41"] } };
 const combinedFilters = {
-  guildIds: ["901", "902"], channels: { "801": {}, "802": {}, "803": {} }, ...senderFilter,
+  communityIds: ["901", "902"], channelIds: ["801", "802", "803"], ...senderFilter,
 };
 for (const invalid of [
-  { ...base, guildIds: ["*"] }, { ...base, channelAllowFrom: { "801": [40] } },
-  { ...base, channelAllowFrom: { "*": ["40"] } }, { ...base, channelId: "801", channels: { "801": {} } },
+  { communityIds: ["*"] }, { channelAllowFrom: { "801": [40] } },
+  { channelAllowFrom: { "*": ["40"] } }, { channelIds: ["*"] },
+]) assert.equal(validator.check({ accounts: { primary: { ...base, access: invalid } } }), false, JSON.stringify(invalid));
+for (const invalid of [
+  { ...base, channelId: "801" }, { accounts: { default: base } },
+  { accounts: { primary: { ...base, channelId: "801", channels: { "801": {} } } } },
 ]) assert.equal(validator.check(invalid), false, JSON.stringify(invalid));
 
-for (const [filters, accepted, sent, rejected] of [
+for (const [access, accepted, sent, rejected] of [
   [{}, ["801", "802", "803", "806"], ["801", "802", "803", "806"], ["804", "805"]],
-  [{ guildId: "901" }, ["801", "806"], ["801", "806"], ["802"]],
-  [{ channelId: "801", requireMention: false }, ["801"], ["801"], ["802"]],
-  [{ channels: { "801": {}, "802": {} } }, ["801", "802"], ["801", "802"], ["803"]],
+  [{ communityIds: ["901"] }, ["801", "806"], ["801", "806"], ["802"]],
+  [{ channelIds: ["801"] }, ["801"], ["801"], ["802"]],
+  [{ channelIds: ["801", "802"] }, ["801", "802"], ["801", "802"], ["803"]],
   [senderFilter, ["802", "803", "806"], ["801", "802", "803", "806"], []],
   [combinedFilters, ["802"], ["801", "802"], ["803", "806"]],
 ]) {
-  const options = { ...base, ...filters };
+  const options = { accounts: { primary: { ...base, access } } };
   assert.ok(validator.check(options), JSON.stringify(validator.errors(options)));
   const routingConfig = {
     channels: { [channel]: options },
-    bindings: [{ agentId: "fixture", match: { channel, accountId: "default" } }],
+    bindings: [{ agentId: "fixture", match: { channel, accountId: "primary" } }],
   };
   const cancel = new AbortController();
   const routed = [];
@@ -2035,7 +2047,7 @@ for (const [filters, accepted, sent, rejected] of [
       },
     },
   });
-  const expectedRoute = (id, target) => [id, channel + ":" + target, "agent:fixture:" + channel + ":channel:" + target];
+  const expectedRoute = (id, target) => [id, channel + ":" + target, "agent:fixture:" + channel + ":channel:primary-" + target];
   try {
     await waitFor(() => socket);
     socket.ready();

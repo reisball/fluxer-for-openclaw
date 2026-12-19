@@ -110,9 +110,19 @@ test("no subscription on missing or ambiguous identity", () => {
   assert.deepEqual(subs, []);
 });
 
+const voiceCall = {
+  enabled: true, agentId: "demo", communityId: "11", channelId: "22", mediaOrigin: "wss://rtc.invalid",
+  microphone: { enabled: true, allowFrom: ["33"] },
+};
+function liveAccount(overrides: object = {}) {
+  return resolveAccount({ channels: { "fluxer-for-openclaw": { accounts: { demo: {
+    enabled: true, origin: "https://fluxer.example", token: "fixture",
+    access: { communityIds: ["11"], channelIds: ["22"] }, voiceCall, ...overrides,
+  } } } } }, {}, "demo");
+}
+
 test("consent requires a direct mention from the configured human in this room and can be revoked", () => {
-  const account = resolveAccount({ channels: { "fluxer-for-openclaw": { enabled: true, origin: "https://fluxer.example",
-    guildId: "11", channelId: "22" } } }, { FLUXER_BOT_TOKEN: "test-hidden" });
+  const account = liveAccount({ voiceCall: undefined });
   const ctrl = new AbortController();
   const inputs: FluxerMessage[] = [];
   let sink: (c: Clip) => void = assert.fail;
@@ -126,7 +136,13 @@ test("consent requires a direct mention from the configured human in this room a
   } } as any;
   const build = () => liveIngress(bot, account, () => account, () => call, m => inputs.push(m), assert.fail);
   assert.equal(build(), undefined);
-  account.browserShare = { enabled: true, guildId: "11", channelId: "22", liveSpeakerId: "33" };
+  for (const microphone of [undefined, { allowFrom: ["33"] }, { enabled: false, allowFrom: ["33"] },
+    { enabled: true }, { enabled: true, allowFrom: [] }, { enabled: true, allowFrom: ["33", "34"] },
+    { enabled: true, allowFrom: ["*"] }]) {
+    account.voiceCall = { ...voiceCall, screenShare: { enabled: true }, microphone };
+    assert.equal(build(), undefined);
+  }
+  account.voiceCall = voiceCall;
   const receive = build()!;
   const msg: FluxerMessage = { id: "80", guildId: "11", channelId: "22", senderId: "33", senderIsBot: false,
     text: "<@44> /listen", mentionedIds: ["44"] };
@@ -150,6 +166,71 @@ test("consent requires a direct mention from the configured human in this room a
     receive(msg);
     sink(clip);
     assert.equal(inputs.length, 2);
+  } finally { ctrl.abort(); }
+});
+
+test("grant changes revoke pending audio and require renewed personal consent", () => {
+  for (const patch of [
+    { voiceCall: { ...voiceCall, enabled: false } },
+    { voiceCall: { ...voiceCall, agentId: "other" } },
+    { voiceCall: { ...voiceCall, microphone: { enabled: false, allowFrom: ["33"] } } },
+    { voiceCall: { ...voiceCall, microphone: { enabled: true, allowFrom: ["34"] } } },
+    { access: { communityIds: [] } }, { access: { channelIds: [] } }, { access: { channelAllowFrom: { "22": [] } } },
+  ]) {
+    const account = liveAccount();
+    let active = account;
+    const ctrl = new AbortController();
+    const inputs: FluxerMessage[] = [];
+    let emit: (clip: Clip) => void = assert.fail;
+    const call = { signal: ctrl.signal, listen(_id, _signal, sink) { emit = sink; } };
+    const bot = { signal: ctrl.signal, botId: "44", send: async () => "100" } as any;
+    const receive = liveIngress(bot, account, () => active, () => call, msg => inputs.push(msg), assert.fail)!;
+    const msg = { guildId: "11", channelId: "22", senderId: "33", senderIsBot: false, mentionedIds: ["44"], text: "<@44> /listen" };
+    const clip = { bytes: Buffer.from("audio"), startedAt: 1, durationMs: 10 };
+    try {
+      receive({ ...msg, id: "80" });
+      emit(clip);
+      const live = inputs[0].voiceMessage!.live!;
+      active = liveAccount(patch);
+      assert.equal(live.take(), undefined);
+      assert.equal(live.signal.aborted, true);
+      receive({ ...msg, id: "81" });
+      active = account;
+      emit(clip);
+      assert.equal(inputs.length, 1);
+      receive({ ...msg, id: "82" });
+      emit(clip);
+      assert.equal(inputs.length, 2);
+    } finally { ctrl.abort(); }
+  }
+});
+
+test("recheck microphone permission before handing queued audio to transcription lookahead", async () => {
+  const account = liveAccount();
+  let active = account;
+  const ctrl = new AbortController();
+  const inputs: FluxerMessage[] = [];
+  let emit: (clip: Clip) => void = assert.fail;
+  const call = { signal: ctrl.signal, listen(_id, _signal, sink) { emit = sink; } };
+  const bot = { signal: ctrl.signal, botId: "44", send: async () => "100" } as any;
+  const receive = liveIngress(bot, account, () => active, () => call, msg => inputs.push(msg), assert.fail)!;
+  try {
+    receive({ id: "80", guildId: "11", channelId: "22", senderId: "33", senderIsBot: false,
+      mentionedIds: ["44"], text: "<@44> /listen" });
+    emit({ bytes: Buffer.from("audio"), startedAt: 1, durationMs: 10 });
+    const live = inputs[0].voiceMessage!.live!;
+    const tracked: Promise<unknown>[] = [];
+    live.admitted!(read => tracked.push(read));
+    let reads = 0;
+    live.watch!({ agentId: "demo", sessionKey: "session" }, async () => {
+      reads++;
+      return "private";
+    }, ctrl.signal, new SpeechDecision());
+    active = liveAccount({ voiceCall: { ...voiceCall, microphone: undefined } });
+    assert.equal(tracked.length, 1);
+    await Promise.all(tracked);
+    assert.equal(reads, 0);
+    assert.equal(live.signal.aborted, true);
   } finally { ctrl.abort(); }
 });
 
@@ -180,16 +261,17 @@ test("native LiveKit reader preserves 10ms mono PCM from a local audio source", 
 
 test("microphone notices inherit reply policy and reference each command separately", async () => {
   for (const mode of ["off", "first", "all", "category", "class"] as const) {
-    const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
-      enabled: true, origin: "https://fluxer.example", guildId: "11", channelId: "22",
-      browserShare: { enabled: true, guildId: "11", channelId: "22", liveSpeakerId: "33" },
-      behavior: { replyToMode: "off" },
+    const behavior = (replyToMode: string, endSilenceMs: number) => ({
+      behavior: { messages: { replyToMode }, voiceCall: { input: { endSilenceMs } } },
+    });
+    const account = liveAccount({
+      behavior: { messages: { replyToMode: "off" } },
       communities: { "11": {
-        channelClasses: { voice: { replyToMode: "all", liveVoiceEndSilenceMs: 2000 } },
-        categories: mode === "class" ? undefined : { "55": { behavior: { replyToMode: "off", liveVoiceEndSilenceMs: 1100 } } },
-        rooms: mode === "category" || mode === "class" ? {} : { "22": { behavior: { replyToMode: mode, liveVoiceEndSilenceMs: 0 } } },
+        channelTypes: { voice: behavior("all", 2000) },
+        categories: mode === "class" ? undefined : { "55": behavior("off", 1100) },
+        channels: mode === "category" || mode === "class" ? {} : { "22": behavior(mode, 0) },
       } },
-    } } }, { FLUXER_BOT_TOKEN: "fixture" });
+    });
     const ctrl = new AbortController();
     const notices: unknown[] = [];
     let tail: number | undefined;
@@ -266,24 +348,24 @@ test("capture tail hands pending playback to question detection before releasing
 });
 
 test("category lookup pins the current connection and cannot subscribe after revoke or reconnect", async () => {
-  for (const scenario of ["ready", "revoked", "replaced", "new-track"]) {
+  for (const scenario of ["ready", "revoked", "reconfigured", "replaced", "new-track"]) {
     const { listen, room, subs, p, person } = fixture();
     const ctrl = new AbortController();
     const lookup = Promise.withResolvers<{ categoryId: string }>();
-    const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
-      enabled: true, origin: "https://fluxer.example", guildId: "11", channelId: "22",
-      browserShare: { enabled: true, guildId: "11", channelId: "22", liveSpeakerId: "33" },
-      communities: { "11": { categories: { "55": { behavior: { liveVoiceEndSilenceMs: 1000 } } } } },
-    } } }, { FLUXER_BOT_TOKEN: "fixture" });
+    const account = liveAccount({
+      communities: { "11": { categories: { "55": { behavior: { voiceCall: { input: { endSilenceMs: 1000 } } } } } } },
+    });
+    let active = account;
     const call = { signal: ctrl.signal, listen };
     const bot = { signal: ctrl.signal, botId: "44", resolveCommunityChannelMetadata: () => lookup.promise,
       send: async () => "100" } as any;
-    const receive = liveIngress(bot, account, () => account, () => call, assert.fail, assert.fail)!;
+    const receive = liveIngress(bot, account, () => active, () => call, assert.fail, assert.fail)!;
     const msg = { guildId: "11", channelId: "22", senderId: "33", senderIsBot: false, mentionedIds: ["44"] };
     try {
       receive({ ...msg, id: "80", text: "<@44> /listen" });
       assert.deepEqual(subs, []);
       if (scenario === "revoked") receive({ ...msg, id: "81", text: "<@44> /unlisten" });
+      if (scenario === "reconfigured") active = liveAccount({ voiceCall: { ...voiceCall, microphone: undefined } });
       if (scenario === "replaced") room.remoteParticipants.set(p.identity, person(p.identity));
       if (scenario === "new-track") {
         const original = p.trackPublications.get("mic");

@@ -6,33 +6,32 @@
 
 **Without sender filters, any human who can post in an allowed channel can trigger the agent if they meet its mention rule.** Limit public bots to trusted communities and senders. [Behavior settings](behavior.md#what-behavior-settings-do-not-change) can change when a message triggers the bot. Commands and tools have their own authorization checks.
 
-Use exact IDs as strings of 1–20 digits with no leading zero. All applicable filters must pass. Names and wildcards are invalid here.
+Set `access` on each account. Use exact IDs as strings of 1–20 digits with no leading zero. All applicable filters must pass. Names and wildcards are invalid here.
 
-| Bot setting | When omitted | When set |
+| Under `access` | When omitted | When set |
 | --- | --- | --- |
-| `guildId`, `guildIds` | Any community | Allow one ID or a list. If both are set, the ID must match both. An empty list blocks all communities. |
-| `channelId` | No single-channel limit | Allow one channel. Mutually exclusive with `channels`. |
-| `channels` | No channel map restriction | Allow only the listed channel IDs (up to 256). Use `{}` per channel. A `requireMention` value inside an entry is a [legacy per-channel mention setting](migration.md#per-channel-mention-settings). An empty map blocks all community channels. |
+| `communityIds` | Any community | Allow only these communities. An empty list blocks all communities. |
+| `channelIds` | Any channel in an allowed community | Allow only these channels (up to 256). An empty list blocks all community channels. |
 | `channelAllowFrom` | Any otherwise eligible sender | Map channel IDs to allowed inbound human or bot IDs. An empty list blocks everyone in that channel. Unlisted channels stay unrestricted by this map. Threads and forum posts do not inherit a parent’s list. |
-| `botAllowFrom` | `[]` | Admit only the listed other bots (up to 256 distinct IDs), subject to all other checks. The bot always ignores itself and webhooks. |
+| `bots.allowFrom` | `[]` | Admit only the listed other bots (up to 256 distinct IDs), subject to all other checks. The bot always ignores itself and webhooks. |
 
-For example, replace the setup guide’s `channelId` with these bot settings. Both channels are allowed. In the first, only the listed sender can trigger a turn. In the second, any human can. The `behavior` line keeps the setup guide’s mention rule in both.
-
-```json
-{
-  "channels": { "234567890123456781": {}, "234567890123456782": {} },
-  "channelAllowFrom": { "234567890123456781": ["345678901234567891"] },
-  "behavior": { "requireMention": true }
-}
-```
-
-To let humans in the second channel start a turn without a mention, override the rule for that channel in its community. Add the community ID and the channel under [`rooms`](behavior.md). The channel must still be in the `channels` map.
+In this example, only the listed sender can reach the bot in the first channel, with a mention or direct reply. Any human can reach it in the second without a mention. Merge into the [setup example](setup.md), replacing the sample IDs. The second channel must pass both filters: the behavior override under `communities` alone would grant no access.
 
 ```json
 {
-  "communities": {
-    "123456789012345678": {
-      "rooms": { "234567890123456782": { "behavior": { "requireMention": false } } }
+  "accounts": {
+    "lab": {
+      "access": {
+        "communityIds": ["123456789012345678"],
+        "channelIds": ["234567890123456781", "234567890123456782"],
+        "channelAllowFrom": { "234567890123456781": ["345678901234567891"] }
+      },
+      "behavior": { "requireMention": true },
+      "communities": {
+        "123456789012345678": {
+          "channels": { "234567890123456782": { "behavior": { "requireMention": false } } }
+        }
+      }
     }
   }
 }
@@ -42,18 +41,17 @@ To let humans in the second channel start a turn without a mention, override the
 
 Run `openclaw doctor` to review the effective settings for each enabled, configured bot.
 It explains when a human message can trigger a reply without mentioning the bot,
-including inherited behavior and room overrides. Class, category and private visibility
+including inherited behavior and room overrides. Channel type, category and private visibility
 rules can depend on channel data that is unavailable during this offline check.
 
 Run `openclaw security audit` to check for unrestricted community access, gaps in
 `channelAllowFrom`, and allowed bots that can trigger replies without a mention.
-Limit `guildIds` or `channels` first. For each permitted channel, an omitted sender
+Limit `access.communityIds` or `access.channelIds` first. For each permitted channel, an omitted sender
 list leaves human senders unrestricted and an empty list blocks everyone.
-Use `botRequireMention` separately for bots.
+Use `access.bots.requireMention` separately for bots.
 
-Both commands flag a leftover `"*"` in [DM settings](direct-messages.md#incoming-dms) under
-`pairing` or `allowlist`. Remove it to restrict senders. These checks leave the
-configuration unchanged and make no Fluxer requests. Actual membership, posting
+The schema rejects `"*"` outside the `open` [DM policy](direct-messages.md#incoming-dms).
+These checks need no Fluxer requests. Review any native Doctor repairs before applying them. Actual membership, posting
 permissions, agent bindings and command grants still determine what a sender can do.
 
 ## When a mention is required
@@ -63,14 +61,14 @@ Mention the connected bot or reply directly to one of its messages. For a reply 
 | Sender and context | Rule |
 | --- | --- |
 | Admitted one-to-one DM | No mention required. [DM policy](direct-messages.md#incoming-dms) applies. |
-| Listed bot in a community | `botRequireMention` defaults to `true` and is independent of every human setting, including behavior blocks. |
-| Human in a community | The `requireMention` value [resolved for that channel](behavior.md#behavior-precedence). If no scope sets it, the default is **`true` with `channelId`** and **`false` otherwise**, even for a one-entry `channels` map. |
+| Listed bot in a community | `access.bots.requireMention` defaults to `true` and is independent of every human setting, including behavior blocks. |
+| Human in a community | The `requireMention` value [resolved for that channel](behavior.md#behavior-precedence). If no scope sets it, the default is **`true`**. |
 
-To drop the mention only in private text channels, set `channelClasses.privateText.requireMention` to `false` for the community, as in the [complete example](behavior.md#example-project-community). The older [private text mode](migration.md#private-text-mode) still works.
+To drop the mention only in private text channels, set `channelTypes.privateText.behavior.requireMention` to `false` for the community, as in the [complete example](behavior.md#example-project-community). For all communities use the same path directly on the account.
 
 ## Bot loop limits
 
-Each receiving account tracks each sending bot separately per channel, including DMs. Configure these integers under `botLoop`. Exceeding the rolling limit drops that event and starts the cooldown. Further blocked messages do not extend it.
+Each receiving account tracks each sending bot separately per channel, including DMs. Configure these integers under `access.bots.loopProtection`. Exceeding the rolling limit drops that event and starts the cooldown. Further blocked messages do not extend it.
 
 | Setting | Default | Range |
 | --- | ---: | ---: |

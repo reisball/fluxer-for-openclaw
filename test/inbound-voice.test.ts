@@ -1,3 +1,4 @@
+import "./offline-routing.ts";
 import assert from "node:assert/strict";
 import { readFile, stat } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -168,18 +169,21 @@ for (const scenario of ["baseline", "idle", "absolute", "oversized", "cancelled"
 
 function pipeline(variant?: { namedAccount?: string; disabled?: boolean; binding?: string; downloadFails?: boolean; mention?: boolean; showVoiceTranscript?: boolean; voiceTranscriptReply?: boolean }) {
   const cfg = {
-    channels: { "fluxer-for-openclaw": { enabled: true, origin, guildId: "11", channelId: "22", agentId: "voice-agent",
-      requireMention: variant?.mention ?? false, botAllowFrom: ["33"],
-      ...(variant?.showVoiceTranscript === undefined ? {} : { showVoiceTranscript: variant.showVoiceTranscript }),
-      voiceTranscriptReply: variant?.voiceTranscriptReply } },
+    channels: { "fluxer-for-openclaw": { accounts: { [variant?.namedAccount ?? "fixture"]: {
+      enabled: true, origin, token: "test-hidden", agentId: "voice-agent",
+      voiceCall: { enabled: true, agentId: "voice-agent", communityId: "11", channelId: "22",
+        mediaOrigin: "wss://rtc.example", microphone: { enabled: true, allowFrom: ["33"] } },
+      access: { communityIds: ["11"], channelIds: ["22"], bots: { allowFrom: ["33"] } },
+      behavior: {
+        requireMention: variant?.mention ?? false,
+        voiceNote: { showTranscript: variant?.showVoiceTranscript, transcriptReply: variant?.voiceTranscriptReply },
+        voiceCall: { input: { showTranscript: variant?.showVoiceTranscript } },
+      },
+    } } } },
     tools: { media: { audio: { enabled: !variant?.disabled, echoTranscript: true } } },
   };
-  if (variant?.namedAccount) {
-    const settings = cfg.channels["fluxer-for-openclaw"];
-    Object.assign(settings, { accounts: { [variant.namedAccount]: { ...settings, token: "test-hidden" } } });
-  }
-  const account = resolveAccount(cfg, { FLUXER_BOT_TOKEN: "test-hidden" }, variant?.namedAccount);
-  const route = { agentId: variant?.binding ?? "voice-agent", sessionKey: "agent:voice-agent:fluxer-for-openclaw:channel:22", matchedBy: "binding.peer" };
+  const account = resolveAccount(cfg);
+  const route = { agentId: variant?.binding ?? "voice-agent", sessionKey: `agent:voice-agent:fluxer-for-openclaw:channel:${account.accountId}-22`, matchedBy: "binding.peer" };
   const controller = new AbortController();
   const contexts: any[] = [];
   const dispatched: any[] = [];
@@ -502,7 +506,7 @@ test("admitted DM voice uses direct audio policy scope and keeps the bound sessi
   const p = pipeline();
   Object.assign(p.account, { dmPolicy: "allowlist", allowFrom: [voice.senderId] });
   const direct = { ...voice, scope: "direct" as const, guildId: undefined };
-  p.route.sessionKey = "agent:voice-agent:fluxer-for-openclaw:direct:33";
+  p.route.sessionKey = "agent:voice-agent:fluxer-for-openclaw:fixture:direct:33";
   Object.assign(p.ctx.channelRuntime.inbound, { ingress: { resolveStable: async ({ subject }: any) => {
     assert.equal(subject.stableId, voice.senderId);
     return { ingress: { admission: "dispatch" } };
@@ -640,7 +644,7 @@ for (const mode of ["visible", "hidden", "failed", "multiple", "reply-off", "tex
   test("live reply targets only its own published transcript: " + mode, async () => {
     const p = pipeline({ showVoiceTranscript: mode !== "hidden", voiceTranscriptReply: true });
     if (mode === "reply-off") p.account.replyToMode = "off";
-    if (mode === "text") p.account.behaviorConfig.account = { liveTranscriptStyle: "text" };
+    if (mode === "text") p.account.behaviorConfig.account = { voiceCall: { input: { transcriptStyle: "text" } } };
     const live = { startedAt: 10000, durationMs: 2000, signal: new AbortController().signal, take: () => wav };
     const posts: [string, string | undefined][] = [];
     p.transport.send = async (_, text, replyTo) => {
@@ -666,7 +670,7 @@ for (const mode of ["visible", "hidden", "failed", "multiple", "reply-off", "tex
 for (const style of ["embed", "quote", "text"] as const) {
   test("visible live transcript preserves paragraphs and inline speaker: " + style, async () => {
     const p = pipeline({ showVoiceTranscript: true });
-    p.account.behaviorConfig.account = { voiceTranscriptStyle: "text", ...(style === "quote" ? {} : { liveTranscriptStyle: style }) };
+    p.account.behaviorConfig.account = { voiceNote: { transcriptStyle: "text" }, voiceCall: { input: { transcriptStyle: style } } };
     const live = { startedAt: 10000, durationMs: 2000, signal: new AbortController().signal, take: () => wav };
     await dispatchInbound(p.ctx, p.transport, { ...voice, senderName: "Kai", voiceMessage: { live } },
       p.log, undefined, async () => ({ text: "One.\r\n\r\nTwo.\nThree." }));
@@ -680,7 +684,7 @@ for (const style of ["embed", "quote", "text"] as const) {
 
 test("long live quotes reserve space for each line and retain the first post as the reply target", async () => {
   const p = pipeline({ showVoiceTranscript: true });
-  p.account.behaviorConfig.account = { liveTranscriptStyle: "quote" };
+  p.account.behaviorConfig.account = { voiceCall: { input: { transcriptStyle: "quote" } } };
   const live = { startedAt: 10000, durationMs: 2000, signal: new AbortController().signal, take: () => wav };
   const transcript = "A\n".repeat(3000) + "B";
   p.ctx.channelRuntime.text.chunkText = (text, limit) => {
@@ -706,7 +710,7 @@ test("long live quotes reserve space for each line and retain the first post as 
 for (const style of ["quote", "embed", "text"] as const) {
   test("voice note transcript keeps the recording reference and microphone: " + style, async () => {
     const p = pipeline({ showVoiceTranscript: true, voiceTranscriptReply: true });
-    p.account.behaviorConfig.account = { liveTranscriptStyle: "embed", ...(style === "quote" ? {} : { voiceTranscriptStyle: style }) };
+    p.account.behaviorConfig.account = { voiceCall: { input: { transcriptStyle: "embed" } }, voiceNote: { transcriptStyle: style } };
     await dispatchInbound(p.ctx, p.transport, { ...voice, senderName: "Kai" }, p.log, undefined,
       async () => ({ text: "One.\n\nTwo." }));
     assert.deepEqual(p.sent, [[voice.channelId, style === "quote" ? "> 🎙️ One.\n> \n> Two." : "🎙️ One.\n\nTwo.",
