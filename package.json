@@ -55,6 +55,9 @@
       "label": "Fluxer for OpenClaw",
       "selectionLabel": "Fluxer for OpenClaw",
       "docsPath": "/channels/fluxer-for-openclaw",
+      "doctorCapabilities": {
+        "dmAllowFromMode": "nestedOnly"
+      },
       "blurb": "Fluxer community messages and opt-in direct messages."
     },
     "compat": {

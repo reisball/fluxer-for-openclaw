@@ -7,20 +7,33 @@ export type FluxerStreaming = {
   progress?: ChannelStreamingProgressConfig;
 };
 
-// Fields also accepted on a flat account.
-export const behaviorKeys = [
-  "requireMention", "replyToMode", "linkPreview", "includeReplyContext",
-  "showVoiceTranscript", "voiceTranscriptReply", "captionedFinalText",
-] as const;
-
-type LegacyBehavior = Partial<Record<typeof behaviorKeys[number], any>>;
+export type TranscriptStyle = "embed" | "quote" | "text";
+export type LiveVoiceOutput = "text" | "voice" | "call" | "both";
+export type InterruptionSettings = {
+  liveVoiceInterruption?: "pause" | "cancel" | "ignore";
+  liveVoiceEndSilenceMs?: number;
+  liveVoiceSilenceMs?: number;
+  liveVoiceResumeTimeoutSeconds?: number;
+};
 export type VoiceBehavior = {
   stopShareWhenAlone?: boolean;
   leaveWhenAlone?: boolean;
   aloneTimeoutSeconds?: number;
 };
 
-export type Behavior = LegacyBehavior & {
+// Resolved delivery options, not a second configuration surface.
+export type Behavior = InterruptionSettings & {
+  requireMention?: boolean;
+  replyToMode?: "off" | "first" | "all";
+  linkPreview?: boolean;
+  includeReplyContext?: boolean;
+  voiceTranscriptStyle?: TranscriptStyle;
+  voiceTranscriptReply?: boolean;
+  showVoiceTranscript?: boolean;
+  showLiveTranscript?: boolean;
+  captionedFinalText?: boolean;
+  liveVoiceOutput?: LiveVoiceOutput;
+  liveTranscriptStyle?: TranscriptStyle;
   voice?: VoiceBehavior;
   streaming?: FluxerStreaming;
   fluxer?: {
@@ -64,17 +77,55 @@ export type ChannelMetadata = {
   categoryId?: string;
   textVisibility?: "private" | "visible";
 };
-type Scope = { behavior?: Behavior };
+type Card = NonNullable<Behavior["fluxer"]>;
+type Menu = NonNullable<Card["reactionMenus"]>;
+type Transcript = { showTranscript?: boolean; transcriptStyle?: TranscriptStyle };
+
+export type BehaviorSettings = {
+  requireMention?: boolean;
+  messages?: Pick<Behavior, "replyToMode" | "linkPreview" | "includeReplyContext">;
+  streaming?: FluxerStreaming & { toolProgressMessages?: boolean };
+  statusCard?: Pick<Card, "minimal" | "status" | "summary"> & {
+    replyToMessage?: boolean;
+    showClock?: boolean;
+    showModel?: boolean;
+    showPlan?: boolean;
+    showSubagentCount?: boolean;
+    showToolStatusIcons?: boolean;
+    showPatchSummary?: boolean;
+    showRecap?: boolean;
+  };
+  reactions?: {
+    acknowledgement?: { emoji?: string; scope?: Behavior["ackReactionScope"] };
+    status?: Behavior["statusReactions"];
+  };
+  reactionMenus?: Pick<Menu, "enabled" | "timeoutSeconds"> & {
+    commands?: Omit<Menu, "enabled" | "timeoutSeconds">;
+  };
+  voiceNote?: Transcript & { transcriptReply?: boolean; includeFinalText?: boolean };
+  voiceCall?: VoiceBehavior & {
+    input?: Transcript & { endSilenceMs?: number };
+    output?: {
+      mode?: "text" | "voiceNote" | "call" | "textAndCall";
+      interruption?: InterruptionSettings["liveVoiceInterruption"];
+      resumeSilenceMs?: number;
+      resumeTimeoutSeconds?: number;
+    };
+  };
+};
+
+type Scope = { behavior?: BehaviorSettings };
 type Community = Scope & {
-  channelClasses?: Partial<Record<ChannelClass, Behavior>>;
+  channelTypes?: Partial<Record<ChannelClass, Scope>>;
   categories?: Record<string, Scope>;
-  rooms?: Record<string, Scope>;
+  channels?: Record<string, Scope>;
 };
 export type BehaviorConfig = {
-  defaults?: Behavior;
-  legacyAccount?: LegacyBehavior;
-  account?: Behavior;
-  dm?: Omit<Behavior, "requireMention">;
+  defaults?: BehaviorSettings;
+  account?: BehaviorSettings;
+  channelTypes?: { privateText?: Scope };
+  dmDefaults?: BehaviorSettings;
+  dm?: BehaviorSettings;
   communities?: Record<string, Community>;
 };
 
@@ -82,12 +133,59 @@ export function behaviorCommunity(config: BehaviorConfig | undefined, guildId?: 
   return guildId ? config?.communities?.[guildId] : undefined;
 }
 
+// Project only explicitly configured leaves. An omitted setting must not
+// erase an inherited value or introduce an early default.
+function present<T extends object>(fields: T): Partial<T> {
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as Partial<T>;
+}
+
+const outputModes = { text: "text", voiceNote: "voice", call: "call", textAndCall: "both" } as const;
+
+function deliveryOptions(settings: BehaviorSettings): Behavior {
+  const { requireMention, messages, streaming, statusCard: card, reactions, reactionMenus, voiceNote, voiceCall } = settings;
+  const { input, output, ...voice } = voiceCall ?? {};
+  const { toolProgressMessages, ...stream } = streaming ?? {};
+  const { commands, ...menu } = reactionMenus ?? {};
+  const result: Behavior = present({
+    requireMention,
+    replyToMode: messages?.replyToMode,
+    linkPreview: messages?.linkPreview,
+    includeReplyContext: messages?.includeReplyContext,
+    ackReaction: reactions?.acknowledgement?.emoji,
+    ackReactionScope: reactions?.acknowledgement?.scope,
+    statusReactions: reactions?.status,
+    showVoiceTranscript: voiceNote?.showTranscript,
+    voiceTranscriptStyle: voiceNote?.transcriptStyle,
+    voiceTranscriptReply: voiceNote?.transcriptReply,
+    captionedFinalText: voiceNote?.includeFinalText,
+    showLiveTranscript: input?.showTranscript,
+    liveTranscriptStyle: input?.transcriptStyle,
+    liveVoiceEndSilenceMs: input?.endSilenceMs,
+    liveVoiceOutput: output?.mode && outputModes[output.mode],
+    liveVoiceInterruption: output?.interruption,
+    liveVoiceSilenceMs: output?.resumeSilenceMs,
+    liveVoiceResumeTimeoutSeconds: output?.resumeTimeoutSeconds,
+  });
+  if (Object.keys(voice).length) result.voice = voice;
+  if (Object.keys(stream).length) result.streaming = stream;
+  if (card || reactionMenus || toolProgressMessages !== undefined) {
+    result.fluxer = present({
+      toolProgressMessages, minimal: card?.minimal, status: card?.status, summary: card?.summary,
+      reply: card?.replyToMessage, clock: card?.showClock, model: card?.showModel, plan: card?.showPlan,
+      delegated: card?.showSubagentCount, toolStatusIcons: card?.showToolStatusIcons,
+      patchSummary: card?.showPatchSummary, recap: card?.showRecap,
+      reactionMenus: reactionMenus && { ...menu, ...commands },
+    });
+  }
+  return result;
+}
+
 // Merge each nested option independently, including explicit false overrides.
-export function mergeBehavior(...scopes: (Behavior | undefined)[]): Behavior {
+export function mergeBehavior(...scopes: (BehaviorSettings | undefined)[]): Behavior {
   const result: Behavior = {};
   for (const scope of scopes) {
     if (!scope) continue;
-    const { streaming, fluxer, statusReactions, voice, ...flat } = scope;
+    const { streaming, fluxer, statusReactions, voice, ...flat } = deliveryOptions(scope);
     Object.assign(result, flat);
     if (voice) result.voice = { ...result.voice, ...voice };
     if (streaming) {
@@ -120,11 +218,10 @@ export function mergeBehavior(...scopes: (Behavior | undefined)[]): Behavior {
 
 export function behaviorOverrides(config: BehaviorConfig | undefined, target: {
   direct?: boolean; guildId?: string; channelId: string; metadata?: ChannelMetadata;
-  legacyPrivateMention?: boolean; legacyRoomMention?: boolean;
 }): Behavior {
   if (target.direct) {
     // A one-to-one DM never participates in community or private text channel rules.
-    return mergeBehavior(config?.defaults, config?.legacyAccount, config?.account, config?.dm);
+    return mergeBehavior(config?.defaults, config?.account, config?.dmDefaults, config?.dm);
   }
   const community = behaviorCommunity(config, target.guildId);
   const kind = target.metadata?.kind === "text"
@@ -132,12 +229,11 @@ export function behaviorOverrides(config: BehaviorConfig | undefined, target: {
       : target.metadata.textVisibility === "visible" ? "text" : undefined
     : target.metadata?.kind;
   return mergeBehavior(
-    config?.defaults, config?.legacyAccount,
-    target.legacyPrivateMention !== undefined ? { requireMention: target.legacyPrivateMention } : undefined,
-    config?.account, community?.behavior,
-    kind ? community?.channelClasses?.[kind] : undefined,
+    config?.defaults, config?.account,
+    kind === "privateText" ? config?.channelTypes?.privateText?.behavior : undefined,
+    community?.behavior,
+    kind ? community?.channelTypes?.[kind]?.behavior : undefined,
     target.metadata?.categoryId ? community?.categories?.[target.metadata.categoryId]?.behavior : undefined,
-    target.legacyRoomMention !== undefined ? { requireMention: target.legacyRoomMention } : undefined,
-    community?.rooms?.[target.channelId]?.behavior,
+    community?.channels?.[target.channelId]?.behavior,
   );
 }

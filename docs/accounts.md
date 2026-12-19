@@ -17,25 +17,33 @@ The mention rule is the only behavior setting that affects admission. It can hol
 
 Use [account diagnostics](diagnostics.md) to check a bot’s configuration and posting permissions.
 
-Enable the plugin at `plugins.entries.fluxer-for-openclaw.enabled`. Put the default bot under `channels.fluxer-for-openclaw` and named bots under `channels.fluxer-for-openclaw.accounts.<id>`. Put `bindings`, `commands` and `diagnostics` alongside `channels` at the top level.
+Enable the plugin at `plugins.entries.fluxer-for-openclaw.enabled`. At `channels.fluxer-for-openclaw` the only settings are the master switch `enabled`, the `accounts` map and two shared behavior blocks. Put `bindings`, `commands` and `diagnostics` alongside `channels` at the top level.
 
-Named bots own their credentials, filters, communities and flat settings. Two blocks at the channel root supply shared defaults.
+Configure **every bot** under `channels.fluxer-for-openclaw.accounts.<id>`. Credentials, access, DM grants, voice permissions and delivery settings are never inherited. Only these defaults are shared:
 
 - [`behavior`](behavior.md#behavior-precedence) applies to all conversations unless a more specific setting overrides it.
 - [`dm.behavior`](behavior.md#customize-one-to-one-dms) overrides ordinary behavior in one-to-one DMs. A named bot can override individual DM fields again.
 
 | Setting | Default or requirement | Use |
 | --- | --- | --- |
-| `enabled` | Off unless explicitly `true` | Enable each bot separately. Root `false` disables **all** bots. For named bots only, omit both root `enabled` and root `origin` to avoid listing `default`. |
+| `enabled` | Off per account unless explicitly `true` | Enable each bot separately. Root `false` disables **all** bots; omitting it leaves each account’s switch in control. Setting root `true` alone creates no account. |
 | `origin` | Required when enabled | Use `https://fluxer.com` for Fluxer Cloud. For self-hosting, use an HTTPS origin without credentials, path, query or fragment. The public API and secure WebSocket must share its host and port. |
-| `agentId` | Required for `default`, optional for named bots | Reject a binding that selects a different agent. Omit on a named bot to let different bindings select different agents. |
+| `agentId` | Optional | Reject a binding that selects a different agent. Omit to let different bindings select different agents. |
 | `accounts` | Optional, root only | Map account IDs to complete bot configurations. Account and agent IDs use 1–64 lowercase letters, digits, underscores or hyphens, starting with a letter or digit. The account names `default`, `constructor` and `prototype` are reserved. |
-| `token` | Required for enabled named bots only | Prefer a SecretRef with `source` (`env`, `file`, `exec` or `store`), `provider` and `id`. A nonblank string is also accepted. Use distinct tokens on the same origin. The default bot reads `FLUXER_BOT_TOKEN` from the Gateway environment instead. |
+| `token` | Required for every enabled bot | Prefer a SecretRef with `source` (`env`, `file`, `exec` or `store`), `provider` and `id`. A nonblank string is also accepted. Use distinct tokens on the same origin. There is no automatic environment fallback. |
 | `logLevel` | `info` | Choose `debug`, `info`, `warn` or `error`. [Delivery tracing](diagnostics.md#trace-a-missing-reply) is separately opt-in. |
-| `behavior` | Unset | Chat behavior for every conversation of this bot. At the root, it is also the shared default for named bots. See [Inherit chat behavior](behavior.md). |
-| `communities` | Unset | Behavior overrides keyed by community ID, with optional channel-class, category and channel levels. Grants no access. |
+| `behavior` | Unset | Chat behavior for every conversation of this bot. At the root, it supplies the shared default for all bots. See [Inherit chat behavior](behavior.md). |
+| `communities` | Unset | Behavior overrides keyed by community ID, with optional channel type, category and channel levels. Grants no access. |
 
-For the [setup example](setup.md), you can allow more channels. Replace `channelId` with a [`channels` map](access-control.md) and add `"behavior": { "requireMention": true }` to keep the same mention rule. DMs remain [disabled by default](direct-messages.md#incoming-dms).
+To extend the [setup example](setup.md), add IDs to `access.channelIds`. Review [community access](access-control.md) and [DM policy](direct-messages.md#incoming-dms) separately.
+
+## Choosing an account
+
+The plugin counts configured account IDs, not connected bots. With exactly one ID it uses that ID when no account is specified. With zero or multiple IDs there is no usable plugin default: `default` denotes a disabled placeholder, not a bot. An empty map lists no bots. Explicit `default`, unknown IDs and disabled accounts never fall back to another bot.
+
+For explicit and scheduled sends, set `accountId` to the intended bot, especially with several accounts. OpenClaw can choose an account **before** calling the plugin: after an explicit selection it can use the session’s account, then the agent’s first bound account. Do not rely on binding order. Old sessions with account ID `default` can fail with `channel=last`; [update deliveries](migration.md) explicitly.
+
+**Session history.** Community histories stay separate by account and channel even with the same agent or `session.groupScope: "main"`.
 
 ## Binding precedence
 
@@ -48,7 +56,7 @@ Use `"channel": "fluxer-for-openclaw"` and the bot’s `accountId` in each `matc
 | 2 | `"guildId": "123456789012345678"` | One community, excluding DMs |
 | 3 | None | Account-wide fallback, including admitted DMs |
 
-Setting the bot’s `agentId` alone creates no binding. If it disagrees with the winning binding, the plugin ignores the message without trying a broader match. Expanding `guildIds` also requires a binding that covers the additional communities. Behavior settings never select an agent.
+Setting the bot’s `agentId` alone creates no binding. If it disagrees with the winning binding, the plugin ignores the message without trying a broader match. Expanding `access.communityIds` also requires a binding that covers the additional communities. Behavior settings never select an agent.
 
 For example, set `FLUXER_LAB_TOKEN` in the protected Gateway environment and merge this named account and its bindings into your configuration. Replace the sample IDs and origin. Use two agents already configured in OpenClaw. The bindings route the first channel to `qa-agent` and the second to `lab-agent`. Both channels require a mention or direct reply.
 
@@ -61,8 +69,10 @@ For example, set `FLUXER_LAB_TOKEN` in the protected Gateway environment and mer
           "enabled": true,
           "origin": "https://fluxer.example",
           "token": { "source": "env", "provider": "default", "id": "FLUXER_LAB_TOKEN" },
-          "guildId": "123456789012345678",
-          "channels": { "234567890123456781": {}, "234567890123456782": {} },
+          "access": {
+            "communityIds": ["123456789012345678"],
+            "channelIds": ["234567890123456781", "234567890123456782"]
+          },
           "behavior": { "requireMention": true }
         }
       }
@@ -77,7 +87,3 @@ For example, set `FLUXER_LAB_TOKEN` in the protected Gateway environment and mer
   ]
 }
 ```
-
-For Gateway operations, specify the account ID when several named bots are configured. OpenClaw selects a sole named bot automatically if there is no default bot.
-
-**Session history.** Named bots keep community histories separate by account and channel even with the same agent or `session.groupScope: "main"`. For the default bot, scheduled sends and `openclaw agent --deliver` use the matching binding’s scope when identifiable. If the community is unknown, an inbound community binding can select a different history.

@@ -7,6 +7,11 @@ declare module "openclaw/plugin-sdk/channel-mention-gating" {
 declare module "openclaw/plugin-sdk/tts-runtime" {
   import { resolveTtsConfig } from "openclaw/plugin-sdk/agent-runtime";
   export { resolveTtsConfig, resolveTtsPrefsPathAsync } from "openclaw/plugin-sdk/agent-runtime";
+  export function getTtsMaxLength(prefsPath: string): number;
+  export function synthesizeSpeech(params: {
+    cfg: import("openclaw/plugin-sdk/account-core").OpenClawConfig;
+    text: string; agentId?: string; accountId?: string; channel?: string; timeoutMs?: number;
+  }): Promise<{ success: boolean; audioBuffer?: Buffer }>;
   export function resolveTtsAutoMode(params: {
     config: ReturnType<typeof resolveTtsConfig>;
     prefsPath: string;
@@ -49,4 +54,8 @@ declare module "openclaw/plugin-sdk/approval-reaction-runtime" {
 declare module "openclaw/plugin-sdk/gateway-config-runtime" {
   import type { OpenClawConfig } from "openclaw/plugin-sdk/account-core";
   export function resolveGatewayPort(cfg?: OpenClawConfig, env?: NodeJS.ProcessEnv): number;
+}
+
+declare module "openclaw/plugin-sdk/text-utility-runtime" {
+  export function truncateUtf16Safe(text: string, limit: number): string;
 }

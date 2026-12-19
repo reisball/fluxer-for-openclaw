@@ -67,7 +67,7 @@ export function createFluxerReactionMenus(ctx: any, transport: Transport, log: R
     const cfg = getRuntimeConfigSnapshot() ?? ctx.cfg;
     const account = resolveAccount(cfg, process.env, ctx.account.accountId);
     // Keep the account's launch identity and stop using the menu if its routing scope changed.
-    if (!account.enabled || account.guildId !== ctx.account.guildId ||
+    if (!account.enabled || JSON.stringify(account.guildIds) !== JSON.stringify(ctx.account.guildIds) ||
         account.agentId !== ctx.account.agentId || account.origin !== ctx.account.origin ||
         account.token !== ctx.account.token) return;
     return { ...ctx, cfg, account };

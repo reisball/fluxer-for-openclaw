@@ -27,9 +27,15 @@ Set `FLUXER_BOT_TOKEN` to the saved bot token in the Gateway’s protected envir
   "channels": {
     "fluxer-for-openclaw": {
       "enabled": true,
-      "origin": "https://fluxer.com",
-      "agentId": "example-agent",
-      "channelId": "234567890123456781"
+      "accounts": {
+        "lab": {
+          "enabled": true,
+          "origin": "https://fluxer.com",
+          "agentId": "example-agent",
+          "token": { "source": "env", "provider": "default", "id": "FLUXER_BOT_TOKEN" },
+          "access": { "channelIds": ["234567890123456781"] }
+        }
+      }
     }
   },
   "bindings": [
@@ -37,14 +43,14 @@ Set `FLUXER_BOT_TOKEN` to the saved bot token in the Gateway’s protected envir
       "agentId": "example-agent",
       "match": {
         "channel": "fluxer-for-openclaw",
-        "accountId": "default"
+        "accountId": "lab"
       }
     }
   ]
 }
 ```
 
-The binding routes this bot to the agent. The channel setting `agentId` checks that the selected agent matches. The `channelId` filter limits the bot to one community channel and makes mentions or direct replies mandatory there by default.
+The binding routes the `lab` account to the agent. Its optional `agentId` rejects a different selection. `access.channelIds` limits the bot to one channel. By default humans must mention the bot or reply directly, regardless of the number of channels. `FLUXER_BOT_TOKEN` works here because `token` explicitly references it.
 
 ## 3. Check the first reply
 
