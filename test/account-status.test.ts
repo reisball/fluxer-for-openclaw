@@ -20,21 +20,17 @@ test("native account status explains local configuration failures without exposi
   const snapshot = await bind("status", "resolveChannelAccountSnapshot");
   const collect = await bind("channels-status-issues", "collectChannelStatusIssues");
   const { plugin } = await import("../src/index.ts");
-  const previous = process.env.FLUXER_BOT_TOKEN;
-  delete process.env.FLUXER_BOT_TOKEN;
-  t.after(() => {
-    if (previous !== undefined) process.env.FLUXER_BOT_TOKEN = previous;
-  });
   const network = () => { throw new Error("unexpected status request"); };
   const fetch = t.mock.method(globalThis, "fetch", network);
   const connect = t.mock.method(Socket.prototype, "connect", network);
   const base = { enabled: true, origin: "https://service.invalid", agentId: "test" };
   const named = { ...base, token: "secret-token" };
-  const cfg = { channels: { [channel]: { ...base, accounts: {
+  const cfg = { channels: { [channel]: { accounts: {
+    absent_token: base,
     missing: { ...base, token: { source: "env", provider: "env", id: "secret-ref" } },
     absent: { ...named, origin: undefined },
     invalid: { ...named, origin: "https://user:secret-password@secret-host.invalid/path" },
-    policy: { ...named, dmPolicy: "open", allowFrom: ["123456789012345678"] },
+    policy: { ...named, dm: { policy: "open", allowFrom: ["123456789012345678"] } },
     disabled: { enabled: false },
     paused: { ...named, enabled: false },
     valid: named,
@@ -63,10 +59,10 @@ test("native account status explains local configuration failures without exposi
   }
   const issues = collect({ channelAccounts: { [channel]: accounts } }, [plugin]);
   assert.deepEqual(issues.map(({ accountId, kind }: any) => [accountId, kind]), [
-    ["default", "auth"], ["absent", "config"], ["invalid", "config"], ["missing", "auth"], ["policy", "config"],
+    ["absent", "config"], ["absent_token", "auth"], ["invalid", "config"], ["missing", "auth"], ["policy", "config"],
   ]);
-  assert.match(issues[0].fix, /FLUXER_BOT_TOKEN/);
-  assert.match(issues[1].message, /origin is required/);
+  assert.match(issues[1].fix, /SecretRef/);
+  assert.match(issues[0].message, /origin is required/);
   assert.match(issues[2].fix, /HTTPS/);
   assert.match(issues[3].fix, /SecretRef/);
   assert.match(issues[4].fix, /allowFrom/);
@@ -90,7 +86,7 @@ test("the native probe and audit reach OpenClaw status with separate identity an
   const { plugin } = await import("../src/index.ts");
   const origin = "https://service.invalid";
   const cfg = { channels: { [channel]: { accounts: {
-    alpha: { enabled: true, origin, token: "secret-token", channelId: "20" },
+    alpha: { enabled: true, origin, token: "secret-token", access: { channelIds: ["20"] } },
   } } } };
   const account = plugin.config.resolveAccount(cfg, "alpha");
   const responses = [

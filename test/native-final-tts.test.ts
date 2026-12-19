@@ -95,9 +95,12 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
       const cfg = {
         channels: { [channel]: { accounts: { fixture: {
           enabled: true, origin: "https://fixture.fluxer.invalid", token: "fixture-token",
-          guildId: "30", requireMention: false,
-          ...(scenario.appendSummary ? { behavior: { streaming: { mode: "progress" } } } : { replyToMode: "all" }),
-          ...(scenario.caption === undefined ? {} : { captionedFinalText: scenario.caption }),
+          access: { communityIds: ["30"] },
+          behavior: {
+            requireMention: false,
+            ...(scenario.appendSummary ? { streaming: { mode: "progress" } } : { messages: { replyToMode: "all" } }),
+            ...(scenario.caption === undefined ? {} : { voiceNote: { includeFinalText: scenario.caption } }),
+          },
         } } } },
         plugins: { allow: [providerId, channel], entries: { [providerId]: { enabled: true } } },
         agents: { list: [{ id: "fixture", default: true, workspace: stateDir }] },

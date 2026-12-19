@@ -208,16 +208,17 @@ const transcribingAccounts = new Set<string>();
 
 export class VoiceTranscriptionBusy extends Error {}
 
-async function runBoundedTranscription(accountId: string, params: TranscribeParams, signal: AbortSignal, transcribe: VoiceTranscriber) {
+async function runBoundedTranscription(accountId: string, params: TranscribeParams, signal: AbortSignal, transcribe: VoiceTranscriber, check?: () => void) {
   signal.throwIfAborted();
   if (transcribingAccounts.has(accountId)) throw new VoiceTranscriptionBusy();
   const abort = Promise.withResolvers<never>();
   const onAbort = () => abort.reject(signal.reason);
   signal.addEventListener("abort", onAbort, { once: true });
   transcribingAccounts.add(accountId);
+  const assertCurrent = () => { signal.throwIfAborted(); check?.(); };
   const operation = Promise.resolve().then(() => {
-    signal.throwIfAborted();
-    return transcribe(params, { signal, assertCurrent: () => signal.throwIfAborted() });
+    assertCurrent();
+    return transcribe(params, { signal, assertCurrent });
   }).finally(() => { transcribingAccounts.delete(accountId); });
   try {
     // Attach handlers to both branches, including late SDK failures.
@@ -235,6 +236,8 @@ export async function transcribeVoice(
   chatType: NonNullable<TranscribeParams["scopeContext"]>["chatType"],
   lifetime: AbortSignal,
   transcribe: VoiceTranscriber = transcribeWithSdk,
+  preserveLines = false,
+  assertCurrent?: () => void,
 ) {
   if (transcribingAccounts.has(accountId)) throw new VoiceTranscriptionBusy();
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(TRANSCRIPTION_TIMEOUT_MS)]);
@@ -247,9 +250,11 @@ export async function transcribeVoice(
     const result = await runBoundedTranscription(accountId, {
       capability: "audio", cfg, filePath, mime: FORMATS[audio.format].mime, agentId: route.agentId,
       scopeContext: { channel, chatType, sessionKey: route.sessionKey },
-    }, signal, transcribe);
+    }, signal, transcribe, assertCurrent);
     signal.throwIfAborted();
-    const transcript = result?.text?.slice(0, MAX_TRANSCRIPT_CHARS).replace(/[\p{Cc}\p{Cf}]/gu, " ").trim();
+    const raw: string | undefined = result?.text?.slice(0, MAX_TRANSCRIPT_CHARS);
+    const lines = preserveLines ? raw?.replace(/\r\n?/g, "\n") : raw;
+    const transcript = lines?.replace(/[\p{Cc}\p{Cf}]/gu, c => preserveLines && c === "\n" ? c : " ").trim();
     return transcript || undefined;
   } finally {
     await cleanupVoiceDirectory(dir);

@@ -12,7 +12,7 @@ const conversionTimeoutMs = 15_000;
 const inputOptions = ["-protocol_whitelist", "file",
   "-format_whitelist", "wav,ogg,matroska,webm,mp3,mov,mp4,m4a,3gp,3g2,mj2,aac"];
 
-function wrapPcmInWav(pcm: Buffer) {
+export function wrapPcmInWav(pcm: Buffer, rate = sampleRate) {
   const header = Buffer.alloc(wavHeaderBytes);
   header.write("RIFF");
   header.writeUInt32LE(pcm.length + 36, 4);
@@ -20,8 +20,8 @@ function wrapPcmInWav(pcm: Buffer) {
   header.writeUInt32LE(16, 16);
   header.writeUInt16LE(1, 20); // PCM
   header.writeUInt16LE(1, 22); // mono
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate * 2, 28);
   header.writeUInt16LE(2, 32);
   header.writeUInt16LE(16, 34);
   header.write("data", 36);

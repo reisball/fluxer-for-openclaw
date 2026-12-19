@@ -8,6 +8,7 @@ Browse the [documentation index](README.md) or jump directly to a setting below.
 
 - <a name="connect-accounts-and-route-them-to-agents"></a>[Connect accounts and route them to agents](accounts.md)
 - <a name="common-settings"></a>[Common settings](accounts.md#common-settings)
+- [Choosing an account for delivery](accounts.md#choosing-an-account)
 - <a name="binding-precedence"></a>[Binding precedence](accounts.md#binding-precedence)
 
 ## Community access and mentions
@@ -67,6 +68,8 @@ Browse the [documentation index](README.md) or jump directly to a setting below.
 - <a name="send-and-receive-files"></a>[Send and receive files](media.md#send-and-receive-files)
 - <a name="use-voice-notes-and-transcripts"></a>[Use voice notes and transcripts](media.md#use-voice-notes-and-transcripts)
 
+- **Experimental:** [Voice calls and screen sharing](media.md#share-a-new-browser-tab-in-a-voice-channel), [microphone permissions](media.md#experimental-live-microphone-input-one-speaker) and [spoken replies](media.md#replies-to-live-speech)
+
 ## Message reactions
 
 - <a name="automatic-message-reactions"></a>[Automatic message reactions](reactions.md#automatic-reactions)
@@ -80,9 +83,10 @@ Browse the [documentation index](README.md) or jump directly to a setting below.
 
 ## Migrating an existing configuration
 
-- <a name="compatibility-with-earlier-settings"></a>[Compatibility with earlier settings](migration.md)
+- <a name="compatibility-with-earlier-settings"></a>[Manual migration from v0.4.0](migration.md)
 - [Fluxer Cloud origin](migration.md#fluxer-cloud-origin)
-- [Restore reaction menus](migration.md#reaction-menus)
+- [Preserve account access](migration.md#preserve-account-access)
+- [Move reaction menus](migration.md#reaction-menus)
 - <a name="migrate-status-cards-from-03x"></a>[Migrate status cards](migration.md#migrate-status-cards)
 - <a name="flat-behavior-settings"></a>[Flat behavior settings](migration.md#flat-behavior-settings)
 - <a name="per-channel-mention-settings"></a>[Per-channel mention settings](migration.md#per-channel-mention-settings)

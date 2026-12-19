@@ -17,6 +17,8 @@
     "typecheck": "tsc --noEmit",
     "build": "esbuild src/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/index.js && esbuild src/secret-contract-api.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/secret-contract-api.js",
     "test": "node --test test/*.test.ts",
+    "test:e2e": "node test/e2e/run.mjs",
+    "test:e2e:offline": "node --test test/e2e/*.test.mjs",
     "test:audio": "node --test test/audio/*.test.ts",
     "verify:docs": "node scripts/verify-docs.mjs",
     "verify:package": "node scripts/verify-package.mjs"
@@ -53,6 +55,9 @@
       "label": "Fluxer for OpenClaw",
       "selectionLabel": "Fluxer for OpenClaw",
       "docsPath": "/channels/fluxer-for-openclaw",
+      "doctorCapabilities": {
+        "dmAllowFromMode": "nestedOnly"
+      },
       "blurb": "Fluxer community messages and opt-in direct messages."
     },
     "compat": {

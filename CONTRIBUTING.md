@@ -88,6 +88,8 @@ real local LiveKit video track. It needs no credentials, model or live room.
 Room signalling is simulated: remote playback, late viewers and simultaneous
 chat still need an end-to-end check with a separate viewer.
 
+See [direct browser QA](test/e2e/README.md) for setup, offline fixtures and opt-in checks against a running bot. Use `npm run test:e2e -- plan` to select checks since the latest stable release.
+
 ### Audio conversion
 
 The core suite covers voice delivery using generated PCM WAV audio. Only the

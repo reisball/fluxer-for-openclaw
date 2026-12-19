@@ -1,6 +1,6 @@
 # Fluxer for OpenClaw documentation
 
-Start with [one bot in one channel](setup.md). For an existing installation, read the [migration notes](migration.md) before changing settings.
+Start with [one bot in one channel](setup.md). Upgrading from v0.4.0? [Migrate manually](migration.md) before switching. Every bot now needs a named account.
 
 ## Connection and access
 
@@ -19,7 +19,8 @@ Start with [one bot in one channel](setup.md). For an existing installation, rea
 ## Messages and media
 
 - [Community messages](messaging.md) — Destination lookup, mentions, stickers, pins and polls.
-- [Files and voice notes](media.md) — Transfer limits, transcription and spoken replies.
+- [Files and voice notes](media.md) — Transfer limits, transcription and replies as voice notes.
+- **Experimental:** [Screen sharing](media.md#share-a-new-browser-tab-in-a-voice-channel), [live microphone input](media.md#experimental-live-microphone-input-one-speaker) and [spoken replies in voice calls](media.md#replies-to-live-speech).
 - [Reactions](reactions.md) — Clickable answers to agent questions, acknowledgements, progress emoji and explicit reactions.
 
 [Project home](../README.md) · [Configuration reference](configuration.md)

@@ -41,18 +41,21 @@ const channel = plugin.id;
 const origin = "https://dm.fluxer.invalid";
 const nextOrigin = "https://next.fluxer.invalid";
 const gatewayFor = origin => origin.replace(/^https:/, "wss:") + "/ws";
-const alpha = { enabled: true, origin, token: "fixture-alpha", dmPolicy: "allowlist", allowFrom: ["40"],
-  // Deliberately excludes all DM targets.
-  // Only automatic DM replies suppress links. Explicit tool replies still link.
-  channels: { "20": {} }, replyToMode: "all",
+const alpha = {
+  enabled: true, origin, token: "fixture-alpha", dm: { policy: "allowlist", allowFrom: ["40"] },
+  access: { channelIds: ["20"] }, // Deliberately excludes all DM targets.
+  behavior: { requireMention: false, messages: { replyToMode: "all" } },
 };
-process.env.FLUXER_BOT_TOKEN = "fixture-flat";
-const beta = { enabled: true, origin, token: "fixture-beta", dmPolicy: "allowlist", allowFrom: ["40"],
-  dm: { behavior: { replyToMode: "all" } },
+const solo = { ...alpha, token: "fixture-solo", agentId: "fixture" };
+const beta = {
+  enabled: true, origin, token: "fixture-beta",
+  dm: { policy: "allowlist", allowFrom: ["40"], behavior: { messages: { replyToMode: "all" } } },
 };
 const cfg = {
-  channels: { [channel]: { dm: { behavior: { replyToMode: "off",
-    ackReactionScope: "direct", ackReaction: "💜", statusReactions: { enabled: false } } }, accounts: { alpha, beta } } },
+  channels: { [channel]: { dm: { behavior: {
+    messages: { replyToMode: "off" },
+    reactions: { acknowledgement: { scope: "direct", emoji: "💜" }, status: { enabled: false } },
+  } }, accounts: { alpha, beta } } },
   agents: { list: [{ id: "fixture", default: true, workspace: stateDir }] },
   bindings: ["alpha", "beta"].map(accountId => ({
     agentId: "fixture", match: { channel, accountId }, session: { dmScope: "per-channel-peer" },
@@ -84,7 +87,7 @@ function fixtureAccount(token) {
   switch (token) {
     case alpha.token: return "alpha";
     case beta.token: return "beta";
-    case "fixture-flat": return "default";
+    case solo.token: return "solo";
     default: assert.fail("Unrecognized fixture bot token");
   }
 }
@@ -212,8 +215,10 @@ const nativePlugin = {
 if (version.localeCompare("2026.12.13", "en", { numeric: true }) >= 0) {
   const { registerPluginCommand, matchPluginCommand, executePluginCommand } = await sdk("plugin-runtime");
   const config = structuredClone(cfg);
-  config.channels[channel].accounts.alpha.browserShare = {
-    enabled: true, agentId: "fixture", guildId: "11", channelId: "22", mediaOrigin: "wss://rtc.invalid",
+  config.channels[channel].accounts.alpha.access.channelIds.push("22");
+  config.channels[channel].accounts.alpha.voiceCall = {
+    enabled: true, agentId: "fixture", communityId: "11", channelId: "22", mediaOrigin: "wss://rtc.invalid",
+    screenShare: { enabled: true },
   };
   setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-command-fixture");
   entry.register({ registrationMode: "full", config, registerChannel() {}, registerTool() {}, on() {},
@@ -223,7 +228,7 @@ if (version.localeCompare("2026.12.13", "en", { numeric: true }) >= 0) {
     const match = matchPluginCommand(commandBody, { channel });
     assert.ok(match);
     const input = { ...match, config, channel, commandBody, senderId: "40", agentId: "fixture",
-      accountId: "alpha", sessionKey: "agent:fixture:fluxer:channel:22", isAuthorizedSender: true };
+      accountId: "alpha", sessionKey: `agent:fixture:${channel}:channel:alpha-22`, isAuthorizedSender: true };
     const refusal = await executePluginCommand({ ...input, senderIsOwner: false });
     assert.match(refusal.text, /operator.admin/);
     const usage = await executePluginCommand({ ...input, senderIsOwner: true, args: "extra" });
@@ -448,7 +453,7 @@ async function checkDm(input) {
     // Revocation is read from the current host snapshot, including after the
     // SDK's dispatch hook and before the plugin starts writing to Fluxer.
     const revoked = structuredClone(cfg);
-    revoked.channels[channel].accounts.alpha.allowFrom = ["41"];
+    revoked.channels[channel].accounts.alpha.dm.allowFrom = ["41"];
     setRuntimeConfigSnapshot(revoked);
     try {
       await assert.rejects(plugin.outbound.sendPayload(queued));
@@ -574,7 +579,7 @@ try {
   }
   for (const dmPolicy of ["allowlist", "pairing", "disabled"]) {
     const revoked = structuredClone(cfg);
-    Object.assign(revoked.channels[channel].accounts.alpha, { allowFrom: [], dmPolicy });
+    revoked.channels[channel].accounts.alpha.dm = { policy: dmPolicy, allowFrom: dmPolicy === "allowlist" ? ["41"] : [] };
     try {
       await assert.rejects(plugin.outbound.sendPayload({ ...later, payload: prepared, onPlatformSendDispatch() { setRuntimeConfigSnapshot(revoked); } }), denial);
     } finally { setRuntimeConfigSnapshot(cfg); }
@@ -608,7 +613,7 @@ try {
   }
   // Retrying the same prepared payload after a transient fault must recheck policy.
   const revoked = structuredClone(cfg);
-  revoked.channels[channel].accounts.alpha.dmPolicy = "disabled";
+  revoked.channels[channel].accounts.alpha.dm.policy = "disabled";
   setRuntimeConfigSnapshot(revoked);
   try { await assert.rejects(plugin.outbound.sendPayload({ ...later, payload: prepared }), denial); }
   finally { setRuntimeConfigSnapshot(cfg); }
@@ -663,7 +668,7 @@ try {
   // a different origin, even when that config permits the numeric target.
   const nextCfg = structuredClone(cfg);
   nextCfg.channels[channel].accounts.alpha.origin = nextOrigin;
-  nextCfg.channels[channel].accounts.alpha.channels["22"] = {};
+  nextCfg.channels[channel].accounts.alpha.access.channelIds.push("22");
   setRuntimeConfigSnapshot(nextCfg);
   const nextRun = start("alpha", nextCfg);
   await waitFor(() => nextRun.connected());
@@ -681,60 +686,64 @@ try {
 // Build the policy key independently, just as the hosted runner does before
 // minting its native message capability. Never key the fixture from a guessed alias.
 for (const { session, binding, base, expected } of [
-  { session: {}, base: "agent:fixture:main", expected: `agent:fixture:${channel}:default:direct:40` },
+  { session: {}, base: "agent:fixture:main", expected: `agent:fixture:${channel}:solo:direct:40` },
   {
     session: { mainKey: "personal", dmScope: "per-peer", identityLinks: { linked: [`${channel}:40`] } },
     binding: { dmScope: "main" }, base: "agent:fixture:personal",
-    expected: `agent:fixture:${channel}:default:direct:linked`,
+    expected: `agent:fixture:${channel}:solo:direct:linked`,
   },
   {
     session: { dmScope: "main" }, binding: { dmScope: "per-channel-peer" },
-    base: `agent:fixture:${channel}:direct:40`, expected: `agent:fixture:${channel}:direct:40`,
+    base: `agent:fixture:${channel}:direct:40`, expected: `agent:fixture:${channel}:solo:direct:40`,
   },
   {
-    session: { dmScope: "per-peer" }, base: "agent:fixture:direct:40", expected: "agent:fixture:direct:40",
+    session: { dmScope: "per-peer" }, base: "agent:fixture:direct:40", expected: `agent:fixture:${channel}:solo:direct:40`,
   },
 ]) {
-  const { token, ...flat } = alpha;
-  const legacyCfg = {
-    ...cfg, channels: { [channel]: { ...flat, agentId: "fixture" } }, session,
-    bindings: [{ agentId: "fixture", match: { channel, accountId: "default" }, ...(binding && { session: binding }) }],
+  const soloCfg = {
+    ...cfg, channels: { [channel]: { accounts: { solo } } }, session,
+    bindings: [{ agentId: "fixture", match: { channel, accountId: "solo" }, ...(binding && { session: binding }) }],
   };
   done = false;
-  setActivePluginRegistry(registry, "fluxer-flat-dm-fixture");
-  setRuntimeConfigSnapshot(legacyCfg);
+  setActivePluginRegistry(registry, "fluxer-solo-dm-fixture");
+  setRuntimeConfigSnapshot(soloCfg);
   let inboundKey;
-  const run = start("default", legacyCfg, async ({ ctxPayload: p, route }) => {
+  const run = start("solo", soloCfg, async ({ ctxPayload: p, route }) => {
     const nativeRoute = resolveAgentRoute({
-      cfg: legacyCfg, channel, accountId: "default", peer: { kind: "direct", id: "40" },
+      cfg: soloCfg, channel, accountId: "solo", peer: { kind: "direct", id: "40" },
     });
     assert.equal(nativeRoute.sessionKey, base);
-    const policyKey = resolveRuntimePolicySessionKey({ cfg: legacyCfg, ctx: p, sessionKey: base, agentId: "fixture" });
+    // A native main alias also resolves independently to the named peer.
+    // Other binding scopes return an unqualified key, so the host must
+    // receive the account-isolated session selected by the plugin.
+    const hostKey = sessionKey => resolveRuntimePolicySessionKey({ cfg: soloCfg, ctx: p, sessionKey, agentId: "fixture" });
+    if (nativeRoute.sessionKey === nativeRoute.mainSessionKey) assert.equal(hostKey(base), expected);
+    const policyKey = hostKey(p.SessionKey);
     assert.equal(policyKey, expected);
     assert.equal(p.SessionKey, policyKey, "admitted DM context and native capability must share a session");
     assert.equal(route.sessionKey, policyKey);
     inboundKey = p.SessionKey;
-    const runId = "fixture-flat-dm-run", sessionId = "session-fixture-flat-dm";
-    const toolContext = { ...buildThreadingToolContext({ config: legacyCfg, sessionCtx: p }), currentChatType: p.ChatType };
+    const runId = "fixture-solo-dm-run", sessionId = "session-fixture-solo-dm";
+    const toolContext = { ...buildThreadingToolContext({ config: soloCfg, sessionCtx: p }), currentChatType: p.ChatType };
     const capability = mint({
       agentId: "fixture", sessionId, sessionKey: policyKey, runId,
       requesterAccountId: p.AccountId, requesterSenderId: p.SenderId, toolContext,
     });
     try {
       const message = createOpenClawTools({
-        config: legacyCfg, disablePluginTools: true, workspaceDir: stateDir, runId, sessionId,
+        config: soloCfg, disablePluginTools: true, workspaceDir: stateDir, runId, sessionId,
         agentSessionKey: policyKey, runSessionKey: p.SessionKey, requesterAgentIdOverride: "fixture",
         agentChannel: channel, agentAccountId: p.AccountId, agentTo: p.OriginatingTo,
         currentChannelId: toolContext.currentChannelId, currentMessageId: toolContext.currentMessageId,
         currentChatType: p.ChatType, requesterSenderId: p.SenderId, messageActionTurnCapability: capability,
       }).find(tool => tool.name === "message");
       const count = posts.length;
-      await message.execute("fixture-flat-dm-text", {
-        action: "send", channel, target: channel + ":22", message: "Flat tool DM reply", replyTo: "101",
+      await message.execute("fixture-solo-dm-text", {
+        action: "send", channel, target: channel + ":22", message: "Solo tool DM reply", replyTo: "101",
       });
-      assert.deepEqual(postsSince(count), [["default", "22", "Flat tool DM reply", "101"]]);
+      assert.deepEqual(postsSince(count), [["solo", "22", "Solo tool DM reply", "101"]]);
       const outbound = await resolveOutboundSessionRoute({
-        cfg: legacyCfg, channel, plugin: nativePlugin, accountId: "default", agentId: "fixture",
+        cfg: soloCfg, channel, plugin: nativePlugin, accountId: "solo", agentId: "fixture",
         target: channel + ":22", currentSessionKey: p.SessionKey,
       });
       assert.equal(outbound.sessionKey, policyKey);
@@ -742,27 +751,32 @@ for (const { session, binding, base, expected } of [
   });
   try {
     await waitFor(run.connected);
-    sockets.get("default").message("101", 1);
+    sockets.get("solo").message("101", 1);
     await waitFor(() => done);
     assert.equal(posts.at(-1).fields.content, "Automatic DM reply");
     if (finalRouting && binding?.dmScope === "per-channel-peer") {
       // A separate exec-completion turn: no active turn, message tool or quoted anchor.
       const count = posts.length;
-      const final = key => routeFinal(legacyCfg, key, "default");
-      for (const source of [undefined, "agent:fixture:main", inboundKey.replace(/:40$/, ":41")]) {
+      const final = key => routeFinal(soloCfg, key, "solo");
+      for (const source of [undefined, base, "agent:fixture:main", inboundKey.replace(/:40$/, ":41")]) {
         assert.equal((await final(source)).delivered, false);
       }
-      const ambiguous = structuredClone(legacyCfg);
-      ambiguous.channels[channel].accounts = { beta };
-      setRuntimeConfigSnapshot(ambiguous);
+      const replaced = structuredClone(soloCfg);
+      replaced.channels[channel].accounts = { beta };
+      setRuntimeConfigSnapshot(replaced);
       try { assert.equal((await final(inboundKey)).delivered, false); }
-      finally { setRuntimeConfigSnapshot(legacyCfg); }
+      finally { setRuntimeConfigSnapshot(soloCfg); }
       assert.equal(posts.length, count);
       const result = await final(inboundKey);
       assert.equal(result.delivered, true, result.error);
-      assert.deepEqual(postsSince(count), [["default", "22", "Deferred final", undefined]]);
+      assert.deepEqual(postsSince(count), [["solo", "22", "Deferred final", undefined]]);
     } else if (finalRouting && session.dmScope === "per-peer") {
-      assert.equal((await routeFinal(legacyCfg, inboundKey, "default")).delivered, false);
+      assert.equal((await routeFinal(soloCfg, base, "solo")).delivered, false);
+      // An account-qualified peer is exact unless it names a shared identity alias.
+      const count = posts.length;
+      const result = await routeFinal(soloCfg, inboundKey, "solo");
+      assert.equal(result.delivered, !session.identityLinks, result.error);
+      assert.deepEqual(postsSince(count), session.identityLinks ? [] : [["solo", "22", "Deferred final", undefined]]);
     }
     assert.deepEqual(unexpected, []);
   } finally {
@@ -774,7 +788,7 @@ for (const { session, binding, base, expected } of [
 }
 // A bot can reply in an admitted turn, but cannot establish a later send.
 const botCfg = structuredClone(cfg);
-botCfg.channels[channel].accounts.beta.botAllowFrom = ["40"];
+botCfg.channels[channel].accounts.beta.access = { bots: { allowFrom: ["40"] } };
 setRuntimeConfigSnapshot(botCfg);
 setActivePluginRegistry(registry, "fluxer-bot-dm-fixture");
 done = false;
@@ -789,7 +803,7 @@ const botRun = start("beta", botCfg, async ({ ctxPayload: p }) => {
     toolContext }, to: botTarget.to, payload: { text: "Scoped bot reply" } });
   assert.ok(botProof);
   const revoked = structuredClone(botCfg);
-  revoked.channels[channel].accounts.beta.botAllowFrom = [];
+  revoked.channels[channel].accounts.beta.access.bots.allowFrom = [];
   setRuntimeConfigSnapshot(revoked);
   try { await assert.rejects(plugin.outbound.sendPayload({ ...botTarget, payload: botProof }), { retryable: false }); }
   finally { setRuntimeConfigSnapshot(botCfg); }
@@ -815,9 +829,10 @@ try {
 // not become channel IDs. The receiving bot uses ordinary inbound DM admission.
 const initiationCfg = structuredClone(cfg);
 Object.assign(initiationCfg.channels[channel].accounts.alpha, {
-  directory: { dms: true }, outboundDmRecipients: ["91", "42"], dmPolicy: "open", allowFrom: ["*"],
+  directory: { dms: true }, dm: { outboundRecipients: ["91", "42"], policy: "open", allowFrom: ["*"] },
 });
-Object.assign(initiationCfg.channels[channel].accounts.beta, { allowFrom: ["90"], botAllowFrom: ["90"] });
+initiationCfg.channels[channel].accounts.beta.dm.allowFrom = ["90"];
+initiationCfg.channels[channel].accounts.beta.access = { bots: { allowFrom: ["90"] } };
 setRuntimeConfigSnapshot(initiationCfg);
 setActivePluginRegistry(registry, "fluxer-initiate-dm-fixture");
 done = false;
@@ -878,7 +893,7 @@ try {
   await assert.rejects(plugin.outbound.sendText(testSend), { retryable: false });
   onInitiatedLookup = () => {
     const changed = structuredClone(initiationCfg);
-    changed.channels[channel].accounts.alpha.outboundDmRecipients = [];
+    changed.channels[channel].accounts.alpha.dm.outboundRecipients = [];
     setRuntimeConfigSnapshot(changed);
     return initiatedChannel("alpha", "24");
   };

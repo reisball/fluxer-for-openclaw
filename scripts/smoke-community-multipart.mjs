@@ -9,7 +9,6 @@ import { textBytes } from "../test/fixtures/documents.ts";
 const [staged, state] = process.argv.slice(2);
 process.env.OPENCLAW_STATE_DIR = state;
 process.env.OPENCLAW_CONFIG_PATH = join(state, "openclaw.json");
-process.env.FLUXER_BOT_TOKEN = "fixture-token";
 await mkdir(state, { recursive: true, mode: 0o700 });
 await writeFile(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify({ logging: { file: join(state, "fixture.log") } }));
 const sdk = name => import(pathToFileURL(join(staged, "node_modules/openclaw/dist/plugin-sdk", name + ".js")));
@@ -21,8 +20,13 @@ const { plugin } = await import(pathToFileURL(join(staged, "dist/index.js")));
 const origin = "https://fluxer.invalid";
 const gateway = "wss://fluxer.invalid/ws";
 const channel = plugin.id;
-const cfg = { channels: { [channel]: { enabled: true, origin, guildId: "30", channelId: "20",
-  agentId: "fixture" } }, bindings: [{ agentId: "fixture", match: { channel, accountId: "default", guildId: "30" } }] };
+const cfg = {
+  channels: { [channel]: { accounts: { primary: {
+    enabled: true, origin, token: "fixture-token", agentId: "fixture",
+    access: { communityIds: ["30"], channelIds: ["20"] },
+  } } } },
+  bindings: [{ agentId: "fixture", match: { channel, accountId: "primary", guildId: "30" } }],
+};
 const root = join(getMediaDir(), "outbound");
 await mkdir(root, { recursive: true });
 // Valid 1x1 images, but no useful image filename hints.
@@ -78,7 +82,7 @@ globalThis.fetch = async (url, init) => {
 
 const stop = new AbortController();
 const started = plugin.gateway.startAccount({
-  cfg, accountId: "default", account: plugin.config.resolveAccount(cfg), abortSignal: stop.signal,
+  cfg, accountId: "primary", account: plugin.config.resolveAccount(cfg), abortSignal: stop.signal,
   getStatus: () => ({}), setStatus: status => { if (status.connected) connected.resolve(); },
   channelRuntime: { routing: { resolveAgentRoute }, text: { chunkText }, inbound: {
     buildContext: buildChannelInboundEventContext,

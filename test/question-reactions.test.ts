@@ -25,10 +25,10 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
   const { questionGatewayRuntime: sdk } = await import("openclaw/plugin-sdk/question-gateway-runtime");
   const { plugin } = await import("../src/index.ts");
   assert.equal(plugin.agentPrompt.questionInputMode, "buttons");
-  const sessionKey = "agent:fixture:" + channel + ":channel:20";
+  const sessionKey = "agent:fixture:" + channel + ":channel:lab-20";
   const cfg = {
-    channels: { [channel]: { enabled: true, origin: "https://example.invalid", agentId: "fixture",
-      dmPolicy: "allowlist", allowFrom: ["40"] } },
+    channels: { [channel]: { accounts: { lab: { enabled: true, token: "test", behavior: { requireMention: false }, origin: "https://example.invalid", agentId: "fixture",
+      dm: { policy: "allowlist", allowFrom: ["40"] } } } } },
     messages: { ackReactionScope: "off" },
   };
   const msg: FluxerMessage = { id: "10", channelId: "20", guildId: "30", senderId: "40",
@@ -56,7 +56,7 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
     await questions.deliver({
       channelData: { askUser: { questionId } },
       presentation: { blocks: [{ type: "text", text: "Which?" }, { type: "buttons", buttons }] },
-    }, { cfg, message: msg, accountId: "lab", senderId: "lab:40", sessionKey, signal, authorize: async () => true },
+    }, { cfg, message: msg, accountId: "lab", senderId: "40", sessionKey, signal, authorize: async () => true },
     async () => "101");
     await nextTurn();
     assert.deepEqual(added, ["1️⃣", "2️⃣", "3️⃣", "4️⃣"]);
@@ -68,6 +68,7 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
   });
   for (const mode of ["click", "direct", "missing permissions", "multi-select", "expired"]) await t.test(mode, async t => {
     const direct = mode === "direct";
+    const sessionKey = direct ? "agent:fixture:fluxer-for-openclaw:lab:direct:40" : "agent:fixture:fluxer-for-openclaw:channel:lab-20";
     let admitted = true;
     const message = direct ? { ...msg, scope: "direct" as const, guildId: undefined } : msg;
     const click = { ...event, guildId: message.guildId };
@@ -182,7 +183,7 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
     assert.equal(calls.length, multi ? 0 : 1);
     if (!multi) {
       if (/^2026\.(11\.|12\.([1-5]$|6-beta\.[12]$))/.test(version)) assert.equal(calls[0].senderId, "40");
-      else assert.deepEqual(calls[0].caller, { channelId: channel, accountId: "default", senderId: "40" });
+      else assert.deepEqual(calls[0].caller, { channelId: channel, accountId: "lab", senderId: "40" });
     }
   });
 });

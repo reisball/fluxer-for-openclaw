@@ -40,7 +40,7 @@ export interface FluxerMessage {
   referencedText?: { content: string; authorIsBot: boolean };
   referenceId?: string;
   inboundAttachments?: ReturnType<typeof normalizeAttachments>;
-  voiceMessage?: { attachment?: VoiceAttachment };
+  voiceMessage?: { attachment?: VoiceAttachment; live?: import("./live-ingress.ts").LiveInput };
 }
 
 // This is an addition reported by the wire gateway, not proof of any
@@ -81,7 +81,7 @@ export interface Transport {
   isPrivateTextChannel?(channelId: string, guildId: string): Promise<boolean>;
   isHumanReviewer(channelId: string, guildId: string | undefined, userId: string): Promise<boolean>;
   isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
-  send(channelId: string, text: string, replyToId?: string, options?: SendOptions): Promise<string>;
+  send(channelId: string, text: string, replyToId?: string, options?: SendOptions & { transcriptEmbed?: boolean }): Promise<string>;
   listPins(channelId: string, page: { limit?: number; before?: string }, signal?: AbortSignal): Promise<{
     pins: { messageId: string; authorId: string; content: string; pinnedAt: string }[];
     hasMore: boolean;
@@ -750,11 +750,11 @@ export async function createTransport({
         validateText(text);
         const payload = {
           ...envelope,
-          content: text,
+          ...(options?.transcriptEmbed ? { embeds: [{ description: text, color: 0x33d4bd }] } : { content: text }),
           ...(options?.mentionUsers === undefined ? {} : {
             allowed_mentions: { ...envelope.allowed_mentions, users: explicitMentionUsers(text, options.mentionUsers) },
           }),
-          flags: ((options?.linkPreview ?? linkPreview) ? 0 : MessageFlags.SuppressEmbeds) | (options?.silent ? MessageFlags.SuppressNotifications : 0),
+          flags: (options?.transcriptEmbed || (options?.linkPreview ?? linkPreview) ? 0 : MessageFlags.SuppressEmbeds) | (options?.silent ? MessageFlags.SuppressNotifications : 0),
         };
         return confirmedId(await post(Routes.channelMessages(channelId), 10_000,
           options?.singleAttempt ? oneShotJson(payload) : payload, options?.signal));

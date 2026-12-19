@@ -1,0 +1,159 @@
+# Direct browser QA
+
+Test an **already running** bot through the Fluxer web client. The runner
+opens a local browser, sends real messages and closes the browser. It never
+installs the plugin or controls the bot process. Browser evidence does not
+identify the installed build: verify that separately before release sign-off.
+
+## Prepare a checkout
+
+From the repository root, use a supported Node version (e.g. Node 24.22),
+npm and installed Google Chrome. Playwright is a local QA tool only.
+
+```sh
+npm ci --legacy-peer-deps
+npm install --no-save --package-lock=false --legacy-peer-deps playwright-core@1.64.1
+npm run test:e2e:offline
+```
+
+The offline checks use synthetic data, including browser interactions and
+canvas video, not a live service. The regular `npm test` includes the
+browser-free logic checks. No live credentials are needed for either.
+
+## Select release checks
+
+```sh
+git fetch origin --tags
+npm run test:e2e -- plan
+```
+
+Use a clean checkout with full history, upstream as origin, Git and GitHub
+CLI with read access to this repository. The plan reads the latest stable
+GitHub release, verifies its tag against origin and checks ancestry. It
+prints the base and candidate commits, suites to run, pending groups and
+reasons. Planning sends no messages. Fix missing or mismatched refs rather
+than assuming smoke coverage.
+
+Smoke is always included (once, inside chat if selected). Documentation,
+tests and version-only bumps need no further live checks by themselves.
+Shared, unknown or added runtime files select broad coverage. Check the
+plan against the actual change before running it.
+
+## Prepare a private test account
+
+Use only a trusted HTTPS instance, dedicated test community and isolated
+test user. Reserve the rooms exclusively, with no drafts, concurrent runs
+or unrelated traffic. Use the German Fluxer UI, English command responses
+and a bot that understands German instructions and can call read-only
+`session_status`. Do not grant execution or owner privileges to the viewer.
+Allow the bot to post, edit, delete its temporary messages and add reactions.
+Allow the viewer to mention the bot, use the tested commands, react and DM
+it. See [access control](../../docs/access-control.md) and
+[commands](../../docs/commands.md).
+
+Use [room behavior overrides](../../docs/behavior.md) under
+`accounts.<id>.communities.<communityId>.channels.<channelId>.behavior` on
+the bound test bot. Set direct-message behavior under `accounts.<id>.dm.behavior` and
+allow the viewer in `accounts.<id>.dm.allowFrom` with `dm.policy: allowlist`.
+The keys below refer to [config.example.json](config.example.json).
+Only rooms for the chosen groups are required.
+
+| Key | Expected behavior |
+| --- | --- |
+| commands | Mentions, all four reaction menus enabled, verbose already off |
+| dm | Existing one-to-one thread with the bot, verbose menu enabled and verbose already off |
+| cards | `streaming.mode: progress`, `streaming.progress.label: QA Working`, `streaming.progress.toolProgress: true`, no minimal mode, `statusCard.showToolStatusIcons: true` and rolling status rows |
+| off | `streaming.mode: off`, `reactionMenus.enabled: false`, verbose off |
+| partial, block | Corresponding streaming mode, `streaming.preview.toolProgress: true`, linked reply to input, no summary or recap |
+
+See [streaming](../../docs/streaming.md) for settings. Keep prompts and
+answers in a single message; allow roughly 3,600 characters for previews.
+For **dm**, the client must expose a zstd-stream READY event identifying
+the sole recipient. Unsupported formats block the run before sending.
+For **cards**, require a visible 📊 ✅ Session Status tool row; missing completion evidence blocks this check.
+For **off**, neither the absence of a card nor a total call count proves
+successful session_status activity. Confirm that separately for the turn.
+This check stays BLOCKED even if later menu checks pass. A blocked or failed
+group stops changed; run preview separately if still required.
+
+Keep all local files **outside the checkout**. The browser state grants
+account access. Never share it, commit it or use a personal browser profile.
+
+```sh
+umask 077
+QA="$HOME/.fluxer-qa"
+mkdir -p "$QA"
+cp test/e2e/config.example.json "$QA/config.json"
+```
+
+Replace the example origin (no trailing slash), community ID (`guild`),
+viewer ID and username, bot ID, mention name and full tag, and channel IDs
+and names. Use decimal **strings**, not numbers. Copy IDs from the web
+client; use the DM channel ID, not the bot ID. Names match the composer
+labels without # or @. Verify each destination before sending.
+
+On a desktop with Chrome, open a fresh browser, sign in as the viewer,
+select German and open a test room. Close the window to save state:
+
+```sh
+node node_modules/playwright-core/cli.js open --channel chrome \
+  --save-storage="$QA/viewer.json" https://example.invalid
+```
+
+Replace the URL with the configured origin. Protect both files with mode
+0600. Recreate expired state manually. For live runs only, an optional
+`QA_PROXY` environment variable accepts an HTTP(S) proxy URL. Keep secrets
+out of shell history, debug logging, screenshots and tracing.
+
+## Run one group or the selected checks
+
+```sh
+npm run test:e2e -- --live smoke "$QA/config.json" "$QA/viewer.json" "$QA/smoke-01.jsonl"
+npm run test:e2e -- --live changed "$QA/config.json" "$QA/viewer.json" "$QA/changed-01.jsonl"
+```
+
+Use absolute paths and a new report per invocation. Start with smoke for a
+new setup. For release runs, use changed alone; it recomputes the plan.
+Run outside CI. No automatic retries. Check the last delivery and drafts
+before repeating interrupted checks.
+
+- **smoke**: unique mention and one matching answer surviving reload.
+- **chat**: smoke, temporary card, card and menu suppression, DM echo,
+  think/reasoning/model/verbose menus and confirmation of the already-off
+  verbose choice in channel and DM.
+- **preview**: partial and block modes. Requires tool activity, linked reply,
+  two growing intermediate prefixes, correct boundaries and a durable final.
+  A completed reply with the wrong paragraph count (`fixture-count`), markers
+  (`fixture-marker`) or number sequence (`fixture-text`) is **BLOCKED**, not a
+  streaming verdict. The report gives the first affected paragraph when known.
+  The other mode can still run; neither a blocked sample nor a failed check passes.
+  For a valid sample, distinguish missing tool activity (`preview-tool`),
+  non-growing or divergent text (`preview-prefix`), missing final frame
+  (`preview-final`), too few edits (`preview-growth`) and incorrect boundaries
+  (`partial-boundary`, `block-boundary`). A missing completion marker can
+  time out at `send-reload` before the final text can be assessed.
+- **changed**: selected groups in order. Additional required evidence
+  remains pending; the runner never turns a partial run into a pass.
+
+Reports are exclusive-create JSON Lines (0600), with timestamps, outcomes
+and numeric evidence, not message content. Require exit 0 and a final
+`result` of PASS. Exit 1 indicates a failed check; 2 means blocked, invalid
+invocation or interrupted setup. Missing final results never count as a pass.
+
+### Additional evidence
+
+For each pending group record separate evidence against the same candidate:
+
+- **share**: use a dedicated voice room, authorized owner and separate viewer.
+  Check viewer denial, muted join, start, moving video without audio,
+  late join, parallel chat, stop, leave, natural-language commands, tab
+  loss and empty-room policy. Confirm cleanup. Offline video checks do
+  not verify live delivery.
+- **approvals**: verify decisions only on inert, non-executing fixtures.
+  Never react to real approval requests.
+- **media**: check affected upload, download, voice note or sticker paths
+  with non-sensitive fixtures.
+- **manual**: cover remaining affected behavior such as routing, reply
+  policy, cancellation and upgrade compatibility.
+
+Keep unresolved evidence open. Do not edit the generated report.

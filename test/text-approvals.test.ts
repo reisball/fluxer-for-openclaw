@@ -24,7 +24,7 @@ test("native Fluxer text approvals", {
   assert.ok(sdkRoot);
   const dir = await mkdtemp(join(tmpdir(), "fluxer-approval-"));
   const env = {
-    OPENCLAW_STATE_DIR: dir, OPENCLAW_CONFIG_PATH: join(dir, "openclaw.json"), FLUXER_BOT_TOKEN: "fixture",
+    OPENCLAW_STATE_DIR: dir, OPENCLAW_CONFIG_PATH: join(dir, "openclaw.json"),
   };
   const previous = { ...process.env };
   Object.assign(process.env, env);
@@ -36,10 +36,12 @@ test("native Fluxer text approvals", {
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   });
   const cfg = {
-    channels: { [channel]: { enabled: true, origin: "https://fluxer.invalid", agentId: "fixture",
-      requireMention: true, dmPolicy: "allowlist", allowFrom: ["33"] } },
+    channels: { [channel]: { accounts: { lab: {
+      enabled: true, origin: "https://fluxer.invalid", agentId: "fixture", token: "fixture",
+      behavior: { requireMention: true }, dm: { policy: "allowlist", allowFrom: ["33"] },
+    } } } },
     agents: { list: [{ id: "fixture", default: true, workspace: dir }] },
-    bindings: [{ agentId: "fixture", match: { channel, accountId: "default" } }],
+    bindings: [{ agentId: "fixture", match: { channel, accountId: "lab" } }],
     commands: { text: true, allowFrom: { [channel]: ["33", "34"] }, ownerAllowFrom: [channel + ":33"] },
     logging: { file: join(dir, "fixture.log") },
   };
@@ -65,16 +67,16 @@ test("native Fluxer text approvals", {
   const account = resolveAccount(cfg);
   const isStop = await loadFluxerStopDetector();
   const id = "12345678-2222-4444-8888-0123456789ab";
-  const sessionKey = "agent:fixture:" + channel + ":default:direct:33";
+  const sessionKey = "agent:fixture:" + channel + ":lab:direct:33";
   const request = {
     id, createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000,
     request: { command: "echo fixture", host: "gateway", agentId: "fixture", sessionKey,
-      turnSourceChannel: channel, turnSourceAccountId: "default", turnSourceTo: channel + ":77",
+      turnSourceChannel: channel, turnSourceAccountId: "lab", turnSourceTo: channel + ":77",
       allowedDecisions: ["allow-once", "deny"] as const },
   };
   const authorize = plugin.approvalCapability.authorizeActorActionAsync!;
   await t.test("reviewer needs command and owner grants and a matching request origin", async () => {
-    const actor = { cfg, senderId: "33", accountId: "default", conversationId: "77",
+    const actor = { cfg, senderId: "33", accountId: "lab", conversationId: "77",
       action: "approve" as const, approvalKind: "exec" as const, request };
     assert.equal((await authorize(actor)).authorized, true);
     for (const change of [
@@ -152,7 +154,7 @@ test("native Fluxer text approvals", {
         await handled.promise;
         assert.deepEqual(seen, ["101", "103", "106"]);
         assert.deepEqual(scopes, ["101"]);
-        const reviewer = { channel, accountId: "default", senderId: "33", conversationId: channel + ":" + target };
+        const reviewer = { channel, accountId: "lab", senderId: "33", conversationId: channel + ":" + target };
         assert.deepEqual(calls, legacy ? [] : [
           { method: "exec.approval.resolve", params: { id, decision, reviewer } },
           { method: "exec.approval.resolve", params: { id: secondId, decision: "deny", reviewer } },
@@ -179,8 +181,7 @@ test("native Fluxer text approvals", {
     const { fluxerApprovals } = await import("../src/approvals.ts");
     const target = dm ? "77" : "22";
     const guildId = dm ? undefined : "11";
-    const key = dm ? sessionKey : resolveAgentRoute({ cfg, channel, accountId: "default",
-      peer: { kind: "channel", id: target }, guildId }).sessionKey;
+    const key = dm ? sessionKey : "agent:fixture:" + channel + ":channel:lab-" + target;
     const controller = new AbortController();
     const seeds: unknown[] = [];
     let human = true;
@@ -204,7 +205,7 @@ test("native Fluxer text approvals", {
       requesterId: "33", agentId: "fixture", sessionKey: key })! : () => communityTurns.clear();
     if (!dm) communityTurns.set(target, { senderIsBot: false, sessionKey: key });
     const render = fluxerApprovals(() => replies, () => ({ communityTurns, reactions })).render!.exec!;
-    const destination = { source: "session" as const, to: target, channel, accountId: "default" };
+    const destination = { source: "session" as const, to: target, channel, accountId: "lab" };
     const origin = { ...request.request, sessionKey: key, turnSourceTo: channel + ":" + target,
       warningText: "inspect first" };
     const prompt = (approvalId: string, persistent = false) => render.buildPendingPayload!({
@@ -275,7 +276,7 @@ test("native Fluxer text approvals", {
       await Promise.all([engine.react(click), engine.react(click)]);
       await engine.react({ ...click, emoji: "👎" });
       await engine.react({ ...click, messageId: "305", emoji: "♾️" });
-      const reviewer = { channel, accountId: "default", senderId: "33", conversationId: channel + ":" + target };
+      const reviewer = { channel, accountId: "lab", senderId: "33", conversationId: channel + ":" + target };
       assert.deepEqual(calls, [
         { method: "approval.resolve", params: { id, kind: "exec", decision: "allow-once", reviewer } },
         { method: "approval.resolve", params: { id: other, kind: "exec", decision: "allow-always", reviewer } },
@@ -348,7 +349,7 @@ test("native Fluxer text approvals", {
     const replies = createDmReplyAuthority(account, new AbortController().signal, resolveStableChannelMessageIngress,
       { remember() {}, participant: () => "33" }, () => assert.fail());
     const render = fluxerApprovals(() => replies).render!.exec!.buildPendingPayload!;
-    const target = { source: "session" as const, channel, accountId: "default", to: "77" };
+    const target = { source: "session" as const, channel, accountId: "lab", to: "77" };
     const input = { cfg, target, request, nowMs: Date.now() };
     assert.equal(render(input), null);
     const end = replies.beginTurn({ target: "77", anchor: "101", senderIsBot: false,
@@ -441,8 +442,8 @@ test("native Fluxer text approvals", {
     const controller = new AbortController();
     const replies = createDmReplyAuthority(account, controller.signal, resolveStableChannelMessageIngress,
       { remember() {}, participant: () => "33" }, () => assert.fail());
-    const render = fluxerApprovals(key => key === "default" ? replies : undefined).render!.exec!;
-    const target = { source: "session" as const, channel, accountId: "default", to: "77" };
+    const render = fluxerApprovals(key => key === "lab" ? replies : undefined).render!.exec!;
+    const target = { source: "session" as const, channel, accountId: "lab", to: "77" };
     const resolved = { id, decision: "allow-once" as const, ts: Date.now(), request: request.request };
     const input = { cfg, target, resolved };
     const end = replies.beginTurn({ target: "77", anchor: "101", senderIsBot: false,
@@ -474,7 +475,7 @@ test("native Fluxer text approvals", {
     assert.match(denied.text!, /denied/i);
     const late = replies.resolveSend(cfg, "77", undefined, denied)!;
     await late.checkPolicy();
-    setRuntimeConfigSnapshot({ ...cfg, channels: { [channel]: { ...cfg.channels[channel], dmPolicy: "disabled" } } });
+    setRuntimeConfigSnapshot({ ...cfg, channels: { [channel]: { accounts: { lab: { ...cfg.channels[channel].accounts.lab, dm: { policy: "disabled" } } } } } });
     try { await assert.rejects(late.checkPolicy()); } finally { setRuntimeConfigSnapshot(cfg); }
     controller.abort();
     assert.throws(() => replies.resolveSend(cfg, "77", undefined, denied));

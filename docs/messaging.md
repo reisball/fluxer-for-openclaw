@@ -6,7 +6,7 @@
 
 ## Send to a community channel
 
-Automatic replies use the receiving bot. For explicit OpenClaw `message` actions, select the intended `accountId` and use a numeric channel ID or `fluxer-for-openclaw:<channel-id>` as the target. The plugin checks the destination community and channel against that account’s filters. Inbound sender and mention rules do not limit destinations. It never switches bots to bypass a denial.
+Automatic replies use the receiving bot. For explicit OpenClaw `message` actions, select the intended `accountId` and use a numeric channel ID or `fluxer-for-openclaw:<channel-id>` as the target. The plugin checks the destination community and channel against that account’s filters. Inbound sender and mention rules do not limit destinations. It never switches bots to bypass a denial. Explicit sends, polls and scheduled deliveries use the account’s `outbound.linkPreview` (default `true`), not `behavior.messages.linkPreview`. See [choosing an account](accounts.md#choosing-an-account).
 
 **Agent guidance.** OpenClaw supplies Fluxer-specific hints for reply links, [starting DMs](direct-messages.md#start-a-dm-by-user-id), [directory targets](#find-a-destination-by-name), [reaction menus](commands.md#reaction-menus), Markdown, voice notes, mentions, reactions, stickers, polls and pins. These hints grant no additional access. In DMs only `send` is available. In a community text channel, `read` retrieves a [poll](#native-polls) by message ID.
 
@@ -32,12 +32,16 @@ If OpenClaw forces Core delivery or requires queue persistence, it can skip plug
 
 ## Find a destination by name
 
-Set `directory.channels` for community channel names and `directory.dms` for approved DM recipients. Both default to `false`. Set them on each sending account. Named accounts do not inherit the root `directory` settings.
+Set `directory.channels` for community channel names and `directory.dms` for approved DM recipients. Both default to `false`. Set them on each sending account. Merge this fragment into the channel configuration:
 
 ```json
 {
-  "directory": { "channels": true, "dms": true },
-  "outboundDmRecipients": ["345678901234567891"]
+  "accounts": {
+    "lab": {
+      "directory": { "channels": true, "dms": true },
+      "dm": { "outboundRecipients": ["345678901234567891"] }
+    }
+  }
 }
 ```
 
@@ -45,13 +49,13 @@ Set `directory.channels` for community channel names and `directory.dms` for app
   The directory lists community text channels visible and writable by the
   bot within its configured community and channel filters. **This is the
   bot's view, not the requesting person's.** OpenClaw does not pass a sender
-  ID to the directory. Narrow the account's `channels` before enabling this
+  ID to the directory. Narrow the account's `access.channelIds` before enabling this
   if private names should not be discoverable. Without filters, any community
   that adds the bot can supply the only matching name, including after a
-  rename. Restrict lookup to trusted `guildId`, `guildIds` or `channels` IDs.
+  rename. Restrict lookup to trusted `access.communityIds` or `access.channelIds` IDs.
   Community names are not unique.
 - **DMs:** use `@alice` for the Fluxer username, not a display name. Only
-  IDs in this account's `outboundDmRecipients` are considered, excluding
+  IDs in this account's `dm.outboundRecipients` are considered, excluding
   the bot itself. Pairing, incoming messages and established conversations
   never add contacts. Lookup does not open a DM; sending follows the
   [same rules as a user ID](direct-messages.md#start-a-dm-by-user-id). Usernames can change
@@ -109,11 +113,11 @@ Use the OpenClaw `message` tool in an allowed Fluxer community text channel. For
 | `pin` | Pin the message identified by `messageId` or `message_id` (a decimal string). |
 | `unpin` | Remove the pin with the same ID. This does not delete the original message. |
 
-Example tool input (replace both IDs):
+Example tool input (replace the account and both numeric IDs):
 
 ```json message
 {
-  "action": "pin",
+  "action": "pin", "accountId": "lab",
   "channel": "fluxer-for-openclaw",
   "target": "123456789012345678",
   "messageId": "234567890123456789"

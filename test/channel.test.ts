@@ -1,3 +1,4 @@
+import "./offline-routing.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
@@ -12,8 +13,15 @@ import { channel } from "../src/identity.ts";
 import { transferClock } from "./fixtures/transfer-clock.ts";
 import { nativeWav } from "./fixtures/voice.ts";
 
-const config = { channels: { "fluxer-for-openclaw": { enabled: true, origin: "https://fluxer.example", guildId: "11", channelId: "22", agentId: "example-agent" } } };
-const account = resolveAccount(config, { FLUXER_BOT_TOKEN: "fixture.token" });
+const lab = {
+  enabled: true, origin: "https://fluxer.example", token: "fixture.token", agentId: "example-agent",
+  access: { communityIds: ["11"], channelIds: ["22"] },
+};
+function labConfig(settings: object) {
+  return { channels: { [channel]: { accounts: { lab: { ...lab, ...settings } } } } };
+}
+const config = labConfig({});
+const account = resolveAccount(config);
 const message: FluxerMessage = {
   id: "101", guildId: "11", channelId: "22", senderId: "33", senderName: "Example", senderIsBot: false,
   text: "<@44> One", mentionedIds: ["44"],
@@ -37,7 +45,7 @@ test("configuration rejects unsafe origins, missing tokens and nonnumeric target
     "https://fluxer.example?b", "https://fluxer.example/#a"]) {
     assert.match(configurationError({ ...account, origin })!, /^origin/);
   }
-  assert.match(configurationError({ ...account, token: undefined })!, /^FLUXER_BOT_TOKEN/);
+  assert.match(configurationError({ ...account, token: undefined })!, /resolved bot token/);
   assert.equal(normalizeTarget("22"), "22");
   assert.equal(normalizeTarget("fluxer-for-openclaw:22"), "22");
   assert.equal(normalizeTarget("fluxer:22"), undefined);
@@ -46,13 +54,12 @@ test("configuration rejects unsafe origins, missing tokens and nonnumeric target
 });
 
 test("outbound recipient grants accept exact user IDs only and are account-local", () => {
-  const root = { ...config.channels[channel], outboundDmRecipients: ["22"],
-    accounts: { lab: { enabled: true, origin: "https://fluxer.example", token: "lab" } } };
+  const root = { accounts: { alpha: { ...lab, dm: { outboundRecipients: ["22"] } }, lab } };
   const cfg = { channels: { [channel]: root } };
-  assert.deepEqual(resolveAccount(cfg).outboundDmRecipients, ["22"]);
+  assert.deepEqual(resolveAccount(cfg, {}, "alpha").outboundDmRecipients, ["22"]);
   assert.deepEqual(resolveAccount(cfg, {}, "lab").outboundDmRecipients, []);
   for (const bad of [null, "*", ["*"], ["user:22"], ["name"], [22]]) {
-    assert.match(configurationError({ ...account, outboundDmRecipients: bad as string[] })!, /outboundDmRecipients/);
+    assert.match(configurationError({ ...account, outboundDmRecipients: bad as string[] })!, /dm\.outboundRecipients/);
   }
   for (const target of ["user:22", channel + ":user:22"]) assert.equal(normalizeTarget(target), "user:22");
   for (const target of ["user:022", "user:*", "user:Alice", "user:", "user:user:22"]) assert.equal(normalizeTarget(target), undefined);
@@ -60,7 +67,7 @@ test("outbound recipient grants accept exact user IDs only and are account-local
 
 test("optional community, channel and sender filters are independent and combine by intersection", () => {
   const plain = { ...message, text: "Hello", mentionedIds: [] };
-  const withoutFilters = { ...account, guildId: undefined, channelId: undefined, requireMention: false };
+  const withoutFilters = { ...account, guildIds: undefined, channelIds: undefined, requireMention: false };
   const allows = (filters: Partial<typeof account>, fields: Partial<FluxerMessage> = {}) =>
     !!inboundTrigger({ ...plain, ...fields }, { ...withoutFilters, ...filters }, "44");
 
@@ -70,22 +77,22 @@ test("optional community, channel and sender filters are independent and combine
   for (const guildId of [undefined, "", "0", "011", "not-a-community"]) {
     assert.equal(allows({}, { guildId }), false, String(guildId));
   }
-  assert.ok(allows({ guildId: "11" }, { channelId: "23" }));
-  assert.equal(allows({ guildId: "12" }), false);
-  assert.ok(allows({ channelId: "22" }, { guildId: "12" }));
-  assert.equal(allows({ channelId: "2" }), false);
+  assert.ok(allows({ guildIds: ["11"] }, { channelId: "23" }));
+  assert.equal(allows({ guildIds: ["12"] }), false);
+  assert.ok(allows({ channelIds: ["22"] }, { guildId: "12" }));
+  assert.equal(allows({ channelIds: ["2"] }), false);
 
-  const guildIds = ["11", "12"], channels = { "22": {}, "23": { requireMention: true } };
+  const guildIds = ["11", "12"], channelIds = ["22", "23"];
   const channelAllowFrom = { "22": ["33", "34"], "23": [] };
   assert.ok(allows({ guildIds }, { guildId: "12" }));
   assert.equal(allows({ guildIds }, { guildId: "1" }), false);
-  assert.equal(allows({ guildId: "12", guildIds }), false);
-  assert.equal(allows({ guildId: "11", guildIds: ["12"] }), false);
-  assert.ok(allows({ guildId: "11", guildIds }));
-  assert.ok(allows({ channels }));
-  assert.equal(allows({ channels }, { channelId: "23" }), false); // Legacy map mention override.
-  assert.ok(allows({ channels }, { channelId: "23", mentionedIds: ["44"] }));
-  assert.equal(allows({ channels }, { channelId: "24" }), false);
+  assert.equal(allows({ guildIds, channelIds: ["23"] }), false);
+  assert.equal(allows({ guildIds: ["12"], channelIds }), false);
+  assert.ok(allows({ guildIds, channelIds }));
+  assert.ok(allows({ channelIds }));
+  assert.ok(allows({ channelIds }, { channelId: "23" }));
+  assert.ok(allows({ channelIds }, { channelId: "23", mentionedIds: ["44"] }));
+  assert.equal(allows({ channelIds }, { channelId: "24" }), false);
   assert.ok(allows({ channelAllowFrom }));
   assert.ok(allows({ channelAllowFrom }, { senderId: "34" }));
   assert.equal(allows({ channelAllowFrom }, { senderId: "3" }), false);
@@ -95,13 +102,13 @@ test("optional community, channel and sender filters are independent and combine
   assert.ok(allows({ channelAllowFrom, botAllowFrom: ["33"] }, { senderIsBot: true, mentionedIds: ["44"] }));
   assert.equal(allows({ channelAllowFrom, botAllowFrom: ["35"] }, { senderId: "35", senderIsBot: true, mentionedIds: ["44"] }), false);
 
-  const all = { guildIds, channels, channelAllowFrom };
+  const all = { guildIds, channelIds, channelAllowFrom };
   assert.ok(allows(all, { guildId: "12", senderId: "34" }));
   assert.equal(allows(all, { guildId: "13" }), false);
   assert.equal(allows(all, { channelId: "24" }), false);
   assert.equal(allows(all, { senderId: "35" }), false);
   assert.equal(allows({ guildIds: [] }), false);
-  assert.equal(allows({ channels: {} }), false);
+  assert.equal(allows({ channelIds: [] }), false);
 });
 
 test("per-channel sender lists are exact and compose with an explicit channel allowlist", () => {
@@ -109,7 +116,7 @@ test("per-channel sender lists are exact and compose with an explicit channel al
   const separateChannelId = "23"; // A thread's own ID is separate from the parent's.
   const scope = {
     ...account,
-    channelId: undefined,
+    channelIds: undefined,
     requireMention: false,
     channelAllowFrom: { [parentChannelId]: ["33"] },
   };
@@ -119,29 +126,32 @@ test("per-channel sender lists are exact and compose with an explicit channel al
   assert.equal(inboundTrigger(excluded, scope, "44"), undefined);
   assert.ok(inboundTrigger({ ...allowed, channelId: separateChannelId }, scope, "44"));
   assert.equal(inboundTrigger({ ...allowed, channelId: separateChannelId },
-    { ...scope, channels: { [parentChannelId]: {} } }, "44"), undefined);
+    { ...scope, channelIds: [parentChannelId] }, "44"), undefined);
   assert.equal(inboundTrigger({ ...excluded, channelId: separateChannelId },
-    { ...scope, channels: { [parentChannelId]: {}, [separateChannelId]: {} },
+    { ...scope, channelIds: [parentChannelId, separateChannelId],
       channelAllowFrom: { ...scope.channelAllowFrom, [separateChannelId]: ["33"] } }, "44"), undefined);
 });
 
-test("routing filter config validates exact ID strings and keeps legacy mention defaults", () => {
-  const resolved = (filters: object) => resolveAccount({ channels: {
-    "fluxer-for-openclaw": { origin: account.origin, agentId: account.agentId, ...filters },
-  } }, { FLUXER_BOT_TOKEN: account.token });
-  assert.equal(resolved({}).requireMention, false);
-  assert.equal(resolved({ channelId: "22" }).requireMention, true);
-  assert.equal(resolved({ channels: { "22": {} } }).requireMention, false);
-  assert.equal(resolved({ guildIds: ["11", "12"], channelAllowFrom: { "22": ["33", "34"] } }).requireMention, false);
+test("routing filters validate exact ID strings and never relax the default mention gate", () => {
+  const resolved = (access: object) => resolveAccount(labConfig({ access }));
+  for (const access of [{}, { channelIds: ["22"] }, { communityIds: ["11", "12"], channelAllowFrom: { "22": ["33", "34"] } }]) {
+    const bot = resolved(access);
+    assert.equal(bot.requireMention, true);
+    assert.equal(inboundTrigger({ ...message, text: "hello", mentionedIds: [] }, bot, "44"), undefined);
+    assert.ok(inboundTrigger(message, bot, "44"));
+  }
+  for (const key of ["communityIds", "channelIds"]) {
+    for (const invalid of [null, 11, "11", ["*"], ["011"], [11]]) {
+      assert.ok(configurationError(resolved({ [key]: invalid })), key + ": " + JSON.stringify(invalid));
+    }
+    assert.equal(inboundTrigger(message, resolved({ [key]: [] }), "44"), undefined);
+  }
   for (const testCase of [
-    { guildId: null }, { guildId: 11 }, { guildIds: null }, { guildIds: "11" },
-    { guildIds: ["*"] }, { guildIds: ["011"] }, { guildIds: [11] },
-    { channelId: "22", channels: { "22": {} } }, { channels: { "*": {} } },
     { channelAllowFrom: null }, { channelAllowFrom: [] }, { channelAllowFrom: { "*": ["33"] } },
     { channelAllowFrom: { "22": "33" } }, { channelAllowFrom: { "22": [33] } },
   ]) assert.ok(configurationError(resolved(testCase)), JSON.stringify(testCase));
   const ids = Array.from({ length: 300 }, (_, i) => String(i + 100));
-  assert.equal(configurationError(resolved({ guildId: "100", guildIds: ids, channelAllowFrom: { "22": ids } })), undefined);
+  assert.equal(configurationError(resolved({ communityIds: ids, channelIds: ids, channelAllowFrom: { "22": ids } })), undefined);
 });
 
 test("reply options default to legacy outgoing references and no incoming quote text", () => {
@@ -150,16 +160,27 @@ test("reply options default to legacy outgoing references and no incoming quote 
   for (const mode of ["off", "first", "all"]) {
     assert.equal(configurationError({ ...account, replyToMode: mode, includeReplyContext: true }), undefined);
   }
-  assert.equal(configurationError({ ...account, replyToMode: "batched" }), "invalid replyToMode");
-  assert.equal(configurationError({ ...account, replyToMode: null }), "invalid replyToMode");
-  assert.equal(configurationError({ ...account, includeReplyContext: "true" as any }), "invalid includeReplyContext");
+  assert.equal(configurationError({ ...account, replyToMode: "batched" }), "invalid behavior.messages.replyToMode");
+  assert.equal(configurationError({ ...account, replyToMode: null }), "invalid behavior.messages.replyToMode");
+  assert.equal(configurationError({ ...account, includeReplyContext: "true" as any }), "invalid behavior.messages.includeReplyContext");
+});
+
+test("outbound link previews do not override automatic reply behavior or vice versa", () => {
+  for (const linkPreview of [true, false]) {
+    const bot = resolveAccount(labConfig({
+      outbound: { linkPreview }, behavior: { messages: { linkPreview: !linkPreview } },
+    }));
+    assert.equal(bot.linkPreview, linkPreview);
+    assert.equal(inboundTrigger(message, bot, "44")?.behavior?.linkPreview, !linkPreview);
+  }
+  assert.equal(resolveAccount(labConfig({ behavior: { messages: { linkPreview: false } } })).linkPreview, true);
 });
 
 test("the legacy configuration key does not enable the renamed channel", () => {
   const legacyOnly = { channels: { fluxer: config.channels["fluxer-for-openclaw"] } };
   const legacy = resolveAccount(legacyOnly, { FLUXER_BOT_TOKEN: "fixture.token" });
   assert.equal(legacy.enabled, false);
-  assert.equal(legacy.guildId, undefined);
+  assert.equal(legacy.guildIds, undefined);
 });
 
 const deliveryFixture = `
@@ -189,7 +210,7 @@ test("two near-simultaneous authors keep native identities and reply targets in 
   mockDeliverySdk(t);
   const sent: unknown[][] = [];
   const contexts: any[] = [];
-  const binding = { agentId: account.agentId, sessionKey: "agent:example-agent:fluxer-for-openclaw:channel:22", matchedBy: "binding.peer" };
+  const binding = { agentId: account.agentId, sessionKey: "agent:example-agent:fluxer-for-openclaw:channel:lab-22", matchedBy: "binding.peer" };
   let dispatchedSecond!: () => void;
   const second = new Promise<void>(resolve => dispatchedSecond = resolve);
   let typingCount = 0;
@@ -341,18 +362,17 @@ test("named accounts resolve their own settings and credentials without legacy f
   const name = "fluxer-for-openclaw";
   const env = { FLUXER_BOT_TOKEN: "legacy-token" };
   const cfg = { channels: { [name]: {
-    origin: "https://legacy.invalid", guildId: "30", agentId: "legacy",
-    replyToMode: "all", channels: { "20": { requireMention: false } },
     accounts: {
-      beta: { enabled: true, origin: "https://beta.invalid", guildId: "31", token: " beta-token ",
-        replyToMode: "first", showVoiceTranscript: true, inboundAttachments: { maxCount: 2 } },
-      alpha: { enabled: true, origin: "https://alpha.invalid", guildId: "32",
+      beta: { enabled: true, origin: "https://beta.invalid", access: { communityIds: ["31"] }, token: " beta-token ",
+        behavior: { messages: { replyToMode: "first" }, voiceNote: { showTranscript: true } },
+        attachments: { inbound: { maxCount: 2 } } },
+      alpha: { enabled: true, origin: "https://alpha.invalid", access: { communityIds: ["32"] },
         token: { source: "env", provider: "default", id: "ALPHA_TOKEN" } },
     },
   } } };
-  assert.deepEqual(listAccountIds(cfg), ["default", "alpha", "beta"]);
-  assert.deepEqual(listAccountIds({ channels: { [name]: { accounts: cfg.channels[name].accounts } } }), ["alpha", "beta"]);
-  assert.equal(resolveAccount(cfg, env).token, "legacy-token");
+  assert.deepEqual(listAccountIds(cfg), ["alpha", "beta"]);
+  assert.equal(resolveAccount(cfg, env).accountId, "default");
+  assert.equal(resolveAccount(cfg, env).token, undefined);
   assert.equal(resolveAccount(cfg, env).enabled, false);
   assert.equal(resolveAccount(cfg, env, "beta").enabled, true);
   const disabled = { channels: { [name]: { ...cfg.channels[name], enabled: false } } };
@@ -361,7 +381,8 @@ test("named accounts resolve their own settings and credentials without legacy f
   assert.equal(configurationError(beta), undefined);
   assert.equal(beta.token, "beta-token");
   assert.equal(beta.agentId, undefined);
-  assert.equal(beta.channels, undefined);
+  assert.equal(beta.channelIds, undefined);
+  assert.deepEqual(beta.guildIds, ["31"]);
   assert.equal(beta.replyToMode, "first");
   assert.equal(beta.showVoiceTranscript, true);
   assert.equal(beta.inboundAttachmentLimits?.maxCount, 2);
@@ -369,51 +390,74 @@ test("named accounts resolve their own settings and credentials without legacy f
   assert.equal(alpha.replyToMode, undefined);
   assert.equal(alpha.token, undefined);
   assert.match(configurationError(alpha) ?? "", /resolved bot token/);
-  for (const id of ["unknown", "toString", "constructor", "BETA"]) {
+  for (const id of ["default", "unknown", "toString", "constructor", "prototype", "BETA"]) {
     const unknown = resolveAccount(cfg, env, id);
     assert.equal(unknown.enabled, false);
     assert.equal(unknown.token, undefined);
   }
 });
 
-test("SDK account resolution uses the environment, not its positional account ID", () => {
-  const prior = process.env.FLUXER_BOT_TOKEN;
-  process.env.FLUXER_BOT_TOKEN = "fixture.token";
-  try {
-    assert.equal(configurationError(resolveChannelAccount(config, "default")), undefined);
-  } finally {
-    if (prior === undefined) delete process.env.FLUXER_BOT_TOKEN;
-    else process.env.FLUXER_BOT_TOKEN = prior;
+test("only an omitted account ID selects a sole account; default is always inert", () => {
+  const legacyOnly = { channels: { [channel]: { enabled: true, origin: lab.origin } } };
+  for (const cfg of [{}, legacyOnly, { channels: { [channel]: { enabled: true, accounts: {} } } }]) {
+    assert.deepEqual(listAccountIds(cfg), []);
+    const empty = resolveAccount(cfg, { FLUXER_BOT_TOKEN: "legacy" });
+    assert.equal(empty.accountId, "default");
+    assert.equal(empty.enabled, false);
+    assert.equal(empty.token, undefined);
   }
+  assert.deepEqual(listAccountIds(config), ["lab"]);
+  for (const bot of [account, resolveChannelAccount(config), resolveChannelAccount(config, "lab")]) {
+    assert.equal(bot.accountId, "lab");
+    assert.equal(bot.named, true);
+    assert.equal(bot.token, lab.token);
+    assert.equal(configurationError(bot), undefined);
+  }
+  for (const id of ["default", "unknown"]) {
+    const bot = resolveChannelAccount(config, id);
+    assert.equal(bot.enabled, false);
+    assert.equal(bot.token, undefined);
+  }
+  const disabled = labConfig({ enabled: false });
+  assert.equal(resolveChannelAccount(disabled).accountId, "lab");
+  assert.equal(resolveChannelAccount(disabled).enabled, false);
+  assert.equal(resolveAccount(labConfig({ token: undefined }), { FLUXER_BOT_TOKEN: "legacy" }).token, undefined);
 });
 
-test("community defaults accept humans in any channel without a mention", () => {
-  const wide = { ...account, channelId: undefined, requireMention: false };
+test("explicit mention opt-out admits humans except where a channel override requires it", () => {
+  const wide = { ...account, channelIds: undefined, requireMention: false };
   const plain = { ...message, channelId: "100", text: "hello", mentionedIds: [] };
   assert.ok(inboundTrigger(plain, wide, "44"));
   assert.equal(inboundTrigger({ ...plain, guildId: "400" }, wide, "44"), undefined);
-  const limited = { ...wide, channels: { "100": { requireMention: true } } };
+  const limited = resolveAccount(labConfig({
+    access: { communityIds: ["11"], channelIds: ["100"] }, behavior: { requireMention: false },
+    communities: { "11": { channels: { "100": { behavior: { requireMention: true } } } } },
+  }));
+  assert.ok(inboundTrigger({ ...plain, mentionedIds: ["44"] }, limited, "44"));
   assert.equal(inboundTrigger(plain, limited, "44"), undefined);
   assert.equal(acceptsChannel(limited, "200"), false);
-  assert.equal(acceptsChannel({ ...wide, channels: {} }, "100"), false);
+  assert.equal(acceptsChannel({ ...wide, channelIds: [] }, "100"), false);
 });
 
 test("bots require exact IDs and have an independent mention policy", () => {
   const bot = { ...message, senderIsBot: true, text: "hello", mentionedIds: [] };
-  const wide = { ...account, channelId: undefined, requireMention: false };
-  assert.equal(inboundTrigger(bot, wide, "44"), undefined);
-  const admitted = { ...wide, botAllowFrom: ["33", "44"] };
+  const resolve = (bots?: object) => resolveAccount(labConfig({
+    access: { communityIds: ["11"], bots }, behavior: { requireMention: false },
+  }));
+  assert.equal(inboundTrigger(bot, resolve(), "44"), undefined);
+  const allowFrom = ["33", "44"];
+  const admitted = resolve({ allowFrom });
   assert.equal(inboundTrigger(bot, admitted, "44"), undefined);
   assert.ok(inboundTrigger({ ...bot, mentionedIds: ["44"] }, admitted, "44"));
-  assert.ok(inboundTrigger(bot, { ...admitted, botRequireMention: false }, "44"));
-  assert.equal(inboundTrigger({ ...bot, senderId: "44" }, { ...admitted, botRequireMention: false }, "44"), undefined);
+  const mentionFree = resolve({ allowFrom, requireMention: false });
+  assert.ok(inboundTrigger(bot, mentionFree, "44"));
+  assert.equal(inboundTrigger({ ...bot, senderId: "44" }, mentionFree, "44"), undefined);
+  assert.equal(inboundTrigger({ ...bot, guildId: "12" }, mentionFree, "44"), undefined);
 });
 
 test("no card is enabled by default or by removed account keys", () => {
   for (const extra of [{}, { statusCard: "icons", statusCardReply: true }]) {
-    const resolved = resolveAccount({
-      channels: { [channel]: { ...config.channels[channel], ...extra } },
-    }, { FLUXER_BOT_TOKEN: "fixture-token" });
+    const resolved = resolveAccount(labConfig(extra));
     const behavior = inboundTrigger(message, resolved, "44")?.behavior;
     assert.equal(behavior?.streaming, undefined);
     assert.equal(behavior?.fluxer, undefined);
@@ -443,9 +487,9 @@ test("inbound status writes stay bound to their own destination and never block 
     async deleteMessage(...args: string[]) { deleted.push(args); },
   } as any;
   const makeContext = (mode: string, toolProgressMessages?: boolean) => ({
-    account: { ...account, channelId: undefined,
-      behaviorConfig: { account: { streaming: { mode, progress: { toolProgress: true } },
-        fluxer: { toolProgressMessages, summary: { enabled: false } } } } }, cfg: config,
+    account: { ...account, channelIds: undefined,
+      behaviorConfig: { account: { streaming: { mode, progress: { toolProgress: true }, toolProgressMessages },
+        statusCard: { summary: { enabled: false } } } } }, cfg: config,
     channelRuntime: {
       routing: { resolveAgentRoute: ({ peer }: any) => ({
         agentId: account.agentId, matchedBy: "binding.peer", sessionKey: "fixture:" + peer.id,
@@ -592,13 +636,13 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
       const ctx = {
         account: { ...account, behaviorConfig: { account: {
           streaming: { mode: "progress", progress: { toolProgress: true } },
-          fluxer: {
-            reply: cardReply, clock: true,
+          statusCard: {
+            replyToMessage: cardReply, showClock: true,
             summary: {
               enabled: !["details only", "neither", "append without summary"].includes(scenario),
               placement: scenario === "append" ? undefined : append ? "append" : "reply",
             },
-            recap: ["both", "details only", "append and recap", "append ambiguous edit"].includes(scenario),
+            showRecap: ["both", "details only", "append and recap", "append ambiguous edit"].includes(scenario),
           },
         } } },
         cfg: config,
@@ -707,9 +751,7 @@ test("summary follows the last SDK-confirmed final and only includes enabled sec
 });
 
 test("inbound attachment overrides preserve defaults and reject invalid settings", () => {
-  const resolve = (inboundAttachments: unknown) => resolveAccount({ channels: {
-    "fluxer-for-openclaw": { ...config.channels["fluxer-for-openclaw"], inboundAttachments },
-  } }, { FLUXER_BOT_TOKEN: "fixture.token" });
+  const resolve = (inbound: unknown) => resolveAccount(labConfig({ attachments: { inbound } }));
   assert.deepEqual(account.inboundAttachmentLimits, { maxCount: 50, maxFileBytes: 50_000_000, maxTotalBytes: 200_000_000 });
   const valid = { maxCount: 50, maxFileBytes: 500_000_000, maxTotalBytes: 500_000_000 };
   assert.deepEqual(resolve(valid).inboundAttachmentLimits, valid);
@@ -722,35 +764,31 @@ test("inbound attachment overrides preserve defaults and reject invalid settings
     { maxCount: 1.5 }, { maxFileBytes: "5" }, { maxFileBytes: null }, { maxFileBytes: 0 },
     { maxFileBytes: Infinity }, { maxFileBytes: 500_000_001 }, { maxTotalBytes: 500_000_001 },
     { maxTotalBytes: 0 }, { maxTotalBytes: 50_000_000 - 1 }, { maxFileBytes: 2, maxTotalBytes: 1 },
-  ]) assert.match(configurationError(resolve(invalid))!, /^invalid inboundAttachments/);
+  ]) assert.match(configurationError(resolve(invalid))!, /^invalid attachments\.inbound/);
 });
 
 test("native voice media load timeout is a bounded integer scoped to the selected account", () => {
-  const root = config.channels[channel];
-  const env = { FLUXER_BOT_TOKEN: "fixture.token" };
-  const makeConfig = (flat: unknown, named: unknown) => ({ channels: { [channel]: {
-    ...root, voiceMediaLoadTimeoutSeconds: flat,
-    accounts: { beta: { enabled: true, origin: root.origin, token: "fixture.beta", voiceMediaLoadTimeoutSeconds: named } },
-  } } });
+  const makeConfig = (first: unknown, second: unknown) => ({ channels: { [channel]: { accounts: {
+    lab: { ...lab, attachments: { voice: { loadTimeoutSeconds: first } } },
+    beta: { ...lab, token: "fixture.beta", attachments: { voice: { loadTimeoutSeconds: second } } },
+  } } } });
   assert.equal(account.voiceMediaLoadTimeoutSeconds, 15);
   const split = makeConfig(1, 2_147_483);
-  for (const [id, seconds] of [["default", 1], ["beta", 2_147_483]] as const) {
-    const resolved = resolveAccount(split, env, id);
+  for (const [id, seconds] of [["lab", 1], ["beta", 2_147_483]] as const) {
+    const resolved = resolveAccount(split, {}, id);
     assert.equal(resolved.voiceMediaLoadTimeoutSeconds, seconds);
     assert.equal(configurationError(resolved), undefined);
   }
   assert.equal(resolveChannelAccount(makeConfig(31, undefined), "beta").voiceMediaLoadTimeoutSeconds, 15);
   for (const invalid of [null, 0, -1, 1.5, "15", true, NaN, Infinity, 2_147_484]) {
     const cfg = makeConfig(invalid, invalid);
-    assert.match(configurationError(resolveAccount(cfg, env))!, /^invalid voiceMediaLoadTimeoutSeconds/);
-    assert.match(configurationError(resolveChannelAccount(cfg, "beta"))!, /^invalid voiceMediaLoadTimeoutSeconds/);
+    assert.match(configurationError(resolveAccount(cfg, {}, "lab"))!, /^invalid attachments\.voice\.loadTimeoutSeconds/);
+    assert.match(configurationError(resolveChannelAccount(cfg, "beta"))!, /^invalid attachments\.voice\.loadTimeoutSeconds/);
   }
 });
 
 test("outbound deadline settings accept only integers in the supported ranges", () => {
-  const resolve = (outboundAttachments: unknown) => resolveAccount({ channels: {
-    "fluxer-for-openclaw": { ...config.channels["fluxer-for-openclaw"], outboundAttachments },
-  } }, { FLUXER_BOT_TOKEN: "fixture.token" });
+  const resolve = (outbound: unknown) => resolveAccount(labConfig({ attachments: { outbound } }));
   assert.deepEqual(account.outboundAttachmentSettings, {
     ...account.inboundAttachmentLimits,
     preparationTimeoutSeconds: 300, uploadBaseTimeoutSeconds: 30, assumedUploadBitsPerSecond: 2_000_000,
@@ -763,18 +801,17 @@ test("outbound deadline settings accept only integers in the supported ranges", 
     { uploadBaseTimeoutSeconds: "7" }, { uploadBaseTimeoutSeconds: 2_147_484 },
     { assumedUploadBitsPerSecond: 1.5 }, { assumedUploadBitsPerSecond: Number.MAX_SAFE_INTEGER + 1 },
     { invalidTimeout: 1 }, { maxFileBytes: 2, maxTotalBytes: 1 },
-  ]) assert.match(configurationError(resolve(invalid))!, /^invalid outboundAttachments/);
+  ]) assert.match(configurationError(resolve(invalid))!, /^invalid attachments\.outbound/);
 });
 
 test("one-to-one DMs use native admission and the sender's direct route before any contact", async () => {
   const dm = { ...message, scope: "direct" as const, guildId: undefined, channelId: "77", mentionedIds: [] };
   assert.equal(inboundTrigger(dm, account, "44"), undefined, "existing config stays DM-disabled");
   const cfg = {
-    ...config,
-    channels: { [channel]: { ...config.channels[channel], dmPolicy: "allowlist", allowFrom: ["33"] } },
+    ...labConfig({ dm: { policy: "allowlist", allowFrom: ["33"] } }),
     commands: { allowFrom: { [channel]: ["*"] } },
   };
-  const dmAccount = resolveAccount(cfg, { FLUXER_BOT_TOKEN: "fixture" });
+  const dmAccount = resolveAccount(cfg);
   assert.equal(configurationError(dmAccount), undefined);
   assert.equal(inboundTrigger({ ...dm, senderIsBot: true }, dmAccount, "44"), undefined);
   assert.equal(inboundTrigger({ ...dm, scope: undefined }, dmAccount, "44"), undefined);
@@ -784,7 +821,7 @@ test("one-to-one DMs use native admission and the sender's direct route before a
   let ingressCalls = 0;
   const routedSenders: string[] = [];
   let typing = 0;
-  const sessionKey = "agent:example-agent:fluxer-for-openclaw:direct:33";
+  const sessionFor = (id: string) => "agent:example-agent:fluxer-for-openclaw:lab:direct:" + id;
   const transport = {
     botId: "44", signal: new AbortController().signal,
     typing: async () => { typing++; },
@@ -799,17 +836,18 @@ test("one-to-one DMs use native admission and the sender's direct route before a
         assert.equal(input.peer.kind, "direct");
         routedSenders.push(input.peer.id);
         assert.ok(!Object.hasOwn(input, "guildId"));
-        return { agentId: dmAccount.agentId, sessionKey, matchedBy: "binding.peer" };
+        return { agentId: dmAccount.agentId, sessionKey: "agent:example-agent:main", matchedBy: "binding.peer" };
       } },
       inbound: {
         ingress: { resolveStable: async (input: any) => {
           ingressCalls++;
           assert.equal(input.channelId, channel);
+          assert.equal(input.accountId, "lab");
           assert.deepEqual(input.allowFrom, ["33"]);
           assert.equal(input.dmPolicy, "allowlist");
           assert.deepEqual(input.conversation, { kind: "direct", id: "77" });
           assert.deepEqual(input.contextBinding, {
-            agentId: dmAccount.agentId, sessionKey, messageId: dm.id,
+            agentId: dmAccount.agentId, sessionKey: sessionFor(routedSenders.at(-1)!), messageId: dm.id,
             nativeChannelId: "77", inboundEventKind: "user_request",
           });
           return ingress;
@@ -824,7 +862,7 @@ test("one-to-one DMs use native admission and the sender's direct route before a
           return facts;
         },
         dispatch: async ({ route, delivery }: any) => {
-          assert.equal(route.sessionKey, sessionKey);
+          assert.equal(route.sessionKey, sessionFor("33"));
           await delivery.deliver({ text: "Reply in the DM" });
         },
       },
@@ -856,17 +894,17 @@ test("DM behavior controls references across text chunks and voice, and tool pro
   const mediaUrl = mockMultipartDeliverySdk(t);
   const dm = { ...message, scope: "direct" as const, guildId: undefined, channelId: "77", mentionedIds: [] };
   for (const [mode, shared, local, refs, suppress] of [
-    ["unset", { fluxer: { toolProgressMessages: false } }, {}, [dm.id, dm.id, dm.id], true],
-    ["off", { replyToMode: "off" }, {}, [undefined, undefined, undefined], false],
-    ["first", { replyToMode: "all" }, { replyToMode: "first" }, [dm.id, undefined, undefined], false],
-    ["all", { replyToMode: "off", fluxer: { toolProgressMessages: false } },
-      { replyToMode: "all", fluxer: { toolProgressMessages: true } }, [dm.id, dm.id, dm.id], false],
+    ["unset", { streaming: { toolProgressMessages: false } }, {}, [dm.id, dm.id, dm.id], true],
+    ["off", { messages: { replyToMode: "off" } }, {}, [undefined, undefined, undefined], false],
+    ["first", { messages: { replyToMode: "all" } }, { messages: { replyToMode: "first" } }, [dm.id, undefined, undefined], false],
+    ["all", { messages: { replyToMode: "off" }, streaming: { toolProgressMessages: false } },
+      { messages: { replyToMode: "all" }, streaming: { toolProgressMessages: true } }, [dm.id, dm.id, dm.id], false],
   ] as const) {
     await t.test(mode, async () => {
       const cfg = { channels: { [channel]: {
         dm: { behavior: shared },
-        accounts: { lab: { ...config.channels[channel], token: "fixture", dmPolicy: "allowlist",
-          allowFrom: ["33"], ...(mode === "all" ? { replyToMode: "off" } : {}), dm: { behavior: local } } },
+        accounts: { lab: { ...lab, ...(mode === "all" ? { behavior: { messages: { replyToMode: "off" } } } : {}),
+          dm: { policy: "allowlist", allowFrom: ["33"], behavior: local } } },
       } } };
       const resolved = resolveAccount(cfg, {}, "lab");
       const sent: unknown[][] = [];
@@ -1193,13 +1231,16 @@ test("community delivery traces require opt-in and confirmed posts, and respect 
   }
 });
 
+const channelTypes = { privateText: { behavior: { requireMention: false } } };
+const privateBot = resolveAccount(labConfig({ channelTypes, access: { communityIds: ["11"] } }));
+
 test("private text opt-in dispatches two rooms separately and preserves sender and bot gates", async t => {
   const controller = new AbortController();
   t.after(() => controller.abort());
   const rooms = new Set(["22", "23"]);
   const lookedUp: string[] = [];
   const dispatched: [string, string][] = [];
-  const local = { ...account, channelId: undefined, mentionFreePrivateChannels: true,
+  const local = { ...privateBot,
     botAllowFrom: ["77"], channelAllowFrom: { "22": ["33", "77"] } };
   const ctx = {
     cfg: config, account: local,
@@ -1217,7 +1258,10 @@ test("private text opt-in dispatches two rooms separately and preserves sender a
   };
   const transport = {
     botId: "44", signal: controller.signal, typing: async () => {},
-    isPrivateTextChannel: async (id: string) => { lookedUp.push(id); return rooms.has(id); },
+    resolveCommunityChannelMetadata: async (id: string) => {
+      lookedUp.push(id);
+      return { kind: "text", textVisibility: rooms.has(id) ? "private" : "visible" };
+    },
   } as any;
   const enqueue = createInboundQueue(ctx, transport, () => {}, () => false, () => true);
   const plain = { ...message, text: "hello", mentionedIds: [] };
@@ -1230,18 +1274,22 @@ test("private text opt-in dispatches two rooms separately and preserves sender a
   enqueue({ ...plain, id: "505" });
   enqueue({ ...message, id: "506" });
   await setImmediate();
-  assert.deepEqual(lookedUp.filter(id => id === "22"), ["22", "22", "22"]);
+  // The explicit mention also resolves channel-type behavior, but requires no admission pass.
+  assert.deepEqual(lookedUp.filter(id => id === "22"), ["22", "22", "22", "22"]);
   assert.deepEqual(lookedUp.filter(id => id === "23"), ["23", "23"]);
-  assert.equal(lookedUp.length, 5, "blocked senders and bots do not enter admission");
-  assert.deepEqual(dispatched, [["501", "fixture:22"], ["502", "fixture:23"], ["506", "fixture:22"]]);
+  assert.equal(lookedUp.length, 6, "blocked senders and bots do not enter admission");
+  const session = "agent:example-agent:fluxer-for-openclaw:channel:lab-";
+  assert.deepEqual(dispatched, [["501", session + "22"], ["502", session + "23"], ["506", session + "22"]]);
 });
 
 test("unverified public chatter cannot fill the queue for genuine mentions", async t => {
   const f = queuedDmFixture();
   t.after(() => { f.controller.abort(); f.waitingTurn.resolve(); });
   const visibility = Promise.withResolvers<boolean>();
-  f.transport.isPrivateTextChannel = () => visibility.promise;
-  const ctx = { ...f.ctx, account: { ...f.ctx.account, channelId: undefined, mentionFreePrivateChannels: true } };
+  f.transport.resolveCommunityChannelMetadata = async (id: string) => ({
+    kind: "text", textVisibility: id === "23" && await visibility.promise ? "private" : "visible",
+  });
+  const ctx = { ...f.ctx, account: privateBot };
   const enqueue = createInboundQueue(ctx, f.transport, (_level, event) => { f.events.push(event); }, () => false);
   enqueue(message);
   await setImmediate();
@@ -1253,7 +1301,7 @@ test("unverified public chatter cannot fill the queue for genuine mentions", asy
   f.waitingTurn.resolve();
   try {
     await setImmediate();
-    assert.deepEqual(f.dispatched, [message.id, "700"], "mentions must not wait for classification");
+    assert.deepEqual(f.dispatched, [message.id, "700"], "mentions must not wait for classification in another channel");
     assert.ok(!f.events.includes("inbound_queue_full"), "only the admission queue may fill");
   } finally {
     visibility.resolve(false);
@@ -1267,32 +1315,39 @@ test("admitted private messages recheck visibility before dispatch", async t => 
   t.after(() => { f.controller.abort(); f.waitingTurn.resolve(); });
   let isPrivate = true;
   let lookups = 0;
-  f.transport.isPrivateTextChannel = async () => { lookups++; return isPrivate; };
-  const ctx = { ...f.ctx, account: { ...f.ctx.account, mentionFreePrivateChannels: true } };
+  f.transport.resolveCommunityChannelMetadata = async () => {
+    lookups++;
+    return { kind: "text", textVisibility: isPrivate ? "private" : "visible" };
+  };
+  const ctx = { ...f.ctx, account: privateBot };
   const enqueue = createInboundQueue(ctx, f.transport, () => {}, () => false);
   enqueue(message);
+  await setImmediate();
+  assert.deepEqual(f.dispatched, [message.id]);
+  assert.equal(lookups, 1, "the initial mention also resolves channel-type behavior");
   enqueue({ ...message, id: "601", text: "hello", mentionedIds: [] });
   await setImmediate();
-  assert.equal(lookups, 1, "admit before entering the dispatch queue");
+  assert.equal(lookups, 2, "admit before entering the dispatch queue");
   isPrivate = false;
   f.waitingTurn.resolve();
   await setImmediate();
-  assert.equal(lookups, 2);
+  assert.equal(lookups, 3);
   assert.deepEqual(f.dispatched, [message.id]);
 });
 
 test("private mention mode can be scoped without changing other community rules", () => {
-  const local = { ...account, guildId: undefined, mentionFreePrivateChannels: true,
-    mentionFreePrivateChannelGuildIds: ["11"], requireMention: true };
+  const local = resolveAccount(labConfig({ access: {}, communities: { "11": { channelTypes } } }));
+  const metadata = { kind: "text", textVisibility: "private" } as const;
   const plain = { ...message, text: "hello", mentionedIds: [] };
   assert.equal(inboundTrigger(plain, local, "44", "pending")?.needsPrivateVisibility, true);
-  assert.equal(inboundTrigger(plain, local, "44", "private")?.requireMention, false);
+  assert.equal(inboundTrigger(plain, local, "44", "private", metadata)?.requireMention, false);
   assert.equal(inboundTrigger(plain, local, "44", "unknown"), undefined);
   const other = { ...plain, guildId: "12" };
-  assert.equal(inboundTrigger(other, local, "44", "private"), undefined);
+  assert.equal(inboundTrigger(other, local, "44", "private", metadata), undefined);
   assert.equal(inboundTrigger(other, { ...local, requireMention: false }, "44", "pending")?.needsPrivateVisibility, undefined);
-  assert.equal(inboundTrigger(plain, { ...local, mentionFreePrivateChannelGuildIds: [] }, "44", "pending"), undefined);
-  assert.equal(inboundTrigger(other, { ...local, mentionFreePrivateChannelGuildIds: undefined }, "44", "private")?.requireMention, false);
+  assert.equal(inboundTrigger(plain, account, "44", "pending"), undefined);
+  const global = resolveAccount(labConfig({ access: {}, channelTypes }));
+  assert.equal(inboundTrigger(other, global, "44", "private", metadata)?.requireMention, false);
 });
 
 test("native restart saves stop typing and leave the next run to start its own progress", {
@@ -1315,11 +1370,11 @@ test("native restart saves stop typing and leave the next run to start its own p
     async deleteMessage(_target: string, id: string) { events.push("delete " + id); },
   } as any;
   const cfg = { ...config, channels: { [channel]: { ...config.channels[channel],
-    behavior: { streaming: { mode: "progress", progress: { toolProgress: true } }, fluxer: { summary: { enabled: false } } },
+    behavior: { streaming: { mode: "progress", progress: { toolProgress: true } }, statusCard: { summary: { enabled: false } } },
   } } };
   for (const runId of ["original", "resumed"]) {
     const ctx = {
-      cfg, account: resolveAccount(cfg, { FLUXER_BOT_TOKEN: "fixture.token" }),
+      cfg, account: resolveAccount(cfg),
       channelRuntime: {
         routing: { resolveAgentRoute: () => ({ agentId: account.agentId, sessionKey: "fixture", matchedBy: "binding.peer" }) },
         inbound: {
@@ -1355,8 +1410,8 @@ test("native progress observes fallback without replacing response prefixes or t
   mockDeliverySdk(t);
   for (const prefix of ["{model}", "{provider}"]) {
     const cfg = { ...config, messages: { responsePrefix: prefix }, channels: { [channel]: {
-      ...config.channels[channel], behavior: { streaming: { mode: "progress", progress: { toolProgress: true } },
-        fluxer: { model: true, summary: { enabled: false }, toolProgressMessages: true } },
+      ...config.channels[channel], behavior: { streaming: { mode: "progress", progress: { toolProgress: true }, toolProgressMessages: true },
+        statusCard: { showModel: true, summary: { enabled: false } } },
     } } };
     const events: string[] = [];
     let retired: (() => void) | undefined;
@@ -1366,7 +1421,7 @@ test("native progress observes fallback without replacing response prefixes or t
       async deleteMessage(_target: string, id: string) { events.push("delete " + id); },
     } as any;
     const ctx = {
-      cfg, account: resolveAccount(cfg, { FLUXER_BOT_TOKEN: "fixture.token" }),
+      cfg, account: resolveAccount(cfg),
       channelRuntime: {
         routing: { resolveAgentRoute: () => ({ agentId: account.agentId, sessionKey: "fixture", matchedBy: "binding.peer" }) },
         inbound: {
@@ -1408,8 +1463,11 @@ for (const mode of ["partial", "block"]) test(mode + " finalization respects rep
 }, async t => {
   mockDeliverySdk(t);
   for (const scenario of ["reuse", "long", "edit fails", "both fail", "no preview", "error", "unchanged", "interleaved", "timeout", "timeout same", "rejected", "edit rejected", "stale"]) {
-    const cfg = { ...config, channels: { [channel]: { ...config.channels[channel], replyToMode: ["interleaved", "stale"].includes(scenario) ? "all" : "first",
-      behavior: { streaming: { mode, preview: { toolProgress: false, chunk: { minChars: 1, maxChars: 5 } } }, fluxer: { summary: { enabled: false } } } } } };
+    const cfg = { ...config, channels: { [channel]: { ...config.channels[channel], behavior: {
+      messages: { replyToMode: ["interleaved", "stale"].includes(scenario) ? "all" : "first" },
+      streaming: { mode, preview: { toolProgress: false, chunk: { minChars: 1, maxChars: 5 } } },
+      statusCard: { summary: { enabled: false } },
+    } } } };
     const events: string[] = [];
     let posts = 0;
     const transport = {
@@ -1433,7 +1491,7 @@ for (const mode of ["partial", "block"]) test(mode + " finalization respects rep
       },
     } as any;
     const ctx = {
-      cfg, account: resolveAccount(cfg, { FLUXER_BOT_TOKEN: "fixture.token" }),
+      cfg, account: resolveAccount(cfg),
       channelRuntime: {
         routing: { resolveAgentRoute: () => ({ agentId: account.agentId, sessionKey: "fixture", matchedBy: "binding.peer" }) },
         inbound: {
