@@ -484,6 +484,18 @@
                   "anyOf": [{"type":"string","pattern":"\\S"},{"type":"object","additionalProperties":false,"required":["source","provider","id"],"properties":{"source":{"type":"string","enum":["env","file","exec","store"]},"provider":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"},"id":{"type":"string","pattern":"\\S"}}}]
                 },
                 "logLevel": { "type": "string", "enum": ["debug","info","warn","error"] },
+                "presence": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["status"],
+                  "properties": {
+                    "status": { "type": "string", "enum": ["online","idle","dnd","invisible"] },
+                    "activity": {
+                      "type": "string", "minLength": 1, "maxLength": 128,
+                      "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$"
+                    }
+                  }
+                },
                 "directory": {
                   "type": "object",
                   "additionalProperties": false,
@@ -2597,6 +2609,8 @@
         "accounts.*.agentId": { "label": "Expected OpenClaw agent ID" },
         "accounts.*.token": { "label": "Fluxer bot token", "help": "Use a native SecretRef or a plaintext token for this named account.", "sensitive": true },
         "accounts.*.logLevel": { "label": "Log level" },
+        "accounts.*.presence.status": { "label": "Default bot status" },
+        "accounts.*.presence.activity": { "label": "Public custom status", "help": "Use only text intended for everyone who can see this bot." },
         "accounts.*.outbound.linkPreview": { "label": "Outbound link previews", "help": "Allow link previews for explicit sends, polls and scheduled deliveries (on by default)." },
         "accounts.*.attachments.inbound": { "label": "Inbound attachment limits", "help": "Shared by images and files. Sizes are in bytes; maxFileBytes cannot exceed maxTotalBytes." },
         "accounts.*.attachments.outbound": { "label": "Outbound attachment limits and deadlines", "help": "Shared by images and files. Size limits are in bytes, deadlines in seconds, and the assumed rate in bits per second. The rate sets the upload timeout; it does not throttle uploads." },

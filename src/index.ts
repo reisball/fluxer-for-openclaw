@@ -5,8 +5,11 @@ import { liveIngress } from "./live-ingress.ts";
 import { registerBrowserShare, type ActiveShare } from "./share-tool.ts";
 import { createReactionEngine, type ReactionEngine } from "./reaction-engine.ts";
 import { createQuestionReactions } from "./question-reactions.ts";
+import { parsePresenceAction } from "./presence.ts";
+import { readCommunityInfo } from "./community-info.ts";
 import { directory, resolver, resolveNamedTarget } from "./directory.ts";
 import { validatePoll } from "./transport.ts";
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { copyReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
@@ -75,21 +78,25 @@ type AccountRun = {
 };
 const mentionIntent = "fluxerMentionIntent";
 const mentionProofs = new Map<string, { users: string[]; text: string; to: string; account: string }>();
-const mentionSchema = [{
+const actionSchema = [{
   actions: ["send"] as const,
   visibility: "all-configured" as const,
   properties: { fluxerMentionUserIds: {
     type: "array", items: { type: "string" }, minItems: 1, maxItems: 100,
     description: "Fluxer community text only: explicitly ping these user IDs. Put their <@ID> tags at the start of the message.",
   } },
+}, {
+  actions: ["role-info"] as const,
+  visibility: "all-configured" as const,
+  properties: { roleId: { type: "string", description: "Fluxer role ID. Omit to list roles in the current community." } },
 }];
 const accountRuns = new Map<string, AccountRun>();
 
-async function authorizedCommunityTarget(ctx: ChannelMessageActionContext) {
+async function authorizedCommunityTarget(ctx: ChannelMessageActionContext, useCurrent = false) {
   const { params, toolContext } = ctx;
   const operation = ctx.action === "read" ? "poll read" : ctx.action;
   const deny = () => new Error(`Fluxer ${operation} requires an authorized community text channel without threads`);
-  const to = params.target ?? params.to ?? params.channelId;
+  const to = params.target ?? params.to ?? params.channelId ?? (useCurrent ? toolContext?.currentChannelId : undefined);
   const requested = normalizeTarget(to);
   if (!isId(requested) || params.threadId != null || toolContext?.currentThreadTs != null) throw deny();
 
@@ -130,6 +137,11 @@ async function authorizedCommunityTarget(ctx: ChannelMessageActionContext) {
     assertConnected();
     if (!delegated) return;
     const cfg = getRuntimeConfigSnapshot() ?? ctx.cfg;
+    // The host's owner decision was made against the original command policy.
+    // Do not carry that decision across a policy reload during target resolution.
+    if (ctx.action === "set-presence" && !isDeepStrictEqual(cfg.commands, ctx.cfg.commands)) {
+      throw new Error("Fluxer owner authorization changed; retry the presence update");
+    }
     const account = resolveChannelAccount(cfg, sourceAccount.accountId);
     if (!senderId || !admitted || accountRuns.get(account.accountId) !== sourceRun ||
         sourceRun?.communityTurns.get(target) !== admitted ||
@@ -140,7 +152,45 @@ async function authorizedCommunityTarget(ctx: ChannelMessageActionContext) {
       peer: { kind: "channel", id: target } });
     if (!acceptsAgentBinding(account, route) || route.agentId !== ctx.agentId) throw deny();
   };
-  return { target, transport, assertCurrent };
+  if (!verifiedGuildId) throw deny();
+  return { target, transport, assertCurrent, guildId: verifiedGuildId, senderId, account: sourceAccount, admitted };
+}
+
+const infoActions = ["channel-info", "channel-list", "member-info", "role-info", "permissions"] as const;
+type InfoAction = typeof infoActions[number];
+
+async function communityInfoAction(ctx: ChannelMessageActionContext, action: InfoAction) {
+  const { params } = ctx;
+  const { target, transport, assertCurrent, guildId, senderId, account } = await authorizedCommunityTarget(ctx, true);
+  assertCurrent();
+  if ((params.guildId != null && params.guildId !== guildId) ||
+      [params.channelId, params.to, params.target].some(id => id != null && normalizeTarget(id) !== target)) {
+    throw new Error("Fluxer lookup must use the authorized channel and community");
+  }
+  if (ctx.dryRun) return jsonResult({ dryRun: true });
+  // A list or parent category may cover more than the current channel.
+  const current = () => resolveChannelAccount(getRuntimeConfigSnapshot() ?? ctx.cfg, account.accountId);
+  const scope = current();
+  const result = await readCommunityInfo({ action, account: scope, botId: transport.botId, channelId: target, guildId, senderId,
+    params, signal: ctx.abortSignal });
+  assertCurrent();
+  const latest = current();
+  if (latest.directory.channels !== scope.directory.channels ||
+      !isDeepStrictEqual(latest.channelIds, scope.channelIds) ||
+      !isDeepStrictEqual(latest.channelAllowFrom, scope.channelAllowFrom)) {
+    throw new Error("Fluxer lookup access changed");
+  }
+  return jsonResult(result);
+}
+
+async function presenceAction(ctx: ChannelMessageActionContext) {
+  const presence = parsePresenceAction(ctx);
+  const { transport, assertCurrent, admitted } = await authorizedCommunityTarget(ctx, true);
+  assertCurrent();
+  if (admitted?.senderIsBot) throw new Error("Fluxer set-presence requires a human owner");
+  if (ctx.dryRun) return jsonResult({ dryRun: true });
+  transport.setPresence(presence);
+  return jsonResult({ submitted: true, status: presence?.status ?? "default" });
 }
 
 async function readPollAction(ctx: ChannelMessageActionContext) {
@@ -184,7 +234,7 @@ async function handlePinAction(ctx: ChannelMessageActionContext) {
   return jsonResult({ ok: true, channelId: target, messageId, pinned });
 }
 
-const communityActions = ["react", "sticker", "poll", "read", "list-pins", "pin", "unpin"] as const;
+const communityActions = [...infoActions, "set-presence", "react", "sticker", "poll", "read", "list-pins", "pin", "unpin"] as const;
 
 function voiceHints(account: Account) {
   const call = callSettings(account, account.voiceCall?.agentId);
@@ -234,6 +284,8 @@ export const plugin = {
       "- Exec approvals belong to authorized users in the original conversation. Explain only the offered choices. Never decide for them. Distinguish reactions, confirmed decisions and actual execution results.",
       "- Send voice notes using media with asVoice=true. Do not automatically repost transcripts.",
       "- Community stickers require 1–3 sticker IDs without text. Polls support 2–10 options. The read action retrieves a poll, not chat history.",
+      "- For channel-list, member-info, role-info and set-presence, use the current numeric channelId instead of target.",
+      "- Bot presence is public across communities. Use only explicit public activity text from the owner, never conversation content.",
       "- Never use shell, nodes or talk_voice to join Fluxer calls.",
       ...voiceHints(resolveChannelAccount(cfg, accountId)),
     ],
@@ -352,6 +404,7 @@ export const plugin = {
         const isStop = await loadFluxerStopDetector();
         if (ctx.abortSignal.aborted) return;
         transport = await createTransport({
+          presence: ctx.account.presence,
           origin: ctx.account.origin, token: ctx.account.token, signal: ctx.abortSignal,
           linkPreview: ctx.account.linkPreview,
           inboundAttachmentLimits: ctx.account.inboundAttachmentLimits,
@@ -455,12 +508,15 @@ export const plugin = {
   actions: {
     describeMessageTool: ({ chatType }: { chatType?: string } = {}) => ({
       actions: chatType === "direct" ? ["send"] as const : ["send", ...communityActions] as const,
-      ...(chatType === "direct" ? {} : { schema: mentionSchema }),
+      ...(chatType === "direct" ? {} : { schema: actionSchema }),
     }),
     // Ordinary sends still belong to the outbound adapter.
     supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => communityActions.some(name => name === action),
     async handleAction(ctx: ChannelMessageActionContext) {
       const { params } = ctx;
+      if (ctx.action === "set-presence") return presenceAction(ctx);
+      const infoAction = infoActions.find(name => name === ctx.action);
+      if (infoAction) return communityInfoAction(ctx, infoAction);
       if (ctx.action === "read") return readPollAction(ctx);
       if (ctx.action === "list-pins" || ctx.action === "pin" || ctx.action === "unpin") return handlePinAction(ctx);
       if (ctx.action === "poll") return handlePollAction(ctx);

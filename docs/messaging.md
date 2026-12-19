@@ -86,6 +86,44 @@ sending, even when the CLI can infer the kind from a bare name. Live lookups
 read each eligible community or recipient within a shared 15-second budget.
 For large directories or rate limits, use explicit IDs instead.
 
+## Inspect a community
+
+Use the OpenClaw `message` tool in an allowed community text channel. These
+actions read live data without posting messages or changing roles or permissions.
+The current channel selects the community. Delegated calls require an active
+turn for the same sender, agent, account and channel. Both the bot and the
+requester must be able to see the channel. If the API identifies a different
+bot than the connected gateway, the lookup stops. DMs and threads are not supported.
+
+Use `target` for `channel-info` and `permissions`. Example (use your own IDs as strings):
+
+```json message
+{ "action": "channel-info", "channel": "fluxer-for-openclaw", "target": "123456789" }
+```
+
+For `channel-list`, `member-info` and `role-info`, use the current numeric
+`channelId` instead of `target`. For example, to check a member’s roles in
+that channel, use `action: "member-info"`, `channelId: "123456789"` and
+`userId: "234567890"` with the same provider.
+
+- `channel-info` returns the channel ID, numeric type, name and topic when
+  available. The parent category is included only if also visible and allowed.
+- `channel-list` requires `directory.channels: true` on this account. Unlike
+  the send directory, it includes visible read-only channels and categories,
+  applies the requester's visibility and sender filters, and stays within
+  this community. A channel in the list is not necessarily a send target.
+- `member-info` requires a `userId`. It returns the member's ID, username,
+  optional nickname and assigned roles (IDs and names).
+- `role-info` lists roles or selects one by `roleId`. It returns IDs and
+  names, plus color, position, hoist, mentionable and managed flags when
+  supplied. Names can repeat: ask for an ID rather than guessing.
+- `permissions` reports the bot's ability to view the channel, send messages,
+  read history, add reactions and create polls. It accounts for role and
+  channel overrides and communication timeouts. Plugin target access and
+  server restrictions are separate. Missing evidence is reported as
+  `unknown`; if visibility cannot be established, the lookup can be refused.
+  Permission to create polls does not prove that the server supports them.
+
 ## Send and receive community stickers
 
 Use the `message` tool with one to three existing sticker IDs from the target community. Supply decimal strings in the desired order. The bot posts them together without accompanying text.

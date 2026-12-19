@@ -26,6 +26,8 @@ export const configurationProblems = {
     "Check access.bots.allowFrom, access.bots.requireMention and behavior.requireMention."),
   agentId: problem("agentId must name the intended OpenClaw agent",
     "Set agentId to the intended agent's lowercase ID."),
+  presence: problem("invalid Fluxer presence",
+    "Set presence.status to online, idle, dnd or invisible. Omit presence.activity or use one nonblank line of at most 128 UTF-16 code units."),
   linkPreview: problem("outbound.linkPreview must be a boolean",
     "Set outbound.linkPreview to true or false."),
   replyToMode: problem("invalid behavior.messages.replyToMode",

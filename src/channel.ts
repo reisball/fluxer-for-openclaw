@@ -25,6 +25,7 @@ import { createStatusCard } from "./status-card.ts";
 import type { AdoptDraft } from "./progress-draft.ts";
 import { type ConfirmedFinalReply, type StatusToolPresentation } from "./status-summary.ts";
 import { channel, targetPrefix, accountId, isNamedAccountId } from "./identity.ts";
+import { validPresence, type FluxerPresence } from "./presence.ts";
 import { configurationProblems as errors } from "./account-errors.ts";
 
 type CommandAuth = typeof import("openclaw/plugin-sdk/command-auth-native").resolveCommandAuthorizationAsync;
@@ -351,6 +352,7 @@ export function resolveAccount(cfg: any, _env = process.env, id = defaultAccount
     dmPolicy: dm?.policy === undefined ? "disabled" : dm.policy,
     allowFrom: dm?.allowFrom === undefined ? [] : dm.allowFrom,
     outboundDmRecipients: (dm?.outboundRecipients === undefined ? [] : dm.outboundRecipients) as string[],
+    presence: raw?.presence as FluxerPresence | undefined,
     voiceCall: raw?.voiceCall as VoiceCallConfig | undefined,
     directory: { channels: raw?.directory?.channels === true, dms: raw?.directory?.dms === true },
     requireMention: base.requireMention ?? true,
@@ -416,6 +418,7 @@ export function configurationError(account: Account) {
       (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId))) {
     return errors.agentId.message;
   }
+  if (account.presence !== undefined && !validPresence(account.presence)) return errors.presence.message;
   if (typeof account.linkPreview !== "boolean") return errors.linkPreview.message;
   if (account.replyToMode !== undefined && !["off", "first", "all"].includes(account.replyToMode)) {
     return errors.replyToMode.message;
@@ -1227,7 +1230,10 @@ async function dispatchInboundTurn(
       conversation: { ...peer, id: message.channelId, nativeChannelId: message.channelId, spaceId: message.guildId, routePeer: peer },
       ...(channelIngress ? { channelIngress } : {}),
       route: { agentId: route.agentId, accountId, routeSessionKey: route.sessionKey },
-      reply: { to: address, originatingTo: address, nativeChannelId: message.channelId, replyToId: message.referenceId },
+      // OpenClaw matches channelId-only retrievals against a typed current target.
+      // Commands (notably /approve), DMs and ordinary reply addresses keep their existing identity.
+      reply: { to: address, originatingTo: !command && peer.kind === "channel" ? targetPrefix + "channel:" + message.channelId : address,
+        nativeChannelId: message.channelId, replyToId: message.referenceId },
       message: { body, bodyForAgent: body, rawBody: trigger.body,
         ...(command ? { commandBody: command.candidate.body } : {}) },
       ...(command ? {
@@ -1737,6 +1743,7 @@ async function dispatchInboundTurn(
 export function normalizeTarget(to: unknown): string | undefined {
   if (typeof to !== "string") return;
   const id = to.startsWith(targetPrefix) ? to.slice(targetPrefix.length) : to;
+  if (id.startsWith("channel:") && isId(id.slice(8))) return id.slice(8);
   if (id.startsWith("user:") && isId(id.slice(5))) return id;
   return isId(id) ? id : undefined;
 }

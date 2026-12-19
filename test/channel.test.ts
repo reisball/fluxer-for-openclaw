@@ -254,7 +254,8 @@ test("two near-simultaneous authors keep native identities and reply targets in 
     assert.equal(context.channel, "fluxer-for-openclaw");
     assert.equal(context.from, "fluxer-for-openclaw:22");
     assert.equal(context.reply.to, context.from);
-    assert.equal(context.reply.originatingTo, context.from);
+    assert.equal(context.reply.originatingTo, "fluxer-for-openclaw:channel:22");
+    assert.equal(context.reply.nativeChannelId, "22");
   }
   assert.equal(typingCount, 2);
   assert.ok(!reports.includes("inbound_dispatch_failed"));

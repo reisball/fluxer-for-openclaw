@@ -1,0 +1,268 @@
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import { GuildOperations, PermissionFlags as P } from "@fluxerjs/core";
+import { resolveAccount } from "../src/channel.ts";
+import { readCommunityInfo } from "../src/community-info.ts";
+import { channel } from "../src/identity.ts";
+
+type Request = Parameters<typeof readCommunityInfo>[0];
+const origin = "https://one.invalid";
+const discovery = "/.well-known/fluxer";
+const guild = "/guilds/10";
+const channels = guild + "/channels";
+const member = (id: string) => guild + "/members/" + id;
+const self = member("@me");
+const viewer = member("60");
+const target = "/channels/20";
+const polls = 1n << 49n;
+const role = (id: string, name: string, permissions = 0n) => ({
+  id, name, permissions: String(permissions), tags: { bot_id: "999" }, icon: "secret",
+});
+const rule = (id: string, allow: bigint, deny = 0n) => ({
+  id, type: id === "50" || id === "60" ? 1 : 0, allow: String(allow), deny: String(deny),
+});
+const room = (id: string, extra = {}) => ({
+  id, type: 0, guild_id: "10", permission_overwrites: [], ...extra,
+});
+const hidden = (id: string, from: string) => room(id, {
+  name: "hidden", topic: "hidden", permission_overwrites: [rule(from, 0n, P.ViewChannel)],
+});
+const denied = /unavailable or not visible/;
+
+function fixture(t: TestContext) {
+  const account = resolveAccount({ channels: { [channel]: { accounts: { one: {
+    origin, token: "secret-token", enabled: true, directory: { channels: true },
+  } } } } });
+  const roles = [
+    role("10", "@everyone", P.ViewChannel | P.ReadMessageHistory | P.SendMessages),
+    { ...role("11", "team", P.AddReactions | polls), color: 23, hoist: false, position: 3,
+      mentionable: true, managed: false },
+    role("12", "team"),
+  ];
+  const responses: Record<string, any> = {
+    "/users/@me": { id: "50", bot: true },
+    [guild]: { id: "10", owner_id: "99", roles, disabled_operations: 0 },
+    [self]: { user: { id: "50", username: "bot" }, roles: ["11", "12"] },
+    [viewer]: { user: { id: "60", username: "sender" }, roles: [] },
+    [member("70")]: { user: { id: "70", username: "user", email: "secret" }, roles: ["12", "11"],
+      nick: "test", bio: "secret", joined_at: "secret" },
+    [target]: room("20", { name: "general", topic: "visible", last_message_id: "999" }),
+  };
+  const calls: string[] = [];
+  const fetch = t.mock.method(globalThis, "fetch", async (url: string) => {
+    const { origin, pathname } = new URL(url);
+    const path = pathname.replace(/^\/api\/v1/, "");
+    calls.push(path);
+    if (path === discovery) {
+      return Response.json({ endpoints: { api_public: origin + "/api", gateway: origin.replace("https:", "wss:") } });
+    }
+    const data = responses[path] ?? 404;
+    return typeof data === "number" ? new Response("secret error", { status: data }) : Response.json(data);
+  });
+  t.after(() => {
+    for (const { arguments: [url, init] } of fetch.mock.calls) {
+      const { origin: instance, pathname } = new URL(url);
+      assert.ok(instance === origin || instance === "https://two.invalid");
+      assert.equal(init?.method, "GET");
+      assert.equal(init?.body, undefined);
+      assert.equal(init?.redirect, "error");
+      assert.equal(new Headers(init?.headers).get("Authorization"), pathname === discovery ? null :
+        instance === origin ? "Bot secret-token" : "Bot second-token");
+    }
+  });
+  const run = (action: Request["action"], params = {}, overrides: Partial<Request> = {}) =>
+    readCommunityInfo({ action, account, botId: "50", channelId: "20", guildId: "10", senderId: "60", params, ...overrides });
+  return { run, responses, roles, calls, account };
+}
+
+test("matching REST identities cannot authorize a different gateway bot", async t => {
+  const { run, calls } = fixture(t);
+  for (const action of ["channel-info", "permissions"] as const) {
+    await assert.rejects(run(action, {}, { botId: "51" }), denied);
+  }
+  assert.ok(!calls.includes(guild));
+});
+
+test("member-info resolves role IDs within the current guild, not names or cached memberships", async t => {
+  const { run, responses, calls } = fixture(t);
+  const lookup = () => run("member-info", { userId: "70" });
+  await assert.rejects(run("member-info", { userId: "user" }), /userId/);
+  await assert.rejects(run("member-info"), /userId/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await lookup(), { guildId: "10", member: {
+    id: "70", username: "user", nick: "test", roles: [{ id: "12", name: "team" }, { id: "11", name: "team" }],
+  } });
+  responses[member("70")] = { user: { id: "70", username: "user" }, roles: [] };
+  assert.deepEqual(await lookup(), { guildId: "10", member: { id: "70", username: "user", roles: [] } });
+  for (const invalid of [{ roles: ["90"] }, { guild_id: "90" }, { user: { id: "91" } }]) {
+    responses[member("70")] = { user: { id: "70", username: "user" }, roles: [], ...invalid };
+    await assert.rejects(lookup(), denied);
+  }
+  responses[member("70")] = 404;
+  await assert.rejects(lookup(), denied);
+  assert.ok(!calls.includes("/users/70"));
+});
+
+test("role-info preserves duplicate names, safely projects roles, and uses the scoped roles route if omitted", async t => {
+  const { run, responses, roles, calls } = fixture(t);
+  await assert.rejects(run("role-info", { roleId: "team" }), /roleId/);
+  assert.deepEqual(calls, []);
+  const team = { id: "11", name: "team", color: 23, position: 3, hoist: false, mentionable: true, managed: false };
+  assert.deepEqual(await run("role-info", { roleId: "11" }), { guildId: "10", role: team });
+  delete responses[guild].roles;
+  responses[guild + "/roles"] = roles;
+  assert.deepEqual(await run("role-info"), { guildId: "10", roles: [
+    { id: "10", name: "@everyone" }, team, { id: "12", name: "team" },
+  ] });
+  await assert.rejects(run("role-info", { roleId: "90" }), denied);
+  responses[guild + "/roles"] = [...roles, roles[1]];
+  await assert.rejects(run("role-info"), denied);
+});
+
+test("channel-info never discloses a hidden, filtered, missing or mismatched parent", async t => {
+  const { run, responses, account, calls } = fixture(t);
+  const expected = { guildId: "10", channel: { id: "20", type: 0, name: "general", topic: "visible" } };
+  responses[target].parent_id = "30";
+  const category = room("30", { type: 4, name: "category", topic: "hidden" });
+  responses["/channels/30"] = category;
+  assert.deepEqual(await run("channel-info"), { guildId: "10", channel: {
+    ...expected.channel, parent: { id: "30", name: "category" },
+  } });
+  for (const parent of [403, 404, { ...category, id: "31" }, { ...category, guild_id: "99" },
+    { ...category, type: 0 }, { ...category, permission_overwrites: undefined },
+    { ...hidden("30", "60"), type: 4 }, { ...hidden("30", "50"), type: 4 }]) {
+    responses["/channels/30"] = parent;
+    assert.deepEqual(await run("channel-info"), expected);
+  }
+  calls.length = 0;
+  account.channelIds = ["20"];
+  responses["/channels/30"] = category;
+  assert.deepEqual(await run("channel-info"), expected);
+  assert.ok(!calls.includes("/channels/30"));
+});
+
+test("channel-list filters each channel and category independently and preserves duplicate names", async t => {
+  const { run, responses, account } = fixture(t);
+  responses[channels] = [
+    room("20", { name: "same", parent_id: "30" }),
+    room("21", { name: "same", parent_id: "31", topic: "visible",
+      permission_overwrites: [rule("50", 0n, P.SendMessages)] }),
+    room("22", { type: 2 }), room("30", { type: 4, name: "category" }),
+    { ...hidden("31", "60"), type: 4 }, hidden("32", "60"), hidden("33", "50"),
+    room("34", { guild_id: "999" }), room("35", { type: 12 }), room("36", { type: 1 }),
+    room("37", { permission_overwrites: undefined }), room("38", { topic: "filtered" }),
+    room("39", { name: "filtered" }),
+  ];
+  account.channelIds = responses[channels].map((row: any) => row.id).filter((id: string) => id !== "38");
+  account.channelAllowFrom = { "39": ["999"] };
+  assert.deepEqual(await run("channel-list"), { guildId: "10", channels: [
+    { id: "20", type: 0, name: "same", parent: { id: "30", name: "category" } },
+    { id: "21", type: 0, name: "same", topic: "visible" },
+    { id: "22", type: 2 }, { id: "30", type: 4, name: "category" },
+  ] });
+  responses[channels] = [room("20"), hidden("20", "60")];
+  await assert.rejects(run("channel-list"), denied);
+  responses[channels] = [room("21")];
+  await assert.rejects(run("channel-list"), denied);
+  account.directory.channels = false;
+  await assert.rejects(run("channel-list"), /directory.channels/);
+});
+
+test("every lookup requires current visibility, matching membership and the account filters", async t => {
+  const { run, responses, calls, account } = fixture(t);
+  for (const action of ["member-info", "role-info", "channel-info", "channel-list", "permissions"] as const) {
+    for (const invalid of [hidden("20", "60"), hidden("20", "50"), room("20", { guild_id: "99" }),
+      room("20", { type: 1 }), room("20", { type: 12 }), room("21")]) {
+      responses[target] = invalid;
+      responses[channels] = [invalid];
+      await assert.rejects(run(action, { userId: "70" }), denied);
+    }
+  }
+  assert.ok(!calls.includes(member("70")));
+  responses[target] = room("20");
+  for (const [path, invalid] of [
+    [self, { user: { id: "51" }, roles: [] }], [self, { ...responses[self], guild_id: "99" }],
+    [guild, { ...responses[guild], roles: [...responses[guild].roles, { ...role("22", "hidden"), guild_id: "99" }] }],
+    [self, 403], [viewer, 404], [viewer, { guild_id: "90",
+      user: { id: "60" }, roles: [] }], [viewer, { user: { id: "61" }, roles: [] }],
+    [guild, { ...responses[guild], id: "99" }], ["/users/@me", { id: "50", bot: false }],
+  ] as const) {
+    const original = responses[path];
+    responses[path] = invalid;
+    await assert.rejects(run("role-info"), denied);
+    await assert.rejects(run("permissions"), denied);
+    responses[path] = original;
+  }
+  calls.length = 0;
+  for (const config of [{ enabled: false }, { guildIds: [] }, { channelIds: [] }, { channelAllowFrom: { "20": [] } }]) {
+    await assert.rejects(run("permissions", {}, { account: { ...account, ...config } }), denied);
+  }
+  await assert.rejects(run("member-info", { userId: "70" }, { senderId: "" }), denied);
+  await assert.rejects(run("role-info", {}, { signal: AbortSignal.abort(new Error("secret")) }), denied);
+  assert.deepEqual(calls, []);
+});
+
+test("permissions use effective role and member overrides; server controls and plugin scope stay separate", async t => {
+  const { run, responses } = fixture(t);
+  const permissions = { viewChannel: "allowed", sendMessages: "allowed", readMessageHistory: "allowed",
+    addReactions: "allowed", createPolls: "allowed" };
+  responses[guild].disabled_operations = GuildOperations.SendMessage | GuildOperations.Reactions;
+  const expected = { guildId: "10", channelId: "20", permissions, communicationTimeout: false,
+    plugin: { targetAccess: "allowed" },
+    server: { sendMessagesDisabled: true, reactionsDisabled: true, pollAvailability: "unknown" } };
+  assert.deepEqual(await run("permissions"), expected);
+  const overwrites = [rule("11", P.SendMessages), rule("12", 0n, P.SendMessages), rule("10", 0n, P.SendMessages)];
+  responses[target].permission_overwrites = [rule("50", 0n, polls | P.ReadMessageHistory), ...overwrites];
+  assert.deepEqual(await run("permissions"), { ...expected,
+    permissions: { ...permissions, createPolls: "denied", addReactions: "denied", readMessageHistory: "denied" } });
+  responses[target].permission_overwrites = [rule("50", 0n, P.SendMessages), ...overwrites];
+  assert.deepEqual(await run("permissions"), { ...expected,
+    permissions: { ...permissions, sendMessages: "denied", createPolls: "denied" } });
+  responses[guild].owner_id = "50";
+  assert.deepEqual(await run("permissions"), expected);
+  responses[guild].owner_id = "99";
+  responses[self].communication_disabled_until = "2099-01-01T00:00:00Z";
+  assert.deepEqual(await run("permissions"), { ...expected, communicationTimeout: true,
+    permissions: { ...permissions, sendMessages: "denied", createPolls: "denied", addReactions: "denied" } });
+});
+
+test("permissions never present incomplete bot evidence as a denial or grant", async t => {
+  const { run, responses } = fixture(t);
+  responses[guild].disabled_operations = GuildOperations.SendMessage;
+  responses[self].roles = ["80"];
+  const expected = { guildId: "10", channelId: "20", communicationTimeout: "unknown",
+    permissions: { viewChannel: "unknown", sendMessages: "unknown", readMessageHistory: "unknown",
+      addReactions: "unknown", createPolls: "unknown" },
+    plugin: { targetAccess: "allowed" },
+    server: { sendMessagesDisabled: "unknown", reactionsDisabled: "unknown", pollAvailability: "unknown" } };
+  assert.deepEqual(await run("permissions"), expected);
+  await assert.rejects(run("channel-info"), denied);
+  delete responses[target].permission_overwrites;
+  await assert.rejects(run("permissions"), denied);
+  assert.deepEqual(await run("permissions", {}, { senderId: undefined }), expected);
+});
+
+test("same numeric IDs on another account do not reuse directory or permission results", async t => {
+  const { run, responses, account, calls } = fixture(t);
+  responses[channels] = [room("20"), room("21", { name: "private", permission_overwrites: [
+    rule("10", 0n, P.ViewChannel), rule("11", P.ViewChannel), rule("60", P.ViewChannel),
+  ] })];
+  assert.deepEqual(await run("channel-list"), { guildId: "10", channels: [
+    { id: "20", type: 0 }, { id: "21", type: 0, name: "private" },
+  ] });
+  const second = { ...account, origin: "https://two.invalid", token: "second-token", accountId: "two" };
+  responses[self].roles = [];
+  assert.deepEqual(await run("channel-list", {}, { account: second }),
+    { guildId: "10", channels: [{ id: "20", type: 0 }] });
+  const result = await run("permissions", {}, { account: second });
+  assert.deepEqual(result, { guildId: "10", channelId: "20", communicationTimeout: false,
+    permissions: { viewChannel: "allowed", sendMessages: "allowed", readMessageHistory: "allowed",
+      addReactions: "denied", createPolls: "denied" }, plugin: { targetAccess: "allowed" },
+    server: { sendMessagesDisabled: false, reactionsDisabled: false, pollAvailability: "unknown" } });
+  responses[viewer] = 404;
+  await assert.rejects(run("channel-list", { senderId: undefined }, { account: second }), denied);
+  calls.length = 0;
+  assert.deepEqual(await run("channel-info", {}, { account: second, senderId: undefined }),
+    { guildId: "10", channel: { id: "20", name: "general", topic: "visible", type: 0 } });
+  assert.ok(!calls.includes(viewer));
+});
