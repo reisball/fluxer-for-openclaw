@@ -117,18 +117,27 @@ for (const mode of ["ignore", "cancel", "pause"] as const) {
   });
 }
 
-test("normal playout leaves time for the native tail, but revocation closes immediately", async t => {
-  const f = setup(t);
-  const done = f.start(false);
-  await tick();
-  assert.deepEqual(f.events, [1, 2, 3, 4]);
-  t.mock.timers.tick(59);
-  await tick();
-  assert.equal(f.closed(), 0);
-  f.control.abort();
-  await assert.rejects(done, { name: "AbortError" });
-  assert.equal(f.closed(), 1);
-});
+for (const revoke of [true, false]) {
+  test("normal playout allows 60 ms to drain unless revoked: revoke=" + revoke, async t => {
+    const f = setup(t);
+    const done = f.start(false);
+    await tick();
+    assert.deepEqual(f.events, [1, 2, 3, 4]);
+    t.mock.timers.tick(59);
+    await tick();
+    assert.equal(f.closed(), 0);
+    if (revoke) {
+      f.control.abort();
+      await assert.rejects(done, error => error === f.control.signal.reason);
+    } else {
+      t.mock.timers.tick(1);
+      await tick();
+      assert.equal(f.closed(), 1);
+      await done;
+    }
+    assert.equal(f.closed(), 1);
+  });
+}
 
 test("revoking consent while paused wins over resume", async t => {
   const f = setup(t);

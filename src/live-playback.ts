@@ -1,4 +1,3 @@
-import { setTimeout as delay } from "node:timers/promises";
 import { interruptionSettings, speakerFloor, type PlaybackPolicy } from "./live-floor.ts";
 import { untilAborted } from "./abortable-wait.ts";
 import type { Room, LocalAudioTrack } from "@livekit/rtc-node";
@@ -55,7 +54,12 @@ export function playback(room: Room, rtc: typeof import("@livekit/rtc-node"), fa
       // rtc-node estimates playout with a timer, not a native delivery ack.
       // Let the last frames drain before clearQueue/unpublish. Revocation
       // still clears the source synchronously and cancels this grace period.
-      await delay(60, undefined, { signal });
+      let drain: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await untilAborted(signal, () => new Promise<void>(resolve => { drain = setTimeout(resolve, 60); }));
+      } finally {
+        clearTimeout(drain);
+      }
       signal.throwIfAborted();
     } finally {
       gate.close();
