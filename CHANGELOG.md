@@ -4,7 +4,7 @@
 
 ### Breaking changes: migrate before upgrading
 
-**Configuration V2 requires a manual migration, even for one bot.** Back up your configuration and update it together with the plugin. Old paths are rejected; there are no aliases or automatic conversions. Follow the [migration guide from v0.4.0](docs/migration.md) before enabling delivery (#272).
+**Configuration V2 requires a manual migration, even for one bot.** Back up your configuration and update it together with the plugin. Old paths are rejected; there are no aliases or automatic conversions. Follow the [migration guide for all earlier releases](docs/migration.md) before enabling delivery (#272).
 
 - Move each bot to `accounts.<id>` with an explicit token or SecretRef and a matching OpenClaw binding. Keep existing named IDs. Give the former root bot a new, unused ID; `default` is reserved. Update scheduled sends, owner and command permissions, and bindings. A new ID starts new sessions: review pairings and re-establish DM contacts.
 - Preserve the intersection of existing community and channel filters under `access`. Move DM rules to `dm` and check [mention requirements](docs/migration.md#per-channel-mention-settings): human senders in community channels now need a mention by default.
