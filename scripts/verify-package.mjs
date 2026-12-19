@@ -57,7 +57,8 @@ try {
   assert.ok(fields.token && cfg.uiHints["accounts.*.token"].sensitive);
   assert.deepEqual(fields.behavior, behavior);
   assert.doesNotMatch(JSON.stringify(behavior), /"default":/);
-  const { requireMention, voiceCall, ...dmFields } = behavior.properties;
+  const { requireMention, voiceCall, greetings, ...dmFields } = behavior.properties;
+  assert.ok(greetings.properties.communityJoin);
   assert.deepEqual(requireMention, { type: "boolean" });
   assert.deepEqual(dm, {
     type: "object", additionalProperties: false,

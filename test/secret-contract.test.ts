@@ -219,9 +219,9 @@ test("native Fluxer schema accepts scoped behavior and rejects invalid nested va
   }
 });
 
-test("DM scopes accept the behavior fields except mention and voice call rules, never access or routing options", sdk, async () => {
+test("DM scopes accept the behavior fields except mention, greeting and voice call rules, never access or routing options", sdk, async () => {
   const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
-  const { requireMention, voiceCall, ...fields } = schema.properties.behavior.properties;
+  const { requireMention, greetings, voiceCall, ...fields } = schema.properties.behavior.properties;
   const { input, output } = voiceCall.properties;
   assert.deepEqual(output.properties.interruption, { type: "string", enum: ["ignore", "pause", "cancel"] });
   assert.deepEqual(input.properties.endSilenceMs, { type: "integer", minimum: 0, maximum: 10000 });
@@ -238,7 +238,7 @@ test("DM scopes accept the behavior fields except mention and voice call rules, 
     assert.ok(accepts({ behavior: {} }));
     assert.equal(accepts({ replyToMode: "off" }), false);
     for (const behavior of [{ messages: { replyToMode: "none" } }, { messages: { replyToMode: null } },
-      { streaming: { progress: { maxLines: 0 } } }, { requireMention: false }, { voiceCall: { output: { mode: "call" } } },
+      { streaming: { progress: { maxLines: 0 } } }, { requireMention: false }, { greetings: {} }, { voiceCall: { output: { mode: "call" } } },
       { voiceCall: { leaveWhenAlone: true } }, { policy: "open" }, { allowFrom: ["*"] }, { agentId: "other" }]) {
       assert.equal(accepts({ behavior }), false, JSON.stringify(behavior));
     }
@@ -295,19 +295,22 @@ test("reaction menus accept only scoped boolean options and a bounded integer ti
   }
 });
 
-test("all community scopes use the same closed behavior schema without inherited defaults", () => {
+test("only shared, account and community behavior include greetings; no scope injects defaults", () => {
   const { behavior, accounts } = schema.properties;
   const { communities, channelTypes } = accounts.additionalProperties.properties;
   const community = communities.additionalProperties.properties;
   assert.equal(behavior.additionalProperties, false);
   assert.doesNotMatch(JSON.stringify(behavior), /"default":/);
   assert.deepEqual(community.behavior, behavior);
-  assert.deepEqual(channelTypes.properties.privateText.properties.behavior, behavior);
+  const { greetings, ...fields } = behavior.properties;
+  assert.ok(greetings.properties.communityJoin);
+  const conversation = { ...behavior, properties: fields };
+  assert.deepEqual(channelTypes.properties.privateText.properties.behavior, conversation);
   for (const kind of ["text", "privateText", "voice"]) {
-    assert.deepEqual(community.channelTypes.properties[kind].properties.behavior, behavior);
+    assert.deepEqual(community.channelTypes.properties[kind].properties.behavior, conversation);
   }
   for (const scope of [community.categories, community.channels]) {
-    assert.deepEqual(scope.additionalProperties.properties.behavior, behavior);
+    assert.deepEqual(scope.additionalProperties.properties.behavior, conversation);
   }
 });
 
@@ -398,5 +401,50 @@ test("native progress settings agree with the SDK and nested streaming and statu
   for (const invalid of [...invalidStreaming.map(streaming => ({ streaming })), ...invalidCard.map(statusCard => ({ statusCard }))]) {
     assert.equal(accepts({ behavior: invalid }), false, JSON.stringify(invalid));
     assert.equal(accepts({ accounts: { alpha: { dm: { behavior: invalid } } } }), false, JSON.stringify(invalid));
+  }
+});
+
+test("community greetings are valid only at shared, account and community behavior", sdk, async () => {
+  const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
+  const accepts = (value: unknown) => validateJsonSchemaValue({ schema, value }).ok;
+  const scope = (communityJoin: unknown) => ({ behavior: { greetings: { communityJoin } } });
+  const shared = scope({ enabled: true, delivery: "separate", timeZone: "Europe/Berlin",
+    channel: { channelId: "22", message: { mode: "pool", selection: "roundRobin", items: [{ text: "Hello" }] } },
+    dm: { message: { mode: "agent", prompt: "Say hello" } } });
+  const local = scope({ enabled: false, dm: { message: { context: [] } } });
+  assert.ok(accepts({ ...shared, accounts: { alpha: {
+    ...scope({ channel: { message: { selection: "random" } } }), communities: { "11": local },
+  } } }));
+  for (const delivery of ["channel", "dm", "both", "separate"]) assert.ok(accepts(scope({ delivery })));
+  for (const invalid of [{ behavior: { fluxer: shared.behavior } }, { behavior: { greetings: { channelJoin: {} } } },
+    { dm: local }, account({ dm: local }), account({ channelTypes: { privateText: local } }),
+    ...[{ channelTypes: { text: local } }, { channels: { "22": local } }, { categories: { "33": local } }]
+      .map(community => account({ communities: { "11": community } }))]) {
+    assert.ok(!accepts(invalid), JSON.stringify(invalid));
+  }
+  for (const invalid of [{ enabled: 1 }, { delivery: "voice" }, { timeZone: " " }, { channel: { channelId: "*" } },
+    { channel: { channelId: 22 } }, { dm: { channelId: "22" } }, { agentId: "other" }]) {
+    assert.ok(!accepts(scope(invalid)), JSON.stringify(invalid));
+  }
+});
+
+test("both greeting sources allow partial messages but require complete pool entries", sdk, async () => {
+  const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
+  for (const destination of ["channel", "dm"]) {
+    const accepts = (message: unknown) => validateJsonSchemaValue({ schema, value: {
+      behavior: { greetings: { communityJoin: { [destination]: { message } } } },
+    } }).ok;
+    assert.ok(accepts({ text: "Hi {username}!" }));
+    assert.ok(accepts({ mode: "template" }));
+    assert.ok(accepts({ mode: "agent", context: ["username", "displayName", "communityName", "time", "salutation"] }));
+    assert.ok(accepts({ mode: "pool", selection: "timeOfDay",
+      items: [{ text: "Night", from: "23:59", until: "05:00" }, { text: "Day", from: "05:00", until: "23:59" }] }));
+    for (const invalid of [{ mode: "auto" }, { text: " " }, { prompt: "" }, { selection: "first" },
+      { context: ["memberId"] }, { context: ["time", "time"] }, { recipient: "55" },
+      ...[{}, { text: "" }, { text: "Hi", from: "00:00" }, { text: "Hi", until: "05:00" },
+        { text: "Hi", from: "24:00", until: "05:00" }, { text: "Hi", from: "00:00", until: "12:60" },
+        { text: "Hi", from: "5:00", until: "12:00" }, { text: "Hi", extra: true }].map(item => ({ items: [item] }))]) {
+      assert.ok(!accepts(invalid), JSON.stringify(invalid));
+    }
   }
 });

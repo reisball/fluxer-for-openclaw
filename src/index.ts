@@ -1,3 +1,5 @@
+import { createCommunityGreetings } from "./community-greetings.ts";
+import type { CommunityJoin } from "./transport.ts";
 import { liveIngress } from "./live-ingress.ts";
 import { registerBrowserShare, type ActiveShare } from "./share-tool.ts";
 import { createReactionEngine, type ReactionEngine } from "./reaction-engine.ts";
@@ -59,6 +61,7 @@ function parseMessageMutation({ action, params, toolContext }: ChannelMessageAct
 
 type CommunityTurn = Parameters<NonNullable<FluxerCommandIngress["onAdmittedCommunityDispatch"]>>[0];
 let runtimeVersion = "";
+let greetingCompletion: Parameters<typeof createCommunityGreetings>[0]["complete"];
 type AccountRun = {
   share?: ActiveShare;
   reactions?: ReturnType<typeof createApprovalReactions>;
@@ -312,6 +315,13 @@ export const plugin = {
       // A verified shard can receive messages while its siblings are still
       // identifying. Hand them to normal ingress only after startup succeeds.
       const startupMessages: FluxerMessage[] = [];
+      const startupJoins: CommunityJoin[] = [];
+      let greet: ReturnType<typeof createCommunityGreetings> | undefined;
+      const onJoin = (member: CommunityJoin) => {
+        if (greet) void greet(member).catch(() => log("warn", "greeting_failed"));
+        else if (startupJoins.length < 32) startupJoins.push(member);
+        else log("warn", "startup_join_queue_full");
+      };
       let receive: ReturnType<typeof liveIngress>;
       let enqueue: ReturnType<typeof createInboundQueue> | undefined;
       let engine: ReactionEngine | undefined;
@@ -348,6 +358,7 @@ export const plugin = {
             }
             log("warn", event === "fluxer_gateway_error" ? event : "transport_event_failed");
           },
+          onJoin,
           onReaction: reaction => engine?.react(reaction),
           onMessage: (msg) => {
             if (receive?.(msg)) return;
@@ -360,6 +371,13 @@ export const plugin = {
         const run = transport;
         engine = createReactionEngine(run);
         const current = () => state.ready && !run.signal.aborted && accountRuns.get(accountId) === state;
+        greet = createCommunityGreetings({
+          account: ctx.account, transport: run, warn: event => log("warn", event),
+          config: () => accountRuns.get(accountId) === state ? getRuntimeConfigSnapshot() ?? ctx.cfg : undefined,
+          route: input => sdk.routing.resolveAgentRoute(input),
+          complete: request => greetingCompletion(request),
+        });
+        for (const member of startupJoins.splice(0)) onJoin(member);
         const menus = createFluxerReactionMenus(ctx, run, log, engine);
         const dmReplies = createDmReplyAuthority(ctx.account, run.signal,
           resolveStable, establishedDms(ctx.account, run.botId, () => log("warn", "established_dm_migration_skipped")),
@@ -735,7 +753,10 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
 
 export default defineChannelPluginEntry({
   id: channel, name: displayName, description: "Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.", plugin,
-  setRuntime(runtime) { runtimeVersion = runtime?.version ?? ""; },
+  setRuntime(runtime) {
+    runtimeVersion = runtime?.version ?? "";
+    greetingCompletion = request => runtime.llm.complete(request);
+  },
   registerFull(api) {
     registerBrowserShare(api, id => accountRuns.get(id));
     api.on("reply_payload_sending", async (event, ctx) => {

@@ -81,7 +81,25 @@ type Card = NonNullable<Behavior["fluxer"]>;
 type Menu = NonNullable<Card["reactionMenus"]>;
 type Transcript = { showTranscript?: boolean; transcriptStyle?: TranscriptStyle };
 
+export type GreetingContextKey = "username" | "displayName" | "communityName" | "time" | "salutation";
+export type GreetingMessage = {
+  mode?: "template" | "pool" | "agent";
+  text?: string;
+  selection?: "random" | "roundRobin" | "timeOfDay";
+  items?: { text: string; from?: string; until?: string }[];
+  prompt?: string;
+  context?: GreetingContextKey[];
+};
+export type JoinGreeting = {
+  enabled?: boolean;
+  delivery?: "channel" | "dm" | "both" | "separate";
+  timeZone?: string;
+  channel?: { channelId?: string; message?: GreetingMessage };
+  dm?: { message?: GreetingMessage };
+};
+
 export type BehaviorSettings = {
+  greetings?: { communityJoin?: JoinGreeting };
   requireMention?: boolean;
   messages?: Pick<Behavior, "replyToMode" | "linkPreview" | "includeReplyContext">;
   streaming?: FluxerStreaming & { toolProgressMessages?: boolean };
@@ -114,8 +132,10 @@ export type BehaviorSettings = {
   };
 };
 
-type Scope = { behavior?: BehaviorSettings };
-type Community = Scope & {
+type ConversationSettings = Omit<BehaviorSettings, "greetings">;
+type Scope = { behavior?: ConversationSettings };
+type Community = {
+  behavior?: BehaviorSettings;
   channelTypes?: Partial<Record<ChannelClass, Scope>>;
   categories?: Record<string, Scope>;
   channels?: Record<string, Scope>;
@@ -124,8 +144,8 @@ export type BehaviorConfig = {
   defaults?: BehaviorSettings;
   account?: BehaviorSettings;
   channelTypes?: { privateText?: Scope };
-  dmDefaults?: BehaviorSettings;
-  dm?: BehaviorSettings;
+  dmDefaults?: ConversationSettings;
+  dm?: ConversationSettings;
   communities?: Record<string, Community>;
 };
 
@@ -137,6 +157,25 @@ export function behaviorCommunity(config: BehaviorConfig | undefined, guildId?: 
 // erase an inherited value or introduce an early default.
 function present<T extends object>(fields: T): Partial<T> {
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as Partial<T>;
+}
+
+// A join belongs to the community, never to a destination conversation.
+// Only merge configured leaves; message lists replace rather than concatenate.
+export function resolveJoinGreeting(config: BehaviorConfig | undefined, guildId: string): JoinGreeting {
+  const result: JoinGreeting = {};
+  for (const scope of [config?.defaults, config?.account, behaviorCommunity(config, guildId)?.behavior]) {
+    const greeting = scope?.greetings?.communityJoin;
+    if (!greeting) continue;
+    const { channel, dm, ...fields } = greeting;
+    Object.assign(result, present(fields));
+    if (channel) {
+      result.channel ??= {};
+      if (channel.channelId !== undefined) result.channel.channelId = channel.channelId;
+      if (channel.message) result.channel.message = { ...result.channel.message, ...present(channel.message) };
+    }
+    if (dm?.message) result.dm = { message: { ...result.dm?.message, ...present(dm.message) } };
+  }
+  return result;
 }
 
 const outputModes = { text: "text", voiceNote: "voice", call: "call", textAndCall: "both" } as const;

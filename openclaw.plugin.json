@@ -23,6 +23,92 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
+              "greetings": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "communityJoin": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "enabled": { "type": "boolean" },
+                      "delivery": { "type": "string", "enum": ["channel","dm","both","separate"] },
+                      "timeZone": { "type": "string", "pattern": "\\S" },
+                      "channel": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "channelId": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
+                          "message": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "mode": { "type": "string", "enum": ["template","pool","agent"] },
+                              "text": { "type": "string", "pattern": "\\S" },
+                              "selection": { "type": "string", "enum": ["random","roundRobin","timeOfDay"] },
+                              "items": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": ["text"],
+                                  "dependencies": { "from": ["until"], "until": ["from"] },
+                                  "properties": {
+                                    "text": { "type": "string", "pattern": "\\S" },
+                                    "from": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" },
+                                    "until": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" }
+                                  }
+                                }
+                              },
+                              "prompt": { "type": "string", "pattern": "\\S" },
+                              "context": {
+                                "type": "array",
+                                "uniqueItems": true,
+                                "items": { "type": "string", "enum": ["username","displayName","communityName","time","salutation"] }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "dm": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "message": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "mode": { "type": "string", "enum": ["template","pool","agent"] },
+                              "text": { "type": "string", "pattern": "\\S" },
+                              "selection": { "type": "string", "enum": ["random","roundRobin","timeOfDay"] },
+                              "items": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": ["text"],
+                                  "dependencies": { "from": ["until"], "until": ["from"] },
+                                  "properties": {
+                                    "text": { "type": "string", "pattern": "\\S" },
+                                    "from": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" },
+                                    "until": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" }
+                                  }
+                                }
+                              },
+                              "prompt": { "type": "string", "pattern": "\\S" },
+                              "context": {
+                                "type": "array",
+                                "uniqueItems": true,
+                                "items": { "type": "string", "enum": ["username","displayName","communityName","time","salutation"] }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
               "requireMention": { "type": "boolean" },
               "messages": {
                 "type": "object",
@@ -705,6 +791,92 @@
                   "type": "object",
                   "additionalProperties": false,
                   "properties": {
+                    "greetings": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "communityJoin": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "enabled": { "type": "boolean" },
+                            "delivery": { "type": "string", "enum": ["channel","dm","both","separate"] },
+                            "timeZone": { "type": "string", "pattern": "\\S" },
+                            "channel": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "channelId": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
+                                "message": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "mode": { "type": "string", "enum": ["template","pool","agent"] },
+                                    "text": { "type": "string", "pattern": "\\S" },
+                                    "selection": { "type": "string", "enum": ["random","roundRobin","timeOfDay"] },
+                                    "items": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": ["text"],
+                                        "dependencies": { "from": ["until"], "until": ["from"] },
+                                        "properties": {
+                                          "text": { "type": "string", "pattern": "\\S" },
+                                          "from": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" },
+                                          "until": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" }
+                                        }
+                                      }
+                                    },
+                                    "prompt": { "type": "string", "pattern": "\\S" },
+                                    "context": {
+                                      "type": "array",
+                                      "uniqueItems": true,
+                                      "items": { "type": "string", "enum": ["username","displayName","communityName","time","salutation"] }
+                                    }
+                                  }
+                                }
+                              }
+                            },
+                            "dm": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "message": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "mode": { "type": "string", "enum": ["template","pool","agent"] },
+                                    "text": { "type": "string", "pattern": "\\S" },
+                                    "selection": { "type": "string", "enum": ["random","roundRobin","timeOfDay"] },
+                                    "items": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": ["text"],
+                                        "dependencies": { "from": ["until"], "until": ["from"] },
+                                        "properties": {
+                                          "text": { "type": "string", "pattern": "\\S" },
+                                          "from": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" },
+                                          "until": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" }
+                                        }
+                                      }
+                                    },
+                                    "prompt": { "type": "string", "pattern": "\\S" },
+                                    "context": {
+                                      "type": "array",
+                                      "uniqueItems": true,
+                                      "items": { "type": "string", "enum": ["username","displayName","communityName","time","salutation"] }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
                     "requireMention": { "type": "boolean" },
                     "messages": {
                       "type": "object",
@@ -1113,6 +1285,92 @@
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
+                          "greetings": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "communityJoin": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                  "enabled": { "type": "boolean" },
+                                  "delivery": { "type": "string", "enum": ["channel","dm","both","separate"] },
+                                  "timeZone": { "type": "string", "pattern": "\\S" },
+                                  "channel": {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "channelId": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
+                                      "message": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "mode": { "type": "string", "enum": ["template","pool","agent"] },
+                                          "text": { "type": "string", "pattern": "\\S" },
+                                          "selection": { "type": "string", "enum": ["random","roundRobin","timeOfDay"] },
+                                          "items": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "additionalProperties": false,
+                                              "required": ["text"],
+                                              "dependencies": { "from": ["until"], "until": ["from"] },
+                                              "properties": {
+                                                "text": { "type": "string", "pattern": "\\S" },
+                                                "from": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" },
+                                                "until": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" }
+                                              }
+                                            }
+                                          },
+                                          "prompt": { "type": "string", "pattern": "\\S" },
+                                          "context": {
+                                            "type": "array",
+                                            "uniqueItems": true,
+                                            "items": { "type": "string", "enum": ["username","displayName","communityName","time","salutation"] }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "dm": {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "message": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "mode": { "type": "string", "enum": ["template","pool","agent"] },
+                                          "text": { "type": "string", "pattern": "\\S" },
+                                          "selection": { "type": "string", "enum": ["random","roundRobin","timeOfDay"] },
+                                          "items": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "additionalProperties": false,
+                                              "required": ["text"],
+                                              "dependencies": { "from": ["until"], "until": ["from"] },
+                                              "properties": {
+                                                "text": { "type": "string", "pattern": "\\S" },
+                                                "from": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" },
+                                                "until": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" }
+                                              }
+                                            }
+                                          },
+                                          "prompt": { "type": "string", "pattern": "\\S" },
+                                          "context": {
+                                            "type": "array",
+                                            "uniqueItems": true,
+                                            "items": { "type": "string", "enum": ["username","displayName","communityName","time","salutation"] }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
                           "requireMention": { "type": "boolean" },
                           "messages": {
                             "type": "object",
@@ -2357,6 +2615,10 @@
         "accounts.*.voiceCall.enabled": { "label": "Enable voice calls", "help": "Enable one voice target for this account. This does not enable screen sharing or microphone input." },
         "accounts.*.voiceCall.screenShare.enabled": { "label": "Allow screen sharing" },
         "accounts.*.voiceCall.microphone.allowFrom": { "label": "Allowed speaker", "help": "Specify exactly one human user ID for microphone input. Listening also requires personal consent via /listen." },
+        "behavior.greetings.communityJoin.enabled": { "label": "Welcome new community members", "help": "Send text when someone joins a community (off by default). Override per account or community." },
+        "behavior.greetings.communityJoin.delivery": { "label": "Greeting delivery", "help": "Choose channel (default), dm, both for the same channel greeting, or separate for different messages." },
+        "behavior.greetings.communityJoin.timeZone": { "label": "Greeting time zone", "help": "Use a time zone such as Europe/Berlin for local time, salutations and pool windows (default UTC)." },
+        "behavior.greetings.communityJoin.channel.channelId": { "label": "Welcome channel ID", "help": "Leave unset to look for one text channel named general or Allgemein." },
         "behavior.requireMention": { "label": "Require human mentions", "help": "Require a mention or reply in community channels (on by default)." },
         "behavior.messages.replyToMode": { "label": "Automatic reply references", "help": "Link no automatic posts, only the first post per turn, or all posts to the triggering message. Leave unset to keep the previous behavior." },
         "behavior.messages.includeReplyContext": { "label": "Include referenced message text", "help": "Pass eligible text already provided by Fluxer for a same-channel reply to the agent as untrusted context. Off by default; never fetches the referenced message." },
