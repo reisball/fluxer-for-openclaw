@@ -4,6 +4,7 @@ import { liveWav } from "./live-output.ts";
 import { leaveNotice } from "./leave-notice.ts";
 import { InboundDiagnostic, failureReason, type FailureFields, type FailureReason } from "./inbound-diagnostics.ts";
 import { prepareMessageReactions } from "./message-reactions.ts";
+import type { createQuestionReactions } from "./question-reactions.ts";
 import { behaviorCommunity, behaviorOverrides, mergeBehavior, type BehaviorConfig, type ChannelMetadata, type TranscriptStyle } from "./behavior.ts";
 import { untilAborted } from "./abortable-wait.ts";
 import { randomUUID } from "node:crypto";
@@ -66,6 +67,7 @@ type AdmittedFluxerTurn = {
   agentId: string; sessionKey: string;
 };
 export type FluxerCommandIngress = CommandDeps & {
+  questions?: ReturnType<typeof createQuestionReactions>;
   onMenu?: (request: FluxerMenuRequest) => Promise<boolean>;
   onAdmittedDmDispatch?: (turn: AdmittedFluxerTurn) => (() => void) | undefined;
   onAdmittedCommunityDispatch?: (turn: AdmittedFluxerTurn) => (() => void) | undefined;
@@ -850,6 +852,14 @@ export function createInboundQueue(
     if (isApprovalDecision(message, cfg, body)) {
       return approvals(message);
     }
+    if (!message.senderIsBot && !message.voiceMessage && !message.inboundAttachments && !message.stickers?.length &&
+        message.referencedAuthorId === transport.botId && !/^[/!]/.test(body)) {
+      const answer = commands?.questions?.reply(message, body);
+      if (answer) {
+        void answer.catch(() => log("warn", "question_answer_failed"));
+        return "queued";
+      }
+    }
     const result = dispatch(message);
     if (result === "queued") message.voiceMessage?.live?.admitted?.(trackRead);
     return result;
@@ -992,7 +1002,7 @@ async function dispatchPreparedInbound(
     await dispatchInboundTurn(behavior ? { ...ctx, account: { ...account, ...behavior } } : ctx,
       turnTransport, message, log, route, trigger, transcriber, toolPresentation, {
       sender, command, suppress: !mayInterpretCommand, isStop,
-    }, undefined, undefined, direct?.channelIngress, {
+    }, undefined, commands, direct?.channelIngress, {
       turnStop, diagnostic,
       // DM reply authority begins only at handoff, never while preparing media.
       onDispatch() {
@@ -1047,7 +1057,7 @@ async function dispatchInboundTurn(
   commandContext: { sender: CommandSender; command?: {
     candidate: CommandCandidate; assertAuthorizedCurrent: () => void;
   }; suppress?: boolean; isStop?: StopDetector },
-  expected?: FluxerCommandSession, deps?: CommandDeps,
+  expected?: FluxerCommandSession, deps?: FluxerCommandIngress,
   channelIngress?: Awaited<ReturnType<typeof resolveStableChannelMessageIngress>>,
   lifecycle?: { diagnostic: InboundDiagnostic; turnStop?: AbortController; onDispatch?: () => () => void },
 ) {
@@ -1268,6 +1278,32 @@ async function dispatchInboundTurn(
         ctxPayload.commandText !== source && isStopText(ctxPayload.commandText));
     };
     if (nativeStopAtHandoff()) return;
+    // The question belongs to this admitted human turn. Recheck the same
+    // route and session generation before the Gateway commits an answer.
+    const prepareQuestionTurn = async () => {
+      if (!route.sessionKey || (ctxPayload.SessionKey && ctxPayload.SessionKey !== route.sessionKey)) return;
+      const read = () => readFluxerCommandSession(ctx, route, deps?.readSession);
+      const entry = await read().catch(() => {
+        log("warn", "question_session_unavailable");
+        return undefined;
+      });
+      if (!entry?.sessionId) return;
+      const { sessionId, lifecycleRevision } = entry;
+      return {
+        cfg: sender.cfg, accountId, senderId: sender.id, sessionKey: route.sessionKey, message, signal: abortSignal,
+        async authorize() {
+          if (!await admissionCurrent()) return false;
+          if (resolveChannelAccount(sender.cfg, accountId).token !== account.token) return false;
+          if (peer.kind === "channel") {
+            const live = await resolveInboundRoute(ctx, peer, message, log);
+            if (live?.sessionKey !== route.sessionKey || live.agentId !== route.agentId) return false;
+          }
+          const latest = await read();
+          assertCommandCurrent();
+          return latest?.sessionId === sessionId && latest.lifecycleRevision === lifecycleRevision;
+        },
+      };
+    };
     const replyPlan = expected?.menuReply?.plan ?? (anchor ? await resolveAutomaticReplyPlan(account, anchor) : undefined);
     // Menu selections are synthetic commands, not new user messages.
     const startReactions = expected || live ? undefined : await prepareMessageReactions({
@@ -1384,7 +1420,10 @@ async function dispatchInboundTurn(
             const finalReply = info?.kind === "final";
             const trackRecap = wantsRecap && finalReply;
             if (trackRecap) lastSentFinalText = undefined;
-            const track = finalReply || answerPreview || peer.kind === "channel" || voice || sources.length > 0;
+            const questions = !message.senderIsBot && !expected && payload.channelData?.askUser &&
+              !payload.isError && !payload.channelData.execApproval && !payload.channelData.execApprovalUnavailable
+              ? deps?.questions : undefined;
+            const track = finalReply || answerPreview || peer.kind === "channel" || voice || sources.length > 0 || !!questions;
             const sdk = track ? await import("openclaw/plugin-sdk/channel-inbound") : undefined;
             let finalTextChunk: typeof lastSentFinalText;
             const results: { messageId: string; replyToId?: string }[] = [];
@@ -1527,8 +1566,17 @@ async function dispatchInboundTurn(
                   throw error;
                 }
               } else {
-                if (!payload.text?.trim()) return { visibleReplySent: false };
-                await sendPlainText(payload.text);
+                const questionTurn = questions && await prepareQuestionTurn();
+                if (questionTurn) {
+                  await questions.deliver(payload, questionTurn, async text => {
+                    await sendPlainText(text);
+                    return results.at(-1)?.messageId;
+                  });
+                }
+                if (!results.length) {
+                  if (!payload.text?.trim()) return { visibleReplySent: false };
+                  await sendPlainText(payload.text);
+                }
               }
             } catch (error) {
               if (spoken && !abortSignal.aborted && !results.length && output !== "both") {
@@ -1670,6 +1718,7 @@ async function dispatchInboundTurn(
         throw error;
       }
     } finally {
+      deps?.questions?.close();
       reactions?.finish(abortSignal.aborted ? "aborted" : reactionResult);
       endDispatch?.();
       abortSignal.removeEventListener("abort", stopTyping);

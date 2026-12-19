@@ -8,6 +8,7 @@
 
 ### Added
 
+- Answer [OpenClaw `ask_user` questions](docs/reactions.md#agent-questions) by clicking the number reactions below a single-choice prompt in a community channel or DM (#264).
 - Enable [experimental live voice](docs/media.md#experimental-live-microphone-input-one-speaker) separately from screen sharing. One approved speaker can opt in per connection. Choose text, a voice note, in-call speech or both text and speech, and configure transcript styles and interruptions (#272).
 
 - Respond to [forwarded exec approvals](docs/approvals.md#respond-to-a-request) with the offered 👍, ♾️ or 👎 reactions in community channels and one-to-one DMs on OpenClaw 2026.12.7 or newer. The existing `/approve` commands remain available (#256).

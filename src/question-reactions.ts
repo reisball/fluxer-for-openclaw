@@ -1,0 +1,118 @@
+import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/account-core";
+import { channel } from "./identity.ts";
+import { isId } from "./channel.ts";
+import type { FluxerMessage } from "./transport.ts";
+import type { ReactionEngine } from "./reaction-engine.ts";
+
+type Turn = {
+  cfg: OpenClawConfig;
+  accountId: string;
+  senderId: string;
+  message: FluxerMessage;
+  sessionKey: string;
+  signal: AbortSignal;
+  authorize(): Promise<boolean>;
+};
+
+// The native caller contract first shipped in 2026.12.6-beta.3.
+// Never retry a rejected native resolution with the older operator contract.
+function legacyResolver(version: string) {
+  return /^2026\.(?:11\.|12\.(?:[1-5](?:$|[-+])|6-beta\.[12](?:$|\+)))/.test(version);
+}
+
+export function createQuestionReactions(engine: ReactionEngine, version: string, current: () => boolean) {
+  // The account queue runs one foreground turn at a time. Only an explicit
+  // text reply to its prompt may bypass that queue. Clicks belong to the engine.
+  let pending: { reply(message: FluxerMessage, body: string): Promise<void> | undefined; close(): void } | undefined;
+
+  async function deliver(payload: ReplyPayload, turn: Turn, send: (text: string) => Promise<string | undefined>) {
+    const { questionGatewayRuntime: sdk } = await import("openclaw/plugin-sdk/question-gateway-runtime");
+    const questionId = sdk.readAskUserQuestionId(payload) ?? "";
+    if (!/^ask_[a-f0-9]{32}$/.test(questionId) || !current() || turn.signal.aborted) return;
+    const prepared = sdk.prepareReactionPayloadForDelivery({ payload });
+    const binding = prepared ? sdk.readReactionBinding(prepared) : undefined;
+    const values = binding?.optionValues ?? [];
+    const emojis = sdk.reactionEmojis.slice(0, values.length);
+    // Keep Core's numbered option descriptions and custom-answer guidance.
+    const original = payload.presentationTextMode === "fallback" && payload.text?.trim()
+      ? payload.text : prepared?.text ?? payload.text;
+    if (!original) return;
+    const text = binding ? original + "\n\nTap " + emojis.join(" ") + " below or use Reply to answer in text." : original;
+    const { message, accountId, senderId, cfg, signal } = turn;
+    const { channelId, guildId } = message;
+    // Core finalizes on answer, expiry or cancellation. The SDK's reaction
+    // target retention is only an upper bound if a terminal callback is lost.
+    const slot = engine.reserve({
+      kind: "question", expiresAtMs: Date.now() + 86_400_000, current,
+      onRelease() {
+        signal.removeEventListener("abort", close);
+        if (pending?.close === close) pending = undefined;
+      },
+    });
+    function close() { slot?.release(); }
+    if (!slot) return;
+    signal.addEventListener("abort", close, { once: true });
+    const active = () => slot.active() && current() && !signal.aborted;
+    const authorize = async () => active() && await turn.authorize() && active();
+    let resolving = false;
+    async function answer(choice: { optionValue: string } | { text: string }) {
+      if (resolving || !active()) return;
+      resolving = true;
+      try {
+        if ("text" in choice) {
+          const { claimPendingAgentQuestionAnswer } = await import("openclaw/plugin-sdk/agent-harness-runtime");
+          if (!await authorize()) return;
+          const claimed = await claimPendingAgentQuestionAnswer({
+            sessionKey: turn.sessionKey, text: choice.text,
+            authority: { kind: "run", assertCurrent() {
+              if (!active()) throw new Error("Fluxer question is no longer active");
+            } },
+          });
+          if (claimed) close();
+          return;
+        }
+        if (!await authorize()) return;
+        const params = { cfg, questionId, optionValue: choice.optionValue, authorize };
+        const native = { ...params, version: 2 as const, caller: { channelId: channel, accountId, senderId } };
+        const result = await (legacyResolver(version)
+          ? sdk.resolveOption({ ...params, senderId })
+          : sdk.resolveOption(native));
+        if (result.status === "answered" || result.status === "already-terminal") close();
+      } finally { resolving = false; }
+    }
+
+    try {
+      const messageId = await send(text);
+      if (!isId(messageId) || !active()) return;
+      sdk.registerChannelDelivery({ questionId, deliveryId: [channel, accountId, channelId, messageId].join(":"), finalize: close });
+      if (!active()) return;
+      pending?.close();
+      pending = {
+        close,
+        reply(reply, body) {
+          if (reply.referenceId !== messageId || reply.channelId !== channelId || reply.guildId !== guildId ||
+              reply.senderId !== message.senderId || reply.scope !== message.scope || !active()) return;
+          const index = /^[1-4]$/.test(body) ? Number(body) - 1 : -1;
+          return answer(values[index] ? { optionValue: values[index] } : { text: body });
+        },
+      };
+      void slot.bind({
+        channelId, guildId, messageId, emojis,
+        async handle(event) {
+          if (event.userId !== message.senderId) return;
+          const index = sdk.resolveReactionIndex(event.emoji.replace(/^([1-4])\u20e3$/, "$1\uFE0F\u20e3"));
+          if (index !== undefined && values[index]) await answer({ optionValue: values[index] });
+        },
+      });
+    } finally {
+      if (pending?.close !== close) close();
+    }
+  }
+
+  return {
+    deliver,
+    reply: (message: FluxerMessage, body: string) => pending?.reply(message, body),
+    close: () => pending?.close(),
+  };
+}
