@@ -1,0 +1,181 @@
+import { ChannelType, GuildOperations, PermissionFlags, Routes } from "@fluxerjs/core";
+import {
+  acceptsChannel, acceptsCommunity, acceptsCommunitySender, configurationError, isId, type Account,
+} from "./channel.ts";
+import { channelPermissions } from "./channel-permissions.ts";
+import { createStatusReader, record } from "./transport.ts";
+
+type Row = Record<string, unknown>;
+type Access = ReturnType<NonNullable<ReturnType<typeof channelPermissions>>>;
+type Request = {
+  action: "channel-info" | "channel-list" | "member-info" | "role-info" | "permissions";
+  account: Account;
+  channelId: string;
+  guildId: string;
+  senderId?: string;
+  params: Row;
+  signal?: AbortSignal;
+};
+
+// Threads have different membership and parent semantics. Never treat a
+// thread's own (possibly empty) overwrite array as evidence of visibility.
+const channelTypes = new Set<number>([
+  ChannelType.GuildText, ChannelType.GuildVoice, ChannelType.GuildCategory, ChannelType.GuildAnnouncement,
+  ChannelType.GuildStageVoice, ChannelType.GuildForum, ChannelType.GuildMedia, ChannelType.GuildLink,
+]);
+
+function unavailable(): never {
+  throw new Error("Fluxer community information unavailable or not visible");
+}
+
+function channelInfo(room: Row, parent?: Row) {
+  return {
+    id: room.id, type: room.type,
+    ...(typeof room.name === "string" && { name: room.name }),
+    ...(typeof room.topic === "string" && { topic: room.topic }),
+    ...(parent?.type === ChannelType.GuildCategory && {
+      parent: { id: parent.id, ...(typeof parent.name === "string" && { name: parent.name }) },
+    }),
+  };
+}
+
+function roleInfo(role: Row) {
+  if (!isId(role.id) || typeof role.name !== "string") unavailable();
+  return {
+    id: role.id, name: role.name,
+    ...(Number.isInteger(role.color) && { color: role.color }),
+    ...(Number.isInteger(role.position) && { position: role.position }),
+    ...(typeof role.hoist === "boolean" && { hoist: role.hoist }),
+    ...(typeof role.mentionable === "boolean" && { mentionable: role.mentionable }),
+    ...(typeof role.managed === "boolean" && { managed: role.managed }),
+  };
+}
+
+function permissionInfo(access: Access, operations: unknown) {
+  // SEND_POLLS is not named in @fluxerjs/core 3.5.0. Fluxer checks both it
+  // and SEND_MESSAGES; neither proves that the server supports polls.
+  // https://github.com/fluxerapp/fluxer/blob/089e10f/fluxer_common/js/fluxer-constants/src/ChannelConstants.ts
+  const sendPolls = 1n << 49n;
+  const check = (required: bigint, communicate = false) => !access ? "unknown" :
+    (!communicate || !access.muted) && access.permissions.has(required) ? "allowed" : "denied";
+  const disabled = (flag: number) => access && typeof operations === "number" && Number.isInteger(operations) &&
+    operations >= 0 && operations <= 0x7fffffff ? !!(operations & flag) : "unknown";
+  return {
+    permissions: {
+      viewChannel: check(PermissionFlags.ViewChannel),
+      sendMessages: check(PermissionFlags.SendMessages, true),
+      readMessageHistory: check(PermissionFlags.ReadMessageHistory),
+      addReactions: check(PermissionFlags.ReadMessageHistory | PermissionFlags.AddReactions, true),
+      createPolls: check(PermissionFlags.SendMessages | sendPolls, true),
+    },
+    communicationTimeout: access?.muted ?? "unknown",
+    plugin: { targetAccess: "allowed" },
+    server: {
+      sendMessagesDisabled: disabled(GuildOperations.SendMessage),
+      reactionsDisabled: disabled(GuildOperations.Reactions),
+      pollAvailability: "unknown",
+    },
+  };
+}
+
+// The caller verifies the current text channel and binds delegated turns to
+// their account, sender and agent. Only a trusted direct operator omits senderId.
+export async function readCommunityInfo(request: Request): Promise<object> {
+  const { action, account, channelId, guildId, senderId, params } = request;
+  const accepted = (id: string) => acceptsChannel(account, id) &&
+    (senderId === undefined || acceptsCommunitySender(account, id, senderId));
+  if (!account.enabled || configurationError(account) || !acceptsCommunity(account, guildId) ||
+      (senderId !== undefined && !isId(senderId)) || !accepted(channelId)) unavailable();
+  if (action === "channel-list" && !account.directory.channels) {
+    throw new Error("Fluxer channel-list requires directory.channels on this account");
+  }
+  const { userId } = params;
+  const roleId = action === "role-info" ? params.roleId : undefined;
+  if (action === "member-info" && !isId(userId)) throw new Error("A Fluxer member userId is required");
+  if (roleId !== undefined && !isId(roleId)) throw new Error("Invalid Fluxer roleId");
+
+  const deadline = AbortSignal.timeout(15_000);
+  const signal = request.signal ? AbortSignal.any([deadline, request.signal]) : deadline;
+  const reader = createStatusReader(account.origin, account.token!);
+  async function read(path: string, optional = false) {
+    const response = await reader(path, signal).catch(unavailable);
+    if (signal.aborted) unavailable();
+    if (optional && (response.status === 403 || response.status === 404)) return;
+    if (response.status !== 200) unavailable();
+    return response.data;
+  }
+
+  const bot = record(await read(Routes.currentUser()));
+  if (!isId(bot?.id) || bot.bot !== true) unavailable();
+  const guild = record(await read(Routes.guild(guildId)));
+  if (guild?.id !== guildId) unavailable();
+  if (guild.roles === undefined) guild.roles = await read(Routes.guildRoles(guildId));
+  const self = record(await read(Routes.guildMemberMe(guildId)));
+  if (!self || record(self.user)?.id !== bot.id || (self.guild_id != null && self.guild_id !== guildId)) unavailable();
+  const requester = senderId === undefined ? self : await read(Routes.guildMember(guildId, senderId));
+  const botAccess = channelPermissions(guildId, bot.id, guild, self);
+  const requesterAccess = senderId === undefined ? botAccess : channelPermissions(guildId, senderId, guild, requester);
+  const visible = (room: Row) => botAccess?.(room)?.permissions.has(PermissionFlags.ViewChannel) &&
+    requesterAccess?.(room)?.permissions.has(PermissionFlags.ViewChannel);
+
+  if (action === "channel-list") {
+    const rows = await read(Routes.guildChannels(guildId));
+    if (!Array.isArray(rows)) unavailable();
+    const seen = new Set<string>();
+    const channels = new Map<string, Row>();
+    for (const raw of rows) {
+      const room = record(raw);
+      if (!room || !isId(room.id) || !accepted(room.id)) continue;
+      if (seen.has(room.id)) unavailable();
+      seen.add(room.id);
+      if (room.guild_id === guildId && typeof room.type === "number" && channelTypes.has(room.type) &&
+          visible(room)) channels.set(room.id, room);
+    }
+    if (channels.get(channelId)?.type !== ChannelType.GuildText) unavailable();
+    return { guildId, channels: [...channels.values()].map(room =>
+      channelInfo(room, isId(room.parent_id) ? channels.get(room.parent_id) : undefined)) };
+  }
+
+  const room = record(await read(Routes.channel(channelId)));
+  if (room?.id !== channelId || room.guild_id !== guildId || room.type !== ChannelType.GuildText) unavailable();
+  const access = botAccess?.(room);
+  if (senderId !== undefined && !requesterAccess?.(room)?.permissions.has(PermissionFlags.ViewChannel)) unavailable();
+  if (access && !access.permissions.has(PermissionFlags.ViewChannel)) unavailable();
+  if (action === "permissions") return { guildId, channelId, ...permissionInfo(access, guild.disabled_operations) };
+  if (!access) unavailable();
+
+  if (action === "channel-info") {
+    const id = room.parent_id;
+    let parent: Row | undefined;
+    if (isId(id) && accepted(id)) {
+      const category = record(await read(Routes.channel(id), true));
+      if (category?.id === id && category.guild_id === guildId &&
+          category.type === ChannelType.GuildCategory && visible(category)) parent = category;
+    }
+    return { guildId, channel: channelInfo(room, parent) };
+  }
+
+  // Fluxer's single-member and role lookups require guild membership, not
+  // member-list enumeration. Never resolve a name or fetch a global user.
+  if (!Array.isArray(guild.roles)) unavailable();
+  const roles = guild.roles.map(roleInfo);
+  const byId = new Map(roles.map(role => [role.id, role]));
+  if (action === "role-info") {
+    if (roleId === undefined) return { guildId, roles };
+    return { guildId, role: byId.get(roleId) ?? unavailable() };
+  }
+  if (action !== "member-info" || !isId(userId)) unavailable();
+  const member = record(userId === bot.id ? self : userId === senderId ? requester :
+    await read(Routes.guildMember(guildId, userId)));
+  const user = record(member?.user);
+  if (!member || (member.guild_id != null && member.guild_id !== guildId) ||
+      user?.id !== userId || typeof user.username !== "string" || !Array.isArray(member.roles)) unavailable();
+  return { guildId, member: {
+    id: userId, username: user.username,
+    ...(typeof member.nick === "string" && { nick: member.nick }),
+    roles: member.roles.map(id => {
+      const role = byId.get(id) ?? unavailable();
+      return { id: role.id, name: role.name };
+    }),
+  } };
+}

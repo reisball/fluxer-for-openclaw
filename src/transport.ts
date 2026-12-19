@@ -1,3 +1,4 @@
+import { gatewayPresence, type FluxerPresence } from "./presence.ts";
 import type { ChannelMetadata } from "./behavior.ts";
 import { inboundStickers } from "./stickers.ts";
 import { randomBytes } from "node:crypto";
@@ -77,6 +78,7 @@ export type CommunityJoin = {
 export interface Transport {
   greetingRead?(guildId: string, resource: "guild" | "member" | "channels", signal: AbortSignal): Promise<unknown>;
   voiceHuman?(guildId: string, userId: string, signal: AbortSignal): Promise<boolean | undefined>;
+  setPresence(value: FluxerPresence | undefined): void;
   voiceGateway?(): WebSocketManager;
   readonly signal: AbortSignal;
   botId: string;
@@ -110,6 +112,7 @@ export interface Transport {
 }
 
 interface TransportOptions {
+  presence?: FluxerPresence;
   saveMediaStream: MediaStreamWriter;
   inboundAttachmentLimits?: AttachmentLimits;
   linkPreview?: boolean;
@@ -446,8 +449,10 @@ export function createStatusReader(origin: string, token: string) {
 }
 
 export async function createTransport({
-  origin, token, signal, onJoin, onMessage, onReaction, onReady, onError, inboundAttachmentLimits, linkPreview = true, includeReplyContext, saveMediaStream,
+  origin, token, signal, presence, onJoin, onMessage, onReaction, onReady, onError, inboundAttachmentLimits, linkPreview = true, includeReplyContext, saveMediaStream,
 }: TransportOptions): Promise<Transport> {
+  const defaultPresence = presence === undefined ? undefined : gatewayPresence(presence);
+  let desiredPresence = defaultPresence;
   const bootstrap = validateConnection(origin, token);
   if (signal.aborted) throw new TransportError("fluxer_startup_aborted");
 
@@ -512,7 +517,20 @@ export async function createTransport({
       stopNow();
       if (startupComplete) report(event);
     };
+    // Send through this manager's in-process SDK shard. The manager-level send
+    // discards the strategy promise, including any socket write error.
+    function publishPresence(shardId: number, data: ReturnType<typeof gatewayPresence>) {
+      const shard = gateway?.getShard(shardId);
+      // SDK status 2 is open; shard.send silently skips a closing socket.
+      if (shard?.status !== 2) throw new TransportError("fluxer_gateway_disconnected");
+      try { shard.send({ op: GatewayOpcodes.PresenceUpdate, d: data }); }
+      catch { throw new TransportError("fluxer_presence_send_failed"); }
+    }
     const markOnline = (shardId: number) => {
+      if (desiredPresence) {
+        try { publishPresence(shardId, desiredPresence); }
+        catch { report("fluxer_presence_send_failed"); }
+      }
       const recovering = startupComplete && online.size < shards;
       online.add(shardId);
       if (online.size !== shards || !botId) return;
@@ -683,6 +701,15 @@ export async function createTransport({
     }
     return {
       botId: id,
+      setPresence(value) {
+        requireActive();
+        if (online.size !== shards) throw new TransportError("fluxer_gateway_disconnected");
+        const next = value === undefined
+          ? defaultPresence ?? gatewayPresence({ status: "online" })
+          : gatewayPresence(value);
+        for (const shardId of online) publishPresence(shardId, next);
+        desiredPresence = next;
+      },
       voiceGateway() { requireActive(); return gateway!; },
       async greetingRead(guildId, resource, signal) {
         requireActive();

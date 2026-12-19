@@ -31,7 +31,7 @@
 - **[Replies and progress](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/behavior.md)** — Link replies, include quoted messages and show live progress while an agent works.
 - **[Commands](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/commands.md)** — Start a new session, stop a turn, check status or switch models. [Optional reaction menus](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/commands.md#reaction-menus) work in community channels and one-to-one DMs.
 - **[Files and voice](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/media.md)** — Exchange attachments, transcribe voice notes and reply with voice notes.
-- **[Community tools](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/messaging.md)** — Mention users, react, send stickers, manage pins and create or read polls.
+- **[Community tools](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/messaging.md)** — Mention users, react, send stickers, manage pins and create or read polls. Inspect channels, members, roles and bot permissions, or set the bot’s public status.
 
 *These three experimental features are off by default.*
 

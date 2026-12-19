@@ -164,6 +164,11 @@ function largeChunk(offset) {
 }
 globalThis.WebSocket = class extends EventEmitter {
   readyState = 1;
+  updates = [];
+  send(data) {
+    const packet = JSON.parse(data);
+    if (packet.op === 3) this.updates.push(packet.d);
+  }
   constructor(url) {
     super();
     assert.equal(url, gateway + "?v=1&encoding=json");
@@ -262,8 +267,22 @@ globalThis.fetch = async (url, init) => {
       return Response.json({ endpoints: { api_public: origin + "/api", gateway }, limits: { rules: [{ limits: { max_attachment_file_size: maxBytes } }] } });
     case origin + "/api/v1/gateway/bot":
       return Response.json({ url: gateway, shards: 1 });
+    case origin + "/api/v1/users/@me":
+      return Response.json({ id: "99", bot: true, username: "bot" });
+    case origin + "/api/v1/guilds/30":
+      return Response.json({ id: "30", owner_id: "80", roles: [
+        { id: "30", name: "@everyone", permissions: "3072" }, { id: "31", name: "Editors", permissions: "64" },
+      ] });
+    case origin + "/api/v1/guilds/30/members/@me":
+    case origin + "/api/v1/guilds/30/members/99":
+    case origin + "/api/v1/guilds/30/members/40": {
+      const id = url.endsWith("/@me") ? "99" : url.split("/").at(-1);
+      return Response.json({ user: { id, username: "member" + id }, roles: ["31"] });
+    }
+    case origin + "/api/v1/guilds/30/channels":
+      return Response.json([{ id: "20", guild_id: "30", type: 0, name: "project", permission_overwrites: [] }]);
     case origin + "/api/v1/channels/20":
-      return Response.json({ id: "20", guild_id: "30", type: 0 });
+      return Response.json({ id: "20", guild_id: "30", type: 0, name: "project", permission_overwrites: [] });
     case origin + "/api/v1/channels/20/messages/pins?limit=10":
       assert.equal(pinned, true);
       // fall through
@@ -387,6 +406,7 @@ assert.deepEqual(plugin.capabilities.tts.voice, {
 assert.equal(typeof plugin.outbound.sendMedia, "function");
 const primary = {
   enabled: true, origin, token: "fixture-token-not-a-secret", agentId: "fixture",
+  directory: { channels: true },
   access: { communityIds: ["30"], channelIds: ["20"], bots: { allowFrom: ["41"] } },
   attachments: { voice: { loadTimeoutSeconds: 37 } },
 };
@@ -597,9 +617,21 @@ async function checkNativePins(ctxPayload, toolContext) {
   const token = mint(source);
   setRegistry(registry, "fluxer-pin-fixture");
   try {
-    const invoke = async (action, params = {}) => (await run({ cfg, ...source, actionOrigin: "message-tool",
+    const invoke = async (action, params = {}, senderIsOwner = false) => (await run({ cfg, ...source, senderIsOwner, actionOrigin: "message-tool",
       messageActionTurnCapability: token, action, defaultAccountId: "primary",
-      params: { channel, target: "20", ...params } })).toolResult.details;
+      params: { channel, ...(["channel-list", "member-info", "role-info", "set-presence"].includes(action)
+        ? { channelId: "20" } : { target: "20" }), ...params } })).toolResult.details;
+    assert.equal((await invoke("channel-info")).channel.name, "project");
+    assert.deepEqual((await invoke("channel-list")).channels.map(room => room.id), ["20"]);
+    assert.equal((await invoke("role-info", { roleId: "31" })).role.name, "Editors");
+    assert.deepEqual((await invoke("member-info", { userId: "40" })).member.roles, [{ id: "31", name: "Editors" }]);
+    assert.equal((await invoke("permissions")).permissions.sendMessages, "allowed");
+    await assert.rejects(invoke("set-presence", { status: "idle" }), /requires an owner/);
+    assert.deepEqual(socket.updates, []);
+    assert.equal((await invoke("set-presence", { status: "idle", activityState: "Testing" }, true)).submitted, true);
+    assert.deepEqual(socket.updates, [{ status: "idle", custom_status: { text: "Testing" } }]);
+    await invoke("set-presence", { status: "default" }, true);
+    assert.deepEqual(socket.updates.at(-1), { status: "online", custom_status: null });
     assert.deepEqual((await invoke("list-pins")).pins, []);
     assert.equal((await invoke("pin", { messageId: "501" })).pinned, true);
     assert.deepEqual(await invoke("list-pins", { limit: "10" }), { channelId: "20", hasMore: false,
@@ -628,13 +660,13 @@ try {
   await waitFor(() => status.connected);
   async function checkPollReads(ctxPayload) {
     const pollSource = { currentChannelProvider: channel, currentChatType: "channel",
-      currentChannelId: "20", currentMessagingTarget: channel + ":20", currentMessageId: ctxPayload.MessageSid };
+      currentChannelId: ctxPayload.NativeChannelId, currentMessagingTarget: ctxPayload.OriginatingTo, currentMessageId: ctxPayload.MessageSid };
     const pollRead = { cfg, action: "read", accountId: "primary", requesterAccountId: "primary",
       requesterSenderId: ctxPayload.SenderId, agentId: "fixture", conversationReadOrigin: "delegated", toolContext: pollSource,
       params: { target: "20", messageId: "501" } };
     if (ctxPayload.SenderId === "40") {
       const pinAction = (action, overrides = {}) => plugin.actions.handleAction({ ...pollRead, action, ...overrides });
-      for (const action of ["list-pins", "pin", "unpin"]) {
+      for (const action of ["list-pins", "pin", "unpin", "channel-info", "channel-list", "member-info", "role-info", "permissions"]) {
         for (const overrides of [
           { toolContext: { ...pollSource, currentChannelId: "21" } },
           { toolContext: { ...pollSource, currentChatType: "direct" } },
@@ -651,6 +683,14 @@ try {
         await assert.rejects(pinAction("list-pins", { params: { target: "20", ...params } }), /limit|timestamp/);
       }
       assert.deepEqual(pinRequests, []);
+      for (const params of [{ target: "20", guildId: "31" }, { target: "20", channelId: "21" }]) {
+        await assert.rejects(pinAction("channel-info", { params }), /authorized channel and community/);
+      }
+      const statusParams = { status: "idle", senderIsOwner: true };
+      await assert.rejects(pinAction("set-presence", { params: statusParams }), /requires an owner/);
+      await assert.rejects(pinAction("set-presence", { params: statusParams, senderIsOwner: true,
+        requesterAccountId: "other" }), /requires an authorized/);
+      assert.equal((await pinAction("set-presence", { params: statusParams, senderIsOwner: true, dryRun: true })).details.dryRun, true);
       await checkNativePins(ctxPayload, pollSource);
       denyPin = true;
       try { await assert.rejects(pinAction("pin"), /permissions/); }

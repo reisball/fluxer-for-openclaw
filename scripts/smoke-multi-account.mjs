@@ -250,7 +250,7 @@ const channelRuntime = {
         assert.equal(params.ctxPayload.AccountId, accountId);
         assert.deepEqual(params.route, { agentId, sessionKey });
         assert.equal(params.ctxPayload.SessionKey, sessionKey);
-        assert.equal(params.ctxPayload.OriginatingTo, channel + ":" + target);
+        assert.equal(params.ctxPayload.OriginatingTo, channel + ":channel:" + target);
         if (id === "101" || id === "103") {
           const data = params.ctxPayload;
           assert.equal(data.BodyForAgent, id === "101" ? "[sticker]" : "Hello");
@@ -592,7 +592,8 @@ try {
         }, { includeActions: true }))).actions;
         const actions = await discoveredActions("channel");
         const dmActions = await discoveredActions("direct");
-        for (const action of ["react", "pin", "unpin", "list-pins"]) {
+        for (const action of ["react", "pin", "unpin", "list-pins", "channel-info", "channel-list",
+          "member-info", "role-info", "permissions", "set-presence"]) {
           assert.ok(actions.includes(action));
           assert.ok(!dmActions.includes(action));
         }
@@ -741,6 +742,9 @@ try {
             agentChannel: channel, agentAccountId: "beta", currentChannelId: "20",
           }).find(tool => tool.name === "message");
           assert.ok(message, "Native message tool should be available");
+          for (const key of ["channelId", "userId", "roleId", "status", "activityState"]) {
+            assert.ok(message.parameters.properties[key], "Missing message tool field " + key);
+          }
           const params = { action: "send", channel, target: channel + ":20" };
           await message.execute("fixture-named-channel", { ...params, target: "#general", message: "By name" });
           assert.deepEqual([posts.at(-1).accountId, posts.at(-1).target, posts.at(-1).fields.content],
@@ -803,7 +807,7 @@ try {
             replyRoute: { originatingReplyToMode: "first" }, hasRepliedRef: first,
           });
           assert.deepEqual([source.chatType, source.currentChannelId, source.currentMessageId],
-            ["channel", channel + ":20", "110"]);
+            ["channel", channel + ":channel:20", "110"]);
           const match = (target, changes = {}) => plugin.threading.matchesToolContextTarget({
             target, toolContext: { ...source, currentChatType: source.chatType, ...changes },
           });

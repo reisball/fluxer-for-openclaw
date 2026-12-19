@@ -32,10 +32,35 @@ Configure **every bot** under `channels.fluxer-for-openclaw.accounts.<id>`. Cred
 | `accounts` | Optional, root only | Map account IDs to complete bot configurations. Account and agent IDs use 1–64 lowercase letters, digits, underscores or hyphens, starting with a letter or digit. The account names `default`, `constructor` and `prototype` are reserved. |
 | `token` | Required for every enabled bot | Prefer a SecretRef with `source` (`env`, `file`, `exec` or `store`), `provider` and `id`. A nonblank string is also accepted. Use distinct tokens on the same origin. There is no automatic environment fallback. |
 | `logLevel` | `info` | Choose `debug`, `info`, `warn` or `error`. [Delivery tracing](diagnostics.md#trace-a-missing-reply) is separately opt-in. |
+| [`presence`](#public-bot-presence) | Unset | Default availability and optional public activity for this bot only. |
 | `behavior` | Unset | Chat behavior for every conversation of this bot. At the root, it supplies the shared default for all bots. See [Inherit chat behavior](behavior.md). |
 | `communities` | Unset | Behavior overrides keyed by community ID, with optional channel type, category and channel levels. Grants no access. |
 
 To extend the [setup example](setup.md), add IDs to `access.channelIds`. Review [community access](access-control.md) and [DM policy](direct-messages.md#incoming-dms) separately.
+
+## Public bot presence
+
+Presence applies to **everyone who can see this bot**, not just the requesting channel. Omit `presence` to leave the gateway’s behavior unchanged. For a default, merge this fragment into the channel configuration:
+
+```json
+{
+  "accounts": {
+    "lab": {
+      "presence": { "status": "online", "activity": "Office hours until 16:00 UTC" }
+    }
+  }
+}
+```
+
+Choose `online`, `idle`, `dnd` (do not disturb) or `invisible` (appears offline). The optional `activity` is Fluxer’s custom status text: one nonblank line, at most 128 UTF-16 code units. Use only text explicitly intended for public display. Never copy private messages or session details into it.
+
+An OpenClaw owner can use the `set-presence` message action from an authorized community text channel. Specify the bot’s `accountId` and the current numeric `channelId` (not `target`) for authorization. No message is posted. For example:
+
+> Set the lab bot’s presence to idle with the public activity “Back at 14:00 UTC”.
+
+- Supply the public text in `activityState`. Only `custom` is supported; `activityType` is optional. Rich activities, `activityName`, `activityUrl`, custom emoji fields and expiry are not supported.
+- To **clear the text**, send a status without activity fields. To **restore the default**, send `status: "default"` without activity fields. With no configured default this sets `online` and clears the text.
+- The last submitted presence is reapplied after a gateway reconnect or resume. Restarting the account discards the override and uses its configuration again. A successful submission is not confirmation that the server accepted the text or that a client displayed it.
 
 ## Choosing an account
 
