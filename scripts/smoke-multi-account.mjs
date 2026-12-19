@@ -520,6 +520,11 @@ try {
       assert.match(hints, /reaction menus.*model.*think.*reasoning.*verbose.*when enabled/);
       assert.match(hints, /voice channels.*fluxer_browser_share.*join.*start.*status.*stop.*leave/);
       assert.match(hints, /Native commands: .*join.*share.*unshare.*leave/);
+      assert.match(hints, /configured speaker.*@Bot \/listen.*@Bot \/unlisten.*voice room chat.*disconnect/);
+      assert.match(hints, /live speech.*text .*voice note.*in-call speech.*text plus speech.*pauses then resumes/);
+      assert.match(hints, /transcripts separately for voice notes and live speech.*quote, embed or text/);
+      assert.match(hints, /exec approvals.*authorized users.*👍 once.*♾️ always.*👎 deny.*Never decide/);
+      assert.match(hints, /join greetings.*automatic when enabled.*channel, DM or both/);
       assert.match(hints, /Markdown.*3900/);
       assert.match(hints, /media.*asVoice=true/);
       assert.match(hints, /action=react.*messageId.*emoji.*remove=true/);
@@ -527,7 +532,7 @@ try {
       assert.match(hints, /action=poll.*pollQuestion.*pollOption/);
       assert.match(hints, /action=read.*messageId.*poll, not chat history/);
       assert.match(hints, /list-pins.*pin.*unpin/);
-      assert.doesNotMatch(hintsFor("discord"), /Fluxer|fluxerMentionUserIds/);
+      assert.doesNotMatch(hintsFor("discord"), /Fluxer|fluxerMentionUserIds|@Bot \/listen/);
 
       // The global owner list names the provider before the Fluxer account.
       // An account key can also be the name of another provider.
