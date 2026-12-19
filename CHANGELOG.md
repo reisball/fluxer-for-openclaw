@@ -2,14 +2,6 @@
 
 ## 0.5.0 — 2026-12-19
 
-### Highlights
-
-Voice calls, screen sharing and microphone input are experimental and off by default. Enable each separately. Configure the destination and agent under the account’s `voiceCall` settings.
-
-- Owners can [share a dedicated browser tab](docs/media.md#share-a-new-browser-tab-in-a-voice-channel) without tab audio. By default, sharing stops ten seconds after the last person leaves (#103).
-- One approved speaker can [enable live microphone input](docs/media.md#experimental-live-microphone-input-one-speaker) with `/listen` for the current connection and stop with `/unlisten`. Joining alone does not start recording. The bot waits 1.5 seconds after speech stops by default. Live transcripts are independent of voice notes (#272).
-- [Reply to live speech](docs/media.md#replies-to-live-speech) with text (default), a voice note, in-call speech or both text and speech. Spoken replies require OpenClaw speech synthesis and FFmpeg. In-call playback pauses by default when someone speaks; you can also cancel it or ignore interruptions (#272).
-
 ### Breaking changes: migrate before upgrading
 
 **Configuration V2 requires a manual migration, even for one bot.** Back up your configuration and update it together with the plugin. Old paths are rejected; there are no aliases or automatic conversions. Follow the [migration guide from v0.4.0](docs/migration.md) before enabling delivery (#272).
@@ -17,6 +9,14 @@ Voice calls, screen sharing and microphone input are experimental and off by def
 - Move each bot to `accounts.<id>` with an explicit token or SecretRef and a matching OpenClaw binding. Keep existing named IDs. Give the former root bot a new, unused ID; `default` is reserved. Update scheduled sends, owner and command permissions, and bindings. A new ID starts new sessions: review pairings and re-establish DM contacts.
 - Preserve the intersection of existing community and channel filters under `access`. Move DM rules to `dm` and check [mention requirements](docs/migration.md#per-channel-mention-settings): human senders in community channels now need a mention by default.
 - Move inherited settings under [behavior](docs/behavior.md), including `messages`, `statusCard`, `reactionMenus`, `reactions` and `voiceNote`. Explicit sends use `outbound.linkPreview`, separately from automatic replies.
+
+### Highlights
+
+Voice calls, screen sharing and microphone input are experimental and off by default. Enable each separately. Configure the destination and agent under the account’s `voiceCall` settings.
+
+- Owners can [share a dedicated browser tab](docs/media.md#share-a-new-browser-tab-in-a-voice-channel) without tab audio. By default, sharing stops ten seconds after the last person leaves (#103).
+- One approved speaker can [enable live microphone input](docs/media.md#experimental-live-microphone-input-one-speaker) with `/listen` for the current connection and stop with `/unlisten`. Joining alone does not start recording. The bot waits 1.5 seconds after speech stops by default. Live transcripts are independent of voice notes (#272).
+- [Reply to live speech](docs/media.md#replies-to-live-speech) with text (default), a voice note, in-call speech or both text and speech. Spoken replies require OpenClaw speech synthesis and FFmpeg. In-call playback pauses by default when someone speaks; you can also cancel it or ignore interruptions (#272).
 
 ### Added
 
