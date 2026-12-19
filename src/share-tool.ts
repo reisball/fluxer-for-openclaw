@@ -41,16 +41,23 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
           ctx.browser?.allowHostControl === false || typeof ctx.assertInvocationCurrent !== "function") return null;
       const config = () => getRuntimeConfigSnapshot() ?? api.config;
       const cfg = config();
-      const ids = listAccountIds(cfg).filter(id =>
-        (ctx.messageChannel !== channel || ctx.agentAccountId === id) &&
-        callSettings(resolveChannelAccount(cfg, id), agentId));
+      const ids: string[] = [];
+      const sharing: string[] = [];
+      for (const id of listAccountIds(cfg)) {
+        if (ctx.messageChannel === channel && ctx.agentAccountId !== id) continue;
+        const settings = callSettings(resolveChannelAccount(cfg, id), agentId);
+        if (!settings) continue;
+        ids.push(id);
+        if (settings.screenShare) sharing.push(id);
+      }
       if (!ids.length) return null;
       return {
-        name, label: "Fluxer browser share", ownerOnly: true,
-        description: "Fluxer voice channel (Sprachkanal) and screen share. On explicit owner request use join to enter silently, status to check, start to share, stop to end video or leave to disconnect. Start shares a NEW blank managed host tab; use browser navigate on the returned targetId, profile openclaw, host. Everyone in the call can see subsequent navigation. Never show private pages. Stop keeps the call; leave ends it.",
+        name, label: sharing.length ? "Fluxer browser share" : "Fluxer voice channel", ownerOnly: true,
+        description: "Fluxer voice channel (Sprachkanal). On explicit owner request use join to enter silently, status to check or leave to disconnect." +
+          (sharing.length ? " Screen sharing accounts: " + sharing.join(", ") + ". Use start to share a NEW blank managed host tab; use browser navigate on the returned targetId, profile openclaw, host. Everyone in the call can see subsequent navigation. Never show private pages. Use stop to end video without leaving." : ""),
         parameters: {
           type: "object", additionalProperties: false, required: ["action"],
-          properties: { action: { type: "string", enum: ["join", "start", "status", "stop", "leave"] },
+          properties: { action: { type: "string", enum: sharing.length ? ["join", "start", "status", "stop", "leave"] : ["join", "status", "leave"] },
             accountId: { type: "string", enum: ids },
             expectedDestination: { type: "string", description: "Internal command precondition. Omit for agent calls." } },
         } as AnyAgentTool["parameters"],

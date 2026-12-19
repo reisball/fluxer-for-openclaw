@@ -521,7 +521,8 @@ try {
       assert.match(hints, /reaction menus.*model.*think.*reasoning.*verbose.*when enabled/);
       assert.match(hints, /ask_user.*four options.*number reactions when possible.*If missing.*Reply.*option number/);
       assert.match(hints, /transcribe without posting.*Display is off by default.*voice notes and live speech.*quote, embed or text/);
-      assert.match(hints, /exec approvals.*authorized users.*offered choices.*👍 once.*♾️ always.*👎 deny.*\/approve <id> <decision>.*Never decide.*not confirmation.*execution separately/);
+      assert.match(hints, /exec approvals.*authorized users.*offered choices.*👍 once.*♾️ always.*👎 deny.*\/approve <id> <decision>.*Never decide.*not confirmation.*Approval is not execution.*actual exec result/);
+      assert.match(hints, /Where required.*mention the bot.*@Bot \/approve/);
       assert.match(hints, /Never use shell, nodes or talk_voice/);
       const voiceConfig = options => ({ ...cfg, channels: { [channel]: { accounts: { alpha, beta: {
         ...beta, voiceCall: { enabled: true, agentId: "fixture", communityId: guildId, channelId: "20",
@@ -535,6 +536,13 @@ try {
       assert.doesNotMatch(hintsFor(channel, both, "alpha"), optionalVoice);
       assert.doesNotMatch(hintsFor(channel, voiceConfig({ enabled: false, screenShare, microphone })), optionalVoice);
       assert.doesNotMatch(hintsFor(channel, both, "unknown"), optionalVoice);
+      assert.doesNotMatch(hintsFor(channel, voiceConfig({ agentId: "override", screenShare, microphone })), optionalVoice);
+      const unscoped = hintsFor(channel, both, null);
+      assert.match(unscoped, /Fluxer replies/);
+      assert.doesNotMatch(unscoped, optionalVoice);
+      const single = voiceConfig({ screenShare, microphone });
+      delete single.channels[channel].accounts.alpha;
+      assert.match(hintsFor(channel, single, null), /\/listen/);
       const screenOnly = hintsFor(channel, voiceConfig({ screenShare }));
       const micOnly = hintsFor(channel, voiceConfig({ microphone }));
       assert.match(screenOnly, /\/share/);
@@ -542,10 +550,10 @@ try {
       assert.doesNotMatch(screenOnly, /\/listen|in-call speech/);
       assert.doesNotMatch(micOnly, /\/share|\/unshare/);
       const voice = hintsFor(channel, both);
-      assert.match(voice, /explicit owner request.*fluxer_browser_share.*starting session.*join.*status.*leave.*\/join.*\/leave/);
+      assert.match(voice, /only agent fixture.*explicit owner request.*fluxer_browser_share.*starting session.*join.*status.*leave.*\/join.*\/leave.*plugin reload.*@Bot \/join/);
       assert.match(voice, /start .*\/share.*blank tab.*stop .*\/unshare.*video only.*Never share private/);
-      assert.match(voice, /configured speaker.*@Bot \/listen.*@Bot \/unlisten.*voice room chat.*reconnect.*track loss or replacement.*fresh opt-in/);
-      assert.match(voice, /live speech.*text .*voice note.*in-call speech.*text plus speech.*pauses.*new question or timeout/);
+      assert.match(voice, /configured speaker.*@Bot \/listen.*@Bot \/unlisten.*only the real bot mention and command.*voice room chat.*Leaving.*reconnect.*track loss or replacement.*fresh opt-in/);
+      assert.match(voice, /live speech.*text .*voice note.*in-call speech.*text plus speech.*pauses.*new question or timeout.*interruption settings cancel playback or ignore speech/);
       assert.match(hints, /join greetings.*automatic when enabled.*channel, DM or both/);
       assert.match(hints, /Markdown.*3900/);
       assert.match(hints, /media.*asVoice=true/);
@@ -554,7 +562,19 @@ try {
       assert.match(hints, /action=poll.*pollQuestion.*pollOption/);
       assert.match(hints, /action=read.*messageId.*poll, not chat history/);
       assert.match(hints, /list-pins.*pin.*unpin/);
-      assert.doesNotMatch(hintsFor("discord", both), /Fluxer|fluxerMentionUserIds|@Bot \/listen/);
+      // Test a registered second channel, not the empty result of a missing provider.
+      const promptRegistry = createEmptyPluginRegistry();
+      promptRegistry.channels.push(...registry.channels, { pluginId: "discord", source: "fixture", plugin: {
+        id: "discord", meta: { id: "discord", label: "Discord" }, capabilities: { chatTypes: ["channel"] },
+        agentPrompt: { messageToolHints: () => ["Other channel fixture"] },
+      } });
+      setActivePluginRegistry(promptRegistry, "prompt-fixture");
+      try {
+        assert.equal(hintsFor("discord", both), "Other channel fixture");
+        assert.equal(hintsFor(channel, both), voice);
+      } finally {
+        setActivePluginRegistry(registry, "fluxer-fixture");
+      }
 
       // The global owner list names the provider before the Fluxer account.
       // An account key can also be the name of another provider.
