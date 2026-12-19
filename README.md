@@ -31,12 +31,13 @@
 💬 **[Replies and progress](docs/behavior.md)** — Link replies, include quoted messages and show live progress while an agent works.<br>
 ⚡ **[Commands](docs/commands.md)** — Start a new session, stop a turn, check status or switch models. [Optional reaction menus](docs/commands.md#reaction-menus) work in community channels and one-to-one DMs.<br>
 🎙️ **[Files and voice](docs/media.md)** — Exchange attachments, transcribe voice notes and reply with voice notes.<br>
-🧩 **[Community tools](docs/messaging.md)** — Mention users, react, send stickers, manage pins and create or read polls.<br>
+🧩 **[Community tools](docs/messaging.md)** — Mention users, react, send stickers, manage pins and create or read polls.
+
+*These three experimental features are off by default.*
+
 🖥️ **[Screen sharing](docs/media.md#share-a-new-browser-tab-in-a-voice-channel) (Experimental)** — Share a dedicated browser tab in a voice channel without streaming tab audio.<br>
 🎤 **[Live microphone input](docs/media.md#experimental-live-microphone-input-one-speaker) (Experimental)** — Let one authorized speaker talk to the agent using `/listen` and stop with `/unlisten`.<br>
 🔊 **[Spoken replies](docs/media.md#replies-to-live-speech) (Experimental)** — Hear the agent answer in the voice channel. By default, playback pauses when someone speaks.
-
-These three experimental features are off by default. Ordinary voice notes are unaffected.
 
 <a name="requirements"></a>
 
