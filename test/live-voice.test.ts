@@ -240,7 +240,11 @@ test("native LiveKit reader preserves 10ms mono PCM from a local audio source", 
   const track = rtc.LocalAudioTrack.createAudioTrack("fixture", source);
   const reader = new rtc.AudioStream(track, { sampleRate: 48000, numChannels: 1, frameSizeMs: 10 }).getReader();
   try {
-    for (let i = 0; i < 8; i++) await source.captureFrame(new rtc.AudioFrame(frame(1234 + i), 48000, 1, 480));
+    // Feed the fixture in one capture: eight separate async writes can
+    // underrun the real-time source when the test worker is descheduled.
+    const input = new Int16Array(8 * 480);
+    for (let i = 0; i < 8; i++) input.set(frame(1234 + i), i * 480);
+    await source.captureFrame(new rtc.AudioFrame(input, 48000, 1, input.length));
     // The local source clocks silence between reader creation and first capture.
     for (let received = 0, count = 0; received < 8; count++) {
       assert.ok(count < 108, "missing PCM sequence");
