@@ -2,6 +2,14 @@
 
 ## 0.5.0 — 2026-12-19
 
+### Highlights
+
+Voice calls, screen sharing and microphone input are experimental and off by default. Enable each separately. Configure the destination and agent under the account’s `voiceCall` settings.
+
+- Owners can [share a dedicated browser tab](docs/media.md#share-a-new-browser-tab-in-a-voice-channel) without tab audio. By default, sharing stops ten seconds after the last person leaves (#103).
+- One approved speaker can [enable live microphone input](docs/media.md#experimental-live-microphone-input-one-speaker) with `/listen` for the current connection and stop with `/unlisten`. Joining alone does not start recording. The bot waits 1.5 seconds after speech stops by default. Live transcripts are independent of voice notes (#272).
+- [Reply to live speech](docs/media.md#replies-to-live-speech) with text (default), a voice note, in-call speech or both text and speech. Spoken replies require OpenClaw speech synthesis and FFmpeg. In-call playback pauses by default when someone speaks; you can also cancel it or ignore interruptions (#272).
+
 ### Breaking changes: migrate before upgrading
 
 **Configuration V2 requires a manual migration, even for one bot.** Back up your configuration and update it together with the plugin. Old paths are rejected; there are no aliases or automatic conversions. Follow the [migration guide from v0.4.0](docs/migration.md) before enabling delivery (#272).
@@ -17,14 +25,6 @@
 - Click number reactions under [command menus](docs/commands.md#reaction-menus). You can still add a number manually if the bot cannot (#255).
 - Respond to [forwarded exec approvals](docs/approvals.md#respond-to-a-request) with the offered 👍, ♾️ or 👎 reactions on OpenClaw 2026.12.7 or newer. The existing `/approve` commands remain available (#256).
 - Format [voice note transcripts](docs/media.md#use-voice-notes-and-transcripts) as a block quote (default), an embed or plain text. Transcript visibility and reply linking remain separate choices (#272).
-
-### Experimental: voice channels and screen sharing
-
-Calls, screen sharing and microphone input are separate opt-ins, all off by default. Configure the destination and agent under the account’s `voiceCall` settings.
-
-- Owners can [share a dedicated browser tab](docs/media.md#share-a-new-browser-tab-in-a-voice-channel) without tab audio. By default, sharing stops ten seconds after the last person leaves (#103).
-- One approved speaker can [enable live microphone input](docs/media.md#experimental-live-microphone-input-one-speaker) with `/listen` for the current connection and stop with `/unlisten`. Joining alone does not start recording. The bot waits 1.5 seconds after speech stops by default. Live transcripts are independent of voice notes (#272).
-- [Reply to live speech](docs/media.md#replies-to-live-speech) with text (default), a voice note, in-call speech or both text and speech. Spoken replies require OpenClaw speech synthesis and FFmpeg. In-call playback pauses by default when someone speaks; you can also cancel it or ignore interruptions (#272).
 
 ## 0.4.0 — 2026-12-17
 
