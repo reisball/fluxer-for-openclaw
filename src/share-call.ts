@@ -1,3 +1,5 @@
+import { acceptsChannel, acceptsCommunity, configurationError, isId, type Account } from "./channel.ts";
+import type { Listen } from "./live-voice.ts";
 import { watchAudience, type IsHuman } from "./share-audience.ts";
 import type { VoiceBehavior } from "./behavior.ts";
 import { randomUUID } from "node:crypto";
@@ -6,12 +8,36 @@ import type { WebSocketManager } from "@fluxerjs/ws";
 import { untilAborted } from "./abortable-wait.ts";
 
 export type ShareConfig = {
-  enabled: true; agentId: string; guildId: string; channelId: string; mediaOrigin: string;
+  agentId: string; guildId: string; channelId: string; mediaOrigin: string;
+  screenShare: boolean; liveSpeakerId?: string;
 };
+
+// Pin the destination and both media grants by value, not by reference to
+// mutable configuration. Sender filters govern messages, not joining a call.
+export function callSettings(account: Account, agentId: string | undefined): ShareConfig | undefined {
+  const value = account.voiceCall;
+  // Destination conflicts disable calls without taking unrelated text channels offline.
+  if (!account.enabled || value?.enabled !== true || configurationError(account) ||
+      !agentId || value.agentId !== agentId || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(agentId) ||
+      (account.agentId !== undefined && account.agentId !== agentId) ||
+      !value.communityId || !acceptsCommunity(account, value.communityId) ||
+      !value.channelId || !acceptsChannel(account, value.channelId) ||
+      typeof value.mediaOrigin !== "string" || !value.mediaOrigin.startsWith("wss://") ||
+      !URL.canParse(value.mediaOrigin) || new URL(value.mediaOrigin).origin !== value.mediaOrigin) return;
+  const mic = value.microphone;
+  const users = mic?.allowFrom;
+  if (mic?.enabled === true && (!Array.isArray(users) || users.length !== 1 || !isId(users[0]))) return;
+  const liveSpeakerId = mic?.enabled === true ? users?.[0] : undefined;
+  return { agentId, guildId: value.communityId, channelId: value.channelId, mediaOrigin: value.mediaOrigin,
+    screenShare: value.screenShare?.enabled === true, liveSpeakerId };
+}
+
 export type Check = () => void;
 export type Capture = { targetId: string; take(): Buffer | undefined; close(): void };
 export type Video = { frame(jpeg: Buffer | undefined, check: Check): Promise<void>; close(): Promise<void> };
 export type Media = {
+  listen?: Listen;
+  play?: import("./live-playback.ts").Play;
   connect(url: string, token: string): Promise<void>;
   watchParticipants(update: (ids: Iterable<string>) => void): () => void;
   publish(): Promise<Video>;
@@ -23,6 +49,7 @@ export type Bridge = {
 };
 
 type Voice = { connection_id: string; token: string; endpoint: string; p2p?: boolean; e2ee_key?: string; shard?: unknown };
+class UnmuteRefused extends Error {}
 type Phase = "join" | "connect" | "joined" | "publish" | "announce" | "sharing" | "stop" | "leave" | "closed";
 
 // Own exactly one voice connection, never the account WebSocket or the process-wide RTC runtime.
@@ -41,6 +68,8 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
   let pending: ReturnType<typeof Promise.withResolvers<Voice | undefined>> | undefined;
   let media: Media | undefined, video: Video | undefined, capture: Capture | undefined;
   let stream: AbortController | undefined;
+  let speech: AbortController | undefined;
+  let muted = true, switchingMute = false;
   let disconnected = false, joinSent = false, busy = false;
   let closing: Promise<boolean> | undefined;
   const current = () => !disconnected && !lifetime.aborted && gateway.getShard(0) === shard && shard.session === session;
@@ -52,6 +81,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
   let unwatch: (() => void) | undefined;
   const audience = watchAudience(bot, policy, isHuman, signal, shouldLeave => {
     if (shouldLeave) void leave();
+    else if (speech) speech.abort(); // stop video immediately after remute
     else void call.run("stop", check).catch(fail);
   });
   function fail() { void leave(); }
@@ -62,6 +92,12 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     if (t === "READY" || t === "RESUMED") return lost();
     if (!d) return;
     if (t === "VOICE_STATE_ACK" && mutation && d.mutation_id === mutation && d.error_code) {
+      // An explicit rejection leaves the previous mute state intact. Keep the
+      // consent signal live so delivery can report the failure to the sender.
+      if (switchingMute && !muted && pending && !closing) {
+        muted = true;
+        return pending.reject(new UnmuteRefused("Voice unmute refused"));
+      }
       pending?.reject(new Error("Voice request refused"));
       return fail();
     }
@@ -83,7 +119,13 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       if (d.channel_id === null) pending?.resolve(undefined);
       return;
     }
-    if (d.channel_id !== channelId || d.self_mute !== true || d.self_video || d.p2p || d.suppress) return fail();
+    if (d.channel_id !== channelId || (d.self_mute !== muted && !switchingMute) || d.self_video || d.p2p || d.suppress) return fail();
+    if (!muted && d.mute) return fail();
+    if (switchingMute) {
+      if (!!d.self_stream !== (phase === "sharing")) return fail();
+      if (d.self_mute === muted) pending?.resolve(undefined);
+      return;
+    }
     if (phase === "announce" && d.self_stream === true) {
       phase = "sharing";
       pending?.resolve(undefined);
@@ -124,7 +166,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     shard!.send({ op: 4, d: {
       guild_id: guildId, channel_id: leaving ? null : channelId, mutation_id: mutation,
       ...(connection ? { connection_id: connection } : {}),
-      self_mute: true, self_deaf: false, self_video: false, self_stream: sharing,
+      self_mute: leaving || muted, self_deaf: false, self_video: false, self_stream: sharing,
     } });
   }
   async function join(guard: Check) {
@@ -143,7 +185,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       if (signal.aborted) await room.disconnect();
     });
     guard();
-    if (policy.stopShareWhenAlone !== false || policy.leaveWhenAlone) {
+    if ((config.screenShare && policy.stopShareWhenAlone !== false) || policy.leaveWhenAlone) {
       unwatch = room.watchParticipants(audience.participants);
     }
     phase = "joined";
@@ -216,10 +258,74 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
   const watch = setInterval(() => { try { check(); } catch { fail(); } }, 1000);
   const limit = setTimeout(fail, 30 * 60_000);
 
+  // Share and mute requests use one gateway mutation slot. Preserve video
+  // state during speech and never leave the bot unmuted after an error.
+  async function setMuted(value: boolean) {
+    switchingMute = true;
+    muted = value;
+    try {
+      await exchange(phase, () => { check(); send(phase === "sharing"); });
+    } catch (error) {
+      if (error instanceof UnmuteRefused) throw error;
+      fail();
+      // eslint-disable-next-line preserve-caught-error -- Do not propagate private gateway diagnostics into reply delivery.
+      throw new Error("Voice mute change unconfirmed");
+    } finally {
+      switchingMute = false;
+    }
+  }
   const call = {
+    async play(pcm: Buffer, consent: AbortSignal, policy?: import("./live-floor.ts").PlaybackPolicy) {
+      check();
+      consent.throwIfAborted();
+      if (!media?.play || busy || closing || (phase !== "joined" && phase !== "sharing")) {
+        throw new Error("Live playback unavailable");
+      }
+      busy = true;
+      // Each genuine resume gets a fresh playout budget; many brief pauses
+      // must not exhaust the stuck-transport watchdog and tear down the call.
+      const watchdog = new AbortController();
+      const timeout = watchdog.signal;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const stopVideo = new AbortController();
+      speech = stopVideo;
+      const active = AbortSignal.any([signal, consent, timeout, stopVideo.signal]);
+      try {
+        await setMuted(false);
+        check();
+        active.throwIfAborted();
+        // The gateway unmute exchange has its own deadline. Don't charge it
+        // against the media/subscription budget or a legitimate floor wait.
+        timer = setTimeout(() => watchdog.abort(),
+          Math.ceil(pcm.length / 48) + deadline + (policy?.timeoutMs ?? 15000));
+        const player = media.play;
+        const result = await untilAborted(AbortSignal.any([signal, timeout]), () =>
+          player(pcm, active, policy && { ...policy, resumed: () => { if (!active.aborted) timer?.refresh(); } }));
+        active.throwIfAborted();
+        return result;
+      } finally {
+        try {
+          clearTimeout(timer);
+          if (timeout.aborted) fail();
+          if (!signal.aborted && !muted) await setMuted(true);
+        } finally {
+          speech = undefined;
+          busy = false;
+          if (stopVideo.signal.aborted && !signal.aborted) void call.run("stop", check).catch(fail);
+        }
+      }
+    },
+    listen: ((userId, consent, emit, failed, options) => {
+      check();
+      if (!media?.listen || userId === bot || config.liveSpeakerId !== userId ||
+          (phase !== "joined" && phase !== "sharing")) throw new Error("Live voice unavailable");
+      media.listen(userId, AbortSignal.any([signal, consent]), emit, failed, options);
+    }) satisfies Listen,
+    signal,
     status: () => ({ phase: closing ? "leaving" : phase, targetId: capture?.targetId }),
     leave,
     async run(action: "join" | "start" | "stop", assertCurrent: Check, abort?: AbortSignal) {
+      if (action === "start" && config.screenShare !== true) throw new Error("Screen sharing disabled");
       if (busy || closing || (action === "join" && phase !== "join") ||
           (action === "stop" && phase !== "sharing") ||
           (action === "start" && phase !== "joined" && phase !== "join")) throw new Error("Invalid voice transition");

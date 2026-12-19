@@ -11,8 +11,8 @@ import { nativeWav } from "../test/fixtures/voice.ts";
 const [staged, stateDir] = process.argv.slice(2);
 process.env.OPENCLAW_STATE_DIR = stateDir;
 process.env.OPENCLAW_CONFIG_PATH = join(stateDir, "openclaw.json");
-// A flat-mode fallback may be present, but must never authenticate a named account.
-process.env.FLUXER_BOT_TOKEN = "fixture-flat-token";
+// An unrelated environment token may be present, but must never authenticate a named account.
+process.env.FLUXER_BOT_TOKEN = "fixture-unbound-token";
 const sdkPath = join(staged, "node_modules/openclaw");
 const sdk = name => import(pathToFileURL(join(sdkPath, "dist/plugin-sdk", name + ".js")));
 const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8"));
@@ -35,9 +35,16 @@ const channel = "fluxer-for-openclaw";
 const origin = "https://multi.fluxer.invalid";
 const gateway = "wss://multi.fluxer.invalid/ws";
 const guildId = "30";
-const alpha = { enabled: true, origin, behavior: { ackReactionScope: "group-all", ackReaction: "🌌" }, guildIds: [guildId, "31"], token: "fixture-alpha-token" };
-const beta = { enabled: true, directory: { channels: true }, linkPreview: false, origin, guildId, token: "fixture-beta-token", agentId: "fixture", requireMention: true,
-  channelAllowFrom: { "20": ["40"] }, replyToMode: "off", voiceMediaLoadTimeoutSeconds: 46,
+const alpha = {
+  enabled: true, origin, token: "fixture-alpha-token", access: { communityIds: [guildId, "31"] },
+  behavior: { requireMention: false, reactions: { acknowledgement: { scope: "group-all", emoji: "🌌" } } },
+};
+const beta = {
+  enabled: true, origin, token: "fixture-beta-token", agentId: "fixture",
+  directory: { channels: true }, outbound: { linkPreview: false },
+  access: { communityIds: [guildId], channelAllowFrom: { "20": ["40"] } },
+  behavior: { requireMention: true, messages: { replyToMode: "off", linkPreview: false } },
+  attachments: { voice: { loadTimeoutSeconds: 46 } },
 };
 const cfg = {
   channels: { [channel]: { accounts: { alpha, beta } } },
@@ -52,10 +59,11 @@ const cfg = {
   ],
   logging: { file: join(stateDir, "fixture.log") },
 };
-const legacyCfg = {
+const solo = { enabled: true, origin, token: "fixture-solo-token", access: { communityIds: [guildId] }, agentId: "fixture" };
+const soloCfg = {
   ...cfg,
-  channels: { [channel]: { enabled: true, origin, guildId, agentId: "fixture" } },
-  bindings: [{ agentId: "fixture", match: { channel, accountId: "default" } }],
+  channels: { [channel]: { accounts: { solo } } },
+  bindings: [{ agentId: "fixture", match: { channel, accountId: "solo" } }],
 };
 await writeFile(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify(cfg));
 
@@ -185,6 +193,14 @@ assert.deepEqual(plugin.config.listAccountIds(cfg).sort(), ["alpha", "beta"]);
 const resolve = (accountId, config = cfg) => plugin.config.resolveAccount(config, accountId);
 const configured = (account) => plugin.config.isConfigured(account, cfg);
 const enabled = (account) => plugin.config.isEnabled(account, cfg);
+assert.deepEqual(plugin.config.listAccountIds({}), []);
+assert.equal(plugin.config.defaultAccountId({}), "default");
+assert.equal(plugin.config.defaultAccountId(cfg), "default");
+assert.equal(plugin.config.defaultAccountId(soloCfg), "solo");
+assert.equal(resolve(undefined, soloCfg).accountId, "solo");
+for (const account of [resolve(undefined, {}), resolve(undefined), resolve("default", soloCfg), resolve("absent", soloCfg)]) {
+  assert.ok(!enabled(account) && !configured(account));
+}
 for (const [id, raw] of Object.entries({ alpha, beta })) {
   const account = resolve(id);
   assert.equal(account.accountId, id);
@@ -280,7 +296,7 @@ async function waitFor(predicate, message) {
 async function checkNativeStop() {
   const channelsHandlers = await bind("channels", "channelsHandlers");
   const namedOnly = { ...cfg, channels: { [channel]: { accounts: { beta } } } };
-  for (const [config, expected] of [[namedOnly, "beta"], [legacyCfg, "default"]]) {
+  for (const [config, expected] of [[namedOnly, "beta"], [soloCfg, "solo"]]) {
     const stopped = [];
     const responses = [];
     await channelsHandlers["channels.stop"]({
@@ -301,43 +317,41 @@ async function checkNativeDelivery() {
   const resolveDeliveryTarget = await bind("delivery-target", "resolveDeliveryTarget");
   const resolveAgentDeliveryPlanWithSessionRoute = await bind("agent-delivery", "resolveAgentDeliveryPlanWithSessionRoute");
   const commitConfirmedVisibleMessage = await bind("delivery-queue-recovery", "commitConfirmedVisibleMessage");
-  const legacyToken = process.env.FLUXER_BOT_TOKEN;
-  bots.set(legacyToken, { accountId: "default", botId: "92" });
-  const runningLegacy = start("default", legacyCfg);
+  bots.set(solo.token, { accountId: "solo", botId: "92" });
+  const runningSolo = start("solo", soloCfg);
   try {
-    await waitFor(() => sockets.has("default"), "Legacy account must identify before READY");
-    sockets.get("default").ready();
-    await waitFor(() => runningLegacy.status.connected, "Legacy account must be connected");
+    await waitFor(() => sockets.has("solo"), "Sole account must identify before READY");
+    sockets.get("solo").ready();
+    await waitFor(() => runningSolo.status.connected, "Sole account must be connected");
     const sessionContext = { usedSharedMainFallback: false };
-    // A flat account uses exactly the group scope of its matching binding,
-    // not necessarily the global groupScope. Exercise both real planners.
-    for (const [match, global, bound, expected, guildFilter = { guildId }] of [
+    // Check native binding scope independently from the account-isolated
+    // session key used by both planners, even when only one bot exists.
+    for (const [match, global, bound, expected, communityIds = [guildId]] of [
       [{ peer: { kind: "channel", id: "20" } }, "per-group", "main", "main"],
       [{}, "main", "per-group", channel + ":channel:20"],
       [{ guildId }, "per-group", "main", "main"],
-      [{ guildId }, "per-group", "main", "main", { guildIds: [guildId] }],
-      [{ guildId }, "per-group", "main", channel + ":channel:20", { guildIds: [guildId, "31"] }],
+      [{ guildId }, "per-group", "main", channel + ":channel:20", [guildId, "31"]],
     ]) {
       const scoped = {
-        ...legacyCfg, channels: { [channel]: { enabled: true, origin, ...guildFilter } },
+        ...soloCfg, channels: { [channel]: { accounts: { solo: { ...solo, access: { communityIds } } } } },
         session: { groupScope: global },
-        bindings: [{ agentId: "fixture", match: { channel, accountId: "default", ...match },
+        bindings: [{ agentId: "fixture", match: { channel, accountId: "solo", ...match },
           session: { groupScope: bound } }],
       };
-      const knownRoute = resolveAgentRoute({ cfg: scoped, channel, accountId: "default",
-        guildId: guildFilter.guildIds?.length > 1 ? undefined : guildId, peer: { kind: "channel", id: "20" } });
+      const knownRoute = resolveAgentRoute({ cfg: scoped, channel, accountId: "solo",
+        guildId: communityIds.length > 1 ? undefined : guildId, peer: { kind: "channel", id: "20" } });
       assert.equal(knownRoute.sessionKey, "agent:fixture:" + expected);
+      const isolatedKey = "agent:fixture:" + channel + ":channel:solo-20";
       const cron = await resolveDeliveryTarget(scoped, "fixture", { channel, to: "20" }, { sessionContext });
       const agent = await resolveAgentDeliveryPlanWithSessionRoute({
         cfg: scoped, agentId: "fixture", requestedChannel: channel, explicitTo: "20", wantsDelivery: true,
       });
-      assert.equal(cron.sessionRoute?.sessionKey, knownRoute.sessionKey, "Cron must use the binding scope for known destination facts");
-      assert.equal(agent.resolvedSessionKey, knownRoute.sessionKey, "Agent must use the binding scope for known destination facts");
+      assert.equal(cron.sessionRoute?.sessionKey, isolatedKey, "Cron must isolate the named bot");
+      assert.equal(agent.resolvedSessionKey, isolatedKey, "Agent delivery must isolate the named bot");
     }
-    for (const [config, accountId] of [[cfg, "alpha"], [cfg, "beta"], [legacyCfg, undefined]]) {
-      const bot = accountId ?? "default";
-      // Preserve the channel session used by the single-account plugin's native cron.
-      const sessionKey = "agent:fixture:" + channel + ":channel:" + (accountId ? accountId + "-" : "") + "20";
+    for (const [config, accountId] of [[cfg, "alpha"], [cfg, "beta"], [soloCfg, undefined]]) {
+      const bot = accountId ?? "solo";
+      const sessionKey = "agent:fixture:" + channel + ":channel:" + bot + "-20";
       for (const to of ["20", channel + ":20"]) {
         const label = bot + " " + to;
         const cron = await resolveDeliveryTarget(config, "fixture", {
@@ -368,21 +382,21 @@ async function checkNativeDelivery() {
           assert.equal(posts.length, before + 1, text + " must post exactly once");
           const { accountId: postedAccount, target, fields } = posts.at(-1);
           assert.deepEqual([postedAccount, target, fields.content], [bot, "20", text]);
-          if (path === "cron" && bot === "default") {
+          if (path === "cron" && bot === "solo") {
             const recorded = await commitConfirmedVisibleMessage({
               config, channel, to: destination, accountId: selectedAccount, route: cron.sessionRoute,
-              payload: { text }, deliveryId: "legacy-cron-" + to, payloadIndex: 0,
+              payload: { text }, deliveryId: "solo-cron-" + to, payloadIndex: 0,
             });
-            assert.ok(recorded.ok && !recorded.skipped, "Legacy cron delivery must be recorded: " + JSON.stringify(recorded));
+            assert.ok(recorded.ok && !recorded.skipped, "Single-account cron delivery must be recorded: " + JSON.stringify(recorded));
           }
         }
       }
     }
-    console.log("OpenClaw " + version + " native cron and agent --deliver planners preserved legacy/named session routing and delivered through the expected bot");
+    console.log("OpenClaw " + version + " native cron and agent --deliver planners preserved single/multi-account session routing and delivered through the expected bot");
   } finally {
-    runningLegacy.abort.abort();
-    await runningLegacy.task;
-    bots.delete(legacyToken);
+    runningSolo.abort.abort();
+    await runningSolo.task;
+    bots.delete(solo.token);
   }
 }
 
@@ -501,7 +515,7 @@ try {
       assert.match(hints, /DMs only `send`/);
       assert.match(hints, /replyToMode.*automatic links/);
       assert.match(hints, /current DM.*replyTo.*triggering message/);
-      assert.match(hints, /user:<ID>.*outboundDmRecipients.*without `replyTo` or a thread/);
+      assert.match(hints, /user:<ID>.*dm\.outboundRecipients.*without `replyTo` or a thread/);
       assert.match(hints, /directory is enabled.*#channel.*Community\/#channel.*@username.*ask if ambiguous/);
       assert.match(hints, /reaction menus.*model.*think.*reasoning.*verbose.*when enabled/);
       assert.match(hints, /voice channels.*fluxer_browser_share.*join.*start.*status.*stop.*leave/);
@@ -613,7 +627,7 @@ try {
           await assert.rejects(sendStickers(ids), /sticker ID/);
         }
         await assert.rejects(sendStickers(["1"], { accountId: "unknown" }));
-        const channelRestricted = { channels: { [channel]: { accounts: { beta: { ...beta, channelId: "21" } } } } };
+        const channelRestricted = { channels: { [channel]: { accounts: { beta: { ...beta, access: { ...beta.access, channelIds: ["21"] } } } } } };
         await assert.rejects(sendStickers(["1"], { cfg: channelRestricted }), /outside configured channel/);
         await assert.rejects(sendStickers(["1"], { params: { target: "23", stickerId: ["1"] },
           toolContext: { ...ctx.toolContext, currentChannelId: "23" } }), /allowed community/);
@@ -653,7 +667,7 @@ try {
         await assert.rejects(react({ target: "21", emoji: "✅" }), /exact current conversation and account/);
         await assert.rejects(react({ emoji: "✅" }, { requesterAccountId: "alpha" }), /exact current conversation and account/);
         await assert.rejects(react({ emoji: "✅" }, { requesterAccountId: "missing", accountId: "missing" }));
-        const restricted = { channels: { [channel]: { accounts: { beta: { ...beta, channelId: "21" } } } } };
+        const restricted = { channels: { [channel]: { accounts: { beta: { ...beta, access: { ...beta.access, channelIds: ["21"] } } } } } };
         await assert.rejects(react({ emoji: "✅" }, { cfg: restricted }), /outside configured channel/);
         await assert.rejects(react({ target: "23", emoji: "✅" },
           { toolContext: { ...ctx.toolContext, currentChannelId: "23" } }), /allowed community/);

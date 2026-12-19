@@ -45,77 +45,94 @@ try {
   assert.equal(pkg.openclaw.channel.selectionLabel, displayName);
   assert.equal(pkg.openclaw.channel.docsPath, "/channels/fluxer-for-openclaw");
   assert.deepEqual(pkg.openclaw.extensions, ["./dist/index.js"]);
+  assert.equal(pkg.openclaw.channel.doctorCapabilities.dmAllowFromMode, "nestedOnly");
   const cfg = manifest.channelConfigs[channelId];
   assert.equal(cfg.schema.additionalProperties, false);
-  assert.deepEqual(cfg.schema.allOf[0].then.required, ["origin", "agentId"]);
-  const { accounts, ...legacyFields } = cfg.schema.properties;
-  const { token, ...namedFields } = accounts.additionalProperties.properties;
-  assert.deepEqual(namedFields, legacyFields);
-  assert.ok(token && cfg.uiHints["accounts.*.token"].sensitive);
-  assert.deepEqual(accounts.additionalProperties.allOf[0].then.required, ["origin", "token"]);
-  assert.deepEqual(accounts.additionalProperties.allOf.slice(1), cfg.schema.allOf.slice(1));
+  assert.deepEqual(Object.keys(cfg.schema.properties).sort(), ["accounts", "behavior", "dm", "enabled"]);
+  const { accounts, behavior, dm } = cfg.schema.properties;
+  const account = accounts.additionalProperties;
+  assert.equal(account.additionalProperties, false);
+  assert.deepEqual(account.allOf[0].then.required, ["origin", "token"]);
+  const fields = account.properties;
+  assert.ok(fields.token && cfg.uiHints["accounts.*.token"].sensitive);
+  assert.deepEqual(fields.behavior, behavior);
+  assert.doesNotMatch(JSON.stringify(behavior), /"default":/);
+  const { requireMention, voiceCall, ...dmFields } = behavior.properties;
+  assert.deepEqual(requireMention, { type: "boolean" });
+  assert.deepEqual(dm, {
+    type: "object", additionalProperties: false,
+    properties: { behavior: { type: "object", additionalProperties: false, properties: dmFields } },
+  });
+  const direct = fields.dm.properties;
+  assert.deepEqual(direct.behavior, dm.properties.behavior);
   const exactId = { type: "string", pattern: "^[1-9][0-9]{0,19}$" };
   const idList = { type: "array", items: exactId };
-  assert.deepEqual(cfg.schema.properties.guildId, exactId);
-  assert.deepEqual(cfg.schema.properties.guildIds, idList);
-  assert.deepEqual(cfg.schema.properties.outboundDmRecipients, idList);
-  assert.deepEqual(cfg.schema.properties.channelAllowFrom, {
+  const access = fields.access.properties;
+  assert.deepEqual(access.communityIds, idList);
+  assert.deepEqual(access.channelIds, { ...idList, maxItems: 256 });
+  assert.deepEqual(direct.outboundRecipients, idList);
+  assert.deepEqual(access.channelAllowFrom, {
     type: "object", propertyNames: { pattern: exactId.pattern }, additionalProperties: idList,
   });
-  assert.deepEqual(cfg.schema.allOf[1], { not: { required: ["channelId", "channels"] } });
-  assert.ok(cfg.uiHints.guildIds.help && cfg.uiHints.channelAllowFrom.help);
-  assert.ok(Object.hasOwn(cfg.uiHints, "botAllowFrom"));
-  assert.deepEqual(cfg.schema.properties.dmPolicy, {
+  assert.deepEqual(access.bots.properties.allowFrom, { ...idList, maxItems: 256, uniqueItems: true });
+  assert.deepEqual(direct.policy, {
     type: "string", enum: ["disabled", "pairing", "allowlist", "open"], default: "disabled",
   });
-  const allowFrom = cfg.schema.properties.allowFrom;
-  assert.equal(allowFrom.type, "array");
-  assert.equal(allowFrom.items.type, "string");
-  const allowEntry = new RegExp(allowFrom.items.pattern);
+  assert.equal(direct.allowFrom.type, "array");
+  assert.equal(direct.allowFrom.items.type, "string");
+  const allowEntry = new RegExp(direct.allowFrom.items.pattern);
   assert.ok(allowEntry.test("*") && allowEntry.test("12345") && !allowEntry.test("someone"));
-  assert.ok(cfg.uiHints.dmPolicy.help && cfg.uiHints.allowFrom.help);
-  assert.ok(Object.hasOwn(cfg.schema.properties, "requireMention"));
-  assert.ok(!Object.hasOwn(cfg.schema.properties, "token"));
-  assert.deepEqual(cfg.schema.properties.replyToMode, {
+  const { messages, streaming, statusCard, reactionMenus, voiceNote, reactions } = dmFields;
+  assert.deepEqual(messages.properties.replyToMode, {
     type: "string", enum: ["off", "first", "all"],
   });
-  const { requireMention, voice, ...dmFields } = legacyFields.behavior.properties;
-  assert.deepEqual(voice, {
+  assert.deepEqual(messages.properties.linkPreview, { type: "boolean" });
+  assert.deepEqual(messages.properties.includeReplyContext, { type: "boolean" });
+  assert.deepEqual(fields.outbound.properties.linkPreview, { type: "boolean", default: true });
+  const transcriptStyle = { type: "string", enum: ["embed", "quote", "text"] };
+  assert.deepEqual(voiceNote.properties, {
+    transcriptStyle, showTranscript: { type: "boolean" }, transcriptReply: { type: "boolean" },
+    includeFinalText: { type: "boolean" },
+  });
+  assert.deepEqual(voiceCall, {
     type: "object", additionalProperties: false,
     properties: {
       stopShareWhenAlone: { type: "boolean" }, leaveWhenAlone: { type: "boolean" },
       aloneTimeoutSeconds: { type: "integer", minimum: 0, maximum: 3600 },
+      input: { type: "object", additionalProperties: false, properties: {
+        transcriptStyle, showTranscript: { type: "boolean" },
+        endSilenceMs: { type: "integer", minimum: 0, maximum: 10000 },
+      } },
+      output: { type: "object", additionalProperties: false, properties: {
+        mode: { type: "string", enum: ["text", "voiceNote", "call", "textAndCall"] },
+        interruption: { type: "string", enum: ["ignore", "pause", "cancel"] },
+        resumeSilenceMs: { type: "integer", minimum: 0, maximum: 60000 },
+        resumeTimeoutSeconds: { type: "integer", minimum: 1, maximum: 300 },
+      } },
     },
   });
-  assert.deepEqual(legacyFields.dm, {
-    type: "object", additionalProperties: false,
-    properties: { behavior: { type: "object", additionalProperties: false, properties: dmFields } },
-  });
-  assert.deepEqual(legacyFields.linkPreview, { type: "boolean", default: true });
-  for (const key of ["linkPreview", "accounts.*.linkPreview"]) {
-    assert.ok(cfg.uiHints[key].label && cfg.uiHints[key].help);
-  }
-  assert.deepEqual(cfg.schema.properties.includeReplyContext, { type: "boolean", default: false });
-  assert.ok(cfg.uiHints.replyToMode.help && cfg.uiHints.includeReplyContext.help);
-  assert.deepEqual(legacyFields.voiceMediaLoadTimeoutSeconds, {
+  const attachments = fields.attachments.properties;
+  assert.deepEqual(attachments.voice.properties.loadTimeoutSeconds, {
     type: "integer", minimum: 1, maximum: 2147483, default: 15,
   });
-  assert.deepEqual(namedFields.voiceMediaLoadTimeoutSeconds, legacyFields.voiceMediaLoadTimeoutSeconds);
-  for (const key of ["voiceMediaLoadTimeoutSeconds", "accounts.*.voiceMediaLoadTimeoutSeconds"]) {
-    assert.ok(cfg.uiHints[key].label && cfg.uiHints[key].help);
+  assert.ok(cfg.uiHints["accounts.*.access.bots.allowFrom"].label);
+  for (const key of ["accounts.*.access.communityIds", "accounts.*.access.channelIds",
+    "accounts.*.access.channelAllowFrom",
+    "accounts.*.dm.policy", "accounts.*.dm.allowFrom", "accounts.*.outbound.linkPreview",
+    "accounts.*.attachments.voice.loadTimeoutSeconds", "behavior.messages.linkPreview",
+    "behavior.messages.replyToMode", "behavior.messages.includeReplyContext",
+    "behavior.voiceNote.showTranscript", "behavior.voiceNote.transcriptReply"]) {
+    assert.ok(cfg.uiHints[key]?.label && cfg.uiHints[key].help, key);
   }
   assert.match(read("docs/setup.md"), /\]\(diagnostics\.md#/);
-  assert.match(read("docs/media.md"), /`voiceMediaLoadTimeoutSeconds`/);
-  assert.deepEqual(cfg.schema.properties.showVoiceTranscript, { type: "boolean", default: false });
-  assert.ok(cfg.uiHints.showVoiceTranscript.label && cfg.uiHints.showVoiceTranscript.help);
-  assert.deepEqual(cfg.schema.properties.voiceTranscriptReply, { type: "boolean", default: false });
-  assert.ok(cfg.uiHints.voiceTranscriptReply.label && cfg.uiHints.voiceTranscriptReply.help);
-  const { streaming, fluxer, statusReactions } = dmFields;
-  for (const key of ["streaming", "fluxer", "toolProgressMessages"]) {
-    assert.ok(!Object.hasOwn(legacyFields, key), key);
+  assert.match(read("docs/media.md"), /attachments\.voice\.loadTimeoutSeconds/);
+  for (const key of ["streaming", "fluxer", "toolProgressMessages", "guildId", "guildIds",
+    "channelId", "channels", "dmPolicy", "allowFrom", "linkPreview", "requireMention"]) {
+    assert.ok(!Object.hasOwn(fields, key), key);
   }
   assert.ok(!Object.hasOwn(dmFields, "toolProgressMessages"));
-  assert.doesNotMatch(JSON.stringify(cfg), /statusCard/);
+  assert.ok(!Object.hasOwn(dmFields, "fluxer"));
+  assert.deepEqual(streaming.properties.toolProgressMessages, { type: "boolean" });
   assert.deepEqual(streaming.properties.mode.enum, ["off", "progress", "partial", "block"]);
   assert.deepEqual(streaming.properties.preview, {
     type: "object", additionalProperties: false, properties: {
@@ -126,10 +143,10 @@ try {
       } },
     },
   });
-  const iconPattern = fluxer.properties.status.properties.icon.anyOf[0].pattern;
+  const iconPattern = statusCard.properties.status.properties.icon.anyOf[0].pattern;
   assert.match("💬", new RegExp(iconPattern, "u"));
   assert.doesNotMatch("text", new RegExp(iconPattern, "u"));
-  assert.deepEqual(fluxer, {
+  assert.deepEqual(statusCard, {
     type: "object", additionalProperties: false, properties: {
       status: { type: "object", additionalProperties: false, properties: {
         mode: { type: "string", enum: ["headline", "list"] },
@@ -137,14 +154,9 @@ try {
         icon: { anyOf: [{ type: "string", pattern: iconPattern }, { const: false }] },
         timestamp: { type: "string", enum: ["off", "elapsed", "time"] },
       } },
-      minimal: { type: "boolean" }, delegated: { type: "boolean" }, plan: { type: "boolean" }, patchSummary: { type: "boolean" },
-      toolStatusIcons: { type: "boolean" }, clock: { type: "boolean" }, model: { type: "boolean" }, reply: { type: "boolean" },
-      recap: { type: "boolean" }, toolProgressMessages: { type: "boolean" },
-      reactionMenus: { type: "object", additionalProperties: false, properties: {
-        enabled: { type: "boolean" }, model: { type: "boolean" }, think: { type: "boolean" },
-        reasoning: { type: "boolean" }, verbose: { type: "boolean" },
-        timeoutSeconds: { type: "integer", minimum: 1, maximum: 3600 },
-      } },
+      minimal: { type: "boolean" }, showSubagentCount: { type: "boolean" }, showPlan: { type: "boolean" },
+      showPatchSummary: { type: "boolean" }, showToolStatusIcons: { type: "boolean" }, showClock: { type: "boolean" },
+      showModel: { type: "boolean" }, replyToMessage: { type: "boolean" }, showRecap: { type: "boolean" },
       summary: { type: "object", additionalProperties: false, properties: {
         enabled: { type: "boolean" }, placement: { type: "string", enum: ["append", "reply"] },
       } },
@@ -153,7 +165,13 @@ try {
   const overrides = (keys, field) => ({
     type: "object", additionalProperties: false, properties: Object.fromEntries(keys.map(key => [key, field])),
   });
-  assert.deepEqual(statusReactions, {
+  assert.deepEqual(reactionMenus, {
+    type: "object", additionalProperties: false, properties: {
+      enabled: { type: "boolean" }, timeoutSeconds: { type: "integer", minimum: 1, maximum: 3600 },
+      commands: overrides(["model", "think", "reasoning", "verbose"], { type: "boolean" }),
+    },
+  });
+  assert.deepEqual(reactions.properties.status, {
     type: "object", additionalProperties: false, properties: {
       enabled: { type: "boolean" },
       emojis: overrides(["queued", "thinking", "tool", "coding", "web", "deploy", "build", "concierge",
@@ -164,32 +182,33 @@ try {
   });
   for (const key of ["streaming.mode", "streaming.preview.toolProgress", "streaming.preview.commandText",
     "streaming.preview.chunk.minChars", "streaming.preview.chunk.maxChars", "streaming.preview.chunk.breakPreference",
-    "statusReactions.enabled", "statusReactions.emojis", "statusReactions.timing", "fluxer.minimal", "fluxer.delegated",
-    "streaming.progress.commandText", "fluxer.clock", "fluxer.model", "fluxer.plan", "fluxer.patchSummary", "fluxer.reply", "fluxer.recap",
-    "fluxer.toolStatusIcons", "fluxer.status.mode", "fluxer.status.maxLines", "fluxer.status.icon", "fluxer.status.timestamp",
-    "fluxer.reactionMenus.enabled", "fluxer.reactionMenus.model", "fluxer.reactionMenus.think",
-    "fluxer.reactionMenus.reasoning", "fluxer.reactionMenus.verbose", "fluxer.reactionMenus.timeoutSeconds",
-    "fluxer.toolProgressMessages", "fluxer.summary.enabled", "fluxer.summary.placement"]) {
+    "reactions.status.enabled", "reactions.status.emojis", "reactions.status.timing", "statusCard.minimal",
+    "statusCard.showSubagentCount", "streaming.progress.commandText", "statusCard.showClock", "statusCard.showModel",
+    "statusCard.showPlan", "statusCard.showPatchSummary", "statusCard.replyToMessage", "statusCard.showRecap",
+    "statusCard.showToolStatusIcons", "statusCard.status.mode", "statusCard.status.maxLines", "statusCard.status.icon",
+    "statusCard.status.timestamp", "reactionMenus.enabled", "reactionMenus.commands.model", "reactionMenus.commands.think",
+    "reactionMenus.commands.reasoning", "reactionMenus.commands.verbose", "reactionMenus.timeoutSeconds",
+    "streaming.toolProgressMessages", "statusCard.summary.enabled", "statusCard.summary.placement"]) {
     assert.ok(cfg.uiHints["behavior." + key]?.help, key);
   }
-  assert.deepEqual(cfg.schema.properties.inboundAttachments, {
+  assert.deepEqual(attachments.inbound, {
     type: "object", additionalProperties: false, properties: {
       maxCount: { type: "integer", minimum: 1, maximum: 50, default: 50 },
       maxFileBytes: { type: "integer", minimum: 1, maximum: 500000000, default: 50000000 },
       maxTotalBytes: { type: "integer", minimum: 1, maximum: 500000000, default: 200000000 },
     },
   });
-  assert.ok(cfg.uiHints.inboundAttachments.help);
-  assert.deepEqual(cfg.schema.properties.outboundAttachments, {
-    ...cfg.schema.properties.inboundAttachments,
+  assert.ok(cfg.uiHints["accounts.*.attachments.inbound"].help);
+  assert.deepEqual(attachments.outbound, {
+    ...attachments.inbound,
     properties: {
-      ...cfg.schema.properties.inboundAttachments.properties,
+      ...attachments.inbound.properties,
       preparationTimeoutSeconds: { type: "integer", minimum: 1, maximum: 2147483, default: 300 },
       uploadBaseTimeoutSeconds: { type: "integer", minimum: 1, maximum: 2147483, default: 30 },
       assumedUploadBitsPerSecond: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER, default: 2_000_000 },
     },
   });
-  assert.ok(cfg.uiHints.outboundAttachments.help);
+  assert.ok(cfg.uiHints["accounts.*.attachments.outbound"].help);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/channel-core/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/media-understanding-runtime/);
   assert.match(read("dist/index.js"), /openclaw\/plugin-sdk\/outbound-media/);

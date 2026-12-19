@@ -1,99 +1,125 @@
-import test from "node:test";
-import assert from "node:assert/strict";
-import { execute, suites } from "./run.mjs";
-import { numbers } from "./cases.mjs";
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { run } from './run.mjs';
+import { checkCard } from './cases.mjs';
+import { Blocked } from './client.mjs';
+test('browser-only echo and close; no raw messages', async () => {
+  const events = [];
+  const env = { ready: s => s === 'smoke', inspect: () => events.push('inspect'), close: () => events.push('close') };
+  assert.equal(await run(env, 'smoke', r => events.push(r), { echo: () => ({ reply: '42', text: 'private' }) }), 0);
+  assert.deepEqual(events, ['inspect', { name: 'echo', status: 'PASS', reply: '42', ms: events[1].ms }, 'close', { name: 'result', status: 'PASS' }]);
+});
+test('close on failed browser preflight', async () => {
+  let closed = false;
+  await assert.rejects(run({ ready: () => true, inspect() { throw Error(); }, close() { closed = true; } }, 'chat', () => { }));
+  assert.ok(closed);
+});
+test('no false off pass from missing card alone', () => {
+  const reply = { id: '1', text: 'QA' };
+  assert.throws(() => checkCard('off', { frames: [reply], reply }), Blocked);
+  reply.text += '\n\n 00:01 · 3 calls';
+  assert.throws(() => checkCard('off', { frames: [reply], reply }), Blocked);
+  assert.throws(() => checkCard('off', { frames: [{ id: '1', text: 'working' }], reply }));
+});
+test('temporary bot card need not share the answer ID', () => {
+  const reply = { id: '5', text: 'QA' };
+  const frame = { author: 'bot', id: '4', text: 'QA Working\n📊 ✅ Session Status ×3' };
+  const check = f => checkCard('cards', { frames: [f, { ...reply, author: 'bot' }], reply, input: '3' }, 'bot');
+  check(frame);
+  assert.throws(() => check({ ...frame, text: "QA Working\n📊 ✅ Session Status\n\n📊 ⏳ Session Status" }), Blocked);
+  check({ ...frame, text: "QA Working\n💬 Checking\n\n📊 ✅ Session Status" });
+  assert.throws(() => check({ ...frame, text: "QA Working\n📊 ⏳ Session Status\n💬 ✅ Session Status pending" }), Blocked);
+  assert.throws(() => check({ ...frame, text: "QA Working · Session Status failed" }), assert.AssertionError);
+  assert.throws(() => check({ ...frame, text: "QA Working · Session Status" }), Blocked);
+  assert.throws(() => check({ ...frame, author: 'user' }));
+  assert.throws(() => check({ ...frame, text: 'QA Working' }));
+});
+import { previewPrompt as prompt } from './preview.mjs';
+test('preview fixture has no sentence fallback within a paragraph', () => {
+  const line = prompt('QA').split('Musterzeile: ')[1];
+  assert.ok(line.length > 200 && line.length < 480);
+  assert.doesNotMatch(line, /[.!?\n]/);
+});
+import { main } from "./run.mjs";
+import { validate } from "./adapter.mjs";
+import config from "./config.example.json" with { type: "json" };
+test("configuration binds distinct room and account IDs before launch", () => {
+  for (const suite of ["smoke", "chat", "preview"])
+    validate(config, suite);
+  for (const change of [{ user: config.bot.id }, { origin: "http://example.invalid" },
+    { viewerName: 'a"]' }, { rooms: { ...config.rooms, off: config.rooms.cards } }]) {
+    assert.throws(() => validate({ ...config, ...change }, "chat"), Blocked);
+  }
+});
+test("unknown, implicit and relative live invocations are refused", async () => {
+  for (const args of [["--live", "unknown"], ["smoke"], ["--live", "smoke", "config", "state", "report"]])
+    assert.equal(await main(args), 2);
+});
+test("missing tool proof permits remaining menu checks but cannot pass chat", async () => {
+  const rows = [];
+  const checks = new Proxy({ off: () => checkCard("off", { frames: [{ id: "1", text: "QA" }], reply: { id: "1", text: "QA" } }) }, { get: (t, key) => t[key] ?? (() => ({})) });
+  assert.equal(await run({ ready: () => true, inspect() { }, close() { } }, "chat", r => rows.push(r), checks), 2);
+  assert.equal(rows.at(-2).name, "verbose");
+  assert.equal(rows.at(-1).status, "BLOCKED");
+});
 
-const sha = "a".repeat(64);
-function setup() {
-  const calls = [], report = [];
-  const env = {
-    ready: () => true,
-    start() { calls.push("start"); },
-    installed: () => sha,
-    restore() { calls.push("restore"); return true; },
-    botOption() {}, verify() {}, author() {}, open() { throw new Error("not for logs"); },
+import { matchesDM } from "./direct.mjs";
+
+test("DM requires the viewer's one-to-one channel with exactly the configured bot", () => {
+  const dm = { type: 1, id: "1", recipients: [{ id: "2" }] };
+  const check = (channel, id = "3") => matchesDM({ user: { id }, private_channels: [channel] }, "3", "2", "1");
+  assert.ok(check(dm));
+  assert.ok(!check(dm, "4"));
+  for (const change of [{ type: 3 }, { guild_id: "5" }, { id: "6" }, { recipients: [{ id: "7" }] },
+    { recipients: [...dm.recipients, { id: "7" }] }]) assert.ok(!check({ ...dm, ...change }));
+});
+
+import { verifyPreview } from "./preview.mjs";
+const previewEnv = { ready: () => true, inspect() {}, close() {} };
+const sample = prompt("QA").split("Musterzeile: ")[1].slice(4, -3);
+const lines = Array.from({ length: 8 }, (_, i) => "A" + (i + 1) + ": " + sample + " Z" + (i + 1));
+const answer = "QA " + lines.join("\n\n") + " ENDE-QA";
+const observe = (...texts) => ["Session Status", ...texts, answer].map(text => ({ id: "1", text }));
+
+test("invalid samples block only their mode and report the first affected paragraph without text", async () => {
+  const rows = [];
+  const checks = {
+    partial: () => verifyPreview("partial", "QA", [], answer.replace("A6: 0,1,", "A6: ")),
+    block: () => verifyPreview("block", "QA", [], answer.replace(" Z1\n", " Z1\n(private aside)\n")),
   };
-  return { env, calls, report, run: (suite = "smoke") => execute(env, suite, "private", sha, r => report.push(r)) };
-}
-
-test("unready profile blocks every case without starting or changing anything", async () => {
-  const f = setup();
-  f.env.ready = () => false;
-  assert.equal(await f.run("full"), false);
-  assert.deepEqual(f.calls, []);
-  assert.deepEqual(f.report.map(r => r.name), ["preflight", ...suites.full]);
-  assert.ok(f.report.every(r => r.status === "BLOCKED"));
+  assert.equal(await run(previewEnv, "preview", row => rows.push(row), checks), 2);
+  assert.deepEqual(rows.map(({ name, status, step, paragraph }) => [name, status, step, paragraph]), [
+    ["partial", "BLOCKED", "fixture-text", 6],
+    ["block", "BLOCKED", "fixture-marker", 1],
+    ["result", "BLOCKED", undefined, undefined],
+  ]);
+  assert.doesNotMatch(JSON.stringify(rows), /private|0,1,2/);
 });
 
-for (const stage of ["start", "installed", "open", "restore"]) {
-  test("fail closed and restore on " + stage + " failure without exposing raw errors", async () => {
-    const f = setup();
-    if (stage === "installed") f.env.installed = () => "b".repeat(64);
-    if (stage === "start") f.env.start = () => { throw new Error("not for logs"); };
-    if (stage === "restore") f.env.restore = () => { f.calls.push("restore"); return false; };
-    assert.equal(await f.run(), false);
-    assert.ok(!JSON.stringify(f.report).includes("not for logs"));
-    assert.deepEqual(f.calls.slice(-1), ["restore"]);
-    assert.equal(f.report.at(-1).status, stage === "restore" ? "FAIL" : "PASS");
-    if (stage === "installed") assert.equal(f.report[1].status, "BLOCKED");
-  });
-}
-
-test("unknown suite cannot reach a lifecycle hook", async () => {
-  const f = setup();
-  await assert.rejects(f.run("constructor"));
-  assert.deepEqual(f.calls, []);
+test("a real block boundary failure takes precedence over an invalid partial sample", async () => {
+  const rows = [];
+  const checks = {
+    partial: () => verifyPreview("partial", "QA", [], answer.replace("\n\n", " ")),
+    block: () => verifyPreview("block", "QA", observe(answer.slice(0, 40)), answer),
+  };
+  assert.equal(await run(previewEnv, "preview", row => rows.push(row), checks), 1);
+  assert.deepEqual(rows.map(r => r.step), ["fixture-count", "block-boundary", undefined]);
+  assert.equal(rows.at(-1).status, "FAIL");
 });
 
-test("numbered choices include navigation but not numbers inside explanations", () => {
-  assert.deepEqual(numbers("Choose 1️⃣\n1️⃣ alpha\n2️⃣ off\n🔟 Next page"), ["1️⃣", "2️⃣", "🔟"]);
-});
-
-test("the CLI binds reports to archive bytes and never overwrites a previous run", async t => {
-  const { mkdtemp, writeFile, readFile, rm, stat } = await import("node:fs/promises");
-  const { join } = await import("node:path");
-  const { tmpdir } = await import("node:os");
-  const { createHash } = await import("node:crypto");
-  const { execFileSync } = await import("node:child_process");
-  const { fileURLToPath } = await import("node:url");
-  const dir = await mkdtemp(join(tmpdir(), "web-fixture-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const report = join(dir, "run.jsonl");
-  const archive = join(dir, "synthetic");
-  const fixture = join(dir, "fake.mjs");
-  await writeFile(archive, "fixture");
-  await writeFile(fixture, `export default {
-    ready:()=>true, start(){}, installed:()=>"0".repeat(64), restore:()=>true,
-    verify(){}, author(){}, botOption(){}, open(){ throw Error("not for logs"); }
-  };`);
-  const cli = fileURLToPath(new URL("./run.mjs", import.meta.url));
-  const invoke = () => execFileSync(process.execPath, [cli, "--live", "smoke", fixture, archive, report],
-    { stdio: "pipe", env: {} });
-  assert.throws(invoke, { status: 1 });
-  const first = await readFile(report, "utf8");
-  const rows = first.trim().split("\n").map(line => JSON.parse(line));
-  const digest = createHash("sha256").update("fixture").digest("hex");
-  assert.ok(rows.every(row => row.sha === digest));
-  assert.deepEqual(rows.map(row => row.status), ["PASS", "BLOCKED", "BLOCKED", "PASS", "FAIL"]);
-  if (process.platform !== "win32") assert.equal((await stat(report)).mode & 0o077, 0);
-  assert.throws(invoke, { status: 2 });
-  assert.equal(await readFile(report, "utf8"), first);
-});
-
-test("chat requires tool evidence support before startup", async () => {
-  const f = setup();
-  Object.assign(f.env, { numbers() {}, reaction() {} });
-  assert.equal(await f.run("chat"), false);
-  assert.equal(f.report[0].status, "BLOCKED");
-  assert.deepEqual(f.calls, []);
-});
-
-test("voice failure and cleanup failure are reported independently before restore", async () => {
-  const f = setup();
-  f.env.voice = new Proxy({ ready() { throw Error("synthetic"); }, cleanup: () => false },
-    { get: (target, key) => target[key] ?? (() => {}) });
-  assert.equal(await f.run("share"), false);
-  assert.equal(f.report.find(r => r.name === "commands").status, "FAIL");
-  assert.equal(f.report.find(r => r.name === "commands.cleanup").status, "FAIL");
-  assert.equal(f.report.at(-1).name, "restore");
+test("valid samples keep distinct streaming diagnostics and cannot pass on one edit", async () => {
+  const first = "QA " + lines[0];
+  const second = first + "\n\n" + lines[1];
+  for (const [step, frames] of [
+    ["preview-growth", observe(first)],
+    ["partial-boundary", observe(first, second)],
+    ["preview-tool", observe(first, second).slice(1)],
+    ["preview-prefix", observe(second, first)],
+    ["preview-final", observe(first, second).slice(0, -1)],
+  ]) {
+    const rows = [];
+    const checks = { partial: () => verifyPreview("partial", "QA", frames, answer) };
+    assert.equal(await run(previewEnv, "preview", row => rows.push(row), checks), 1);
+    assert.equal(rows[0].step, step);
+  }
 });

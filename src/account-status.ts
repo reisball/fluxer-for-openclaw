@@ -40,7 +40,7 @@ export const accountStatus = {
         const problem = problems.find(item => item.message === account.stateReason);
         if (!problem) return;
         const issue = { channel, accountId, ...problem };
-        issues.push(problem === configurationProblems.defaultToken || problem === configurationProblems.namedToken
+        issues.push(problem === configurationProblems.namedToken
           ? standardNotConfiguredIssue(issue) : { ...issue, kind: "config" });
       },
     });

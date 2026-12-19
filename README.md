@@ -29,8 +29,10 @@
 🛡️ **Access control** — Limit communities, channels and senders. Require mentions, enable DM pairing or allow specific users.<br>
 💬 **Replies and progress** — Link replies, include quoted messages and show live progress while an agent works.<br>
 ⚡ **Commands** — Start a new session, stop a turn, check status or switch models. [Optional reaction menus](docs/commands.md#reaction-menus) work in community channels and one-to-one DMs.<br>
-🎙️ **Files and voice** — Exchange attachments, transcribe voice notes and send spoken replies.<br>
+🎙️ **Files and voice** — Exchange attachments, transcribe voice notes and reply with voice notes.<br>
 🧩 **Community tools** — Mention users, react, send stickers, manage pins and create or read polls.
+
+> **Experimental:** [Screen sharing](docs/media.md#share-a-new-browser-tab-in-a-voice-channel), [live microphone input](docs/media.md#experimental-live-microphone-input-one-speaker) and [spoken replies in voice calls](docs/media.md#replies-to-live-speech) are off by default. This does not apply to ordinary voice notes.
 
 <a name="requirements"></a>
 
@@ -58,8 +60,10 @@ If OpenClaw asks for capability consent, review the requested capabilities. If y
 
 ## 🚀 Quick start
 
+**Upgrading from v0.4.0?** [Migrate manually](docs/migration.md) before enabling this version. All bots now need a named account, an explicit token setting and a matching binding. Use the guides for your installed version.
+
 1. [Create and invite the bot](docs/setup.md#1-create-and-invite-the-bot). Give it **View Channel** and **Send Messages** in one trusted channel.
-2. Set `FLUXER_BOT_TOKEN` in the Gateway environment. [Bind the channel to your agent](docs/setup.md#2-connect-it-to-an-agent).
+2. Set `FLUXER_BOT_TOKEN` in the Gateway environment. [Reference the token and bind the named account to your agent](docs/setup.md#2-connect-it-to-an-agent).
 3. Run `openclaw config validate`, then start or restart the Gateway and check `openclaw channels status`. Once connected, mention the bot in the test channel. With the example settings it answers a mention or direct reply and ignores a new message without a mention. DMs stay off.
 
 <a name="documentation"></a>

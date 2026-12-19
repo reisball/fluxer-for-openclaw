@@ -20,15 +20,27 @@ This grants OpenClaw command access beyond the menus. Community and DM allowlist
 | One | `345678901234567891` | `fluxer-for-openclaw:345678901234567891` |
 | Several, including disabled accounts | `lab:345678901234567891` | `fluxer-for-openclaw:lab:345678901234567891` |
 
-Use `default` for the unnamed bot in qualified IDs. The same grant format applies to the global `commands.allowFrom["*"]` fallback. A list entry of `"*"` authorizes every otherwise eligible human in scope. Owner checks also apply to ordinary messages. Keep raw IDs for pairing and DM access.
+Use the configured account ID in qualified grants, never `default`. The same grant format applies to the global `commands.allowFrom["*"]` fallback. A list entry of `"*"` authorizes every otherwise eligible human in scope. Owner checks also apply to ordinary messages. Keep raw IDs for pairing and DM access.
 
 ## Voice channel and browser sharing
 
-With [browser sharing enabled](media.md#share-a-new-browser-tab-in-a-voice-channel),
-an authorized owner can send `@Bot /join`, `@Bot /share`, `@Bot /unshare` or
-`@Bot /leave`. Use the same conversation for all four. They control the configured
+> **Experimental:** This applies to voice calls, screen sharing, live microphone input and [spoken replies in the call](media.md#replies-to-live-speech), not ordinary voice notes.
+
+With [voice calls enabled](media.md#share-a-new-browser-tab-in-a-voice-channel),
+an authorized owner can send `@Bot /join` or `@Bot /leave`. Sharing also requires
+`voiceCall.screenShare.enabled` for `@Bot /share` and `@Bot /unshare`.
+Use the same conversation for all four. They control the configured
 voice channel, not whichever call the sender happens to be in. Sharing starts with
 a new blank tab. No URL or other argument is accepted.
+
+The six voice notices (including [`/listen` and `/unlisten`](media.md#experimental-live-microphone-input-one-speaker))
+name the configured voice room. Acknowledgements use the invoking chat's
+inherited `messages.replyToMode`: `off` posts without a reference, `first` links the
+first successful post per command, and `all` links every post. With no override,
+the acknowledgement replies to the command. For `/leave` the bot posts
+“Leaving” before disconnecting and edits that post to “Left” on confirmation.
+An edit keeps the original reference. If posting or editing the notice fails,
+the bot uses the normal command response. The bot still joins muted.
 
 ## Session commands
 
@@ -47,23 +59,21 @@ a new blank tab. No URL or other argument is accepted.
 
 **Menus are off by default** in community channels and one-to-one DMs. OpenClaw handles commands as text when menus are off or when you supply an argument such as `/verbose on`.
 
-Set `behavior.fluxer.reactionMenus.enabled` to `true` on the Fluxer account to enable all four menus. To keep `/verbose` text-only and allow 60 seconds per page, merge this fragment into the account settings.
+Set `behavior.reactionMenus.enabled` to `true` on the Fluxer account to enable all four menus. To keep `/verbose` text-only and allow 60 seconds per page, merge this fragment into the account settings.
 
 ```json
 {
   "behavior": {
-    "fluxer": {
-      "reactionMenus": {
-        "enabled": true,
-        "verbose": false,
-        "timeoutSeconds": 60
-      }
+    "reactionMenus": {
+      "enabled": true,
+      "commands": { "verbose": false },
+      "timeoutSeconds": 60
     }
   }
 }
 ```
 
-Each field inherits independently across [behavior scopes](behavior.md#behavior-precedence). The `model`, `think`, `reasoning` and `verbose` switches default to `true` and take effect only when `enabled` is `true`. For menus only in DMs, leave the account default off and enable `dm.behavior.fluxer.reactionMenus.enabled`.
+Each field inherits independently across [behavior scopes](behavior.md#behavior-precedence). The `model`, `think`, `reasoning` and `verbose` switches under `reactionMenus.commands` default to `true` and take effect only when `enabled` is `true`. For menus only in DMs, leave the account default off and enable `dm.behavior.reactionMenus.enabled`.
 
 1. Send `/model`, `/think`, `/reasoning` or `/verbose` without arguments.
 2. Click or tap a number reaction under the menu to choose an item. The bot adds the numbers shown on each page, including the model list after you choose a provider. Use 1️⃣–8️⃣ for choices, 9️⃣ for the previous page and 🔟 for the next when shown.
@@ -79,7 +89,7 @@ Available choices depend on OpenClaw and the selected model. A new session, lock
 
 ## Command reply links
 
-The effective [`replyToMode`](behavior.md#reply-links-and-quoted-text) applies to immediate `/stop` acknowledgements and reaction menus in channels and DMs. Notices, menu pages and the selection result all belong to one command.
+The effective [`messages.replyToMode`](behavior.md#reply-links-and-quoted-text) applies to immediate `/stop` acknowledgements and reaction menus in channels and DMs. Notices, menu pages and the selection result all belong to one command.
 
 | Mode | Which messages link back? |
 | --- | --- |

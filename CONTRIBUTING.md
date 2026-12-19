@@ -89,7 +89,7 @@ track. It needs no credentials, model or live room.
 Room signalling is simulated: remote playback, late viewers and simultaneous
 chat still need an end-to-end check with a separate viewer.
 
-See the [opt-in Playwright acceptance runner](test/e2e/README.md) for private web client tests and offline fixtures.
+See [direct browser QA](test/e2e/README.md) for setup, offline fixtures and opt-in checks against a running bot. Use `npm run test:e2e -- plan` to select checks since the latest stable release.
 
 ### Audio conversion
 

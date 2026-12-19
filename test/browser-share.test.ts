@@ -2,15 +2,20 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
-import { createCall } from "../src/share-call.ts";
+import { callSettings, createCall } from "../src/share-call.ts";
 import { decodePacket, openCapture } from "../src/share-media.ts";
-import { resolveChannelAccount } from "../src/channel.ts";
+import { acceptsChannel, configurationError, dispatchInbound, resolveChannelAccount } from "../src/channel.ts";
 import { channel } from "../src/identity.ts";
 
-const policy = { enabled: true, guildId: "11", channelId: "22", agentId: "demo", mediaOrigin: "wss://rtc.invalid" } as const;
+const voiceCall = { enabled: true, communityId: "11", channelId: "22", agentId: "demo", mediaOrigin: "wss://rtc.invalid" };
+function voiceAccount() {
+  return { enabled: true, origin: "https://fluxer.invalid", token: "fixture", access: { communityIds: ["11"] },
+    voiceCall: { ...voiceCall, screenShare: { enabled: true } } };
+}
+const policy = { guildId: "11", channelId: "22", agentId: "demo", mediaOrigin: "wss://rtc.invalid", screenShare: true };
 const targetId = "A".repeat(32);
 const noop = () => {};
-function fixture(t: TestContext) {
+function fixture(t: TestContext, speech = false) {
   const events: string[] = [];
   const lifetime = new AbortController();
   const finished = Promise.withResolvers<boolean>();
@@ -25,13 +30,14 @@ function fixture(t: TestContext) {
     get session() { return state.session; },
     send({ op, d }) {
       assert.equal(op, 4);
-      assert.ok(d.self_mute && !d.self_video && d.mutation_id);
+      assert.ok((speech || d.self_mute) && !d.self_video && d.mutation_id);
       if (state.reject) return dispatch("VOICE_STATE_ACK", { mutation_id: d.mutation_id, error_code: 1 });
       if (!d.connection_id) {
         events.push("join");
         dispatch("VOICE_SERVER_UPDATE", { endpoint: state.endpoint, token: "secret" });
       } else {
         assert.equal(d.connection_id, "conn");
+        if (speech && d.channel_id) events.push([d.self_mute, d.self_stream].join(":"));
         events.push(d.channel_id === null ? "leave" : d.self_stream ? "announce" : "stop");
         dispatch("VOICE_STATE_UPDATE", d);
       }
@@ -47,6 +53,15 @@ function fixture(t: TestContext) {
     async media(fail) {
       state.fail = fail;
       return {
+        async play(_pcm, signal) {
+          signal.throwIfAborted();
+          events.push("audio");
+          if (state.hold) {
+            state.waitForFrame.resolve();
+            await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+            signal.throwIfAborted();
+          }
+        },
         async connect(url, token) {
           assert.equal(url, "wss://rtc.invalid/");
           assert.equal(token, "secret");
@@ -244,10 +259,73 @@ for (const mode of ["denied", "aborted"]) {
 
 let sdk = false;
 try { import.meta.resolve("openclaw/plugin-sdk/channel-actions"); sdk = true; } catch { /* optional peer */ }
+test("call requires its own opt-in, agent and both access filters, independent of message senders", () => {
+  const settings = (overrides: object) => callSettings(resolveChannelAccount({
+    channels: { [channel]: { accounts: { demo: { ...voiceAccount(), ...overrides } } } },
+  }, "demo"), "demo");
+  for (const access of [{ communityIds: [] }, { channelIds: [] }, { communityIds: ["12"], channelIds: ["22"] },
+    { communityIds: ["11"], channelIds: ["23"] }]) assert.equal(settings({ access }), undefined);
+  for (const patch of [{ enabled: false }, { enabled: undefined }, { agentId: undefined }, { agentId: "other" }]) {
+    assert.equal(settings({ voiceCall: { ...voiceAccount().voiceCall, ...patch } }), undefined);
+  }
+  assert.equal(settings({ agentId: "other" }), undefined);
+  assert.equal(settings({ access: { communityIds: ["11"], channelIds: ["22"], channelAllowFrom: { "22": [] } } })?.screenShare, true);
+  const shareOnly = settings({ access: undefined });
+  assert.equal(shareOnly?.screenShare, true);
+  assert.equal(shareOnly.liveSpeakerId, undefined);
+  const micOnly = settings({ voiceCall: { ...voiceCall, microphone: { enabled: true, allowFrom: ["33"] } } });
+  assert.equal(micOnly?.screenShare, false);
+  assert.equal(micOnly.liveSpeakerId, "33");
+});
+
+test("a conflicting call destination or grant blocks only the call, never changes text access", () => {
+  for (const patch of [
+    { channelId: "23" }, { agentId: "other" }, { mediaOrigin: "wss://rtc.invalid:443" },
+    { microphone: { enabled: true, allowFrom: ["33", "44"] } },
+  ]) {
+    const demo = { ...voiceAccount(), agentId: "demo", access: { communityIds: ["11"], channelIds: ["22"] },
+      voiceCall: { ...voiceAccount().voiceCall, ...patch } };
+    const account = resolveChannelAccount({ channels: { [channel]: { accounts: { demo } } } }, "demo");
+    assert.equal(configurationError(account), undefined);
+    assert.equal(acceptsChannel(account, "22"), true);
+    assert.equal(acceptsChannel(account, "23"), false);
+    assert.equal(callSettings(account, demo.voiceCall.agentId), undefined);
+  }
+});
+
+test("voice only: join and leave are available but neither tool nor command can start video", { skip: !sdk }, async t => {
+  const { registerBrowserShare, registerShareCommands } = await import("../src/share-tool.ts");
+  const f = fixture(t);
+  const account = { ...voiceAccount(), voiceCall, access: { channelAllowFrom: { "22": [] } } };
+  const config = { channels: { [channel]: { accounts: { demo: account } } } };
+  const run = { ready: true, account: resolveChannelAccount(config, "demo"), transport: {
+    signal: f.lifetime.signal, botId: "99", voiceGateway: () => f.gateway,
+    async resolveCommunityChannelMetadata() { return { kind: "voice" }; },
+  } };
+  t.after(() => f.lifetime.abort());
+  let factory, share;
+  registerBrowserShare({ config, registerCommand() {}, registerTool(tool) { factory = tool; } }, () => run, () => f.bridge);
+  let dispatched = false;
+  registerShareCommands({ config, registerCommand(def) { if (def.name === "share") share = def.handler; } },
+    async () => { dispatched = true; });
+  const ctx = { channel, config, accountId: "demo", agentId: "demo", sessionKey: "agent:demo:main",
+    isAuthorizedSender: true, senderIsOwner: true, assertOwnerCurrent: noop, assertInvocationCurrent: noop };
+  assert.match((await share(ctx)).text, /unavailable/);
+  assert.equal(dispatched, false);
+  const tool = factory.create(ctx);
+  await assert.rejects(tool.execute("id", { action: "start" }), /disabled/);
+  assert.deepEqual(f.events, []);
+  assert.equal((await tool.execute("id", { action: "join" })).details.phase, "joined");
+  await assert.rejects(tool.execute("id", { action: "start" }), /disabled/);
+  await assert.rejects(run.share.call.run("start", noop), /disabled/);
+  await tool.execute("id", { action: "leave" });
+  assert.deepEqual(f.events, ["join", "connect", "leave", "disconnect"]);
+});
+
 test("SDK tool: owner, account, agent, caller lifetime and session are all required", { skip: !sdk }, async t => {
   const { registerBrowserShare } = await import("../src/share-tool.ts");
   const f = fixture(t);
-  const account = { enabled: true, origin: "https://fluxer.invalid", token: "fixture", guildId: "11", browserShare: policy };
+  const account = voiceAccount();
   const config = { channels: { [channel]: { accounts: { demo: account } } } };
   const run = { ready: true, account: resolveChannelAccount(config, "demo"), transport: {
     signal: f.lifetime.signal, botId: "99", voiceGateway: () => f.gateway,
@@ -275,9 +353,9 @@ test("SDK tool: owner, account, agent, caller lifetime and session are all requi
     { sessionKey: "" }, { sandboxed: true }, { browser: { allowHostControl: false } }, { assertInvocationCurrent: undefined }]) {
     assert.equal(factory.create({ ...ctx, ...override }), null);
   }
-  account.browserShare = undefined;
+  account.voiceCall = undefined;
   assert.equal(factory.create(ctx), null);
-  account.browserShare = policy;
+  account.voiceCall = voiceAccount().voiceCall;
   let checks = 0;
   const stale = factory.create({ ...ctx, assertInvocationCurrent() { if (++checks > 1) throw new Error("expired"); } });
   await assert.rejects(stale.execute("id", { action: "start" }), /expired/);
@@ -291,18 +369,22 @@ test("SDK tool: owner, account, agent, caller lifetime and session are all requi
   await assert.rejects(tool.execute("id", { action: "start" }), /local Gateway/);
   config.gateway.mode = "local";
   assert.deepEqual(f.events, []);
-  assert.equal((await tool.execute("id", { action: "start" })).details.phase, "sharing");
-  assert.equal(viewerPort, 18923);
-  await assert.rejects(factory.create({ ...ctx, sessionKey: "other" }).execute("id", { action: "stop" }));
-  account.enabled = false;
-  await delay(200);
-  assert.equal(f.events.at(-1), "disconnect");
+  for (const revoke of ["screenShare", "account"]) {
+    account.voiceCall = voiceAccount().voiceCall;
+    assert.equal((await tool.execute("id", { action: "start" })).details.phase, "sharing");
+    assert.equal(viewerPort, 18923);
+    await assert.rejects(factory.create({ ...ctx, sessionKey: "other" }).execute("id", { action: "stop" }));
+    if (revoke === "account") account.enabled = false;
+    else account.voiceCall.screenShare.enabled = false;
+    await delay(200);
+    assert.equal(f.events.at(-1), "disconnect");
+  }
 });
 
 test("owner commands use the same configured account, session and optional tool without an agent turn", { skip: !sdk }, async t => {
   const { registerBrowserShare, registerShareCommands } = await import("../src/share-tool.ts");
   const f = fixture(t);
-  const account = { enabled: true, origin: "https://fluxer.invalid", token: "fixture", guildId: "11", browserShare: policy };
+  const account = voiceAccount();
   const config = { channels: { [channel]: { accounts: { demo: account } } } };
   const run = { ready: true, account: resolveChannelAccount(config, "demo"), transport: {
     signal: f.lifetime.signal, botId: "99", voiceGateway: () => f.gateway,
@@ -336,23 +418,22 @@ test("owner commands use the same configured account, session and optional tool 
     return { ok: true, output: await tool.execute("id", input.args) };
   });
   assert.deepEqual([...routes.keys()], ["join", "share", "unshare", "leave"]);
-  for (const [command, match] of [["join", /Joined/], ["share", /Sharing a new/], ["unshare", /Sharing stopped/], ["leave", /Disconnected/]]) {
-    assert.match((await routes.get(command)(ctx)).text, match);
+  for (const [command, text] of [
+    ["join", "🔊 Joined <#22>."],
+    ["share", "🖥️ Screen sharing started in <#22>. Everyone in the call can see subsequent navigation in the new browser tab."],
+    ["unshare", "🖥️ Screen sharing stopped in <#22>."],
+    ["leave", "👋 Left <#22>."],
+  ]) {
+    assert.equal((await routes.get(command)(ctx)).text, text);
   }
   assert.deepEqual(actions, ["join", "start", "stop", "leave"]);
   assert.equal(f.events.at(-1), "disconnect");
 });
 
-test("voice commands reject unauthorized, stale, misrouted and malformed calls without falling through", { skip: !sdk }, async t => {
-  const prior = process.env.FLUXER_BOT_TOKEN;
-  process.env.FLUXER_BOT_TOKEN = "fixture";
-  t.after(() => {
-    if (prior === undefined) delete process.env.FLUXER_BOT_TOKEN;
-    else process.env.FLUXER_BOT_TOKEN = prior;
-  });
+test("voice commands reject unauthorized, stale, misrouted and malformed calls without falling through", { skip: !sdk }, async () => {
   const { registerShareCommands } = await import("../src/share-tool.ts");
-  const config = { channels: { [channel]: { enabled: true, agentId: "demo", origin: "https://fluxer.invalid", token: "fixture", guildId: "11", browserShare: policy } } };
-  const ctx = { config, channel, accountId: "default", agentId: "demo", sessionKey: "agent:demo:main",
+  const config = { channels: { [channel]: { accounts: { demo: { ...voiceAccount(), agentId: "demo" } } } } };
+  const ctx = { config, channel, accountId: "demo", agentId: "demo", sessionKey: "agent:demo:main",
     isAuthorizedSender: true, senderIsOwner: true, assertOwnerCurrent: noop };
   let calls = 0;
   let start;
@@ -362,7 +443,7 @@ test("voice commands reject unauthorized, stale, misrouted and malformed calls w
     throw new Error("private ticket");
   });
   const previous = structuredClone(config);
-  previous.channels[channel].browserShare.channelId = "33";
+  previous.channels[channel].accounts.demo.voiceCall.channelId = "33";
   for (const override of [{ config: previous }, { senderIsOwner: false }, { isAuthorizedSender: false }, { channel: "matrix" },
     { sessionKey: "" }, { accountId: "other" }, { agentId: "other" }, { args: "https://example.org" },
     { config: { commands: { text: false } } }, { assertOwnerCurrent: undefined },
@@ -519,10 +600,10 @@ test("unresolved churn cannot extend the lookup grace for video indefinitely", a
 test("SDK applies category and room overrides at the configured voice destination", { skip: !sdk }, async t => {
   const { registerBrowserShare } = await import("../src/share-tool.ts");
   const f = fixture(t);
-  const account = { enabled: true, origin: "https://fluxer.invalid", token: "fixture", guildId: "11", browserShare: policy,
-    behavior: { voice: { leaveWhenAlone: true } }, communities: { "11": {
-      categories: { "66": { behavior: { voice: { leaveWhenAlone: false } } } },
-      rooms: { "22": { behavior: { voice: { aloneTimeoutSeconds: 0 } } } },
+  const account = { ...voiceAccount(),
+    behavior: { voiceCall: { leaveWhenAlone: true } }, communities: { "11": {
+      categories: { "66": { behavior: { voiceCall: { leaveWhenAlone: false } } } },
+      channels: { "22": { behavior: { voiceCall: { aloneTimeoutSeconds: 0 } } } },
     } } };
   const config = { channels: { [channel]: { accounts: { demo: account } } } };
   const users: string[] = [];
@@ -544,4 +625,131 @@ test("SDK applies category and room overrides at the configured voice destinatio
   await delay(20);
   assert.equal((await tool.execute("id", { action: "status" })).details.phase, "joined");
   await tool.execute("id", { action: "leave" });
+});
+
+test("leave edits one reply in the invoking chat only after confirmation", { skip: !sdk }, async () => {
+  const { registerShareCommands } = await import("../src/share-tool.ts");
+  for (const mode of ["off", "first", "all", "failed", "no-post", "no-edit"]) {
+    const account = { ...voiceAccount(), agentId: "demo", behavior: { messages: { replyToMode: "all" } },
+      communities: { "11": { channels: { "23": { behavior: { messages: {
+        replyToMode: ["off", "all"].includes(mode) ? mode : "first",
+      } } } } } } };
+    const config = { channels: { [channel]: { accounts: { demo: account } } } };
+    const events: unknown[] = [];
+    let leave;
+    registerShareCommands({ config, registerCommand(def) { if (def.name === "leave") leave = def.handler; } }, async () => {
+      events.push("leave");
+      if (mode === "failed") throw new Error("unconfirmed");
+      return { ok: true, output: { details: { phase: "idle", accountId: "demo", channelId: "22" } } };
+    });
+    const route = { agentId: "demo", sessionKey: "agent:demo:fluxer:channel:23", matchedBy: "binding.peer" };
+    const ctx = { cfg: config, account: resolveChannelAccount(config, "demo"), channelRuntime: {
+      routing: { resolveAgentRoute: () => route },
+      inbound: { buildContext: (input: unknown) => input, dispatch: async (input: any) => {
+        const result = await leave({ ...input.route, config, channel, accountId: input.accountId,
+          isAuthorizedSender: true, senderIsOwner: true, assertOwnerCurrent: noop });
+        if (!result.suppressReply) await input.delivery.deliver(result, { kind: "final" });
+      } },
+    } };
+    const transport = {
+      signal: new AbortController().signal, botId: "99", typing: async () => {},
+      async send(room, text, ref) {
+        if (mode === "no-post" && text.includes("Leaving")) throw new Error("failed");
+        events.push([room, text, ref]); return "555";
+      },
+      async editText(room, id, text) {
+        if (mode === "no-edit") throw new Error("failed");
+        events.push([room, id, text]);
+      },
+    };
+    await dispatchInbound(ctx, transport, { id: "101", guildId: "11", channelId: "23", senderId: "44",
+      senderIsBot: false, text: "<@99> /leave", mentionedIds: ["99"] }, noop);
+    assert.deepEqual(events, [
+      ...(mode === "no-post" ? [] : [["23", "👋 Leaving <#22>.", mode === "off" ? undefined : "101"]]),
+      "leave",
+      mode === "no-post" || mode === "no-edit" ? ["23", "👋 Left <#22>.", mode === "no-post" ? "101" : undefined]
+        : ["23", "555", mode === "failed" ? "Fluxer voice action unavailable or unconfirmed." : "👋 Left <#22>."],
+    ], mode);
+  }
+});
+
+test("playout unmutes only for speech and keeps active screen sharing", async t => {
+  const f = fixture(t, true);
+  const call = f.create();
+  await call.run("start", noop);
+  await call.play(Buffer.alloc(480), f.lifetime.signal);
+  assert.deepEqual(f.events.slice(-5), ["false:true", "announce", "audio", "true:true", "announce"]);
+  assert.equal(call.status().phase, "sharing");
+});
+
+test("cancelled speech remutes; a stale turn cannot publish again", async t => {
+  const f = fixture(t, true);
+  const call = f.create();
+  await call.run("join", noop);
+  const consent = new AbortController();
+  f.state.hold = true;
+  const playing = call.play(Buffer.alloc(480), consent.signal);
+  await f.state.waitForFrame.promise;
+  await assert.rejects(call.play(Buffer.alloc(480), consent.signal));
+  consent.abort();
+  await assert.rejects(playing);
+  await assert.rejects(call.play(Buffer.alloc(480), consent.signal));
+  assert.deepEqual(f.events.slice(-5), ["false:false", "stop", "audio", "true:false", "stop"]);
+  assert.equal(call.status().phase, "joined");
+});
+
+test("explicit unmute refusal keeps the muted call available for a failure notice", async t => {
+  const f = fixture(t, true);
+  const call = f.create();
+  await call.run("join", noop);
+  f.state.reject = true;
+  await assert.rejects(call.play(Buffer.alloc(480), f.lifetime.signal));
+  assert.equal(f.events.includes("audio"), false);
+  f.state.reject = false;
+  assert.equal(call.signal.aborted, false);
+  assert.equal(call.status().phase, "joined");
+});
+
+test("alone policy stops video without leaving during speech cleanup", async t => {
+  const f = fixture(t, true);
+  const call = f.create({ aloneTimeoutSeconds: 0 });
+  await call.run("start", noop);
+  await setImmediate();
+  f.state.hold = true;
+  const consent = new AbortController();
+  const playing = call.play(Buffer.alloc(480), consent.signal);
+  await f.state.waitForFrame.promise;
+  f.state.update([]);
+  const cancelled = assert.rejects(playing);
+  await delay(15);
+  consent.abort();
+  f.state.hold = false;
+  await cancelled;
+  await delay(20);
+  assert.equal(call.status().phase, "joined");
+  assert.equal(call.signal.aborted, false);
+});
+
+test("unmute time does not consume the playback pause budget", async t => {
+  const f = fixture(t, true);
+  const call = f.create();
+  await call.run("join", noop);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const shard = f.gateway.getShard();
+  const send = shard.send;
+  shard.send = packet => {
+    if (!packet.d.self_mute) t.mock.timers.tick(450);
+    send(packet);
+  };
+  f.state.hold = true;
+  const consent = new AbortController();
+  const playing = call.play(Buffer.alloc(480), consent.signal, { mode: "pause", timeoutMs: 15000, quietMs: 1500 });
+  const cancelled = assert.rejects(playing);
+  await f.state.waitForFrame.promise;
+  t.mock.timers.tick(15300); // 400 ms subscription and 14900 ms paused
+  await setImmediate();
+  consent.abort();
+  await cancelled;
+  t.mock.timers.reset();
+  assert.equal(call.signal.aborted, false);
 });

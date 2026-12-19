@@ -8,7 +8,7 @@ import { getSessionEntryAsync, upsertSessionEntry } from "openclaw/plugin-sdk/se
 
 const channel = "fluxer-for-openclaw";
 const dm = process.argv[3] === "direct";
-const route = { agentId: "fixture", sessionKey: dm ? "agent:fixture:fluxer-for-openclaw:direct:30" : "agent:fixture:fluxer:channel:20", matchedBy: "binding.guild" };
+const route = { agentId: "fixture", sessionKey: dm ? `agent:fixture:${channel}:primary:direct:30` : `agent:fixture:${channel}:channel:primary-20`, matchedBy: "binding.account" };
 const target = { agentId: route.agentId, sessionKey: route.sessionKey, storePath: join(process.cwd(), dm ? "direct.json" : "sessions.json") };
 const sessionId = "cade630c-9161-4733-8527-896579fa1331";
 if (process.argv[2] === "reopen") {
@@ -33,7 +33,13 @@ if (process.argv[2] === "reopen") {
     const cfg = {
       session: { store: target.storePath },
       commands: { allowFrom: { [channel]: ["30"] } },
-      channels: { [channel]: { enabled: true, dmPolicy: "allowlist", allowFrom: ["30"], origin: "https://example.invalid", guildId: "10", channelId: "20", agentId: "fixture" } },
+      channels: { [channel]: { accounts: { primary: {
+        enabled: true, origin: "https://example.invalid", token: "fixture-token", agentId: "fixture",
+        dm: { policy: "allowlist", allowFrom: ["30"] },
+        access: { communityIds: ["10"], channelIds: ["20"] },
+        behavior: { reactionMenus: { enabled: true } },
+      } } } },
+      bindings: [{ agentId: "fixture", match: { channel, accountId: "primary" } }],
     };
     const posts: string[] = [];
     const reactions: unknown[][] = [];

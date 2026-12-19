@@ -115,9 +115,9 @@ export async function voiceMediaOptions(cfg: Parameters<typeof import("openclaw/
 
 type VoiceMedia = MediaOptions | (() => Promise<MediaOptions>);
 
-async function prepareVoice(
+export async function loadVoiceBytes(
   transport: Transport, payload: VoicePayload, media: VoiceMedia,
-  mediaLoadTimeoutSeconds: number, signal: AbortSignal,
+  mediaLoadTimeoutSeconds: number, signal: AbortSignal, limits = transport.voiceLimits,
 ) {
   signal.throwIfAborted();
   const urls = [...new Set([payload.mediaUrl, ...(payload.mediaUrls ?? [])]
@@ -125,7 +125,7 @@ async function prepareVoice(
   if (payload.audioAsVoice !== true || urls.length !== 1) {
     throw new Error("fluxer_voice_requires_exactly_one_audio_source");
   }
-  if (!transport.voiceLimits.maxBytes || !transport.voiceLimits.maxSeconds) throw new Error("fluxer_voice_disabled_by_instance");
+  if (!limits.maxBytes || !limits.maxSeconds) throw new Error("fluxer_voice_disabled_by_instance");
   const deadline = AbortSignal.timeout(mediaLoadTimeoutSeconds * 1_000);
   const preparation = AbortSignal.any([signal, deadline]);
   let bytes: Buffer;
@@ -134,7 +134,7 @@ async function prepareVoice(
     const { loadOutboundMediaFromUrl } = await untilAborted(preparation,
       () => import("openclaw/plugin-sdk/outbound-media"));
     const { buffer } = await untilAborted(preparation, () => loadOutboundMediaFromUrl(urls[0], {
-      ...mediaOptions, maxBytes: transport.voiceLimits.maxBytes, optimizeImages: false, requestInit: { signal: preparation },
+      ...mediaOptions, maxBytes: limits.maxBytes, optimizeImages: false, requestInit: { signal: preparation },
     }));
     preparation.throwIfAborted();
     bytes = buffer;
@@ -144,6 +144,15 @@ async function prepareVoice(
     // Do not echo a source URL, path, credential, or loader diagnostics.
     throw new Error("fluxer_voice_media_load_rejected");
   }
+  signal.throwIfAborted();
+  return bytes;
+}
+
+async function prepareVoice(
+  transport: Transport, payload: VoicePayload, media: VoiceMedia,
+  mediaLoadTimeoutSeconds: number, signal: AbortSignal,
+) {
+  let bytes = await loadVoiceBytes(transport, payload, media, mediaLoadTimeoutSeconds, signal);
   signal.throwIfAborted();
   let metadata: ReturnType<typeof inspectVoiceWav>;
   try {

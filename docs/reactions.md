@@ -10,27 +10,27 @@ The receiving bot can acknowledge an admitted message with an emoji on the origi
 
 Each [behavior override](behavior.md) falls back independently to the corresponding OpenClaw `messages` setting:
 
-- `ackReactionScope`: by default, `group-mentions` acknowledges community mentions and recognized replies to the bot, not DMs. Use `group-all` for all admitted community messages, `direct` for one-to-one DMs, `all` for both, or `off` / `none` for neither.
-- `ackReaction`: defaults to the agent’s identity emoji, then 👀. Set `""` to disable both acknowledgement and status reactions in that scope.
-- `statusReactions.enabled`: off by default. With `false`, the static acknowledgement stays on the message. With `true`, OpenClaw controls the emoji and timing for thinking, tools, compaction and completion (✅ or ❌). The bot removes intermediate reactions on completion and attempts to clear them on cancellation.
+- `reactions.acknowledgement.scope` (`messages.ackReactionScope`): by default, `group-mentions` acknowledges community mentions and recognized replies to the bot, not DMs. Use `group-all` for all admitted community messages, `direct` for one-to-one DMs, `all` for both, or `off` / `none` for neither.
+- `reactions.acknowledgement.emoji` (`messages.ackReaction`): defaults to the agent’s identity emoji, then 👀. Set `""` to disable both acknowledgement and status reactions in that scope.
+- `reactions.status.enabled`: off by default. With `false`, the static acknowledgement stays on the message. With `true`, OpenClaw controls the emoji and timing for thinking, tools, compaction and completion (✅ or ❌). The bot removes intermediate reactions on completion and attempts to clear them on cancellation.
 
-Customize SDK reaction defaults under `behavior.statusReactions` without changing the tool icons in a card. Omitted values inherit field by field from broader behavior scopes. Only `enabled` falls back to the global `messages.statusReactions` switch.
+Customize SDK reaction defaults under `behavior.reactions.status` without changing the tool icons in a card. Omitted values inherit field by field from broader behavior scopes. Only `enabled` falls back to the global `messages.statusReactions` switch.
 
 ```json
 {
   "behavior": {
-    "statusReactions": {
+    "reactions": { "status": {
       "enabled": true,
       "emojis": { "thinking": "🤔", "coding": "👩‍💻", "done": "🎉" },
       "timing": { "debounceMs": 700, "stallSoftMs": 15000, "stallHardMs": 60000, "doneHoldMs": 3000, "errorHoldMs": 2500 }
-    }
+    } }
   }
 }
 ```
 
-Set `statusReactions.emojis` for any of `queued`, `thinking`, `tool`, `coding`, `web`, `deploy`, `build`, `concierge`, `done`, `error`, `stallSoft`, `stallHard` and `compacting`. Use emoji supported by the bot.
+Set `reactions.status.emojis` for any of `queued`, `thinking`, `tool`, `coding`, `web`, `deploy`, `build`, `concierge`, `done`, `error`, `stallSoft`, `stallHard` and `compacting`. Use emoji supported by the bot.
 
-Set each value in `statusReactions.timing` to a whole number from 0 to 2,147,483,647 milliseconds. The `debounceMs` interval limits rapid changes. The `stallSoftMs` and `stallHardMs` thresholds control inactivity indicators. The `doneHoldMs` and `errorHoldMs` values set how long the final reaction stays visible.
+Set each value in `reactions.status.timing` to a whole number from 0 to 2,147,483,647 milliseconds. The `debounceMs` interval limits rapid changes. The `stallSoftMs` and `stallHardMs` thresholds control inactivity indicators. The `doneHoldMs` and `errorHoldMs` values set how long the final reaction stays visible.
 
 **Full session queues.** When OpenClaw reports that a later message displaced an already queued human request (`drop: "old"`), Fluxer replies once to the displaced message. Resend it after the current response finishes. Fluxer leaves immediate rejections to OpenClaw and does not retry the request. Normal waiting and summarization do not trigger this warning. This concerns the OpenClaw session queue, not the local inbound buffer.
 
@@ -57,19 +57,20 @@ Status updates depend on the events OpenClaw emits. Short steps may not appear. 
   "channels": {
     "fluxer-for-openclaw": {
       "behavior": {
-        "ackReactionScope": "group-mentions"
+        "reactions": { "acknowledgement": { "scope": "group-mentions" } }
       },
       "dm": {
         "behavior": {
-          "ackReaction": "💜",
-          "ackReactionScope": "direct",
-          "statusReactions": { "enabled": false }
+          "reactions": {
+            "acknowledgement": { "emoji": "💜", "scope": "direct" },
+            "status": { "enabled": false }
+          }
         }
       },
       "accounts": {
         "lab": {
           "behavior": {
-            "ackReaction": "🌌"
+            "reactions": { "acknowledgement": { "emoji": "🌌" } }
           }
         }
       }
