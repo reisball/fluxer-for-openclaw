@@ -81,10 +81,11 @@ Run the screen share suite alone with:
 node --test test/browser-share.test.ts test/share-media.test.ts
 ```
 
-These tests also run under `npm test`. They exercise call and tab lifecycle,
-voice commands (with the SDK installed), and empty-room policies. The media
-test feeds generated JPEGs through the plugin and reads pixels back from a
-real local LiveKit video track. It needs no credentials, model or live room.
+These tests also run under `npm test`. They exercise call and tab lifecycle
+and empty-room policies. With the SDK installed, they also cover text commands
+for voice channel control and browser sharing. The media test feeds generated
+JPEGs through the plugin and reads pixels back from a real local LiveKit video
+track. It needs no credentials, model or live room.
 Room signalling is simulated: remote playback, late viewers and simultaneous
 chat still need an end-to-end check with a separate viewer.
 

@@ -77,7 +77,7 @@ Move these v0.4.0 behavior settings in **every** scope, including DMs. `streamin
 | `toolStatusIcons`, `patchSummary` | `statusCard.showToolStatusIcons`, `statusCard.showPatchSummary` |
 | `status`, `summary` | `statusCard.status`, `statusCard.summary`, retaining their nested fields |
 
-Review [preview visibility](streaming.md): native activity rows may include paths or search terms even with `commandText: "status"`. For answer-only previews choose `partial` with `streaming.preview.toolProgress: false`; choose `off` for no preview.
+Review [preview visibility](live-status-cards.md): native activity rows may include paths or search terms even with `commandText: "status"`. For answer-only previews choose `partial` with `streaming.preview.toolProgress: false`; choose `off` for no preview.
 
 ## Reaction menus
 

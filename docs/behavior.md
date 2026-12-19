@@ -27,8 +27,8 @@ Only `privateText` is available at account level. A community can set [all three
 | `requireMention` | `true` | [Humans in communities](access-control.md#when-a-mention-is-required) |
 | `messages.replyToMode`, `messages.linkPreview`, `messages.includeReplyContext` | Unset, `true`, `false` | [Replies and previews](#reply-links-and-quoted-text) |
 | `reactions.acknowledgement.emoji`, `reactions.acknowledgement.scope`, `reactions.status.enabled` | OpenClaw message settings | [Automatic reactions](reactions.md#automatic-reactions) |
-| `streaming.mode`, `streaming.toolProgressMessages` | `off`, automatic | [Live previews and progress](streaming.md) |
-| `statusCard` | Plan and appended summary on when applicable; other details opt-in | [Card layout](streaming.md#fluxer-options) |
+| `streaming.mode`, `streaming.toolProgressMessages` | `off`, automatic | [Live previews and progress](live-status-cards.md) |
+| `statusCard` | Plan and appended summary on when applicable; other details opt-in | [Card layout](live-status-cards.md#fluxer-options) |
 | `reactionMenus.enabled`, `reactionMenus.timeoutSeconds` | `false`, `120` | [Command choices](commands.md#reaction-menus) |
 | `voiceNote` | Transcript, reply link and additional final text off; style `quote` | [Voice notes](media.md#use-voice-notes-and-transcripts) |
 | `voiceCall` | Stop sharing after 10 seconds alone; stay connected | **Experimental.** [Empty calls](media.md#when-the-last-person-leaves) |
@@ -60,7 +60,7 @@ The [usual reply rules](#reply-links-and-quoted-text) apply to automatic text, f
 
 ## Reply links and quoted text
 
-Every setting in this section is a [behavior field](#chat-behavior-and-replies). Put these settings under `behavior.messages`. [Live status cards](streaming.md) use behavior scopes only. Typing indicators run during dispatch independently of cards. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.
+Every setting in this section is a [behavior field](#chat-behavior-and-replies). Put these settings under `behavior.messages`. [Live status cards](live-status-cards.md) use behavior scopes only. Typing indicators run during dispatch independently of cards. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.
 
 If a final text reply stops between chunks, Fluxer reports the confirmed message IDs to OpenClaw as a partial delivery. This also applies to DMs with cards off. Missing chunks are not automatically resent.
 

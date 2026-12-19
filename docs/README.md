@@ -12,7 +12,7 @@ Start with [one bot in one channel](setup.md). Upgrading from v0.4.0? [Migrate m
 ## Conversations
 
 - [Chat behavior](behavior.md) — Inherited settings, reply links and quoted context with a [complete community example](behavior.md#example-project-community).
-- [Streaming and status cards](streaming.md) — Live previews, plans, tool activity and summaries.
+- [Live status cards](live-status-cards.md) — Answer previews, plans, tool activity and summaries.
 - [Commands and menus](commands.md) — Command grants, session commands and optional reaction menus in channels and DMs.
 - [Exec approvals](approvals.md) — Request forwarding and replies with `/approve`.
 

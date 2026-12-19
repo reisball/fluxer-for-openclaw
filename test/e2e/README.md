@@ -66,7 +66,7 @@ Only rooms for the chosen groups are required.
 | off | `streaming.mode: off`, `reactionMenus.enabled: false`, verbose off |
 | partial, block | Corresponding streaming mode, `streaming.preview.toolProgress: true`, linked reply to input, no summary or recap |
 
-See [streaming](../../docs/streaming.md) for settings. Keep prompts and
+See [streaming](../../docs/live-status-cards.md) for settings. Keep prompts and
 answers in a single message; allow roughly 3,600 characters for previews.
 For **dm**, the client must expose a zstd-stream READY event identifying
 the sole recipient. Unsupported formats block the run before sending.
