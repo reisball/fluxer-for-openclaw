@@ -27,6 +27,7 @@
 
 🔀 **Accounts and routing** — Assign agents by bot, community or channel. Keep conversations separate across accounts.<br>
 🛡️ **Access control** — Limit communities, channels and senders. Require mentions, enable DM pairing or allow specific users.<br>
+👋 **[Join greetings](docs/behavior.md#community-join-greetings)** — Welcome new community members in a channel, by DM or both, with or without a model.<br>
 💬 **Replies and progress** — Link replies, include quoted messages and show live progress while an agent works.<br>
 ⚡ **Commands** — Start a new session, stop a turn, check status or switch models. [Optional reaction menus](docs/commands.md#reaction-menus) work in community channels and one-to-one DMs.<br>
 🎙️ **Files and voice** — Exchange attachments, transcribe voice notes and reply with voice notes.<br>

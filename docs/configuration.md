@@ -22,6 +22,7 @@ Browse the [documentation index](README.md) or jump directly to a setting below.
 
 - <a name="inherit-chat-behavior"></a>[Inherit chat behavior](behavior.md)
 - <a name="behavior-precedence"></a>[Behavior precedence](behavior.md#behavior-precedence)
+- [Community join greetings](behavior.md#community-join-greetings)
 - <a name="customize-one-to-one-dms"></a>[Customize one-to-one DMs](behavior.md#customize-one-to-one-dms)
 - <a name="choose-reply-links-quoted-text-and-status-cards"></a>[Choose reply links, quoted text and status cards](behavior.md#reply-links-and-quoted-text)
 - <a name="how-channels-are-classified"></a>[How channels are classified](behavior.md#how-channels-are-classified)

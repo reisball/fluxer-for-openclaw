@@ -8,6 +8,7 @@
 
 ### Added
 
+- [Welcome new community members](docs/behavior.md#community-join-greetings) in a channel, by DM or both. Use fixed text, a pool of greetings or the bound agent’s model. Greetings are off by default (#267).
 - Answer [OpenClaw `ask_user` questions](docs/reactions.md#agent-questions) by clicking the number reactions below a single-choice prompt in a community channel or DM (#264).
 - Enable [experimental live voice](docs/media.md#experimental-live-microphone-input-one-speaker) separately from screen sharing. One approved speaker can opt in per connection. Choose text, a voice note, in-call speech or both text and speech, and configure transcript styles and interruptions (#272).
 

@@ -2,7 +2,7 @@
 
 [Documentation](README.md)
 
-[Precedence](#behavior-precedence) · [DM overrides](#customize-one-to-one-dms) · [Reply links](#reply-links-and-quoted-text) · [Community example](#example-project-community)
+[Precedence](#behavior-precedence) · [Join greetings](#community-join-greetings) · [DM overrides](#customize-one-to-one-dms) · [Reply links](#reply-links-and-quoted-text) · [Community example](#example-project-community)
 
 Behavior settings decide how the bot handles a message that has already passed Fluxer permissions, routing and access filters. Set a default once, then override only what differs in one-to-one DMs, a community, a kind of channel, a category or a single channel.
 
@@ -24,6 +24,7 @@ Only `privateText` is available at account level. A community can set [all three
 
 | Under `behavior` | Built-in default | Details |
 | --- | --- | --- |
+| `greetings.communityJoin.enabled` | `false` | [Community join greetings](#community-join-greetings) (shared, account and community only) |
 | `requireMention` | `true` | [Humans in communities](access-control.md#when-a-mention-is-required) |
 | `messages.replyToMode`, `messages.linkPreview`, `messages.includeReplyContext` | Unset, `true`, `false` | [Replies and previews](#reply-links-and-quoted-text) |
 | `reactions.acknowledgement.emoji`, `reactions.acknowledgement.scope`, `reactions.status.enabled` | OpenClaw message settings | [Automatic reactions](reactions.md#automatic-reactions) |
@@ -34,6 +35,122 @@ Only `privateText` is available at account level. A community can set [all three
 | `voiceCall` | Stop sharing after 10 seconds alone; stay connected | **Experimental.** [Empty calls](media.md#when-the-last-person-leaves) |
 | `voiceCall.input` | 1500 ms end silence; transcript off; style `quote` | **Experimental.** [Microphone transcripts](media.md#live-transcripts) |
 | `voiceCall.output` | `text`; for playback, `pause`, 1500 ms quiet and 15 seconds timeout | **Experimental.** [Live replies](media.md#replies-to-live-speech) |
+
+## Community join greetings
+
+Welcome a new member with a text post, a one-to-one DM or both. **Off by default** (`enabled: false`): no message and no model call. Only human joins count. The running account remembers the latest join for up to 10,000 community/member pairs; replay protection and rotation positions reset on account restart. Loading the member list, joining a text channel or voice room, reconnecting and replaying the same join do not trigger another greeting.
+
+For a fixed channel greeting without a model, merge this fragment into the **community entry** under `channels.fluxer-for-openclaw.accounts.<id>.communities.<community-id>`:
+
+```json
+{
+  "behavior": {
+    "greetings": {
+      "communityJoin": {
+        "enabled": true,
+        "channel": { "message": { "mode": "template", "text": "Welcome, {displayName}!" } }
+      }
+    }
+  }
+}
+```
+
+Set `behavior.greetings.communityJoin` at **only three scopes**: shared defaults, named account, then community. As in [behavior precedence](#behavior-precedence), omitted fields inherit, lists such as `items` and `context` replace inherited lists, and a community can set just `enabled: false` to opt out. Channel types, categories, individual channels and `dm.behavior` cannot override join greetings, even when they are the destination.
+
+### Choose where to send
+
+| `delivery` | Message source and recipients |
+| --- | --- |
+| `channel` (default) | Post `channel.message` in the community text channel only. |
+| `dm` | Send `dm.message` only to the joining member. |
+| `both` | Prepare `channel.message` once. Both destinations get identical text, including the same placeholder values, pool choice or model output. Ignore `dm.message`. |
+| `separate` | Prepare `channel.message` and `dm.message` independently. Use this for private onboarding instructions. |
+
+- **Channel:** Set `channel.channelId` to a text channel ID in the community. If omitted, exactly one text channel must match either `general` or `Allgemein` (case-insensitive). If both exist, set the ID. A missing, ambiguous, invalid or inaccessible target produces a diagnostic and no post. The bot never substitutes another channel.
+- **DM:** The member must already be eligible for an [outbound DM by user ID](direct-messages.md#start-a-dm-by-user-id) on this bot (`dm.outboundRecipients`, default `[]`). Joining does not grant permission.
+- The plugin checks [access rules](access-control.md), Fluxer permissions and DM policy independently for each route. Failure on one route does not block the other. A denied or failed DM is never redirected to the channel.
+
+### Write the message
+
+Both message sources accept the same `mode`. Only `agent` needs a model.
+
+- **`template` (default):** Supply fixed `text`, optionally with placeholders.
+- **`pool`:** Supply `items`, each with its own `text` and optional placeholders. Set `selection` to `random` (default), `roundRobin` (rotate in list order) or `timeOfDay` (first matching local time window). For `timeOfDay`, give each item a `from` (inclusive) and `until` (exclusive) in 24-hour `HH:mm`. Windows can cross midnight.
+- **`agent`:** Supply a `prompt` and optionally a list of `context` field names (default `[]`). The plugin uses the [existing binding](accounts.md#binding-precedence), not a destination override. It sends the prompt and only the selected fields to the bound agent’s model through a standalone OpenClaw SDK completion without tools or chat history. If the host refuses the bound agent (for example, because a cross-agent override is not permitted), the plugin skips generation rather than using another agent. The model supplies text only. The plugin chooses the recipients and sends the greeting.
+
+Use placeholders in templates and pool entries, or use their names **without braces** in agent `context`. Set `timeZone` on `communityJoin` to an IANA time zone (default `UTC`) for the clock, salutation and pool windows.
+
+| Placeholder | Value |
+| --- | --- |
+| `{username}` | Joining member’s username |
+| `{displayName}` | Community nickname, then profile name, then username |
+| `{communityName}` | Name of the community joined |
+| `{time}` | Local time in 24-hour `HH:mm` |
+| `{salutation}` | “Good morning” from 05:00, “Good afternoon” from 12:00, “Good evening” from 18:00 until 05:00 |
+
+### One shared greeting
+
+Merge this alternative into the community entry. At exactly 18:00 local time, both destinations switch to the overnight text. Use only wording suitable for the channel.
+
+```json
+{
+  "behavior": {
+    "greetings": {
+      "communityJoin": {
+        "enabled": true,
+        "delivery": "both",
+        "timeZone": "Europe/Berlin",
+        "channel": {
+          "message": {
+            "mode": "pool",
+            "selection": "timeOfDay",
+            "items": [
+              { "from": "05:00", "until": "18:00", "text": "{salutation}, {displayName}!" },
+              { "from": "18:00", "until": "05:00", "text": "Welcome to the night shift, {displayName}!" }
+            ]
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+### Two different greetings
+
+In this community entry, the channel alternates between two greetings. Only the joining member receives the generated tip. Replace the channel ID with your own.
+
+```json
+{
+  "behavior": {
+    "greetings": {
+      "communityJoin": {
+        "enabled": true,
+        "delivery": "separate",
+        "timeZone": "Europe/Berlin",
+        "channel": {
+          "channelId": "123456789012345678",
+          "message": {
+            "mode": "pool",
+            "selection": "roundRobin",
+            "items": [
+              { "text": "{salutation}, {displayName}! Welcome to {communityName}." },
+              { "text": "Glad you're here, {displayName}!" }
+            ]
+          }
+        },
+        "dm": {
+          "message": {
+            "mode": "agent",
+            "prompt": "Welcome the member by name and invite them to read the community rules. Keep it to two sentences.",
+            "context": ["displayName", "communityName"]
+          }
+        }
+      }
+    }
+  }
+}
+```
 
 ## Customize one-to-one DMs
 
@@ -54,7 +171,7 @@ To turn off automatic reply links in DMs without changing community replies, mer
 
 DMs use only these scopes, in order: shared `behavior` → account `behavior` → shared `dm.behavior` → account `dm.behavior`. Private community channels are **not** DMs.
 
-All [behavior fields](#chat-behavior-and-replies) except `requireMention` and `voiceCall` are available as DM overrides. This does not [enable DMs](direct-messages.md#incoming-dms), grant access or change pairing.
+All [behavior fields](#chat-behavior-and-replies) except `requireMention`, `greetings` and `voiceCall` are available as DM overrides. This does not [enable DMs](direct-messages.md#incoming-dms), grant access or change pairing.
 
 The [usual reply rules](#reply-links-and-quoted-text) apply to automatic text, file and voice replies, including [command acknowledgements and reaction menus](commands.md#command-reply-links). They also apply when OpenClaw adds a link to a `message` send in the current DM. An explicit `replyTo` in that DM can reference only the triggering message. The `statusCard.replyToMessage`, `voiceNote.transcriptReply` and `messages.includeReplyContext` settings remain independent.
 
@@ -96,7 +213,7 @@ Channel types and categories depend on channel data. The plugin looks it up when
 
 - **Access.** Keys under `communities`, `categories` and `channels` never admit a community, channel or sender. `requireMention: false` only removes the human mention requirement after [account access checks](access-control.md). For example, a channel override cannot bypass `access.channelIds`.
 - **Routing.** [Bindings](accounts.md#binding-precedence) select the agent. Behavior has no agent setting.
-- **Explicit sends.** Behavior applies to an incoming turn: its mention check and its automatic replies, status cards and transcripts. `message` tool sends and polls use the bot’s `outbound.linkPreview` setting (default `true`), even during a turn. Scheduled deliveries do the same.
+- **Explicit sends.** Aside from join greetings, behavior applies to an incoming turn: its mention check and its automatic replies, status cards and transcripts. `message` tool sends and polls use the bot’s `outbound.linkPreview` setting (default `true`), even during a turn. Scheduled deliveries do the same.
 
 ## Example project community
 

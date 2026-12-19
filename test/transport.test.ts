@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { after, before, test, type TestContext } from "node:test";
 import type { MediaStreamWriter } from "../src/inbound-attachments.ts";
-import { SendRejectedError, createTransport, explicitMentionUsers, type FluxerMessage, type FluxerReaction } from "../src/transport.ts";
+import { SendRejectedError, createTransport, explicitMentionUsers, type CommunityJoin, type FluxerMessage, type FluxerReaction } from "../src/transport.ts";
 import { dispatchInbound, inboundTrigger, resolveAccount } from "../src/channel.ts";
 import { createReactionEngine } from "../src/reaction-engine.ts";
 import { createQuestionReactions } from "../src/question-reactions.ts";
@@ -89,6 +89,7 @@ function setup(t: TestContext, overrides: {
   onSend?: (url: string, init: RequestInit) => Promise<Response>;
   media?: (url: string) => Response;
   saveMediaStream?: MediaStreamWriter;
+  onJoin?: (member: CommunityJoin) => void;
   onReaction?: (reaction: FluxerReaction) => void | Promise<void>;
 } = {}) {
   const startupOrigin = overrides.origin ?? origin;
@@ -165,6 +166,7 @@ function setup(t: TestContext, overrides: {
     linkPreview: overrides.linkPreview,
     origin: startupOrigin, token, signal: controller.signal,
     onMessage: (message) => messages.push(message),
+    onJoin: overrides.onJoin,
     onReaction: overrides.onReaction,
     onReady: () => events.push("ready"),
     onError: (event) => events.push(event),
@@ -1768,4 +1770,25 @@ test("live transcript card is an explicit embed even with link previews disabled
   assert.equal(body.content, undefined);
   assert.equal(body.flags, 0);
   assert.deepEqual(body.allowed_mentions, { parse: [], replied_user: false });
+});
+
+test("only verified community member adds identify a new human; never initial sync, channel or voice events", async t => {
+  const joins: CommunityJoin[] = [];
+  const { promise } = setup(t, { onJoin: member => joins.push(member) });
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  const data = { guild_id: "30", user: { id: "40", username: "alice", global_name: "Alice" },
+    nick: "A", joined_at: "2026-12-01T10:00:00Z" };
+  socket.dispatch("GUILD_MEMBER_ADD", data);
+  socket.ready();
+  await promise;
+  for (const type of ["GUILD_CREATE", "GUILD_MEMBERS_CHUNK", "GUILD_MEMBER_UPDATE", "VOICE_STATE_UPDATE",
+    "CHANNEL_RECIPIENT_ADD", "GUILD_MEMBER_LIST_UPDATE", "RESUMED"]) socket.dispatch(type, data);
+  for (const user of [{ bot: true }, { bot: 0 }, { system: true }, { id: "99" }]) {
+    socket.dispatch("GUILD_MEMBER_ADD", { ...data, user: { ...data.user, ...user } });
+  }
+  socket.dispatch("GUILD_MEMBER_ADD", { ...data, joined_at: null });
+  socket.dispatch("GUILD_MEMBER_ADD", data);
+  assert.deepEqual(joins, [{ guildId: "30", userId: "40", username: "alice", globalName: "Alice",
+    nickname: "A", joinedAt: Date.parse(data.joined_at) }]);
 });

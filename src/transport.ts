@@ -70,7 +70,12 @@ export function validatePoll(poll: { question: string; content?: string; options
   }
 }
 
+export type CommunityJoin = {
+  guildId: string; userId: string; username: string; nickname?: string; globalName?: string; joinedAt: number;
+};
+
 export interface Transport {
+  greetingRead?(guildId: string, resource: "guild" | "member" | "channels", signal: AbortSignal): Promise<unknown>;
   voiceHuman?(guildId: string, userId: string, signal: AbortSignal): Promise<boolean | undefined>;
   voiceGateway?(): WebSocketManager;
   readonly signal: AbortSignal;
@@ -112,6 +117,7 @@ interface TransportOptions {
   origin: string;
   token: string;
   signal: AbortSignal;
+  onJoin?: (member: CommunityJoin) => void;
   onMessage: (message: FluxerMessage) => void;
   onReaction?: (reaction: FluxerReaction) => void | Promise<void>;
   onReady: () => void;
@@ -440,7 +446,7 @@ export function createStatusReader(origin: string, token: string) {
 }
 
 export async function createTransport({
-  origin, token, signal, onMessage, onReaction, onReady, onError, inboundAttachmentLimits, linkPreview = true, includeReplyContext, saveMediaStream,
+  origin, token, signal, onJoin, onMessage, onReaction, onReady, onError, inboundAttachmentLimits, linkPreview = true, includeReplyContext, saveMediaStream,
 }: TransportOptions): Promise<Transport> {
   const bootstrap = validateConnection(origin, token);
   if (signal.aborted) throw new TransportError("fluxer_startup_aborted");
@@ -550,6 +556,21 @@ export async function createTransport({
       if (lifetime.signal.aborted || !identified.has(shardId)) return;
       const frame = record(payload);
       if (frame?.op !== GatewayOpcodes.Dispatch) return;
+      if (frame.t === "GUILD_MEMBER_ADD" && onJoin) {
+        const member = record(frame.d);
+        const profile = record(member?.user);
+        const user = wireUser(profile);
+        if (!member || !profile || !user || user.bot || user.id === botId || !snowflake(member.guild_id) ||
+            typeof member.joined_at !== "string" || !Number.isFinite(Date.parse(member.joined_at)) ||
+            typeof profile.username !== "string" || !profile.username.trim()) return;
+        try {
+          onJoin({ guildId: member.guild_id, userId: user.id, username: profile.username,
+            joinedAt: Date.parse(member.joined_at),
+            nickname: typeof member.nick === "string" ? member.nick : undefined,
+            globalName: typeof profile.global_name === "string" ? profile.global_name : undefined });
+        } catch { report("fluxer_join_handler_failed"); }
+        return;
+      }
       if (frame.t === "MESSAGE_CREATE") {
         const message = normalizeMessage(frame.d, voiceEndpoints, inboundAttachmentLimits, includeReplyContext);
         if (!message) return;
@@ -663,6 +684,15 @@ export async function createTransport({
     return {
       botId: id,
       voiceGateway() { requireActive(); return gateway!; },
+      async greetingRead(guildId, resource, signal) {
+        requireActive();
+        if (!snowflake(guildId)) return;
+        const path = resource === "guild" ? Routes.guild(guildId)
+          : resource === "member" ? Routes.guildMember(guildId, "@me") : Routes.guildChannels(guildId);
+        const active = AbortSignal.any([lifetime.signal, signal, AbortSignal.timeout(5000)]);
+        const result = await request(api + path, active, token);
+        if (result.status === 200 && !active.aborted) return result.data;
+      },
       async voiceHuman(guildId, userId, signal) {
         if (!snowflake(guildId) || !snowflake(userId)) return;
         const active = AbortSignal.any([lifetime.signal, signal, AbortSignal.timeout(3000)]);
