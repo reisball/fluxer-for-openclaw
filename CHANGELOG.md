@@ -163,7 +163,6 @@ Voice calls, screen sharing and microphone input are experimental and off by def
 - Community sends now keep the configured reply reference whether the destination uses a numeric channel ID or its Fluxer-prefixed form, including for voice replies.
 - Deferred final replies recognize a single unnamed bot’s bound `per-channel-peer` DM session. Ambiguous multi-account sessions remain ineligible.
 
-
 ### Compatibility
 
 - Extend SDK coverage beyond OpenClaw 2026.12.2 to 2026.12.3, 2026.12.4 and 2026.12.6-beta.1; admit later prereleases in the same 2026.12.6 line. Keep the plugin API minimum at 2026.11.12.
