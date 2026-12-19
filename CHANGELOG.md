@@ -25,6 +25,7 @@ Voice calls, screen sharing and microphone input are experimental and off by def
 - Click number reactions under [command menus](docs/commands.md#reaction-menus). You can still add a number manually if the bot cannot (#255).
 - Respond to [forwarded exec approvals](docs/approvals.md#respond-to-a-request) with the offered 👍, ♾️ or 👎 reactions on OpenClaw 2026.12.7 or newer. The existing `/approve` commands remain available (#256).
 - Format [voice note transcripts](docs/media.md#use-voice-notes-and-transcripts) as a block quote (default), an embed or plain text. Transcript visibility and reply linking remain separate choices (#272).
+
 ### Compatibility
 
 - The OpenClaw peer range now admits `2026.12.18-beta.2` and later betas and release candidates of `2026.12.18`. Compatibility checks on beta.2 do not guarantee later builds or other prerelease series.
@@ -161,6 +162,7 @@ Voice calls, screen sharing and microphone input are experimental and off by def
 
 - Community sends now keep the configured reply reference whether the destination uses a numeric channel ID or its Fluxer-prefixed form, including for voice replies.
 - Deferred final replies recognize a single unnamed bot’s bound `per-channel-peer` DM session. Ambiguous multi-account sessions remain ineligible.
+
 
 ### Compatibility
 
