@@ -123,6 +123,15 @@ before repeating interrupted checks.
   verbose choice in channel and DM.
 - **preview**: partial and block modes. Requires tool activity, linked reply,
   two growing intermediate prefixes, correct boundaries and a durable final.
+  A completed reply with the wrong paragraph count (`fixture-count`), markers
+  (`fixture-marker`) or number sequence (`fixture-text`) is **BLOCKED**, not a
+  streaming verdict. The report gives the first affected paragraph when known.
+  The other mode can still run; neither a blocked sample nor a failed check passes.
+  For a valid sample, distinguish missing tool activity (`preview-tool`),
+  non-growing or divergent text (`preview-prefix`), missing final frame
+  (`preview-final`), too few edits (`preview-growth`) and incorrect boundaries
+  (`partial-boundary`, `block-boundary`). A missing completion marker can
+  time out at `send-reload` before the final text can be assessed.
 - **changed**: selected groups in order. Additional required evidence
   remains pending; the runner never turns a partial run into a pass.
 

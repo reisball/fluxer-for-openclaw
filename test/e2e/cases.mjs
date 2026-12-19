@@ -88,12 +88,13 @@ async function preview(env, mode) {
     assert.equal(await env.replyTarget(c.article(turn.reply.id)), turn.input);
     qaStep = 'author-and-id';
     assert.ok(turn.frames.every(f => f.author === env.bot.id && f.id === turn.reply.id));
-    qaStep = 'text-and-boundaries';
+    qaStep = 'preview-evidence';
     const { prefixes } = verifyPreview(mode, nonce, turn.frames, turn.reply.text);
     return { ...evidence(turn), prefixes };
   }
   catch (error) {
-    throw Object.assign(error, { qaStep });
+    error.qaStep ??= qaStep;
+    throw error;
   }
 }
 

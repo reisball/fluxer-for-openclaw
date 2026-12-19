@@ -73,3 +73,53 @@ test("DM requires the viewer's one-to-one channel with exactly the configured bo
   for (const change of [{ type: 3 }, { guild_id: "5" }, { id: "6" }, { recipients: [{ id: "7" }] },
     { recipients: [...dm.recipients, { id: "7" }] }]) assert.ok(!check({ ...dm, ...change }));
 });
+
+import { verifyPreview } from "./preview.mjs";
+const previewEnv = { ready: () => true, inspect() {}, close() {} };
+const sample = prompt("QA").split("Musterzeile: ")[1].slice(4, -3);
+const lines = Array.from({ length: 8 }, (_, i) => "A" + (i + 1) + ": " + sample + " Z" + (i + 1));
+const answer = "QA " + lines.join("\n\n") + " ENDE-QA";
+const observe = (...texts) => ["Session Status", ...texts, answer].map(text => ({ id: "1", text }));
+
+test("invalid samples block only their mode and report the first affected paragraph without text", async () => {
+  const rows = [];
+  const checks = {
+    partial: () => verifyPreview("partial", "QA", [], answer.replace("A6: 0,1,", "A6: ")),
+    block: () => verifyPreview("block", "QA", [], answer.replace(" Z1\n", " Z1\n(private aside)\n")),
+  };
+  assert.equal(await run(previewEnv, "preview", row => rows.push(row), checks), 2);
+  assert.deepEqual(rows.map(({ name, status, step, paragraph }) => [name, status, step, paragraph]), [
+    ["partial", "BLOCKED", "fixture-text", 6],
+    ["block", "BLOCKED", "fixture-marker", 1],
+    ["result", "BLOCKED", undefined, undefined],
+  ]);
+  assert.doesNotMatch(JSON.stringify(rows), /private|0,1,2/);
+});
+
+test("a real block boundary failure takes precedence over an invalid partial sample", async () => {
+  const rows = [];
+  const checks = {
+    partial: () => verifyPreview("partial", "QA", [], answer.replace("\n\n", " ")),
+    block: () => verifyPreview("block", "QA", observe(answer.slice(0, 40)), answer),
+  };
+  assert.equal(await run(previewEnv, "preview", row => rows.push(row), checks), 1);
+  assert.deepEqual(rows.map(r => r.step), ["fixture-count", "block-boundary", undefined]);
+  assert.equal(rows.at(-1).status, "FAIL");
+});
+
+test("valid samples keep distinct streaming diagnostics and cannot pass on one edit", async () => {
+  const first = "QA " + lines[0];
+  const second = first + "\n\n" + lines[1];
+  for (const [step, frames] of [
+    ["preview-growth", observe(first)],
+    ["partial-boundary", observe(first, second)],
+    ["preview-tool", observe(first, second).slice(1)],
+    ["preview-prefix", observe(second, first)],
+    ["preview-final", observe(first, second).slice(0, -1)],
+  ]) {
+    const rows = [];
+    const checks = { partial: () => verifyPreview("partial", "QA", frames, answer) };
+    assert.equal(await run(previewEnv, "preview", row => rows.push(row), checks), 1);
+    assert.equal(rows[0].step, step);
+  }
+});
