@@ -157,7 +157,7 @@ export async function client(env, key, role = "viewer") {
     return { input: input.id, reply, frames: frames.filter(r => r.id !== input.id && !(ownCopy && temporary.has(r.id))) };
   }
 
-  async function react(message, emoji, confirm) {
+  async function react(message, emoji, confirm, nonce) {
     await guard();
     requireReady(await author(message) === bot.id);
     const target = article(message.id);
@@ -175,7 +175,7 @@ export async function client(env, key, role = "viewer") {
       "chat-messages-" + channel + "-" + message.id));
     await guard();
     requireReady((await rows()).at(-1)?.text === message.text && await author(message) === bot.id);
-    await env.click(handle, target);
+    await env.click(handle, target, nonce);
     const newer = async () => (await rows()).filter(r => BigInt(r.id) > BigInt(last.id));
     await until(async () => (await newer()).some(r => confirm(r.text)));
     await sleep(900);

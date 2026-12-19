@@ -1,6 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { Blocked, client, requireReady, tag, until } from "./client.mjs";
+import { media } from "./media.mjs";
+import { question } from "./question.mjs";
 import { previewPrompt, verifyPreview } from "./preview.mjs";
 
 export function evidence(turn) {
@@ -20,12 +22,12 @@ async function chat(env, key) {
     reload: true
   });
   if (tools)
-    checkCard(key, turn, env.bot.id);
+    checkCard(key, turn, env.bot.id, nonce);
   return evidence(turn);
 }
 export class MissingToolEvidence extends Blocked {
 }
-export function checkCard(key, { frames, reply, input }, bot) {
+export function checkCard(key, { frames, reply, input }, bot, nonce) {
   if (key === 'cards') {
     // Match the final activity block only, as in withToolStatusIcons.
     const rows = frames.filter(f => f.author === bot && BigInt(f.id) > BigInt(input) &&
@@ -40,7 +42,7 @@ export function checkCard(key, { frames, reply, input }, bot) {
     if (!frames.length || frames.some(f => f.id !== reply.id || f.text !== reply.text))
       assert.fail("Unexpected card");
     // A total cannot identify the tool or prove it succeeded.
-    throw Object.assign(new MissingToolEvidence(), { input, reply: reply.id });
+    throw Object.assign(new MissingToolEvidence(), { input, reply: reply.id, nonce });
   }
 }
 
@@ -99,6 +101,7 @@ async function preview(env, mode) {
 }
 
 export const cases = {
+  media, question,
   echo: e => chat(e, "commands"),
   cards: e => chat(e, "cards"),
   off: e => chat(e, "off"),
