@@ -3,6 +3,7 @@ import { isAbsolute } from "node:path";
 import { cases, MissingToolEvidence } from "./cases.mjs";
 import { Blocked, requireReady } from "./client.mjs";
 import { browserAdapter, validate } from "./adapter.mjs";
+import { InvalidSample } from "./preview.mjs";
 import { plan } from "./impact.mjs";
 
 const suites = {
@@ -18,11 +19,13 @@ export async function run(env, suite, record, checks = cases) {
     await env.inspect();
     for (const name of suites[suite]) {
       const start = Date.now();
-      let status = "PASS", data, missing = false, step;
+      let status = "PASS", data, missing = false, step, invalidSample = false, paragraph;
       try {
         data = await checks[name](env);
       } catch (error) {
         step = error.qaStep;
+        invalidSample = error instanceof InvalidSample;
+        if (invalidSample) paragraph = error.paragraph;
         missing = error instanceof MissingToolEvidence;
         if (missing) data = error;
         status = error instanceof Blocked ? "BLOCKED" : "FAIL";
@@ -32,9 +35,12 @@ export async function run(env, suite, record, checks = cases) {
       for (const key of ["input", "reply", "confirmation", "prefixes"]) {
         if (/^\d{1,20}$/.test(String(data?.[key]))) safe[key] = String(data[key]);
       }
-      if (["send-reload", "reply-target", "author-and-id", "text-and-boundaries"].includes(step)) safe.step = step;
+      if (["send-reload", "reply-target", "author-and-id", "preview-evidence", "fixture-count",
+        "fixture-marker", "fixture-text", "preview-prefix", "preview-tool", "preview-final",
+        "preview-growth", "partial-boundary", "block-boundary"].includes(step)) safe.step = step;
+      if (Number.isInteger(paragraph) && paragraph >= 1 && paragraph <= 8) safe.paragraph = paragraph;
       await record({ name, status, ms: Date.now() - start, ...safe });
-      if (status !== "PASS" && !missing) break;
+      if (status !== "PASS" && !missing && !invalidSample) break;
     }
   } finally { await env.close(); }
   await record({ name: "result", status: result });
@@ -69,7 +75,7 @@ export async function main(args) {
     const record = async row => {
       await out.writeFile(JSON.stringify({ utc: new Date().toISOString(), suite, buildVerified: false, ...row }) + "\n");
       await out.sync();
-      console.log(row.name, row.status);
+      console.log([row.name, row.status, row.step, row.paragraph].filter(Boolean).join(" "));
     };
     let code = selection.pending.length ? 2 : 0;
     if (suite === "changed") {
