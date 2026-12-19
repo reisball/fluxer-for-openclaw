@@ -24,9 +24,9 @@
 
 ### Added
 
-- Choose a [streaming mode](docs/streaming.md) per conversation: `off` (default), `progress` for a temporary activity card, or `partial` and `block` for one editable answer preview. Set command visibility separately for cards and previews (#196, #200).
-- Customize [progress cards](docs/streaming.md#progress-cards) with a heading, clock, model, commentary, narration and row limits. Show a [rolling list of status notes](docs/streaming.md#rolling-status-list) with timestamps and emoji, or use a minimal view (#167, #194, #208).
-- Show native plans, approvals, file statistics and context compaction when supplied by OpenClaw. [Fluxer options](docs/streaming.md#fluxer-options) let you hide plans or opt into visible subtask counts, tool status icons and inline counts for successful patches (#169, #179, #180, #207). A saved restart continuation can also be noted on the existing card (#175).
+- Choose a [streaming mode](docs/live-status-cards.md) per conversation: `off` (default), `progress` for a temporary activity card, or `partial` and `block` for one editable answer preview. Set command visibility separately for cards and previews (#196, #200).
+- Customize [progress cards](docs/live-status-cards.md#progress-cards) with a heading, clock, model, commentary, narration and row limits. Show a [rolling list of status notes](docs/live-status-cards.md#rolling-status-list) with timestamps and emoji, or use a minimal view (#167, #194, #208).
+- Show native plans, approvals, file statistics and context compaction when supplied by OpenClaw. [Fluxer options](docs/live-status-cards.md#fluxer-options) let you hide plans or opt into visible subtask counts, tool status icons and inline counts for successful patches (#169, #179, #180, #207). A saved restart continuation can also be noted on the existing card (#175).
 - Customize [automatic status reactions](docs/reactions.md#automatic-reactions) with `behavior.statusReactions.emojis` and `behavior.statusReactions.timing` independently of card icons (#200).
 - Choose `/model`, `/think`, `/reasoning` and `/verbose` settings by reaction in authorized one-to-one DMs when menus are enabled (#235).
 - Let command owners [answer exec requests](docs/approvals.md) with `/approve` in the originating channel or DM while the agent waits (#184).

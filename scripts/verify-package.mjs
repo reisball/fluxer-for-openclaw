@@ -11,7 +11,7 @@ try {
   const members = result.files.map(({ path }) => path).sort();
   const guides = [
     "README", "access-control", "accounts", "approvals", "behavior", "commands", "configuration",
-    "diagnostics", "direct-messages", "media", "messaging", "migration", "reactions", "setup", "streaming",
+    "diagnostics", "direct-messages", "live-status-cards", "media", "messaging", "migration", "reactions", "setup",
   ].map(name => "docs/" + name + ".md");
   assert.deepEqual(members, ["LICENSE", "README.md", "dist/index.js", "dist/secret-contract-api.js",
     ...guides, "openclaw.plugin.json", "package.json"]);
