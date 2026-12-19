@@ -19,7 +19,8 @@ Start with [one bot in one channel](setup.md). For an existing installation, rea
 ## Messages and media
 
 - [Community messages](messaging.md) — Destination lookup, mentions, stickers, pins and polls.
-- [Files and voice notes](media.md) — Transfer limits, transcription and spoken replies.
+- [Files and voice notes](media.md) — Transfer limits, transcription and replies as voice notes.
+- **Experimental:** [Screen sharing](media.md#share-a-new-browser-tab-in-a-voice-channel), [live microphone input](media.md#experimental-live-microphone-input-one-speaker) and [spoken replies in voice calls](media.md#replies-to-live-speech).
 - [Reactions](reactions.md) — Acknowledgements, progress emoji and explicit reactions.
 
 [Project home](../README.md) · [Configuration reference](configuration.md)

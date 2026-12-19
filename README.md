@@ -29,8 +29,10 @@
 🛡️ **Access control** — Limit communities, channels and senders. Require mentions, enable DM pairing or allow specific users.<br>
 💬 **Replies and progress** — Link replies, include quoted messages and show live progress while an agent works.<br>
 ⚡ **Commands** — Start a new session, stop a turn, check status or switch models. [Optional reaction menus](docs/commands.md#reaction-menus) work in community channels and one-to-one DMs.<br>
-🎙️ **Files and voice** — Exchange attachments, transcribe voice notes and send spoken replies.<br>
+🎙️ **Files and voice** — Exchange attachments, transcribe voice notes and reply with voice notes.<br>
 🧩 **Community tools** — Mention users, react, send stickers, manage pins and create or read polls.
+
+> **Experimental:** [Screen sharing](docs/media.md#share-a-new-browser-tab-in-a-voice-channel), [live microphone input](docs/media.md#experimental-live-microphone-input-one-speaker) and [spoken replies in voice calls](docs/media.md#replies-to-live-speech) are off by default. This does not apply to ordinary voice notes.
 
 <a name="requirements"></a>
 

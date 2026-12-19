@@ -45,7 +45,8 @@ The first four settings are [behavior fields](behavior.md) and can vary by scope
 
 ## Share a new browser tab in a voice channel
 
-Experimental and off by default. This is separate from voice notes and text streaming.
+> **Experimental:** Screen sharing is off by default. It is separate from voice notes and text streaming.
+
 Add `browserShare` to **one bot's settings** (default or named), not to a behavior override.
 Set `enabled` only for an authorized `agentId`. Set `guildId` to an allowed community,
 `channelId` to a regular voice channel there, and `mediaOrigin` to the exact trusted
@@ -171,6 +172,8 @@ and the agent's tool privileges before enabling it.
 
 ### Replies to live speech
 
+> **Experimental:** The bot can answer live speech aloud in the call. Everyone in the call can hear it.
+
 Set `behavior.liveVoiceOutput` at the desired scope, for example
 `communities.<guildId>.rooms.<voiceChannelId>.behavior.liveVoiceOutput`.
 Only ordinary final answers to live microphone turns use this setting.
@@ -199,6 +202,8 @@ finish before starting or stopping a screen share.
 
 ### Live interruptions
 
+> **Experimental:** The bot can pause, resume or cancel a spoken reply when someone talks.
+
 These inherited behavior settings apply to room playback (`call` and `both`).
 They do not retract a text answer, change voice notes or undo agent actions.
 
@@ -224,6 +229,8 @@ questions through their unsubscribed microphones. Agent turns remain ordered.
 A new clip still follows normal dispatch, including short interjections.
 
 ### Live transcripts
+
+> **Experimental:** This section covers live microphone input, not transcription of ordinary voice notes.
 
 To show live transcripts, enable `showVoiceTranscript`. Set
 `behavior.liveTranscriptStyle` to `quote` (default, a Markdown block quote),

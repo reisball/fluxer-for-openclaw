@@ -24,6 +24,8 @@ Use `default` for the unnamed bot in qualified IDs. The same grant format applie
 
 ## Voice channel and browser sharing
 
+> **Experimental:** This applies to voice calls, screen sharing, live microphone input and [spoken replies in the call](media.md#replies-to-live-speech), not ordinary voice notes.
+
 With [browser sharing enabled](media.md#share-a-new-browser-tab-in-a-voice-channel),
 an authorized owner can send `@Bot /join`, `@Bot /share`, `@Bot /unshare` or
 `@Bot /leave`. Use the same conversation for all four. They control the configured
