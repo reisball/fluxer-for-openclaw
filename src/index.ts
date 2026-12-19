@@ -1,3 +1,4 @@
+import { callSettings } from "./share-call.ts";
 import { createCommunityGreetings } from "./community-greetings.ts";
 import type { CommunityJoin } from "./transport.ts";
 import { liveIngress } from "./live-ingress.ts";
@@ -185,6 +186,24 @@ async function handlePinAction(ctx: ChannelMessageActionContext) {
 
 const communityActions = ["react", "sticker", "poll", "read", "list-pins", "pin", "unpin"] as const;
 
+function voiceHints(account: Account) {
+  const call = callSettings(account, account.voiceCall?.agentId);
+  if (!call) return [];
+  const hints = [
+    "- Fluxer voice channels (Sprachkanal): only on explicit owner request, use fluxer_browser_share for the configured room. Only the starting session controls the call. Use join (silent), status or leave. Owner commands: /join, /leave.",
+  ];
+  if (call.screenShare) {
+    hints.push("- Screen sharing: start (/share) shares a new blank tab; stop (/unshare) ends video only. Never share private content.");
+  }
+  if (call.liveSpeakerId) {
+    hints.push(
+      "- Joining never enables listening. Only the configured speaker can opt in (@Bot /listen) or revoke (@Bot /unlisten) by mentioning the bot in the voice room chat. A reconnect or microphone track loss or replacement requires fresh opt-in.",
+      "- For live speech, reply normally. Fluxer delivers final text per room settings: text (default), voice note, in-call speech or text plus speech. Everyone in the call can hear playback. By default it pauses and resumes after quiet; a new question or timeout can end it. Other modes cancel or ignore interruptions.",
+    );
+  }
+  return hints;
+}
+
 export const plugin = {
   id: channel,
   meta: {
@@ -202,19 +221,18 @@ export const plugin = {
   } as const,
   agentPrompt: {
     questionInputMode: "buttons" as const,
-    messageToolHints: () => [
-      "- When you need a single choice from the user, use ask_user with one question and up to four options. Fluxer adds clickable number reactions automatically. Keep ordinary lists as text.",
+    messageToolHints: ({ cfg, accountId }: { cfg: unknown; accountId?: string | null }) => [
+      "- For a single choice, use ask_user with one question and up to four options. Fluxer adds number reactions when possible. If missing, the original user can use Reply on the question with the option number. Keep ordinary lists as text.",
       "- Fluxer replies: let `behavior.messages.replyToMode` handle automatic links. For an explicit link, set `replyTo` to the message ID. Keep IDs as strings. Do not send the same reply twice.",
       "- In Fluxer DMs only `send` is available. In the current DM, `replyTo` can only reference the triggering message. To start a DM, use `user:<ID>` for a recipient in this account's `dm.outboundRecipients`, without `replyTo` or a thread.",
       "- Fluxer targets: if the respective directory is enabled, use `#channel`, `Community/#channel` or `@username` (same DM rules). Match full names; ask if ambiguous. Check the recipient ID before sending sensitive content.",
       "- Fluxer handles reaction menus for bare `/model`, `/think`, `/reasoning` and `/verbose` when enabled. Do not simulate menus or selections.",
-      "- Fluxer exec approvals: only authorized users decide on the original prompt. Explain only offered choices (👍 once, ♾️ always, 👎 deny). Never decide for them or infer approval from emoji alone.",
+      "- Fluxer exec approvals: only authorized users decide in the original conversation. Explain only offered choices. Users can react on the prompt (👍 once, ♾️ always, 👎 deny) or send `/approve <id> <decision>`. Never decide for them. An emoji is not confirmation. Verify execution separately.",
       "- Fluxer join greetings are automatic when enabled (channel, DM or both). Do not send a duplicate welcome.",
       "- Fluxer formatting: use Markdown. Keep tables short; long messages split at " + textChunkLimit + " characters.",
-      "- Fluxer voice channels (Sprachkanal): on explicit owner request use fluxer_browser_share directly: join (silent), start (share a new blank browser tab), status, stop (video only), leave. Native commands: /join, /share, /unshare, /leave. Never use shell, nodes or talk_voice to join. If unavailable, say so. Never share private content.",
-      "- Fluxer live mic: joining does not enable listening. Only the configured speaker can opt in with @Bot /listen or revoke with @Bot /unlisten in the voice room chat. Use a real bot mention. Consent ends on disconnect.",
-      "- For live speech, reply normally. Fluxer delivers final text as configured: text (default), voice note, in-call speech or text plus speech. Everyone in the call can hear playback. On interruption, playback pauses then resumes by default; it can also stop or continue uninterrupted.",
-      "- Fluxer handles transcripts separately for voice notes and live speech (off by default; quote, embed or text). Do not repost them automatically.",
+      "- Never use shell, nodes or talk_voice to join a Fluxer call. If fluxer_browser_share is unavailable, say so.",
+      ...voiceHints(resolveChannelAccount(cfg, accountId)),
+      "- Fluxer can transcribe without posting the transcript. Display is off by default and set separately for voice notes and live speech (quote, embed or text). Do not repost transcripts automatically.",
       "- Fluxer voice notes: send audio as `media` with `asVoice=true`.",
       "- Fluxer mentions: to ping a user or bot, use `message` with `action=send`. Start with `<@USER_ID>` and include the same ID in `fluxerMentionUserIds`. A tag alone does not ping. Only for a single text message in a community channel, not DMs or media.",
       "- Fluxer communities: use `action=react` with `messageId` and `emoji` (Unicode or `name:id`); `remove=true` removes your reaction. For `action=sticker`, pass 1–3 IDs in a `stickerId` array without text.",
