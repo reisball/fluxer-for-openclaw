@@ -27,16 +27,16 @@
 
 | Feature | What you can do |
 | --- | --- |
-| 🔀 **[Accounts and routing](docs/accounts.md)** | Assign agents by bot, community or channel. Keep conversations separate across accounts. |
-| 🛡️ **[Access control](docs/access-control.md)** | Limit communities, channels and senders. Require mentions, enable DM pairing or allow specific users. |
-| 👋 **[Join greetings](docs/behavior.md#community-join-greetings)** | Welcome new community members in a channel, by DM or both, with or without a model. |
-| 💬 **[Replies and progress](docs/behavior.md)** | Link replies, include quoted messages and show live progress while an agent works. |
-| ⚡ **[Commands](docs/commands.md)** | Start a new session, stop a turn, check status or switch models. [Optional reaction menus](docs/commands.md#reaction-menus) work in community channels and one-to-one DMs. |
-| 🎙️ **[Files and voice](docs/media.md)** | Exchange attachments, transcribe voice notes and reply with voice notes. |
-| 🧩 **[Community tools](docs/messaging.md)** | Mention users, react, send stickers, manage pins and create or read polls. |
-| 🖥️ **[Screen sharing](docs/media.md#share-a-new-browser-tab-in-a-voice-channel)**<br>`Experimental` | Share a dedicated browser tab in a voice channel without streaming tab audio. |
-| 🎤 **[Live microphone input](docs/media.md#experimental-live-microphone-input-one-speaker)**<br>`Experimental` | Let one authorized speaker talk to the agent using `/listen` and stop with `/unlisten`. |
-| 🔊 **[Spoken replies](docs/media.md#replies-to-live-speech)**<br>`Experimental` | Hear the agent answer in the voice channel. By default, playback pauses when someone speaks. |
+| 🔀&nbsp;**[Accounts&nbsp;and&nbsp;routing](docs/accounts.md)** | Assign agents by bot, community or channel. Keep conversations separate across accounts. |
+| 🛡️&nbsp;**[Access&nbsp;control](docs/access-control.md)** | Limit communities, channels and senders. Require mentions, enable DM pairing or allow specific users. |
+| 👋&nbsp;**[Join&nbsp;greetings](docs/behavior.md#community-join-greetings)** | Welcome new community members in a channel, by DM or both, with or without a model. |
+| 💬&nbsp;**[Replies&nbsp;and&nbsp;progress](docs/behavior.md)** | Link replies, include quoted messages and show live progress while an agent works. |
+| ⚡&nbsp;**[Commands](docs/commands.md)** | Start a new session, stop a turn, check status or switch models. [Optional reaction menus](docs/commands.md#reaction-menus) work in community channels and one-to-one DMs. |
+| 🎙️&nbsp;**[Files&nbsp;and&nbsp;voice](docs/media.md)** | Exchange attachments, transcribe voice notes and reply with voice notes. |
+| 🧩&nbsp;**[Community&nbsp;tools](docs/messaging.md)** | Mention users, react, send stickers, manage pins and create or read polls. |
+| 🖥️&nbsp;**[Screen&nbsp;sharing](docs/media.md#share-a-new-browser-tab-in-a-voice-channel)**<br>`Experimental` | Share a dedicated browser tab in a voice channel without streaming tab audio. |
+| 🎤&nbsp;**[Live&nbsp;microphone&nbsp;input](docs/media.md#experimental-live-microphone-input-one-speaker)**<br>`Experimental` | Let one authorized speaker talk to the agent using `/listen` and stop with `/unlisten`. |
+| 🔊&nbsp;**[Spoken&nbsp;replies](docs/media.md#replies-to-live-speech)**<br>`Experimental` | Hear the agent answer in the voice channel. By default, playback pauses when someone speaks. |
 
 These three experimental features are off by default. Ordinary voice notes are unaffected.
 
