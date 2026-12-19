@@ -6,7 +6,8 @@ import { browserAdapter, validate } from "./adapter.mjs";
 import { InvalidSample } from "./preview.mjs";
 import { plan } from "./impact.mjs";
 
-const suites = {
+export const suites = {
+  off: ["off"], question: ["question"], media: ["media"],
   smoke: ["echo"],
   chat: ["echo", "cards", "off", "disabled", "dm", "directMenu", "think", "reasoning", "model", "verbose"],
   preview: ["partial", "block"],
@@ -32,6 +33,7 @@ export async function run(env, suite, record, checks = cases) {
         result = status;
       }
       const safe = missing ? { step: "tool-evidence" } : {};
+      if (missing && name === "off" && /^QA[0-9a-f]{12}$/.test(data.nonce)) safe.nonce = data.nonce;
       for (const key of ["input", "reply", "confirmation", "prefixes"]) {
         if (/^\d{1,20}$/.test(String(data?.[key]))) safe[key] = String(data[key]);
       }
@@ -61,11 +63,11 @@ export async function main(args) {
   }
   const [flag, suite, path, state, report] = args;
   if (args.length !== 5 || flag !== "--live" || process.env.CI ||
-      !(suite === "changed" || Object.hasOwn(suites, suite)) || ![path, state, report].every(isAbsolute)) {
-    console.error("Usage: plan | --live smoke|chat|preview|changed /config.json /state.json /new-report.jsonl");
+      !(suite === "extended" || suite === "changed" || Object.hasOwn(suites, suite)) || ![path, state, report].every(isAbsolute)) {
+    console.error("Usage: plan | --live smoke|chat|preview|question|media|off|extended|changed /config.json /state.json /new-report.jsonl");
     return 2;
   }
-  const selection = suite === "changed" ? plan() : { run: [suite], pending: [] };
+  const selection = suite === "changed" ? plan() : { run: suite === "extended" ? ["chat", "preview", "question", "media"] : [suite], pending: [] };
   if (suite === "changed") console.log(JSON.stringify(selection, null, 2));
   const config = JSON.parse(await readFile(path, "utf8"));
   for (const group of selection.run) validate(config, group);
@@ -85,7 +87,10 @@ export async function main(args) {
     for (const group of selection.run) {
       const env = browserAdapter(chromium, config, state, proxyOptions());
       const status = await run(env, group, row => row.name === "result" ? undefined : record({ group, ...row }));
-      if (status !== 0) { code = status; break; }
+      if (status !== 0) {
+        code = status;
+        if (suite !== "extended" || status !== 2) break;
+      }
     }
     await record({ name: "result", status: ["PASS", "FAIL", "BLOCKED"][code] });
     return code;

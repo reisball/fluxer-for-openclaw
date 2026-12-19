@@ -10,6 +10,7 @@
     "off": { "id": "403", "name": "qa-off" },
     "partial": { "id": "404", "name": "qa-partial" },
     "block": { "id": "405", "name": "qa-block" },
+    "media": { "id": "407", "name": "qa-media" },
     "dm": { "id": "406" }
   }
 }
