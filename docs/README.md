@@ -1,6 +1,6 @@
 # Fluxer for OpenClaw documentation
 
-Start with [one bot in one channel](setup.md). Upgrading from v0.4.0? [Migrate manually](migration.md) before switching. Every bot now needs a named account.
+Start with [one bot in one channel](setup.md). Upgrading from any version before v0.5.0? [Migrate manually](migration.md) before switching. Every bot now needs a named account.
 
 ## Connection and access
 

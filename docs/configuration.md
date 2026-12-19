@@ -86,7 +86,7 @@ Browse the [documentation index](README.md) or jump directly to a setting below.
 
 ## Migrating an existing configuration
 
-- <a name="compatibility-with-earlier-settings"></a>[Manual migration from v0.4.0](migration.md)
+- <a name="compatibility-with-earlier-settings"></a>[Manual migration from versions before v0.5.0](migration.md)
 - [Fluxer Cloud origin](migration.md#fluxer-cloud-origin)
 - [Preserve account access](migration.md#preserve-account-access)
 - [Move reaction menus](migration.md#reaction-menus)

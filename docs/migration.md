@@ -2,7 +2,96 @@
 
 [Documentation](README.md) · [New setup](setup.md) · [Configuration reference](configuration.md)
 
-**From v0.4.0 to configuration V2 only.** Update the plugin and configuration together. The plugin rejects obsolete paths; it has no aliases and performs no automatic migration. Keep a protected copy of the old configuration and record each bot’s effective settings before editing. Work on a copy and resolve any ambiguity before enabling delivery. For older releases, see the [v0.4.0 guide](https://github.com/reisball/fluxer-for-openclaw/blob/v0.4.0/docs/migration.md) first.
+**Upgrading to v0.5.0 from any earlier release?** Migrate your configuration manually, even for one bot. The plugin rejects obsolete paths. It does not convert them or provide aliases. For a new installation, use [the setup guide](setup.md) instead.
+
+[Upgrade steps](#upgrade-steps) · [One bot before and after](#one-bot-before-and-after) · [Field reference](#name-every-account) · [Verification](#verify-before-switching) · [Rollback](#rollback)
+
+## Upgrade steps
+
+1. **Back up the working installation.** Record the plugin version and installation source. Keep a protected copy of the complete configuration and a way to restore the matching plugin. Check the [runtime requirements](../README.md#requirements), especially if you still use Node.js 22.
+2. **Record what each bot does now.** Note its agent, allowed communities, channels and senders, mention rules, DMs and command permissions. Include defaults you rely on, not just settings written in the file.
+3. **Prepare V2 on a copy.** Start with the [example](#one-bot-before-and-after) or the [field reference](#name-every-account). Update bindings and scheduled deliveries too. Keep unrelated OpenClaw settings and other bots intact.
+4. **Switch the plugin and configuration together.** Pause scheduled sends and stop the Gateway before replacing the active files. Update the plugin using your existing installation method and put the migrated configuration in place. Do not start the Gateway with mismatched versions.
+5. **Validate before starting.** Run `openclaw config validate` with the new plugin installed. Resolve any errors, then start the Gateway and run `openclaw channels status --probe`. [Check routing and access](#verify-before-switching) before resuming scheduled sends. If the checks fail, [roll back](#rollback).
+
+### Which version are you coming from?
+
+- **v0.4.0:** Use the field mappings below directly.
+- **v0.3.x:** First translate any old `statusCard*` or `behavior.toolProgressMessages` settings using the [v0.4.0 mapping](https://github.com/reisball/fluxer-for-openclaw/blob/v0.4.0/docs/migration.md#migrate-status-cards). Then apply the [V2 card mappings](#migrate-status-cards). If you relied on reaction menus, [enable them explicitly](#reaction-menus) in the intended conversations.
+- **v0.1.0 or v0.2.0:** Move your single root bot to a named account as shown below. Keep its community restriction even though later versions make it optional. Follow the same card mapping if you used status cards. Review [reply links](behavior.md#reply-links-and-quoted-text) and keep DMs disabled unless you intend to allow them.
+
+These are configuration steps, not instructions to install intermediate releases. The detailed tables below use v0.4.0 field names.
+
+## One bot before and after
+
+This example keeps one bot in one trusted channel of one community, routed to the same agent. The Gateway already has `FLUXER_BOT_TOKEN` in its protected environment. Replace the sample origin, IDs and agent name with yours. Merge these sections into your existing file. Do not replace unrelated settings.
+
+**Before v0.5.0** — the bot lives at the channel root. Its binding uses `default`.
+
+```text
+{
+  "plugins": { "entries": { "fluxer-for-openclaw": { "enabled": true } } },
+  "channels": {
+    "fluxer-for-openclaw": {
+      "enabled": true,
+      "origin": "https://fluxer.example",
+      "agentId": "example-agent",
+      "guildId": "123456789012345678",
+      "channels": { "234567890123456781": {} }
+    }
+  },
+  "bindings": [
+    {
+      "agentId": "example-agent",
+      "match": {
+        "channel": "fluxer-for-openclaw",
+        "accountId": "default",
+        "guildId": "123456789012345678"
+      }
+    }
+  ]
+}
+```
+
+**After upgrading to v0.5.0** — the new account ID `lab` appears in both the account map and the binding. The binding still uses `guildId`; only the plugin’s access filters change names.
+
+```json
+{
+  "plugins": { "entries": { "fluxer-for-openclaw": { "enabled": true } } },
+  "channels": {
+    "fluxer-for-openclaw": {
+      "enabled": true,
+      "accounts": {
+        "lab": {
+          "enabled": true,
+          "origin": "https://fluxer.example",
+          "agentId": "example-agent",
+          "token": { "source": "env", "provider": "default", "id": "FLUXER_BOT_TOKEN" },
+          "access": {
+            "communityIds": ["123456789012345678"],
+            "channelIds": ["234567890123456781"]
+          },
+          "behavior": { "requireMention": false }
+        }
+      }
+    }
+  },
+  "bindings": [
+    {
+      "agentId": "example-agent",
+      "match": {
+        "channel": "fluxer-for-openclaw",
+        "accountId": "lab",
+        "guildId": "123456789012345678"
+      }
+    }
+  ]
+}
+```
+
+**Why `requireMention: false`?** The old example used a `channels` map, not the singular `channelId`. With no other mention rule, humans could address the bot without a mention. V2 would require one by default. Keep `false` **only** if that was the intended behavior. If you previously used `channelId` with no override, use `true` instead or keep the V2 default. See [per-channel mention settings](#per-channel-mention-settings) for exceptions.
+
+For this example, a plain message from an allowed human in the listed channel should still reach `example-agent`. A message in a different channel or a DM should not. A valid configuration alone does not prove that routing and access are correct.
 
 ## Name every account
 
@@ -103,4 +192,8 @@ In every case keep higher-priority explicit community, type, category and room r
 
 ## Verify before switching
 
-Run `openclaw config validate`, review the full paths of any rejected settings, then check `openclaw doctor` and `openclaw security audit`. Compare old and new effective values per bot, including empty lists, denied senders, public, private and unknown visibility, DMs and command ownership. In a trusted test channel check bindings, automatic replies, previews, explicit sends and scheduled deliveries separately. Verify disabled and unknown accounts do not send. See [diagnostics](diagnostics.md) for permissions and receipts.
+Before starting the Gateway, review the full paths of any rejected settings from `openclaw config validate`. After startup, check `openclaw doctor` and `openclaw security audit`. Compare old and new effective values per bot, including empty lists, denied senders, public, private and unknown visibility, DMs and command ownership. In a trusted test channel check bindings, automatic replies, previews, explicit sends and scheduled deliveries separately. Verify disabled and unknown accounts do not send. See [diagnostics](diagnostics.md) for permissions and receipts.
+
+## Rollback
+
+If the new configuration fails validation, keep the Gateway stopped. If a live check fails, stop it again. Restore the **previous plugin version and its matching configuration** together, including the original bindings and scheduled delivery targets. Validate with the restored version, then start the Gateway and check the original bot and agent in a trusted channel before resuming jobs. Restoring configuration does not undo sent messages or move session history between account IDs.

@@ -6,7 +6,7 @@
 
 While the bot works, it can show a live status card or an editable preview of its answer in chat.
 
-Upgrading from v0.4.0? [Move the old card settings](migration.md#migrate-status-cards).
+Upgrading from an earlier release? [Check the steps for your version](migration.md#which-version-are-you-coming-from) before moving card settings.
 
 Set `behavior.streaming.mode` on the bot or a [more specific scope](behavior.md#behavior-precedence). Put layout options in `behavior.statusCard`. It does not activate streaming.
 

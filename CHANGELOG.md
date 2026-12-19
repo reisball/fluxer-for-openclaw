@@ -1,20 +1,51 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — 2026-12-19
 
-### Breaking changes
+### Breaking changes: migrate before upgrading
 
-- **Move every bot to a named account**, including single-bot installations. Update bindings, access rules, DM permissions and behavior with the plugin. Old paths are rejected, not migrated automatically. Follow the [migration guide for 0.4.0](docs/migration.md) before upgrading (#272).
+**Configuration V2 requires a manual migration, even for one bot.** Back up your configuration and update it together with the plugin. Old paths are rejected; there are no aliases or automatic conversions. Follow the [migration guide for all earlier releases](docs/migration.md) before enabling delivery (#272).
+
+- Move each bot to `accounts.<id>` with an explicit token or SecretRef and a matching OpenClaw binding. To use `FLUXER_BOT_TOKEN`, reference it explicitly in the account’s token setting. Keep existing named IDs. Give the former root bot a new, unused ID; `default` is reserved. Update scheduled sends, owner and command permissions, and bindings. A new ID starts new sessions: review pairings and re-establish DM contacts.
+- Preserve the intersection of existing community and channel filters under `access`. Check [mention requirements](docs/migration.md#per-channel-mention-settings): human senders in community channels now need a mention by default. Replace `mentionFreePrivateChannels` and its community list with [inherited behavior rules](docs/migration.md#private-text-mode).
+- Move [DM rules](docs/migration.md#preserve-account-access) to `dm`. Only `dm.policy: "open"` accepts and requires `"*"` in `dm.allowFrom`. For other policies, remove the wildcard and review allowed IDs rather than opening DMs.
+- Move inherited settings under [behavior](docs/behavior.md), including `messages`, `statusCard`, `reactionMenus`, `reactions` and `voiceNote`. Explicit sends use `outbound.linkPreview`, separately from automatic replies.
+
+### Highlights
+
+Voice calls, screen sharing and microphone input are experimental and off by default. Enable each separately. Configure the destination and agent under the account’s `voiceCall` settings.
+
+- Owners can ask the agent in natural language or use `/join`, `/share`, `/unshare` and `/leave` in Fluxer. Joining is silent. Stopping the stream keeps the bot in the call (#103).
+- Owners can [share a dedicated browser tab](docs/media.md#share-a-new-browser-tab-in-a-voice-channel) without tab audio. By default, sharing stops ten seconds after the last person leaves (#103).
+- One approved speaker can [enable live microphone input](docs/media.md#experimental-live-microphone-input-one-speaker) with `/listen` for the current connection and stop with `/unlisten`. Joining alone does not start recording. The bot waits 1.5 seconds after speech stops by default (#272).
+- [Live transcripts](docs/media.md#live-transcripts) are hidden by default. Show them as a block quote, an embed or plain text independently of voice note transcripts (#272).
+- [Reply to live speech](docs/media.md#replies-to-live-speech) with text (default), a voice note, in-call speech or both text and speech. Spoken replies require OpenClaw speech synthesis and FFmpeg. In-call playback pauses by default when someone speaks; you can also cancel it or ignore interruptions (#272).
 
 ### Added
 
-- [Welcome new community members](docs/behavior.md#community-join-greetings) in a channel, by DM or both. Use fixed text, a pool of greetings or the bound agent’s model. Greetings are off by default (#267).
-- Answer [OpenClaw `ask_user` questions](docs/reactions.md#agent-questions) by clicking the number reactions below a single-choice prompt in a community channel or DM (#264).
-- Enable [experimental live voice](docs/media.md#experimental-live-microphone-input-one-speaker) separately from screen sharing. One approved speaker can opt in per connection. Choose text, a voice note, in-call speech or both text and speech, and configure transcript styles and interruptions (#272).
+- [Welcome new community members](docs/behavior.md#community-join-greetings) in a channel, by DM or both, with shared or separate messages. Use fixed text, a pool of greetings or the bound agent’s model. Greetings are off by default (#267).
+- Answer [single-choice agent questions](docs/reactions.md#agent-questions) with up to four options by clicking a number reaction in a community channel or one-to-one DM. If a reaction is missing, reply to the question with the option number. Only the person who started the turn can answer. No reaction menu setting is required (#264).
+- Click number reactions under [command menus](docs/commands.md#reaction-menus). You can still add a number manually if the bot cannot (#255).
+- Respond to [forwarded exec approvals](docs/approvals.md#respond-to-a-request) with the offered 👍, ♾️ or 👎 reactions on OpenClaw 2026.12.7 or newer. The existing `/approve` commands remain available (#256).
+- Format [voice note transcripts](docs/media.md#use-voice-notes-and-transcripts) as a block quote (default), an embed or plain text. Transcript visibility and reply linking remain separate choices (#272).
 
-- Respond to [forwarded exec approvals](docs/approvals.md#respond-to-a-request) with the offered 👍, ♾️ or 👎 reactions in community channels and one-to-one DMs on OpenClaw 2026.12.7 or newer. The existing `/approve` commands remain available (#256).
-- Let owners [share a dedicated browser tab](docs/media.md#share-a-new-browser-tab-in-a-voice-channel) in a configured voice channel without audio. Sharing is opt-in and stops by default ten seconds after the last person leaves (#103).
-- Click or tap number reactions under [command menus](docs/commands.md#reaction-menus) in community channels and one-to-one DMs. You can still add a number manually if the bot cannot (#255).
+### Changed
+
+- Shorter Fluxer instructions tell agents how to handle approval requests and avoid duplicating automatic greetings or command menus (#287, #293).
+- Fluxer builds voice instructions dynamically for each account. Agents receive guidance on calls, screen sharing and microphone consent only for the features enabled on that account (#289, #291).
+- The voice tool offers screen sharing actions only when an eligible account supports them. When several accounts qualify for calls, it identifies which can share. Authorization checks are unchanged (#291).
+
+### Compatibility
+
+- The OpenClaw peer range now admits `2026.12.18-beta.2` and later betas and release candidates of `2026.12.18`. Compatibility checks on beta.2 do not guarantee later builds or other prerelease series.
+
+### Documentation
+
+- The [configuration reference](docs/configuration.md) now separates account access from inherited behavior. The [migration guide](docs/migration.md) covers every earlier release, with a complete one-bot example, verification steps and rollback instructions.
+
+### Testing
+
+- Added [opt-in end-to-end tests](test/e2e/README.md) using real Fluxer web clients and expanded coverage of voice, screen sharing, reactions and permissions.
 
 ## 0.4.0 — 2026-12-17
 
