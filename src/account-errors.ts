@@ -20,8 +20,6 @@ export const configurationProblems = {
     "Use an array of individual user ID strings for dm.outboundRecipients."),
   channels: problem("access.channelIds must be an array of channel IDs",
     "Use an array of channel ID strings for access.channelIds."),
-  voiceCall: problem("invalid voiceCall destination, agent or microphone policy",
-    "Check voiceCall.agentId, communityId, channelId, mediaOrigin, access filters and the single microphone user ID."),
   channelAllowFrom: problem("access.channelAllowFrom must map channel IDs to arrays of sender IDs",
     "Map each channel ID to an array of permitted sender ID strings."),
   mention: problem("invalid mention or bot policy",

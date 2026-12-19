@@ -4,7 +4,7 @@ import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
 import { callSettings, createCall } from "../src/share-call.ts";
 import { decodePacket, openCapture } from "../src/share-media.ts";
-import { dispatchInbound, resolveChannelAccount } from "../src/channel.ts";
+import { acceptsChannel, configurationError, dispatchInbound, resolveChannelAccount } from "../src/channel.ts";
 import { channel } from "../src/identity.ts";
 
 const voiceCall = { enabled: true, communityId: "11", channelId: "22", agentId: "demo", mediaOrigin: "wss://rtc.invalid" };
@@ -276,6 +276,21 @@ test("call requires its own opt-in, agent and both access filters, independent o
   const micOnly = settings({ voiceCall: { ...voiceCall, microphone: { enabled: true, allowFrom: ["33"] } } });
   assert.equal(micOnly?.screenShare, false);
   assert.equal(micOnly.liveSpeakerId, "33");
+});
+
+test("a conflicting call destination or grant blocks only the call, never changes text access", () => {
+  for (const patch of [
+    { channelId: "23" }, { agentId: "other" }, { mediaOrigin: "wss://rtc.invalid:443" },
+    { microphone: { enabled: true, allowFrom: ["33", "44"] } },
+  ]) {
+    const demo = { ...voiceAccount(), agentId: "demo", access: { communityIds: ["11"], channelIds: ["22"] },
+      voiceCall: { ...voiceAccount().voiceCall, ...patch } };
+    const account = resolveChannelAccount({ channels: { [channel]: { accounts: { demo } } } }, "demo");
+    assert.equal(configurationError(account), undefined);
+    assert.equal(acceptsChannel(account, "22"), true);
+    assert.equal(acceptsChannel(account, "23"), false);
+    assert.equal(callSettings(account, demo.voiceCall.agentId), undefined);
+  }
 });
 
 test("voice only: join and leave are available but neither tool nor command can start video", { skip: !sdk }, async t => {

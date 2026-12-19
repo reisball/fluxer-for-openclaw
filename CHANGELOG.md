@@ -2,7 +2,13 @@
 
 ## Unreleased
 
+### Breaking changes
+
+- **Move every bot to a named account**, including single-bot installations. Update bindings, access rules, DM permissions and behavior with the plugin. Old paths are rejected, not migrated automatically. Follow the [migration guide for 0.4.0](docs/migration.md) before upgrading (#272).
+
 ### Added
+
+- Enable [experimental live voice](docs/media.md#experimental-live-microphone-input-one-speaker) separately from screen sharing. One approved speaker can opt in per connection. Choose text, a voice note, in-call speech or both text and speech, and configure transcript styles and interruptions (#272).
 
 - Respond to [forwarded exec approvals](docs/approvals.md#respond-to-a-request) with the offered 👍, ♾️ or 👎 reactions in community channels and one-to-one DMs on OpenClaw 2026.12.7 or newer. The existing `/approve` commands remain available (#256).
 - Let owners [share a dedicated browser tab](docs/media.md#share-a-new-browser-tab-in-a-voice-channel) in a configured voice channel without audio. Sharing is opt-in and stops by default ten seconds after the last person leaves (#103).

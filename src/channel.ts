@@ -429,18 +429,6 @@ export function configurationError(account: Account) {
     return errors.voiceMediaLoadTimeoutSeconds.message;
   }
   if (typeof account.captionedFinalText !== "boolean") return errors.captionedFinalText.message;
-  const call = account.voiceCall;
-  if (call?.enabled === true) {
-    const users = call.microphone?.allowFrom;
-    if (!call.agentId || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(call.agentId) ||
-        (account.agentId !== undefined && call.agentId !== account.agentId) ||
-        !acceptsCommunity(account, call.communityId) || !isId(call.channelId) || !acceptsChannel(account, call.channelId) ||
-        typeof call.mediaOrigin !== "string" || !call.mediaOrigin.startsWith("wss://") ||
-        !URL.canParse(call.mediaOrigin) || new URL(call.mediaOrigin).origin !== call.mediaOrigin ||
-        (call.microphone?.enabled === true && (!isIdList(users) || users.length !== 1))) {
-      return errors.voiceCall.message;
-    }
-  }
   if (!account.token) return errors.namedToken.message;
 }
 

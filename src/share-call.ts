@@ -1,4 +1,4 @@
-import { configurationError, type Account } from "./channel.ts";
+import { acceptsChannel, acceptsCommunity, configurationError, isId, type Account } from "./channel.ts";
 import type { Listen } from "./live-voice.ts";
 import { watchAudience, type IsHuman } from "./share-audience.ts";
 import type { VoiceBehavior } from "./behavior.ts";
@@ -16,12 +16,18 @@ export type ShareConfig = {
 // mutable configuration. Sender filters govern messages, not joining a call.
 export function callSettings(account: Account, agentId: string | undefined): ShareConfig | undefined {
   const value = account.voiceCall;
-  // configurationError validates both access filters, the account agent,
-  // the media origin and the single-user microphone allowlist.
+  // Destination conflicts disable calls without taking unrelated text channels offline.
   if (!account.enabled || value?.enabled !== true || configurationError(account) ||
-      !agentId || value.agentId !== agentId || !value.communityId || !value.channelId || !value.mediaOrigin) return;
+      !agentId || value.agentId !== agentId || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(agentId) ||
+      (account.agentId !== undefined && account.agentId !== agentId) ||
+      !value.communityId || !acceptsCommunity(account, value.communityId) ||
+      !value.channelId || !acceptsChannel(account, value.channelId) ||
+      typeof value.mediaOrigin !== "string" || !value.mediaOrigin.startsWith("wss://") ||
+      !URL.canParse(value.mediaOrigin) || new URL(value.mediaOrigin).origin !== value.mediaOrigin) return;
   const mic = value.microphone;
-  const liveSpeakerId = mic?.enabled === true ? mic.allowFrom?.[0] : undefined;
+  const users = mic?.allowFrom;
+  if (mic?.enabled === true && (!Array.isArray(users) || users.length !== 1 || !isId(users[0]))) return;
+  const liveSpeakerId = mic?.enabled === true ? users?.[0] : undefined;
   return { agentId, guildId: value.communityId, channelId: value.channelId, mediaOrigin: value.mediaOrigin,
     screenShare: value.screenShare?.enabled === true, liveSpeakerId };
 }
