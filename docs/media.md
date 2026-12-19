@@ -97,6 +97,8 @@ A denied or unconfirmed action is not retried through the agent.
 
 - Ask as an owner in an unsandboxed session. Use `accountId` if multiple accounts qualify.
   From Fluxer, use the originating account. Only the starting session controls the call.
+  The tool offers `start` and `stop` only if an eligible account supports screen sharing.
+  When several accounts qualify, its description lists which ones can share.
 - `join` connects muted without subscribing to incoming tracks. `start` also joins if
   needed and shares a new blank tab. Use the regular browser tool with the returned
   `targetId`, host and profile `openclaw` to navigate. Everyone watching, including

@@ -190,15 +190,15 @@ function voiceHints(account: Account) {
   const call = callSettings(account, account.voiceCall?.agentId);
   if (!call) return [];
   const hints = [
-    "- Fluxer voice channels (Sprachkanal): only on explicit owner request, use fluxer_browser_share for the configured room. Only the starting session controls the call. Use join (silent), status or leave. Owner commands: /join, /leave.",
+    `- Fluxer voice channels (Sprachkanal): only agent ${call.agentId} can control the configured room. On explicit owner request use fluxer_browser_share if available. Only the starting session controls the call. Use join (silent), status or leave. Owner commands (/join, /leave) require a plugin reload after enabling calls. Mention the bot where required (e.g. @Bot /join).`,
   ];
   if (call.screenShare) {
     hints.push("- Screen sharing: start (/share) shares a new blank tab; stop (/unshare) ends video only. Never share private content.");
   }
   if (call.liveSpeakerId) {
     hints.push(
-      "- Joining never enables listening. Only the configured speaker can opt in (@Bot /listen) or revoke (@Bot /unlisten) by mentioning the bot in the voice room chat. A reconnect or microphone track loss or replacement requires fresh opt-in.",
-      "- For live speech, reply normally. Fluxer delivers final text per room settings: text (default), voice note, in-call speech or text plus speech. Everyone in the call can hear playback. By default it pauses and resumes after quiet; a new question or timeout can end it. Other modes cancel or ignore interruptions.",
+      "- Joining never enables listening. Only the configured speaker can opt in (@Bot /listen) or revoke (@Bot /unlisten). They must send only the real bot mention and command in the voice room chat. Leaving, reconnecting or microphone track loss or replacement requires fresh opt-in.",
+      "- For live speech, reply normally. Fluxer delivers final text per room settings: text (default), voice note, in-call speech or text plus speech. Everyone in the call can hear playback. By default it pauses and resumes after quiet; a new question or timeout can end it. Other interruption settings cancel playback or ignore speech.",
     );
   }
   return hints;
@@ -226,8 +226,9 @@ export const plugin = {
       "- Fluxer replies: let `behavior.messages.replyToMode` handle automatic links. For an explicit link, set `replyTo` to the message ID. Keep IDs as strings. Do not send the same reply twice.",
       "- In Fluxer DMs only `send` is available. In the current DM, `replyTo` can only reference the triggering message. To start a DM, use `user:<ID>` for a recipient in this account's `dm.outboundRecipients`, without `replyTo` or a thread.",
       "- Fluxer targets: if the respective directory is enabled, use `#channel`, `Community/#channel` or `@username` (same DM rules). Match full names; ask if ambiguous. Check the recipient ID before sending sensitive content.",
+      "- Where required, tell users to mention the bot before commands (e.g. @Bot /approve <id> <decision>).",
       "- Fluxer handles reaction menus for bare `/model`, `/think`, `/reasoning` and `/verbose` when enabled. Do not simulate menus or selections.",
-      "- Fluxer exec approvals: only authorized users decide in the original conversation. Explain only offered choices. Users can react on the prompt (👍 once, ♾️ always, 👎 deny) or send `/approve <id> <decision>`. Never decide for them. An emoji is not confirmation. Verify execution separately.",
+      "- Fluxer exec approvals: only authorized users decide in the original conversation. Explain only offered choices. Users can react on the prompt (👍 once, ♾️ always, 👎 deny) or send `/approve <id> <decision>`. Never decide for them. An emoji is not confirmation. Approval is not execution; report the actual exec result.",
       "- Fluxer join greetings are automatic when enabled (channel, DM or both). Do not send a duplicate welcome.",
       "- Fluxer formatting: use Markdown. Keep tables short; long messages split at " + textChunkLimit + " characters.",
       "- Never use shell, nodes or talk_voice to join a Fluxer call. If fluxer_browser_share is unavailable, say so.",

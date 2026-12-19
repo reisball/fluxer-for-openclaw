@@ -322,6 +322,25 @@ test("voice only: join and leave are available but neither tool nor command can 
   assert.deepEqual(f.events, ["join", "connect", "leave", "disconnect"]);
 });
 
+test("voice tools advertise screen actions only for eligible accounts", { skip: !sdk }, async () => {
+  const { registerBrowserShare } = await import("../src/share-tool.ts");
+  const accounts = { audio: { ...voiceAccount(), voiceCall }, video: voiceAccount() };
+  const config = { channels: { [channel]: { accounts } } };
+  let factory;
+  registerBrowserShare({ config, registerCommand() {}, registerTool(tool) { factory = tool; } }, () => undefined);
+  const ctx = { senderIsOwner: true, agentId: "demo", sessionKey: "agent:demo:main", assertInvocationCurrent: noop };
+  const audio = factory.create({ ...ctx, messageChannel: channel, agentAccountId: "audio" });
+  assert.deepEqual(audio.parameters.properties.action.enum, ["join", "status", "leave"]);
+  assert.doesNotMatch(audio.description + audio.label, /screen|share|start|stop/i);
+  const video = factory.create({ ...ctx, messageChannel: channel, agentAccountId: "video" });
+  assert.deepEqual(video.parameters.properties.action.enum, ["join", "start", "status", "stop", "leave"]);
+  assert.match(video.description, /Never show private/);
+  const mixed = factory.create(ctx);
+  assert.deepEqual(mixed.parameters.properties.accountId.enum, ["audio", "video"]);
+  assert.deepEqual(mixed.parameters.properties.action.enum, video.parameters.properties.action.enum);
+  assert.match(mixed.description, /Screen sharing accounts: video\./);
+});
+
 test("SDK tool: owner, account, agent, caller lifetime and session are all required", { skip: !sdk }, async t => {
   const { registerBrowserShare } = await import("../src/share-tool.ts");
   const f = fixture(t);
