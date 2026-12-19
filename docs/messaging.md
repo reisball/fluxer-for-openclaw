@@ -8,7 +8,7 @@
 
 Automatic replies use the receiving bot. For explicit OpenClaw `message` actions, select the intended `accountId` and use a numeric channel ID or `fluxer-for-openclaw:<channel-id>` as the target. The plugin checks the destination community and channel against that account’s filters. Inbound sender and mention rules do not limit destinations. It never switches bots to bypass a denial. Explicit sends, polls and scheduled deliveries use the account’s `outbound.linkPreview` (default `true`), not `behavior.messages.linkPreview`. See [choosing an account](accounts.md#choosing-an-account).
 
-**Agent guidance.** OpenClaw supplies Fluxer-specific hints for reply links, [starting DMs](direct-messages.md#start-a-dm-by-user-id), [directory targets](#find-a-destination-by-name), [reaction menus](commands.md#reaction-menus), Markdown, voice notes, mentions, reactions, stickers, polls and pins. These hints grant no additional access. In DMs only `send` is available. In a community text channel, `read` retrieves a [poll](#native-polls) by message ID.
+**Agent guidance.** OpenClaw supplies Fluxer-specific hints for addressing, replies, mentions, single-choice questions, approvals and automatic delivery. Voice guidance depends on the account’s enabled features. These hints grant no additional access. In DMs only `send` is available. In a community text channel, `read` retrieves a [poll](#native-polls) by message ID.
 
 ### Explicit outbound user mentions
 
