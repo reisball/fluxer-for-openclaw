@@ -54,6 +54,7 @@ SDK's bundled chunks; missing or ambiguous bindings fail the lane. The published
 Run `npm run verify:docs` with the stable SDK linked. CI runs the same check on stable and the daily `latest` job.
 It checks repository links, heading anchors, JSON examples and configuration field names.
 
+- In the package README, use absolute GitHub file links (`https://github.com/reisball/fluxer-for-openclaw/blob/main/…`). ClawHub serves relative file links as downloads. Same-page anchors and relative links inside guides are fine.
 - Use a plain `json` fence for channel fragments and full setups containing `channels.fluxer-for-openclaw`. The SDK validates the channel settings against the plugin manifest.
 - Use `json openclaw`, `json binding` or `json message` for global settings, a single binding or a message action. These get syntax and basic shape checks.
 - Explain each new field in inline code in a guide. Add new guides to [the index](docs/README.md) and the package file list in `scripts/verify-package.mjs`.

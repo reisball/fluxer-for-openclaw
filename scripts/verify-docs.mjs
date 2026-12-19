@@ -73,6 +73,11 @@ for (const file of files) {
 let internal = 0;
 const linked = new Set();
 for (const { file, href } of links) {
+  // ClawHub turns relative README file links into attachment downloads.
+  if (file === "README.md") {
+    assert.ok(href.startsWith("#") || /^(?:https?:\/\/|mailto:)/i.test(href),
+      "Use an absolute GitHub blob link in README.md instead of " + href);
+  }
   const onMain = href.startsWith(repo + "/blob/main/");
   if (!onMain && /^(?:https?:|mailto:)/.test(href)) continue;
   const [relative, hash] = decodeURIComponent(href.replace(repo + "/blob/main/", "")).split("#");
