@@ -510,6 +510,12 @@ try {
         resolvePrompt({ cfg: config, channel: provider, accountId }).messageToolHints?.join(" ") ?? "";
       const hints = hintsFor(channel);
       assert.match(hints, /Fluxer features depend on configuration and permissions/);
+      assert.match(hints, /channelId, not target.*channel-list, member-info, role-info and set-presence/);
+      assert.match(hints, /unknown permissions.*inconclusive.*does not prove server feature availability/);
+      assert.match(hints, /Only owners may set bot presence.*public across communities.*never conversation content/);
+      const alphaHints = hintsFor(channel, cfg, "alpha");
+      assert.doesNotMatch(alphaHints, /channel-list/);
+      assert.match(alphaHints, /channelId, not target.*member-info, role-info/);
       assert.match(hints, /Markdown.*tables/);
       assert.match(hints, /ask_user.*four options.*numbered reactions.*reply fallback/);
       assert.match(hints, /automatic reply links.*replyTo only for explicit references.*IDs as strings/);
@@ -540,8 +546,11 @@ try {
       const unscoped = hintsFor(channel, both, null);
       assert.match(unscoped, /automatic reply links/);
       assert.doesNotMatch(unscoped, optionalVoice);
+      assert.doesNotMatch(unscoped, /channel-list|set-presence/);
+      assert.doesNotMatch(hintsFor(channel, cfg, "unknown"), /channel-list|set-presence/);
       const single = voiceConfig({ screenShare, microphone });
       delete single.channels[channel].accounts.alpha;
+      assert.match(hintsFor(channel, single, null), /channel-list/);
       assert.match(hintsFor(channel, single, null), /\/listen/);
       const screenOnly = hintsFor(channel, voiceConfig({ screenShare }));
       const micOnly = hintsFor(channel, voiceConfig({ microphone }));
@@ -587,11 +596,22 @@ try {
         const discover = await bind("message-action-discovery", "runMessageActionDiscoveryAsync");
         const discoverySteps = await bind("message-action-discovery", "resolveCurrentMessageActionDiscoverySteps");
         const dispatch = await bind("message-action-dispatch", "dispatchChannelMessageAction");
-        const discoveredActions = async chatType => (await discover(discoverySteps({
-          channel, cfg, accountId: "beta", chatType,
+        const discoveredActions = async (chatType, context = {}) => (await discover(discoverySteps({
+          channel, cfg, accountId: "beta", chatType, ...context,
         }, { includeActions: true }))).actions;
-        const actions = await discoveredActions("channel");
-        const dmActions = await discoveredActions("direct");
+        const actions = await discoveredActions("channel", { senderIsOwner: true });
+        const dmActions = await discoveredActions("direct", { senderIsOwner: true });
+        assert.deepEqual(dmActions, ["send"]);
+        assert.deepEqual(await discoveredActions("channel"), actions);
+        assert.deepEqual(await discoveredActions("channel", { senderIsOwner: false }),
+          actions.filter(a => a !== "set-presence"));
+        assert.deepEqual(await discoveredActions("channel", { accountId: "alpha", senderIsOwner: true }),
+          actions.filter(a => a !== "channel-list"));
+        for (const accountId of [null, "unknown"]) {
+          assert.deepEqual(await discoveredActions("channel", { accountId, senderIsOwner: true }),
+            actions.filter(a => a !== "channel-list" && a !== "set-presence"));
+        }
+        assert.deepEqual(await discoveredActions("channel", { cfg: single, accountId: null, senderIsOwner: true }), actions);
         for (const action of ["react", "pin", "unpin", "list-pins", "channel-info", "channel-list",
           "member-info", "role-info", "permissions", "set-presence"]) {
           assert.ok(actions.includes(action));

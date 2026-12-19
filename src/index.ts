@@ -236,6 +236,20 @@ async function handlePinAction(ctx: ChannelMessageActionContext) {
 
 const communityActions = [...infoActions, "set-presence", "react", "sticker", "poll", "read", "list-pins", "pin", "unpin"] as const;
 
+function listsChannels(account: Account) {
+  return account.enabled && account.directory.channels;
+}
+
+// The prompt SDK provides the account, not the current sender or chat type.
+function communityHints(account: Account) {
+  if (!account.enabled) return [];
+  return [
+    `- Use the current numeric channelId, not target, for ${listsChannels(account) ? "channel-list, " : ""}member-info, role-info and set-presence.`,
+    "- Treat unknown permissions as inconclusive. A permission grant does not prove server feature availability.",
+    "- Only owners may set bot presence. It is public across communities; use only explicitly requested public text, never conversation content.",
+  ];
+}
+
 function voiceHints(account: Account) {
   const call = callSettings(account, account.voiceCall?.agentId);
   if (!call) return [];
@@ -271,24 +285,26 @@ export const plugin = {
   } as const,
   agentPrompt: {
     questionInputMode: "buttons" as const,
-    messageToolHints: ({ cfg, accountId }: { cfg: unknown; accountId?: string | null }) => [
-      "- Fluxer features depend on configuration and permissions.",
-      "- Use Markdown and keep tables short.",
-      "- Use ask_user for single-choice questions with up to four options. Fluxer handles numbered reactions and reply fallback.",
-      "- Let Fluxer handle automatic reply links. Use replyTo only for explicit references. Keep IDs as strings.",
-      "- Address targets by ID or, when available, #channel, Community/#channel or @username. Clarify ambiguous matches.",
-      "- DMs support send only. To initiate a DM, use user:<ID> for an allowed recipient without replyTo or a thread. In an existing DM, replyTo must reference the triggering message.",
-      "- For community mentions, start the message with <@USER_ID> and include the same ID in fluxerMentionUserIds.",
-      "- Fluxer handles command menus and join greetings automatically when enabled. Do not simulate menus or duplicate greetings.",
-      "- When explaining commands, include the bot mention if required.",
-      "- Exec approvals belong to authorized users in the original conversation. Explain only the offered choices. Never decide for them. Distinguish reactions, confirmed decisions and actual execution results.",
-      "- Send voice notes using media with asVoice=true. Do not automatically repost transcripts.",
-      "- Community stickers require 1–3 sticker IDs without text. Polls support 2–10 options. The read action retrieves a poll, not chat history.",
-      "- For channel-list, member-info, role-info and set-presence, use the current numeric channelId instead of target.",
-      "- Bot presence is public across communities. Use only explicit public activity text from the owner, never conversation content.",
-      "- Never use shell, nodes or talk_voice to join Fluxer calls.",
-      ...voiceHints(resolveChannelAccount(cfg, accountId)),
-    ],
+    messageToolHints: ({ cfg, accountId }: { cfg: unknown; accountId?: string | null }) => {
+      const account = resolveChannelAccount(cfg, accountId);
+      return [
+        "- Fluxer features depend on configuration and permissions.",
+        "- Use Markdown and keep tables short.",
+        "- Use ask_user for single-choice questions with up to four options. Fluxer handles numbered reactions and reply fallback.",
+        "- Let Fluxer handle automatic reply links. Use replyTo only for explicit references. Keep IDs as strings.",
+        "- Address targets by ID or, when available, #channel, Community/#channel or @username. Clarify ambiguous matches.",
+        "- DMs support send only. To initiate a DM, use user:<ID> for an allowed recipient without replyTo or a thread. In an existing DM, replyTo must reference the triggering message.",
+        "- For community mentions, start the message with <@USER_ID> and include the same ID in fluxerMentionUserIds.",
+        "- Fluxer handles command menus and join greetings automatically when enabled. Do not simulate menus or duplicate greetings.",
+        "- When explaining commands, include the bot mention if required.",
+        "- Exec approvals belong to authorized users in the original conversation. Explain only the offered choices. Never decide for them. Distinguish reactions, confirmed decisions and actual execution results.",
+        "- Send voice notes using media with asVoice=true. Do not automatically repost transcripts.",
+        "- Community stickers require 1–3 sticker IDs without text. Polls support 2–10 options. The read action retrieves a poll, not chat history.",
+        ...communityHints(account),
+        "- Never use shell, nodes or talk_voice to join Fluxer calls.",
+        ...voiceHints(account),
+      ];
+    },
   },
   directory, resolver, doctor, security,
   pairing: { idLabel: "Fluxer user ID" },
@@ -506,10 +522,20 @@ export const plugin = {
     },
   },
   actions: {
-    describeMessageTool: ({ chatType }: { chatType?: string } = {}) => ({
-      actions: chatType === "direct" ? ["send"] as const : ["send", ...communityActions] as const,
-      ...(chatType === "direct" ? {} : { schema: actionSchema }),
-    }),
+    describeMessageTool({ cfg, accountId, chatType, senderIsOwner }: {
+      cfg: unknown; accountId?: string | null; chatType?: string | null; senderIsOwner?: boolean;
+    }) {
+      if (chatType === "direct") return { actions: ["send"] as const };
+      const account = resolveChannelAccount(cfg, accountId);
+      const actions = communityActions.filter(action => {
+        if (action === "channel-list") return listsChannels(account);
+        // OpenClaw can build a shared schema without sender identity. Keep
+        // presence usable there; parsePresenceAction still requires true.
+        if (action === "set-presence") return account.enabled && senderIsOwner !== false;
+        return true;
+      });
+      return { actions: ["send", ...actions] as const, schema: actionSchema };
+    },
     // Ordinary sends still belong to the outbound adapter.
     supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => communityActions.some(name => name === action),
     async handleAction(ctx: ChannelMessageActionContext) {
