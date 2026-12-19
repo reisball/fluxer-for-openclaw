@@ -25,13 +25,13 @@
 
 ## ✨ Features
 
-🔀 **Accounts and routing** — Assign agents by bot, community or channel. Keep conversations separate across accounts.<br>
-🛡️ **Access control** — Limit communities, channels and senders. Require mentions, enable DM pairing or allow specific users.<br>
+🔀 **[Accounts and routing](docs/accounts.md)** — Assign agents by bot, community or channel. Keep conversations separate across accounts.<br>
+🛡️ **[Access control](docs/access-control.md)** — Limit communities, channels and senders. Require mentions, enable DM pairing or allow specific users.<br>
 👋 **[Join greetings](docs/behavior.md#community-join-greetings)** — Welcome new community members in a channel, by DM or both, with or without a model.<br>
-💬 **Replies and progress** — Link replies, include quoted messages and show live progress while an agent works.<br>
-⚡ **Commands** — Start a new session, stop a turn, check status or switch models. [Optional reaction menus](docs/commands.md#reaction-menus) work in community channels and one-to-one DMs.<br>
-🎙️ **Files and voice** — Exchange attachments, transcribe voice notes and reply with voice notes.<br>
-🧩 **Community tools** — Mention users, react, send stickers, manage pins and create or read polls.<br>
+💬 **[Replies and progress](docs/behavior.md)** — Link replies, include quoted messages and show live progress while an agent works.<br>
+⚡ **[Commands](docs/commands.md)** — Start a new session, stop a turn, check status or switch models. [Optional reaction menus](docs/commands.md#reaction-menus) work in community channels and one-to-one DMs.<br>
+🎙️ **[Files and voice](docs/media.md)** — Exchange attachments, transcribe voice notes and reply with voice notes.<br>
+🧩 **[Community tools](docs/messaging.md)** — Mention users, react, send stickers, manage pins and create or read polls.<br>
 🖥️ **[Screen sharing](docs/media.md#share-a-new-browser-tab-in-a-voice-channel) (Experimental)** — Share a dedicated browser tab in a voice channel without streaming tab audio.<br>
 🎤 **[Live microphone input](docs/media.md#experimental-live-microphone-input-one-speaker) (Experimental)** — Let one authorized speaker talk to the agent using `/listen` and stop with `/unlisten`.<br>
 🔊 **[Spoken replies](docs/media.md#replies-to-live-speech) (Experimental)** — Hear the agent answer in the voice channel. By default, playback pauses when someone speaks.
