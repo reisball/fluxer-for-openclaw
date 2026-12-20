@@ -1,5 +1,14 @@
 // OpenClaw 2026.12.14 ships these runtime entry points without .d.ts files.
 // Reuse the public SDK types and describe only the remaining calls used here.
+declare module "openclaw/plugin-sdk/keyed-async-queue" {
+  export function enqueueKeyedTask<T>(params: {
+    tails: Map<string, Promise<void>>;
+    keys: readonly string[];
+    signal?: AbortSignal;
+    task: () => Promise<T>;
+  }): Promise<T>;
+}
+
 declare module "openclaw/plugin-sdk/channel-mention-gating" {
   export { buildMentionRegexes } from "openclaw/plugin-sdk/channel-inbound";
 }

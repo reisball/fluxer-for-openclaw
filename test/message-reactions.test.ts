@@ -12,17 +12,17 @@ try {
   skip = true;
 }
 
-async function fixture({ cfg = {}, behavior, direct = false, mentioned = true, denied = false }: {
-  cfg?: Params["cfg"]; behavior?: Params["behavior"]; direct?: boolean; mentioned?: boolean; denied?: boolean;
+async function fixture({ messageId = "101", cfg = {}, behavior, direct = false, mentioned = true, denied = false }: {
+  messageId?: string; cfg?: Params["cfg"]; behavior?: Params["behavior"]; direct?: boolean; mentioned?: boolean; denied?: boolean;
 } = {}) {
   const events: string[] = [];
   const start = await prepareMessageReactions({
     agentId: "fixture", cfg, behavior, mentioned,
-    message: { scope: direct ? "direct" : "community", channelId: "22", id: "101" } as Params["message"],
+    message: { scope: direct ? "direct" : "community", channelId: "22", id: messageId } as Params["message"],
     transport: {
       async setOwnReaction(channel, id, emoji, remove) {
         assert.equal(channel, "22");
-        assert.equal(id, "101");
+        assert.equal(id, messageId);
         events.push((remove ? "-" : "+") + emoji);
         if (denied) throw new Error("forbidden");
       },
@@ -151,5 +151,31 @@ test("error, abort, queued handoff and a different run never signal false comple
     await setImmediate();
     assert.deepEqual(events, mode === "failed" || mode === "delivery" ? ["+👀", "+❌", "-👀"]
       : mode === "aborted" ? ["+👀", "-👀"] : ["+👀"], mode);
+  }
+});
+
+test("late queued outcomes from A do not settle the next message B", { skip }, async t => {
+  const { DEFAULT_TIMING } = await import("openclaw/plugin-sdk/channel-feedback");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const result of ["delivered", "failed", "aborted", "unknown"] as const) {
+    const a = await fixture({ behavior });
+    const b = await fixture({ behavior, messageId: "102" });
+    assert.ok(a.status && b.status);
+    a.status.options.onPreparedAgentRunStart({ runId: "A" });
+    a.status.options.onQueuedFollowupAdmitted();
+    b.status.options.onPreparedAgentRunStart({ runId: "B" });
+    const before = [...b.events];
+    a.status.options.onAgentRunTerminalOutcome("completed");
+    a.status.finish(result);
+    await setImmediate();
+    assert.deepEqual(b.events, before);
+    assert.ok(!a.events.includes("+✅"));
+    b.status.finish("delivered");
+    await setImmediate();
+    assert.equal(b.events.filter(event => event === "+✅").length, 1);
+    const previous = a.events.length;
+    t.mock.timers.tick(DEFAULT_TIMING.doneHoldMs + DEFAULT_TIMING.stallHardMs + 100);
+    await setImmediate();
+    assert.ok(!a.events.slice(previous).some(event => event.startsWith("+")), "stale status on A");
   }
 });

@@ -91,7 +91,9 @@ For example, set `"streaming": { "progress": { "commandText": "raw" } }` in `dm.
 
 In DMs and community channels, progress cards can appear when OpenClaw requires a reply, even if the agent must send it with the message tool. The card does not replace that send or enable automatic delivery of the final answer. Optional turns, ambient room events and turns blocked by send policy stay card-free.
 
-OpenClaw formats the card from structured events. Depending on the runtime, it can show plan steps, pending approvals, subagent activity, successful file change statistics and context compaction. Approval prompts remain actionable separately. The final answer arrives normally. Fluxer removes the temporary message at the end of the turn. Short turns may finish before a card appears.
+OpenClaw formats the card from structured events. Depending on the runtime, it can show plan steps, pending approvals, subagent activity, successful file change statistics and context compaction. Approval prompts remain actionable separately. The final answer arrives normally. Fluxer normally removes the temporary message at the end of the turn. Short turns may finish before a card appears.
+
+If OpenClaw confirms that the original run failed and no reply was delivered, Fluxer tries to replace the existing progress card with **❌ Run failed.** It never posts a separate failure message or includes error details in the card. Answer previews, stopped runs, queued follow-ups and uncertain deliveries are excluded.
 
 Set `behavior.statusCard.showToolStatusIcons` to `true` to add a status icon to each matching tool row. With `streaming.progress.toolProgress: true`, the card can show rows like these.
 

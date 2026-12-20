@@ -84,6 +84,7 @@ export function createStatusCard(params: SummaryOptions & {
   let patches = track ? trackPatches(current) : undefined;
   let runId: string | undefined;
   let endedAt: number | undefined;
+  let terminalOutcome: Parameters<NonNullable<GetReplyOptions["onAgentRunTerminalOutcome"]>>[0] | undefined;
   let detached = false;
   let queued = false;
   let closed = false;
@@ -137,6 +138,7 @@ export function createStatusCard(params: SummaryOptions & {
     },
     onAgentRunTerminalOutcome(outcome) {
       if (!active()) return;
+      terminalOutcome = outcome;
       if (outcome === "aborted") detached = true;
       end();
     },
@@ -253,12 +255,13 @@ export function createStatusCard(params: SummaryOptions & {
 
   return {
     options,
+    get terminalOutcome() { return terminalOutcome; },
     restartSaved(noticeSignal: AbortSignal) {
       if (preview || detached || noticeSignal.aborted || !active()) return;
       closed = true;
       detached = true;
       end();
-      return current.showRestartSaved(AbortSignal.any([signal, noticeSignal]));
+      return current.showTerminalNotice("💾 Continuation saved for restart.", AbortSignal.any([signal, noticeSignal]));
     },
     setModel(name: string | undefined) {
       if (minimal || closed || current.retained || endedAt !== undefined) return;
@@ -278,13 +281,16 @@ export function createStatusCard(params: SummaryOptions & {
         return false;
       }
     },
-    close(confirmedFinal?: ConfirmedFinalReply) {
+    close(confirmedFinal?: ConfirmedFinalReply, failedWithoutReply = false) {
       if (closing) return closing;
       closed = true;
       signal.removeEventListener("abort", end);
       if (endedAt === undefined) narrator?.stopTurn();
       closing = (async () => {
         if (current.retained) return;
+        if (failedWithoutReply && !confirmedFinal && !preview && !detached && runId && !signal.aborted && current.visible) {
+          await current.showTerminalNotice("❌ Run failed.", signal);
+        }
         await current.clear();
         if (!detached && runId && confirmedFinal && !signal.aborted) {
           await summary.send(confirmedFinal, endedAt ?? performance.now());

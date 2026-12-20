@@ -45,7 +45,12 @@ function fixture() {
       return { kind: "accepted" };
     },
     async listPending() { return [...pending.values()]; },
-    async prune() { return 0; },
+    async prune({ pendingMaxEntries, protectIds }: any) {
+      // The SDK excludes protected IDs from overflow deletion.
+      const keep = new Set(protectIds);
+      const overflow = [...pending.keys()].slice(0, Math.max(0, pending.size - pendingMaxEntries));
+      return overflow.filter(id => !keep.has(id) && pending.delete(id)).length;
+    },
     async complete(row: any) {
       assert.equal(row.claim.token, "current");
       if (control.loseClaim) return false;
@@ -103,8 +108,16 @@ function fixture() {
     const blocker = Promise.withResolvers<void>();
     control.dispatch = () => blocker.promise;
     const first = await start();
-    messages.forEach(first.send);
-    await until(() => pending.size === 3 && dispatched.length === 1);
+    // Hold each independent chat at dispatch. Only a predecessor on
+    // the same key can keep an admitted message waiting for a restart.
+    first.send(text("101"));
+    first.send(text("201", { channelId: "23" }));
+    first.send({ ...dm, id: "202" });
+    await until(() => dispatched.length === 3);
+    assert.deepEqual(dispatched, ["101", "201", "202"]);
+    assert.deepEqual([...completed], ["101", "201", "202"]);
+    for (const id of ["102", "103", "104"]) first.send(messages.get(id)!);
+    await until(() => pending.size === 3 && dispatched.length === 3);
     assert.ok(completed.has("101"));
     first.stop();
     blocker.resolve();
@@ -122,14 +135,35 @@ test("recovery requires explicit account opt-in and excludes volatile inputs", (
   }
 });
 
+test("another chat can start without pruning 40 waiting texts from the live queue", async t => {
+  const f = fixture();
+  const blocker = Promise.withResolvers<void>();
+  f.control.dispatch = async id => { if (id === "101") await blocker.promise; };
+  const run = await f.start();
+  t.after(() => { run.stop(); blocker.resolve(); });
+  run.send(text("101"));
+  await until(() => f.dispatched.includes("101"));
+  const backlog = Array.from({ length: 40 }, (_, index) => String(301 + index));
+  for (const id of backlog) run.send(text(id));
+  await until(() => f.pending.size === 40);
+  run.send(dm);
+  await until(() => f.dispatched.includes(dm.id));
+  assert.deepEqual(f.dispatched, ["101", dm.id]);
+  assert.deepEqual([...f.pending.keys()], backlog);
+  blocker.resolve();
+  await until(() => f.dispatched.length === 42);
+  assert.deepEqual(f.dispatched, ["101", dm.id, ...backlog]);
+  assert.equal(f.pending.size, 0);
+});
+
 test("restart consumes waiting text in order, not a dispatched turn or gateway duplicates", async () => {
   const f = fixture();
   await f.interrupt();
   assert.doesNotMatch(JSON.stringify([...f.pending.values()]), /Secret|Example|fixture|https:|<@44>/);
   const next = await f.start();
   f.messages.forEach(next.send);
-  await until(() => f.dispatched.length === 4);
-  assert.deepEqual(f.dispatched, ["101", "102", "103", "104"]);
+  await until(() => f.dispatched.length === 6);
+  assert.deepEqual(f.dispatched, ["101", "201", "202", "102", "103", "104"]);
   assert.deepEqual(f.reads, ["102", "103", "104"]);
   assert.equal(f.pending.size, 0);
   next.stop();
@@ -142,9 +176,9 @@ test("restart rechecks pairing and sender filters without issuing a new challeng
   f.control.approved = false;
   const next = await f.start();
   next.send(dm);
-  await until(() => f.completed.size === 4);
+  await until(() => f.completed.size === 6);
   await setImmediate();
-  assert.deepEqual(f.dispatched, ["101", "103"]);
+  assert.deepEqual(f.dispatched, ["101", "201", "202", "103"]);
   assert.deepEqual(f.reads, ["103"]);
   assert.ok(!f.events.includes("challenge") && !f.events.includes("send"));
   next.stop();
@@ -164,9 +198,9 @@ for (const change of ["bot", "origin", "route", "message", "expired"]) {
       f.messages.get("104")!.text = "edited";
     }
     const next = await f.start();
-    await until(() => f.completed.size === 4);
+    await until(() => f.completed.size === 6);
     await setImmediate();
-    assert.deepEqual(f.dispatched, ["101"]);
+    assert.deepEqual(f.dispatched, ["101", "201", "202"]);
     if (change !== "message") assert.deepEqual(f.reads, []);
     next.stop();
   });
