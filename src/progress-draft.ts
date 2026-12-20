@@ -10,6 +10,15 @@ type Compositor = ReturnType<ProgressSdk["createChannelProgressDraftCompositor"]
 type Item = Parameters<Compositor["pushItemEvent"]>[0];
 export type AdoptDraft = (draft: { push: (item: Item) => void; retire: () => void }) => boolean;
 
+// The SDK puts activity and checklist rows in the same final block.
+function separatePlan(text: string) {
+  const boundary = text.lastIndexOf("\n\n");
+  const start = boundary < 0 ? 0 : boundary + 2;
+  const firstStep = text.slice(start).search(/^[✅▸▢] /mu);
+  if (firstStep <= 0) return text;
+  return text.slice(0, start + firstStep) + "\n" + text.slice(start + firstStep);
+}
+
 export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & { clock: boolean; minimal: boolean; toolStatusIcons?: boolean; status?: StatusOptions }, progress: ChannelStreamingProgressConfig) {
   const { target, transport, replyTo } = params;
   const startedAt = performance.now();
@@ -138,7 +147,10 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
       commentaryLinePrefix: "💬 ",
       commentaryItalics: false, reasoningGate: false,
       shouldStartNow: line => (typeof line === "object" && !!line.toolName && line.kind !== "operation-status"),
-      update: (text, update) => publish(params.toolStatusIcons && update?.lines ? withToolStatusIcons(sdk, progress, text, update.lines) : text),
+      update: (text, update) => {
+        const body = params.toolStatusIcons && update?.lines ? withToolStatusIcons(sdk, progress, text, update.lines) : text;
+        publish(update?.snapshot?.plan?.length ? separatePlan(body) : body);
+      },
       deleteCurrent: clearActivity,
     });
   }
