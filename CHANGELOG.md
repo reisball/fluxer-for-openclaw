@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.5.1 — 2026-12-20
+
+### Added
+
+- [Inspect community channels](docs/messaging.md#inspect-a-community) with `channel-info` and `channel-list`. See names, topics and parent categories where visible. Listing requires `directory.channels: true` and can include read-only channels. Both the requester and bot must be able to see the channel (#300).
+- Look up a member’s roles with `member-info` or list and inspect roles with `role-info`. Use IDs to distinguish duplicate names. These actions cannot change memberships or roles (#299).
+- Ask what the bot can do in the current channel with `permissions`. The result separates effective permissions from plugin access and server restrictions. Unknown is not denied, and permission to create polls does not guarantee server support (#301).
+- Owners can [set the bot’s public status](docs/accounts.md#public-bot-presence) and optional custom text with `set-presence`. Set an optional default per account under `presence`. Overrides survive reconnects; restarting the account restores the configured default (#304).
+
+### Changed
+
+- The message tool and agent hints now reflect the selected account’s channel directory setting. Guidance distinguishes unknown permissions from server feature support and warns that presence is public across communities. OpenClaw can still show the action when it omits owner information, but only a confirmed owner can use it (#308).
+
+### Fixed
+
+- README links on ClawHub now point to rendered GitHub pages instead of file downloads. Documentation checks reject relative README file links (#305).
+
+### Upgrading
+
+No configuration changes are required from 0.5.0. For earlier versions, follow the [manual migration guide](docs/migration.md).
+
+Existing OpenClaw sessions may retain previous tool definitions after upgrading. If the new Fluxer actions are unavailable, start a new session with `/new`.
+
 ## 0.5.0 — 2026-12-19
 
 ### Breaking changes: migrate before upgrading
