@@ -1,0 +1,126 @@
+import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
+import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
+import { buildSystemAgentApprovalResolvedText } from "openclaw/plugin-sdk/approval-runtime";
+import { isId, normalizeTarget } from "./channel.ts";
+import { matchesOrigin, type ApprovalRun } from "./approvals.ts";
+import type { createDmReplyAuthority } from "./dm-reply-authority.ts";
+import { channel } from "./identity.ts";
+
+type Capability = NonNullable<ChannelPlugin["approvalCapability"]>;
+type Runtime = NonNullable<Capability["nativeRuntimeAsync"]>;
+type Context = Parameters<Runtime["availability"]["shouldHandle"]>[0];
+type Entry = { accountId: string; to: string; sessionKey: string; id: string; direct: boolean };
+export type ApprovalSend = (input: Pick<Context, "cfg"> & {
+  accountId: string; to: string; payload: ReplyPayload;
+}) => Promise<void>;
+
+// Unlike exec and plugin forwarding, Core does not call a channel renderer
+// for system changes. Claim only the live origin through its native adapter.
+export function systemApprovals(
+  dmReplies: (id: string) => ReturnType<typeof createDmReplyAuthority> | undefined,
+  lookup: (id: string) => ApprovalRun | undefined,
+  send: ApprovalSend,
+): Capability {
+  function origin({ approvalKind, accountId, request }: Pick<Context, "approvalKind" | "accountId" | "request">) {
+    const source = request.request;
+    const to = normalizeTarget(source.turnSourceTo);
+    if (approvalKind !== "system-agent" || !accountId || !isId(to) || !source.sessionKey ||
+        !matchesOrigin(source, accountId, to) || !("proposalHash" in source)) return;
+    const run = lookup(accountId);
+    if (!run?.reactions) return;
+    const turn = run.communityTurns.get(to);
+    if (turn && (turn.senderIsBot || turn.sessionKey !== source.sessionKey)) return;
+    if (!turn && !dmReplies(accountId)?.hasApprovalTurn(to, source.sessionKey)) return;
+    return { accountId, to, sessionKey: source.sessionKey, id: request.id, direct: !turn };
+  }
+  async function finish(cfg: Context["cfg"], entry: Entry, text: string) {
+    const { accountId, to, sessionKey, id, direct } = entry;
+    lookup(accountId)?.reactions?.clear("system-agent", id);
+    const payload = direct ? dmReplies(accountId)?.prepareApprovalResult("system-agent:" + id, to, sessionKey, { text }) : { text };
+    if (payload) await send({ cfg, accountId, to, payload });
+    return { kind: "leave" as const };
+  }
+  return {
+    delivery: {
+      shouldSuppressForwardingFallback({ approvalKind, target, request }) {
+        const match = origin({ approvalKind, accountId: target.accountId, request });
+        return !!match && target.source === "session" && target.channel === channel &&
+          target.threadId == null && normalizeTarget(target.to) === match.to;
+      },
+    },
+    nativeAsync: {
+      async describeDeliveryCapabilities(ctx) {
+        return { enabled: !!origin(ctx), preferredSurface: "origin", supportsOriginSurface: true, supportsApproverDmSurface: false };
+      },
+      resolveOriginTarget(ctx) {
+        const entry = origin(ctx);
+        return entry ? { to: entry.to } : null;
+      },
+    },
+    nativeRuntimeAsync: {
+      eventKinds: ["system-agent"],
+      availability: {
+        isConfigured: ({ accountId }) => !!accountId && !!lookup(accountId)?.reactions,
+        shouldHandle: ctx => !!origin(ctx),
+      },
+      presentation: {
+        buildPendingPayload({ request, nowMs }) {
+          const source = request.request;
+          if (!("proposalHash" in source)) return null;
+          const choices = source.allowedDecisions.filter(d => d === "allow-once" || d === "deny");
+          if (!choices.length) return null;
+          const seconds = Math.max(0, Math.round((request.expiresAtMs - nowMs) / 1000));
+          return { choices, text: [
+            "🛠️ OpenClaw change requires approval", "Change: " + source.description,
+            ...(source.agentId ? ["Agent: " + source.agentId] : []),
+            "ID: " + request.id, "Expires in: " + seconds + "s",
+            "Reply with: /approve " + request.id + " " + choices.join("|"),
+          ].join("\n") };
+        },
+        async buildResolvedResult({ cfg, entry, view }) {
+          if (view.approvalKind !== "system-agent") return { kind: "leave" };
+          return finish(cfg, entry as Entry, buildSystemAgentApprovalResolvedText(view));
+        },
+        async buildExpiredResult({ cfg, entry }) {
+          return finish(cfg, entry as Entry, "⏱️ OpenClaw change expired. No change was made.");
+        },
+      },
+      transport: {
+        prepareTarget(ctx) {
+          const target = origin(ctx);
+          if (!target || ctx.plannedTarget.surface !== "origin" || ctx.plannedTarget.target.threadId != null ||
+              normalizeTarget(ctx.plannedTarget.target.to) !== target.to) return null;
+          return { dedupeKey: target.accountId + ":" + target.to, target };
+        },
+        async deliverPending(ctx) {
+          const entry = origin(ctx);
+          if (!entry || entry.to !== (ctx.preparedTarget as Entry).to || !ctx.pendingPayload ||
+              ctx.request.expiresAtMs <= Date.now()) return null;
+          const { accountId, to, sessionKey, id, direct } = entry;
+          const reactions = lookup(accountId)!.reactions!;
+          const { choices, text } = ctx.pendingPayload as { choices: ("allow-once" | "deny")[]; text: string };
+          const render = () => reactions.prepare({ text }, {
+            kind: "system-agent", approvalId: id, allowedDecisions: choices, target: to,
+            direct, sessionKey, expiresAtMs: ctx.request.expiresAtMs,
+          });
+          const payload = direct ? dmReplies(accountId)?.prepareApproval("system-agent:" + id, to,
+            sessionKey, ctx.request.expiresAtMs, render) : render();
+          if (!payload) return null;
+          try {
+            await send({ cfg: ctx.cfg, accountId, to, payload });
+            return entry;
+          } catch (error) {
+            reactions.clear("system-agent", id);
+            throw error;
+          }
+        },
+      },
+      interactions: {
+        cancelDelivered({ entry }) {
+          const { accountId, id } = entry as Entry;
+          lookup(accountId)?.reactions?.clear("system-agent", id);
+        },
+      },
+    },
+  };
+}

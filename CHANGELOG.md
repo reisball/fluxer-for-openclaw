@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Decide eligible [plugin and OpenClaw change requests](docs/approvals.md) with reactions in the originating conversation. System changes support one-time approval or denial only (#316).
+
 ### Fixed
 
 - Show enabled progress cards during required replies delivered by the message tool, including in DMs. Silent turns and answer previews keep their existing behavior (#315).

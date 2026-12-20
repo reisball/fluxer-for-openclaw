@@ -8,9 +8,11 @@ import { channel, targetPrefix } from "./identity.ts";
 import type { ReactionEngine, ReactionSlot } from "./reaction-engine.ts";
 import type { FluxerReaction, Transport } from "./transport.ts";
 
-const marker = "fluxerExecPrompt";
+const marker = "fluxerApprovalPrompt";
 type Decision = "allow-once" | "allow-always" | "deny";
+export type ApprovalKind = "exec" | "plugin" | "system-agent";
 type Request = {
+  kind: ApprovalKind;
   approvalId: string; expiresAtMs: number; allowedDecisions: readonly Decision[];
   target: string; sessionKey: string; direct: boolean;
 };
@@ -33,13 +35,14 @@ export function createApprovalReactions(ctx: any, transport: Transport, engine: 
   // routes by message ID; text resolutions still cancel by approval ID.
   const pending = new Map<string, Prompt>();
   const byId = new Map<string, ReactionSlot>();
-  function clear(approvalId: string) {
-    byId.get(approvalId)?.release();
+  function clear(kind: ApprovalKind, approvalId: string) {
+    byId.get(kind + ":" + approvalId)?.release();
   }
   function prepare(payload: ReplyPayload, request: Request) {
     const { approvalId, expiresAtMs } = request;
+    const binding = request.kind + ":" + approvalId;
     if (!current() || !payload.text || !Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now() ||
-        byId.get(approvalId)?.active()) return payload;
+        byId.get(binding)?.active()) return payload;
     const hint = buildApprovalReactionHint(request);
     if (!hint) return payload;
     const key = randomUUID();
@@ -47,12 +50,12 @@ export function createApprovalReactions(ctx: any, transport: Transport, engine: 
       kind: "approval", expiresAtMs, current,
       onRelease() {
         pending.delete(key);
-        byId.delete(approvalId);
+        byId.delete(binding);
       },
     });
     if (!slot) return payload;
     const text = payload.text + "\n\n" + hint;
-    byId.set(approvalId, slot);
+    byId.set(binding, slot);
     pending.set(key, { ...request, slot, text });
     return copyReplyPayloadMetadata(payload, { ...payload, text, channelData: { ...payload.channelData, [marker]: key } });
   }
@@ -84,7 +87,7 @@ export function createApprovalReactions(ctx: any, transport: Transport, engine: 
     p.resolving = true;
     try {
       await resolveApprovalOverGateway({
-        cfg, approvalKind: "exec", approvalId: p.approvalId, decision: choice.decision,
+        cfg, approvalKind: p.kind, approvalId: p.approvalId, decision: choice.decision,
         channel, accountId: ctx.account.accountId, senderId: actor.sender.id, conversationId: targetPrefix + p.target,
       });
       p.slot.release();

@@ -308,7 +308,8 @@ export const plugin = {
   },
   directory, resolver, doctor, security,
   pairing: { idLabel: "Fluxer user ID" },
-  approvalCapability: fluxerApprovals(id => accountRuns.get(id)?.dmReplies, id => accountRuns.get(id)),
+  approvalCapability: fluxerApprovals(id => accountRuns.get(id)?.dmReplies, id => accountRuns.get(id),
+    async input => { await plugin.outbound.sendPayload(input); }),
   config: {
     listAccountIds,
     defaultAccountId,
@@ -491,6 +492,12 @@ export const plugin = {
         }, () => state.share?.call, enqueue, () => log("warn", "live_voice_notice_failed"));
         if (supportsApprovalReactions(runtimeVersion)) {
           state.reactions = createApprovalReactions(ctx, run, engine, current);
+          if (sdk.runtimeContexts?.register) {
+            const { registerChannelRuntimeContext } = await import("openclaw/plugin-sdk/channel-runtime-context");
+            const { CHANNEL_APPROVAL_NATIVE_RUNTIME_CONTEXT_CAPABILITY } = await import("openclaw/plugin-sdk/approval-handler-runtime");
+            registerChannelRuntimeContext({ channelRuntime: sdk, channelId: channel, accountId,
+              capability: CHANNEL_APPROVAL_NATIVE_RUNTIME_CONTEXT_CAPABILITY, context: {}, abortSignal: run.signal });
+          }
         }
         if (state.ready) setConnected(true);
         for (const msg of startupMessages.splice(0)) {

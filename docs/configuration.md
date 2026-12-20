@@ -46,9 +46,11 @@ Browse the [documentation index](README.md) or jump directly to a setting below.
 - [Reaction menus in channels and DMs](commands.md#reaction-menus)
 - [Command reply links](commands.md#command-reply-links)
 
-## Exec approvals
+<a name="exec-approvals"></a>
 
-- <a name="decide-an-exec-request-in-fluxer"></a>[Decide an exec request in Fluxer](approvals.md)
+## Approval requests
+
+- <a name="decide-an-exec-request-in-fluxer"></a>[Decide an approval request in Fluxer](approvals.md)
 - [Decision notices in DMs](approvals.md#decision-notices-in-dms)
 
 ## Direct messages
