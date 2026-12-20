@@ -189,7 +189,7 @@ If a final text reply stops between chunks, Fluxer reports the confirmed message
 
 In DMs and community channels, `replyToMode` also controls [immediate `/stop` acknowledgements and menu replies](commands.md#command-reply-links). Each menu shares one reply setting across all its pages and the selection result.
 
-The same mode applies when the agent uses the message tool to send to the current DM or community channel without specifying a reply target. With `off`, the message stands alone. An explicit `replyTo` still needs a valid Fluxer message ID. If a continuation has lost its inbound mode, OpenClaw can request the account default (including DM settings for direct chats), but cannot reconstruct a channel override from the account and chat type alone.
+The same mode applies when the agent uses the message tool to send to the current DM or community channel without specifying a reply target. With `off`, the message stands alone. An explicit `replyTo` still needs a valid Fluxer message ID. Internal session events do not supply a Fluxer message to link to. Their implicit replies are standalone even with `first` or `all`. If a continuation has lost its inbound mode, OpenClaw can request the account default (including DM settings for direct chats), but cannot reconstruct a channel override from the account and chat type alone.
 
 Cards, summaries, transcripts, error notices and explicit sends do not consume the first automatic reply slot. For an explicit `message` send, pass the original message ID as `replyTo`, [including for voice](https://github.com/reisball/fluxer-for-openclaw/issues/67).
 

@@ -330,6 +330,21 @@ export const plugin = {
         : account.replyToMode;
       return mode ?? "all";
     },
+    buildToolContext({ context, hasRepliedRef }) {
+      // Session events carry an occurrence ID, not a Fluxer message. An
+      // explicit undefined prevents Core from falling back to MessageSid.
+      return {
+        currentChannelId: context.To?.trim() || undefined,
+        currentMessageId: isId(context.CurrentMessageId) ? context.CurrentMessageId : undefined,
+        hasRepliedRef,
+      };
+    },
+    resolveReplyTransport({ replyToId, replyToIsExplicit, currentMessageId }) {
+      // Leave explicit targets to the normal validation path.
+      // Core can still attach the current ID after this hook for queued sends.
+      const anchor = replyToId ?? currentMessageId;
+      return replyToIsExplicit === false && anchor != null && !isId(anchor) ? { replyToId: null } : null;
+    },
     matchesToolContextTarget({ target, toolContext }) {
       if (toolContext.currentChannelProvider !== channel || toolContext.currentChatType !== "channel") return false;
       const id = normalizeTarget(target);

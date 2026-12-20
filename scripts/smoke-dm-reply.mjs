@@ -918,7 +918,7 @@ console.log("OpenClaw " + version + " native DM initiation, receiver first reply
 // Use the real inbound context and native message tool, including Core's fallback
 // when the plugin omits ReplyToMode. Only the Fluxer network is simulated.
 for (const [index, [base, override]] of [
-  ["off"], ["all", "off"], ["off", "first"], ["off", "all"], [undefined],
+  ["off"], ["all", "off"], ["off", "first"], ["off", "all"], ["first"], [undefined],
 ].entries()) {
   const config = structuredClone(cfg);
   const account = config.channels[channel].accounts.alpha;
@@ -937,18 +937,44 @@ for (const [index, [base, override]] of [
     // resolver gets a chat type but no guild/channel metadata.
     assert.equal(resolveReplyToMode(config, channel, p.AccountId, "channel"), base ?? "all");
     assert.equal(resolveReplyToMode(config, channel, p.AccountId, "direct"), "off");
-    for (const anchor of expected === "off" ? [id, "completion-event", undefined] : [id]) {
-      // Model a resumed send with only account policy, or a retained channel override.
-      const turnMode = anchor === id || override ? p.ReplyToMode : undefined;
+    const eventId = "b5052375-705e-4e31-b18a-922f0d555211";
+    const transport = (replyToId, replyToIsExplicit) =>
+      plugin.threading.resolveReplyTransport({ cfg: config, accountId: p.AccountId, replyToId, replyToIsExplicit });
+    assert.deepEqual(transport(eventId, false), { replyToId: null });
+    assert.equal(transport(eventId, true), null);
+    assert.equal(transport(id, false), null);
+    assert.equal(transport(id, true), null);
+    if (finalRouting && base === "first") {
+      const routeReply = await bind("route-reply", "routeReply");
+      for (const [currentMessageId, deferred] of [[eventId, false], [eventId, true], [id, false], [id, true]]) {
+        const count = posts.length;
+        const routed = await routeReply({
+          cfg: config, channel, accountId: p.AccountId, agentId: "fixture", sessionKey: p.SessionKey,
+          to: channel + ":20", currentMessageId, replyKind: "final", mirror: false,
+          payload: { text: "Routed", ...(!deferred && { replyToId: currentMessageId }) },
+          ...(deferred && { implicitReply: { mode: "all", replyToId: currentMessageId } }),
+        });
+        assert.equal(routed.delivered, true, routed.error);
+        assert.deepEqual(postsSince(count), [["alpha", "20", "Routed", currentMessageId === id ? id : undefined]]);
+      }
+    }
+    for (const anchor of [id, eventId, eventId + ":readmission-1", undefined]) {
+      // A fresh internal event lacks the original inbound override.
+      const turnMode = anchor === id ? p.ReplyToMode : undefined;
       const ReplyToMode = turnMode ?? resolveReplyToMode(config, channel, p.AccountId, p.ChatType);
-      const sessionCtx = { ...p, ReplyToMode, MessageSid: anchor, MessageSidFull: anchor };
+      const sessionCtx = { ...p, ReplyToMode, MessageSid: anchor, MessageSidFull: anchor,
+        ...(anchor !== id && { InternalTurnSource: "event", InputProvenance: { kind: "internal_system", sourceTool: "plugin" } }),
+      };
       const context = buildThreadingToolContext({ config, sessionCtx, hasRepliedRef: { value: false } });
-      assert.equal(context.currentMessageId, anchor);
+      assert.equal(context.currentMessageId, anchor === id ? id : undefined);
+      assert.equal(context.currentChannelId, p.OriginatingTo);
+      assert.equal(context.replyToMode, ReplyToMode);
       const runId = "community-" + id + "-" + anchor;
       const sessionId = "session-" + runId;
-      const token = mint({ agentId: "fixture", sessionId, sessionKey: p.SessionKey, runId,
+      // Internal session events have no inbound message-action capability.
+      const token = anchor === id ? mint({ agentId: "fixture", sessionId, sessionKey: p.SessionKey, runId,
         requesterAccountId: p.AccountId, requesterSenderId: p.SenderId,
-        toolContext: { ...context, currentChatType: p.ChatType } });
+        toolContext: { ...context, currentChatType: p.ChatType } }) : undefined;
       try {
         const tool = createOpenClawTools({
           config, disablePluginTools: true, workspaceDir: stateDir, runId, sessionId,
@@ -963,19 +989,19 @@ for (const [index, [base, override]] of [
         });
         const count = posts.length;
         await send("Implicit");
-        assert.deepEqual(postsSince(count), [["alpha", "20", "Implicit", expected === "off" ? undefined : id]]);
+        assert.deepEqual(postsSince(count), [["alpha", "20", "Implicit", anchor === id && expected !== "off" ? id : undefined]]);
         assert.equal(p.ReplyToMode, expected);
-        if (expected === "first" || expected === "all") {
+        if (anchor === id && (expected === "first" || expected === "all")) {
           await send("Second");
           assert.deepEqual(postsSince(count + 1), [["alpha", "20", "Second", expected === "first" ? undefined : id]]);
         }
-        if (expected === "off" && anchor === id) {
+        if (expected === "off" && (anchor === id || anchor === eventId)) {
           await send("Explicit", "123");
           assert.deepEqual(postsSince(count + 1), [["alpha", "20", "Explicit", "123"]]);
           await assert.rejects(send("Invalid", "invalid-id"), /Invalid Fluxer reply ID/);
           assert.equal(posts.length, count + 2);
         }
-      } finally { revoke(token); }
+      } finally { if (token) revoke(token); }
     }
   }, id);
   try {
