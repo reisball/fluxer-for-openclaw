@@ -269,10 +269,14 @@ test("native Fluxer text approvals", {
         });
       });
     }
-    await t.test("system changes reject stale, cancelled and expired selections", async () => {
+    await t.test("system changes reject stale, cancelled and expired selections", async t => {
       const sent: string[] = [];
       const cap = fluxerApprovals(() => replies, () => ({ communityTurns, reactions }), async ({ payload, to }) => {
-        if (dm) assert.ok(replies.resolveSend(cfg, to, undefined, payload));
+        if (dm) {
+          const proof = replies.resolveSend(cfg, to, undefined, payload)!;
+          await proof.checkPolicy();
+          proof.assertCurrent();
+        }
         sent.push(payload.text!);
         await reactions.delivered(payload, to, guildId, "405");
       });
@@ -295,9 +299,20 @@ test("native Fluxer text approvals", {
         assert.ok(entry);
         assert.deepEqual(seeds.splice(0), [[target, "405", "👎", false]]);
         assert.doesNotMatch(sent.at(-1)!, /allow-once|👍|♾/);
-        if (cancelled) await native.interactions!.cancelDelivered!({ ...context, entry });
-        else {
-          await native.presentation.buildExpiredResult({ ...context, entry });
+        if (cancelled) {
+          await native.interactions!.cancelDelivered!({ ...context, entry });
+          const clock = t.mock.method(Date, "now", () => requestChange.expiresAtMs);
+          try {
+            await native.presentation.buildExpiredResult({ ...context, entry });
+            assert.equal(sent.length, 1);
+          } finally { clock.mock.restore(); }
+        } else {
+          const clock = t.mock.method(Date, "now", () => requestChange.expiresAtMs);
+          try {
+            await native.presentation.buildExpiredResult({ ...context, entry });
+            await native.presentation.buildExpiredResult({ ...context, entry });
+            assert.equal(sent.length, 3);
+          } finally { clock.mock.restore(); }
           assert.match(sent.at(-1)!, /expired/);
         }
         await withGateway({ async request() { assert.fail("stale decision reached Gateway"); } }, async () => {
@@ -499,6 +514,46 @@ test("native Fluxer text approvals", {
     rollback = elapsed;
     assert.equal(result("rollback"), null);
     elapsed = 31 * 60_000;
+    assert.throws(proof.assertCurrent);
+  });
+
+  await t.test("a delivered system prompt grants only one authorized notice, not an extended decision", async t => {
+    const { createDmReplyAuthority, systemExpiryNotice } = await import("../src/dm-reply-authority.ts");
+    const controller = new AbortController();
+    const replies = createDmReplyAuthority(account, controller.signal, resolveStableChannelMessageIngress,
+      { remember() {}, participant: () => "33" }, () => assert.fail());
+    const turn = { target: "77", anchor: "101", senderIsBot: false,
+      senderId: "33", requesterId: "33", agentId: "fixture", sessionKey };
+    const end = replies.beginTurn(turn)!;
+    const start = Date.now();
+    let now = start;
+    t.mock.method(Date, "now", () => now);
+    const make = () => replies.prepareSystemApproval("77", sessionKey, start + 1000, () => ({ text: "prompt" }))!;
+    const [normal, late, expiry, changed, revoked, old, stopped] = Array.from({ length: 7 }, make);
+    assert.equal(normal.settle("Denied")?.text, "Denied");
+    end();
+    now += 1000;
+    assert.equal(normal.settle(), null);
+    assert.equal(late.settle("Allowed"), null);
+    assert.throws(() => replies.resolveSend(cfg, "77", undefined, expiry.payload));
+    const notice = expiry.settle()!;
+    assert.deepEqual(notice.text, systemExpiryNotice);
+    assert.equal(expiry.settle(), null);
+    assert.throws(() => replies.resolveSend(cfg, "78", undefined, notice));
+    const proof = replies.resolveSend(cfg, "77", undefined, notice)!;
+    await proof.checkPolicy();
+    proof.assertCurrent();
+    const finish = replies.beginTurn({ ...turn, anchor: "102", requesterId: "34" })!;
+    assert.equal(changed.settle(), null);
+    finish();
+    const denied = replies.resolveSend(cfg, "77", undefined, revoked.settle()!)!;
+    setRuntimeConfigSnapshot({ ...cfg, channels: { [channel]: { accounts: { lab: { ...cfg.channels[channel].accounts.lab, dm: { policy: "disabled" } } } } } });
+    try { await assert.rejects(denied.checkPolicy()); } finally { setRuntimeConfigSnapshot(cfg); }
+    now += 15 * 60_000;
+    assert.equal(old.settle(), null);
+    now = start + 1000;
+    controller.abort();
+    assert.equal(stopped.settle(), null);
     assert.throws(proof.assertCurrent);
   });
 

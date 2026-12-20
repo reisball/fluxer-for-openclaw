@@ -10,6 +10,8 @@
 
 The original conversation may be a community channel or one-to-one DM. The channel does not add decision reactions to arbitrary forwarded copies. The controls need a matching live account, conversation and human turn. If there is no legend, use the commands offered on the request or review it in OpenClaw. If the bot cannot add a listed emoji, add that reaction manually. The text route remains available.
 
+When a native system change expires, Fluxer can send one timeout notice in the original DM if the account, participant, route and current policy still permit delivery. This does not extend the approval window.
+
 Adapter tests use simulated Fluxer delivery. The native system route and plugin reaction flow still need live-client confirmation.
 
 ## Exec approvals
