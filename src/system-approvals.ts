@@ -3,13 +3,16 @@ import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { buildSystemAgentApprovalResolvedText } from "openclaw/plugin-sdk/approval-runtime";
 import { isId, normalizeTarget } from "./channel.ts";
 import { matchesOrigin, type ApprovalRun } from "./approvals.ts";
-import type { createDmReplyAuthority } from "./dm-reply-authority.ts";
+import { type createDmReplyAuthority, systemExpiryNotice } from "./dm-reply-authority.ts";
 import { channel } from "./identity.ts";
 
 type Capability = NonNullable<ChannelPlugin["approvalCapability"]>;
 type Runtime = NonNullable<Capability["nativeRuntimeAsync"]>;
 type Context = Parameters<Runtime["availability"]["shouldHandle"]>[0];
-type Entry = { accountId: string; to: string; sessionKey: string; id: string; direct: boolean };
+type Resolution = { text: string; ts: number; applicationResult: boolean };
+type Entry = { accountId: string; to: string; sessionKey: string; id: string; direct: boolean;
+  settle?: (resolution?: Resolution) => ReplyPayload | null; closed?: boolean;
+};
 export type ApprovalSend = (input: Pick<Context, "cfg"> & {
   accountId: string; to: string; payload: ReplyPayload;
 }) => Promise<void>;
@@ -33,10 +36,12 @@ export function systemApprovals(
     if (!turn && !dmReplies(accountId)?.hasApprovalTurn(to, source.sessionKey)) return;
     return { accountId, to, sessionKey: source.sessionKey, id: request.id, direct: !turn };
   }
-  async function finish(cfg: Context["cfg"], entry: Entry, text: string) {
-    const { accountId, to, sessionKey, id, direct } = entry;
+  async function finish(cfg: Context["cfg"], entry: Entry, resolution?: Resolution) {
+    if (entry.closed) return { kind: "leave" as const };
+    entry.closed = true;
+    const { accountId, to, id, direct } = entry;
     lookup(accountId)?.reactions?.clear("system-agent", id);
-    const payload = direct ? dmReplies(accountId)?.prepareApprovalResult("system-agent:" + id, to, sessionKey, { text }) : { text };
+    const payload = direct ? entry.settle?.(resolution) : { text: resolution?.text ?? systemExpiryNotice };
     if (payload) await send({ cfg, accountId, to, payload });
     return { kind: "leave" as const };
   }
@@ -77,12 +82,18 @@ export function systemApprovals(
             "Reply with: /approve " + request.id + " " + choices.join("|"),
           ].join("\n") };
         },
-        async buildResolvedResult({ cfg, entry, view }) {
+        async buildResolvedResult({ cfg, entry, view, resolved, request }) {
           if (view.approvalKind !== "system-agent") return { kind: "leave" };
-          return finish(cfg, entry as Entry, buildSystemAgentApprovalResolvedText(view));
+          const applicationResult = view.applicationStatus === "applied" || view.applicationStatus === "not-applied";
+          if (view.terminalStatus === "expired" || (!applicationResult && resolved.ts >= request.expiresAtMs)) {
+            return finish(cfg, entry as Entry);
+          }
+          return finish(cfg, entry as Entry, {
+            text: buildSystemAgentApprovalResolvedText(view), ts: resolved.ts, applicationResult,
+          });
         },
         async buildExpiredResult({ cfg, entry }) {
-          return finish(cfg, entry as Entry, "⏱️ OpenClaw change expired. No change was made.");
+          return finish(cfg, entry as Entry);
         },
       },
       transport: {
@@ -103,12 +114,12 @@ export function systemApprovals(
             kind: "system-agent", approvalId: id, allowedDecisions: choices, target: to,
             direct, sessionKey, expiresAtMs: ctx.request.expiresAtMs,
           });
-          const payload = direct ? dmReplies(accountId)?.prepareApproval("system-agent:" + id, to,
-            sessionKey, ctx.request.expiresAtMs, render) : render();
+          const dm = direct ? dmReplies(accountId)?.prepareSystemApproval(to, sessionKey, ctx.request.expiresAtMs, render) : null;
+          const payload = direct ? dm?.payload : render();
           if (!payload) return null;
           try {
             await send({ cfg: ctx.cfg, accountId, to, payload });
-            return entry;
+            return { ...entry, settle: dm?.settle };
           } catch (error) {
             reactions.clear("system-agent", id);
             throw error;
@@ -117,7 +128,10 @@ export function systemApprovals(
       },
       interactions: {
         cancelDelivered({ entry }) {
-          const { accountId, id } = entry as Entry;
+          const delivered = entry as Entry;
+          if (delivered.closed) return;
+          delivered.closed = true;
+          const { accountId, id } = delivered;
           lookup(accountId)?.reactions?.clear("system-agent", id);
         },
       },

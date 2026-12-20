@@ -33,6 +33,7 @@ type Proof = Pick<Turn, "target" | "senderId" | "agentId" | "sessionKey"> & {
   replyToId?: string;
   expiresAt: number;
 };
+export const systemExpiryNotice = "⏱️ The approval window expired. Check OpenClaw for the outcome before retrying.";
 const proofKey = "fluxerCurrentDmReply";
 const proofLifetimeMs = 15 * 60_000;
 const maxProofs = 256;
@@ -140,17 +141,49 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
       const turn = proof.turn;
       if (!turn || (sessionKey != null && turn.sessionKey !== sessionKey) ||
           !pending(proof, performance.now())) return null;
-      const current = activeFor(target);
-      // A regular follow-up can already be active by the time the host
-      // forwards the decision. Bind only to the same admitted human and route.
-      if (current ? current.senderIsBot || current.senderId !== turn.senderId ||
-          current.requesterId !== turn.requesterId || current.agentId !== turn.agentId ||
-          current.sessionKey !== turn.sessionKey : established.participant(target) !== turn.senderId) return null;
-      delete proof.pendingApprovalId;
-      return attachProof(payload, { turn: current, target, senderId: turn.senderId,
-        requesterId: turn.requesterId, agentId: turn.agentId, sessionKey: turn.sessionKey });
+      const result = resultForTurn(turn, payload);
+      if (result) delete proof.pendingApprovalId;
+      return result;
     }
     return null;
+  }
+
+  function resultForTurn(turn: Turn, payload: ReplyPayload) {
+    const { target } = turn;
+    const current = activeFor(target);
+    // A regular follow-up can already be active by the time the host
+    // forwards the decision. Bind only to the same admitted human and route.
+    if (current ? current.senderIsBot || current.senderId !== turn.senderId ||
+        current.requesterId !== turn.requesterId || current.agentId !== turn.agentId ||
+        current.sessionKey !== turn.sessionKey : established.participant(target) !== turn.senderId) return null;
+    return attachProof(payload, { turn: current, target, senderId: turn.senderId,
+      requesterId: turn.requesterId, agentId: turn.agentId, sessionKey: turn.sessionKey });
+  }
+
+  // Native system approvals return the delivered entry on settlement. Keep
+  // its single terminal callback separate from the prompt's send proof.
+  // Expiry can report only a fixed notice; it never extends decision time.
+  function prepareSystemApproval(target: string, sessionKey: string, expiresAt: number, render: () => ReplyPayload) {
+    const turn = activeFor(target);
+    if (!turn || turn.senderIsBot || turn.sessionKey !== sessionKey || signal.aborted ||
+        !Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null;
+    const deadline = performance.now() + (expiresAt - Date.now());
+    const payload = attachProof(render(), { turn, target, sessionKey, agentId: turn.agentId,
+      senderId: turn.senderId, requesterId: turn.requesterId, approvalExpiresAt: expiresAt });
+    let settled = false;
+    const settle = (resolution?: { text: string; ts: number; applicationResult?: boolean }) => {
+      if (settled || signal.aborted) return null;
+      settled = true;
+      const elapsed = Math.max(Date.now() - expiresAt, performance.now() - deadline);
+      if (elapsed >= proofLifetimeMs) return null;
+      // Application results are stamped after the change, not at approval.
+      // Only the native expiry callback can request the fixed notice; its
+      // timer may fire just before this process observes the wall deadline.
+      if (resolution) return Number.isFinite(resolution.ts) && (resolution.applicationResult || resolution.ts < expiresAt)
+        ? resultForTurn(turn, { text: resolution.text }) : null;
+      return resultForTurn(turn, { text: systemExpiryNotice });
+    };
+    return { payload, settle };
   }
 
   // Only called by the native final-reply producer hook. Adapter sessionKey
@@ -240,5 +273,5 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     return !!turn && !turn.senderIsBot && turn.sessionKey === sessionKey && !signal.aborted;
   }
   return { beginTurn, hasApprovalTurn, participant: (target: string) => activeFor(target)?.senderId ?? established.participant(target),
-    prepareFinal, prepareApproval, prepareApprovalResult, prepareSendPayload, resolveSend };
+    prepareFinal, prepareSystemApproval, prepareApproval, prepareApprovalResult, prepareSendPayload, resolveSend };
 }
