@@ -669,6 +669,65 @@ test("/stop cancels only the active conversation dispatch and remembers idle rep
   } finally { running.resolve(); }
 });
 
+test("parallel chats keep approval, delayed stop and the replacement turn separate", { timeout: 5000 }, async t => {
+  const { ctx, transport, deps } = harness({
+    channels: channelsFor({ ...lab, access: { communityIds: ["11"] } }),
+  });
+  const first = Promise.withResolvers<void>();
+  const rest = Promise.withResolvers<void>();
+  const authorizing = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  t.after(() => { first.resolve(); rest.resolve(); resume.resolve(); });
+  const signals = new Map<string, AbortSignal>();
+  const replies: unknown[][] = [];
+  const errors: string[] = [];
+  const authorize = deps.authorize!;
+  deps.authorize = async input => {
+    if (input.ctx.CommandBody === "/stop") {
+      authorizing.resolve();
+      await resume.promise;
+    }
+    return authorize(input);
+  };
+  transport.send = async (...args) => { replies.push(args.slice(0, 3)); return "910"; };
+  ctx.channelRuntime.inbound.dispatch = async input => {
+    input.assertAuthority();
+    const id = input.ctxPayload.messageId;
+    signals.set(id, input.replyOptions.abortSignal);
+    if (id !== "104") await (id === "101" ? first : rest).promise;
+  };
+  const enqueue = createInboundQueue(ctx, transport, (level, event) => {
+    if (level === "error") errors.push(event);
+  }, text => text === "/stop", undefined, undefined, deps);
+  const send = (id: string, channelId: string, text = "work") => enqueue({ ...message, id, channelId, text });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  send("101", "22");
+  send("102", "23");
+  await tick();
+  assert.deepEqual([...signals.keys()].sort(), ["101", "102"]);
+  send("103", "22", "/stop");
+  await authorizing.promise;
+  send("104", "23", "/approve abc123 deny");
+  send("105", "22");
+  await tick();
+  assert.ok(signals.has("104"));
+  assert.ok(!signals.has("105"));
+  first.resolve();
+  await tick();
+  assert.ok(signals.has("105"));
+  resume.resolve();
+  await tick();
+  assert.deepEqual(replies, []);
+  assert.equal(signals.get("105")!.aborted, false);
+  assert.equal(signals.get("102")!.aborted, false);
+  send("106", "23", "/stop");
+  await tick();
+  assert.equal(signals.get("102")!.aborted, true);
+  assert.equal(signals.get("105")!.aborted, false);
+  assert.deepEqual(replies, [["23", "Stop requested.", "106"]]);
+  assert.deepEqual(errors, []);
+});
+
 test("mention-free stop only cancels a turn in a confirmed private text channel", { timeout: 5000 }, async () => {
   const { ctx, transport, deps } = harness({
     channels: channelsFor({ ...lab, access: { communityIds: ["11"] },
@@ -924,6 +983,8 @@ test("queued and fresh community messages follow the current binding without res
   const chat = { ...message, text: "hello" };
   enqueue(chat);
   await preparing.promise;
+  enqueue({ ...chat, id: "100" });
+  await new Promise(resolve => setImmediate(resolve)); // already reserved for the old agent
   enqueue({ ...chat, id: "102" });
   live = changed;
   enqueue({ ...chat, id: "103" });
@@ -1033,13 +1094,13 @@ for (const kind of ["attachment", "voice"] as const) {
       const signal = await started.promise;
       assert.ok(signal, "media preparation must receive a turn-scoped signal");
 
-      // Both channels resolve to the same SDK session in this fixture.
+      // The native channel IDs yield distinct account-qualified session keys.
       enqueue({ ...stop, channelId: "23" });
       enqueue({ ...message, id: "103", channelId: "23", text: "<@44> next" });
       await new Promise(resolve => setImmediate(resolve));
       assert.equal(signal.aborted, false);
       assert.deepEqual(replies, []);
-      assert.deepEqual(dispatched, []);
+      assert.deepEqual(dispatched.map(input => input.ctxPayload.messageId), ["103"]);
 
       enqueue({ ...stop, id: "104" });
       await new Promise(resolve => setImmediate(resolve));
