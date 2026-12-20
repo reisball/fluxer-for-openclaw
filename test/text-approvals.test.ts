@@ -212,6 +212,99 @@ test("native Fluxer text approvals", {
       cfg, target: destination, nowMs: Date.now(), request: { ...request, id: approvalId,
         request: { ...origin, allowedDecisions: persistent ? ["allow-once", "allow-always", "deny"] : origin.allowedDecisions } },
     })!;
+    for (const kind of ["plugin", "system-agent"] as const) {
+      await t.test(kind + " decisions stay bound to the origin and offered choices", async () => {
+        const approvalId = kind + ":" + id;
+        const req = { ...request, id: approvalId, request: {
+          title: "Test change", description: "Change a setting", sessionKey: key,
+          turnSourceChannel: channel, turnSourceAccountId: "lab", turnSourceTo: origin.turnSourceTo,
+          allowedDecisions: ["allow-once", "deny"] as const,
+          ...(kind === "system-agent" && { command: "config.set", proposalHash: "fixture", sessionId: "fixture" }),
+        } };
+        const messageId = kind === "plugin" ? "401" : "402";
+        const delivered = async ({ payload, to }) => {
+          assert.equal(to, target);
+          assert.match(payload.text, /Change a setting[\s\S]*👍[\s\S]*👎/);
+          assert.doesNotMatch(payload.text, /♾/);
+          if (dm) assert.ok(replies.resolveSend(cfg, target, undefined, payload));
+          await reactions.delivered(payload, target, guildId, messageId);
+        };
+        const cap = fluxerApprovals(() => replies, () => ({ communityTurns, reactions }), delivered);
+        const input = { cfg, target: destination, nowMs: Date.now(), request: req };
+        if (kind === "plugin") {
+          const build = cap.render!.plugin!.buildPendingPayload!;
+          assert.equal(build({ ...input, target: { ...destination, to: "999" } }), null);
+          assert.equal(build({ ...input, target: { ...destination, source: "target" } }), null);
+          await delivered({ payload: build(input), to: target });
+        } else {
+          const native = cap.nativeRuntimeAsync!;
+          const context = { cfg, accountId: "lab", approvalKind: kind, request: req, nowMs: Date.now() };
+          assert.deepEqual(native.eventKinds, [kind]);
+          assert.equal(await native.availability.shouldHandle({ ...context, accountId: "other" }), false);
+          assert.equal(await native.availability.shouldHandle(context), true);
+          const suppress = cap.delivery!.shouldSuppressForwardingFallback!;
+          assert.equal(suppress({ ...context, target: destination }), true);
+          assert.equal(suppress({ ...context, target: destination, approvalKind: "exec" }), false);
+          const pendingPayload = await native.presentation.buildPendingPayload(context);
+          const plannedTarget = { surface: "origin", target: { to: target }, reason: "preferred" };
+          const args = { ...context, plannedTarget, pendingPayload };
+          const prepared = await native.transport.prepareTarget(args);
+          assert.ok(prepared);
+          await native.transport.deliverPending({ ...args, preparedTarget: prepared.target });
+        }
+        assert.deepEqual(seeds.splice(0), ["👍", "👎"].map(e => [target, messageId, e, false]));
+        const submitted: unknown[] = [];
+        await withGateway({ async request(method: string, params: unknown) {
+          submitted.push({ method, params }); return { ok: true };
+        } }, async () => {
+          const decision = kind === "plugin" ? "allow-once" : "deny";
+          const event = { channelId: target, guildId, userId: "33", messageId, emoji: decision === "deny" ? "👎" : "👍" };
+          for (const change of [{ userId: "34" }, { channelId: "999" }, { emoji: "♾️" }, { emoji: "1️⃣" }]) {
+            await engine.react({ ...event, ...change });
+          }
+          assert.equal(submitted.length, 0);
+          await Promise.all([engine.react(event), engine.react(event)]);
+          const reviewer = { channel, accountId: "lab", senderId: "33", conversationId: channel + ":" + target };
+          assert.deepEqual(submitted, [{ method: "approval.resolve", params: { id: approvalId, kind, decision, reviewer } }]);
+        });
+      });
+    }
+    await t.test("system changes reject stale, cancelled and expired selections", async () => {
+      const sent: string[] = [];
+      const cap = fluxerApprovals(() => replies, () => ({ communityTurns, reactions }), async ({ payload, to }) => {
+        if (dm) assert.ok(replies.resolveSend(cfg, to, undefined, payload));
+        sent.push(payload.text!);
+        await reactions.delivered(payload, to, guildId, "405");
+      });
+      const native = cap.nativeRuntimeAsync!;
+      const nowMs = Date.now();
+      const requestChange = { ...request, id: "system-agent:" + id + "-stop", request: {
+        sessionKey: key, turnSourceChannel: channel, turnSourceAccountId: "lab", turnSourceTo: origin.turnSourceTo,
+        allowedDecisions: ["deny"] as const, description: "Test", proposalHash: "fixture", command: "config.set",
+      } };
+      const context = { cfg, accountId: "lab", approvalKind: "system-agent" as const, request: requestChange, nowMs };
+      const plannedTarget = { surface: "origin" as const, target: { to: target }, reason: "preferred" };
+      const args = { ...context, plannedTarget, pendingPayload: await native.presentation.buildPendingPayload(context) };
+      const prepared = await native.transport.prepareTarget(args);
+      assert.ok(prepared);
+      const input = { ...args, preparedTarget: prepared.target };
+      assert.equal(await native.transport.deliverPending({ ...input, request: { ...requestChange, expiresAtMs: nowMs } }), null);
+      assert.equal(sent.length, 0);
+      for (const cancelled of [true, false]) {
+        const entry = await native.transport.deliverPending(input);
+        assert.ok(entry);
+        assert.deepEqual(seeds.splice(0), [[target, "405", "👎", false]]);
+        assert.doesNotMatch(sent.at(-1)!, /allow-once|👍|♾/);
+        if (cancelled) await native.interactions!.cancelDelivered!({ ...context, entry });
+        else {
+          await native.presentation.buildExpiredResult({ ...context, entry });
+          assert.match(sent.at(-1)!, /expired/);
+        }
+        await withGateway({ async request() { assert.fail("stale decision reached Gateway"); } }, async () => {
+          await engine.react({ channelId: target, guildId, userId: "33", messageId: "405", emoji: "👎" });
+        });
+      }
+    });
     const first = prompt(id);
     assert.ok(first.text?.includes("echo fixture") && first.text.includes("inspect first"));
     assert.ok(first.text.includes("/approve " + id + " deny"));
@@ -329,7 +422,7 @@ test("native Fluxer text approvals", {
     const now = Date.now();
     t.mock.method(Date, "now", () => now);
     const prepare = (approvalId: string) => approvals.prepare({ text: "/approve " + approvalId + " deny" }, {
-      target: "22", approvalId, sessionKey, direct: false, allowedDecisions: ["deny"], expiresAtMs: Date.now() + 1000,
+      kind: "exec", target: "22", approvalId, sessionKey, direct: false, allowedDecisions: ["deny"], expiresAtMs: Date.now() + 1000,
     });
     for (let n = 0; n < 256; n++) assert.match(prepare("fixture-" + n).text!, /👎/);
     assert.deepEqual(prepare(id), { text: "/approve " + id + " deny" });
