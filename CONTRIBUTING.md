@@ -137,7 +137,9 @@ node --test test/channel.test.ts test/command-ingress.test.ts test/question-reac
   released. The test reports elapsed time but asserts ordering, not a latency SLA.
 - **Slow progress:** On a simulated clock, DM 501 starts at 5 seconds. All 50
   files finish at 400 seconds without a timeout notice. Each file has its own
-  transfer and idle deadlines. A late writer cannot publish after cancellation.
+  transfer and idle deadlines. A writer that passed its commit check
+  before cancellation may publish briefly. The late result is discarded and cleanup
+  is requested; the cancelled turn never returns that attachment.
 - **Ordering:** Each account run reserves both native conversation and resolved
   agent/session in admission order. A changed destination invalidates a
   reservation, not the next turn.

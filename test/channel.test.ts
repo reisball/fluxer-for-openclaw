@@ -1834,6 +1834,8 @@ test("queued follow-up keeps its own delivery, references and card after late se
           await f.waitingTurn.promise;
           await delivery.deliver({ text: "first" });
         } else {
+          // A is closed here: this checks an obsolete callback. The status-card
+          // suite separately settles an admitted, still-active queued draft.
           await prior.onQueuedFollowupSettled();
           assert.deepEqual(cards, ["open:" + a.id, "clear:701", "open:" + b.id]);
           await delivery.deliver({ mediaUrl });
