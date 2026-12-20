@@ -1,4 +1,5 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, unlinkSync } from "node:fs";
+import { untilAborted } from "./abortable-wait.ts";
 import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
 import { isSafeAttachmentFilename } from "./attachment-filename.ts";
 
@@ -205,7 +206,8 @@ export async function storeAttachments(
   const failures = new Set<AttachmentFailure>();
   let explained = 0;
   let timeouts = 0;
-  for (const attachment of attachments.slice(0, limits.maxCount)) {
+  const files = attachments.slice(0, limits.maxCount);
+  for (const attachment of files) {
     const { id, fileName, size, contentType, url, expiresAt, kind } = attachment;
     const imageType = kind === "image" ? attachment.contentType : undefined;
     if (lifetime.aborted || remaining === 0 || timeouts >= MAX_BATCH_TIMEOUTS) break;
@@ -214,7 +216,7 @@ export async function storeAttachments(
         !isSafeAttachmentFilename(fileName) || !publicMediaUrl(url, origins, channelId, id, fileName)) continue;
     const deadline = inboundTransferDeadline(size, lifetime);
     const { signal, waitForProgress, stopIdleTimer } = deadline;
-    try {
+    async function prepare() {
       const response = await fetch(url, { signal, redirect: "error", credentials: "omit",
         headers: { Accept: imageType ?? "*/*", "Accept-Encoding": "identity" } });
       const declared = response.headers.get("content-length");
@@ -224,14 +226,16 @@ export async function storeAttachments(
           (encoding !== null && encoding.toLowerCase() !== "identity") ||
           (declared !== null && (!/^\d+$/.test(declared) || Number(declared) !== size)) || !response.body) {
         void response.body?.cancel().catch(() => {});
-        const reason = !response.redirected && attachmentResponseFailure(response.status);
+        const reason = !signal.aborted && !response.redirected && attachmentResponseFailure(response.status);
         if (reason) {
           failures.add(reason);
           explained++;
         }
-        continue;
+        return;
       }
       const reader = response.body.getReader();
+      const cancel = () => { void reader.cancel().catch(() => {}); };
+      signal.addEventListener("abort", cancel, { once: true });
       try {
         const mimePrefix = !imageType && size > STREAM_SNIFF_BYTES
           ? Buffer.allocUnsafe(Math.min(size, MIME_SNIFF_BYTES))
@@ -239,6 +243,7 @@ export async function storeAttachments(
         let detectedMime: string | undefined;
         async function detectPrefix(buffer: Buffer, withHints: boolean) {
           const { detectMime } = await import("openclaw/plugin-sdk/media-mime");
+          signal.throwIfAborted();
           return detectMime({ buffer, ...(withHints ? { headerMime: mime || contentType, filePath: fileName } : {}) });
         }
         async function* checkedBody() {
@@ -296,19 +301,31 @@ export async function storeAttachments(
           detectedMime = await detectPrefix(prefix, true);
           if (detectedMime && detectedMime === await detectPrefix(prefix, false)) writerMime = detectedMime;
           body = (async function* () {
+            signal.throwIfAborted();
             yield prefix;
-            if (rest) yield rest;
+            if (rest) {
+              signal.throwIfAborted();
+              yield rest;
+            }
             yield* checked;
           })();
         }
+        signal.throwIfAborted();
         const saved = await saveMediaStream(body, writerMime, "inbound", size, fileName,
           undefined, { assertCommitAllowed: () => signal.throwIfAborted(), durable: true });
         const file = { kind, path: saved.path, contentType: imageType ?? detectedMime ?? saved.contentType ?? (mime || contentType), fileName };
         rememberPublication(file);
-        stored.push(file);
+        // The commit check can pass before an abort and the writer still
+        // finish late. Roll back its result without touching the returned list.
+        if (signal.aborted) discardStoredAttachments([file]);
+        else stored.push(file);
       } finally {
-        void reader.cancel().catch(() => {});
+        signal.removeEventListener("abort", cancel);
+        if (!signal.aborted) cancel();
       }
+    }
+    try {
+      await untilAborted(signal, prepare);
     } catch { /* Failed, timed-out or redirected downloads are unavailable. */ }
     finally {
       stopIdleTimer();

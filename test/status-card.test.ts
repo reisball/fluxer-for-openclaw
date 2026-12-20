@@ -1367,3 +1367,23 @@ test("long rows with status icons fit SDK and message limits without changing th
   await c.close({ id: "300" });
   assert.match(c.operations.at(-1)!.text!, /12 calls[\s\S]*✅ Label t0 ×1/);
 });
+
+test("settling an admitted queue card removes only its own active draft", async () => {
+  const a = fixture();
+  const b = fixture();
+  a.start();
+  await a.options.onQueuedFollowupAdmitted();
+  a.options.onPreparedAgentRunStart({ runId: "queued-A", transcriptStart: null });
+  a.tool("read", "running");
+  b.start();
+  b.tool("write", "running");
+  await setImmediate();
+  assert.deepEqual(a.operations.map(op => op.method), ["POST"]);
+  assert.deepEqual(b.operations.map(op => op.method), ["POST"]);
+  await a.options.onQueuedFollowupSettled();
+  assert.deepEqual(a.operations.map(op => op.method), ["POST", "DELETE"]);
+  assert.deepEqual(b.operations.map(op => op.method), ["POST"]);
+  await a.close();
+  await b.close();
+  assert.deepEqual(b.operations.map(op => op.method), ["POST", "DELETE"]);
+});

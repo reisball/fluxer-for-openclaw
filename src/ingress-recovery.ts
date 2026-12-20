@@ -44,7 +44,7 @@ export function plainText(message: FluxerMessage) {
     !message.inboundAttachments && !message.stickers?.length && !message.voiceMessage;
 }
 
-// The existing RAM queue still owns capacity and ordering across text,
+// The keyed RAM queue owns ordering across text,
 // commands and media. Each durable slot drives at most one SDK claim.
 export async function openIngressRecovery(state: IngressState | undefined, account: Account, transport: Transport,
   warn: (event: string) => void) {
@@ -82,7 +82,7 @@ export async function openIngressRecovery(state: IngressState | undefined, accou
   const drain = state.openChannelIngressDrain<Envelope>({
     queue, abortSignal: signal, startLimit: 1,
     // A previous slot can leave an orphan pending. Prefer this slot and
-    // isolate retry backoff by ID; the RAM queue serializes all turns.
+    // isolate retry backoff by ID; the caller serializes drain passes.
     prioritizePending: row => row.id === pass?.id,
     formatError: () => "fluxer_ingress_failed", onLog: () => warn("ingress_drain_failed"),
     async dispatchClaimedEvent(claim, lifecycle) {
@@ -121,6 +121,15 @@ export async function openIngressRecovery(state: IngressState | undefined, accou
   let receivedAt = Math.max(0, ...pending.map(row => row.receivedAt));
   return {
     pending: pending.map(row => row.id),
+    // ID-only routing hint for scheduling. Never authorize or dispatch it.
+    routingHint(messageId: string): FluxerMessage | undefined {
+      const p = pending.find(row => row.id === messageId)?.payload;
+      if (!p || !id(p.channelId) || !id(p.senderId) || (p.guildId !== undefined && !id(p.guildId))) return;
+      return {
+        id: messageId, channelId: p.channelId, ...(p.guildId ? { guildId: p.guildId } : { scope: "direct" }),
+        senderId: p.senderId, senderIsBot: false, text: "", mentionedIds: [],
+      };
+    },
     // Persist while earlier turns are still running, not at dequeue.
     async persist(message: FluxerMessage, binding: string, assertCurrent: () => void) {
       signal.throwIfAborted();
@@ -140,14 +149,15 @@ export async function openIngressRecovery(state: IngressState | undefined, accou
     },
     // Called serially by the account dispatch queue. Never let a turn
     // exception reach the SDK retry policy after irreversible dequeue.
-    async take(id: string, mayRead: MayRead, message?: FluxerMessage) {
+    async take(id: string, mayRead: MayRead, waiting: ReadonlySet<string>, message?: FluxerMessage) {
       signal.throwIfAborted();
       const current: Pass = { id, mayRead, live: message };
       pass = current;
       try {
         if ((await drain.drainOnce()).started) await drain.waitForIdle();
         else if (!signal.aborted) warn("ingress_slot_unavailable");
-        await queue.prune(retention).catch(() => warn("ingress_prune_failed"));
+        const protectIds = [...waiting].filter(other => other !== id);
+        await queue.prune({ ...retention, protectIds }).catch(() => warn("ingress_prune_failed"));
         return current.committed;
       } finally {
         pass = undefined;
