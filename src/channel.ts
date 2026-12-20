@@ -3,6 +3,7 @@ import { interruptionSettings, SpeechDecision } from "./live-floor.ts";
 import { liveWav } from "./live-output.ts";
 import { leaveNotice } from "./leave-notice.ts";
 import { InboundDiagnostic, failureReason, type FailureFields, type FailureReason } from "./inbound-diagnostics.ts";
+import { createDeliveryObservations } from "./delivery-observations.ts";
 import { prepareMessageReactions } from "./message-reactions.ts";
 import type { createQuestionReactions } from "./question-reactions.ts";
 import { behaviorCommunity, behaviorOverrides, mergeBehavior, type BehaviorConfig, type ChannelMetadata, type TranscriptStyle } from "./behavior.ts";
@@ -1354,12 +1355,17 @@ async function dispatchInboundTurn(
       onError: event => log("warn", event),
     }) : undefined;
     const stopTyping = startTyping(transport, message.channelId, log);
+    const observations = trace ? createDeliveryObservations(trace) : undefined;
     const wantsRecap = !!card && (summary || recap);
     const appendSummary = !!card && summary && summaryPlacement === "append";
     let confirmedFinalReply: ConfirmedFinalReply | undefined;
     let lastAcceptedFinalReply: ConfirmedFinalReply | undefined;
     let lastSentFinalText: { id: string; text: string } | undefined;
     let hasConfirmedPost = false;
+    // Match a settled final to this turn's physical posts, not an earlier
+    // notice, a preview, a hook event or another source in a collected batch.
+    const finalPosts = trace ? new WeakMap<object, string[]>() : undefined;
+    let confirmedAnswer = false;
     let finalStarted = false;
     let deliveryError: FailureFields | undefined;
     let reactions: ReturnType<NonNullable<typeof startReactions>>;
@@ -1395,6 +1401,9 @@ async function dispatchInboundTurn(
         afterRecord: () => releaseStoredAttachments(stored),
         delivery: {
           durable: false,
+          // Core owns canonical sent hooks for direct chat delivery. Routed
+          // sends already emit their own events; live playout isn't a post.
+          ...(!live && { observeMessageSent: true }),
           deliver: async (payload: ReplyPayload, info?: { kind: string; adoptProgressDraft?: AdoptDraft }) => {
             if (abortSignal.aborted) return { visibleReplySent: false };
             if (info?.kind === "final") finalStarted = true;
@@ -1600,13 +1609,16 @@ async function dispatchInboundTurn(
             if (track) {
               if (!results.length) return { visibleReplySent: false };
               const result = accepted();
+              if (finalReply && finalPosts && results.every(part => isId(part.messageId))) {
+                finalPosts.set(result, results.map(part => part.messageId));
+              }
               // Keep only the last chunk of a plain text post, never a media
               // caption. The observer pairs it with the SDK receipt by Fluxer ID.
               if (trackRecap) lastSentFinalText = finalTextChunk;
               return result;
             }
           },
-          ...(wantsRecap ? {
+          ...(wantsRecap || trace ? {
             // Core calls this only once an attempt settles. Require a real Fluxer
             // receipt and terminal content, not a queued final or supplemental notice.
             onDelivered: async (payload: Parameters<typeof import("openclaw/plugin-sdk/reply-payload").isReplyPayloadTerminalContent>[0],
@@ -1617,6 +1629,10 @@ async function dispatchInboundTurn(
               if (!replyId) return;
               const { isReplyPayloadTerminalContent } = await import("openclaw/plugin-sdk/reply-payload");
               if (isReplyPayloadTerminalContent(payload)) {
+                const ids = finalPosts?.get(result);
+                if (!payload.isError && ids && ids.length === result.messageIds?.length &&
+                    ids.every((id, i) => id === result.messageIds?.[i])) confirmedAnswer = true;
+                if (!wantsRecap) return;
                 lastAcceptedFinalReply = {
                   id: replyId,
                   text: lastSentFinalText?.id === replyId ? lastSentFinalText.text : undefined,
@@ -1636,6 +1652,7 @@ async function dispatchInboundTurn(
         },
         ...(onModelSelected ? { dispatcherOptions } : { replyPipeline: {} }),
         replyOptions: {
+          ...observations?.options,
           ...card?.options, ...reactions?.options, abortSignal,
           ...(card && !answerPreview && {
             async onRestartResumeSaved(signal: AbortSignal) {
@@ -1690,6 +1707,7 @@ async function dispatchInboundTurn(
       // also rejects a later failed, partial, or transport-pending final.
       const receipt = turn?.dispatchResult?.settledReceipt;
       if (trace || reactions) {
+        if (turn?.dispatchResult?.observedReplyDelivery) observations?.observe();
         const counts = Object.values(receipt?.counts ?? {}) as {
           delivered: number; failedAfterSend: number; failedBeforeSend: number;
         }[];
@@ -1701,7 +1719,10 @@ async function dispatchInboundTurn(
         else if (receipt?.hasPendingDelivery) trace?.("warn", "delivery_pending");
         else if (failed) trace?.("error", "delivery_failed", deliveryError ?? diagnostic.fields("unknown", "delivery"));
         else if (!counts.length || (delivered && !hasConfirmedPost)) trace?.("warn", "delivery_receipt_missing");
-        else trace?.("info", delivered ? "delivery_confirmed" : "delivery_not_visible");
+        else if (confirmedAnswer && receipt.counts.final?.delivered > 0) trace?.("info", "final_post_confirmed");
+        else if (delivered) trace?.("info", "delivery_confirmed");
+        else if (turn?.dispatchResult?.deferredToActiveRun) trace?.("info", "delivery_deferred");
+        else if (!observations?.observed) trace?.("info", "delivery_not_visible");
       }
       const final = receipt?.counts?.final;
       if (!receipt?.hasPendingDelivery && final?.delivered > 0 &&
