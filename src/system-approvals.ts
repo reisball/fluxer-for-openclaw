@@ -9,7 +9,7 @@ import { channel } from "./identity.ts";
 type Capability = NonNullable<ChannelPlugin["approvalCapability"]>;
 type Runtime = NonNullable<Capability["nativeRuntimeAsync"]>;
 type Context = Parameters<Runtime["availability"]["shouldHandle"]>[0];
-type Resolution = { text: string; ts: number };
+type Resolution = { text: string; ts: number; applicationResult: boolean };
 type Entry = { accountId: string; to: string; sessionKey: string; id: string; direct: boolean;
   settle?: (resolution?: Resolution) => ReplyPayload | null; closed?: boolean;
 };
@@ -84,7 +84,11 @@ export function systemApprovals(
         },
         async buildResolvedResult({ cfg, entry, view, resolved }) {
           if (view.approvalKind !== "system-agent") return { kind: "leave" };
-          return finish(cfg, entry as Entry, { text: buildSystemAgentApprovalResolvedText(view), ts: resolved.ts });
+          if (view.terminalStatus === "expired") return finish(cfg, entry as Entry);
+          return finish(cfg, entry as Entry, {
+            text: buildSystemAgentApprovalResolvedText(view), ts: resolved.ts,
+            applicationResult: view.applicationStatus === "applied" || view.applicationStatus === "not-applied",
+          });
         },
         async buildExpiredResult({ cfg, entry }) {
           return finish(cfg, entry as Entry);

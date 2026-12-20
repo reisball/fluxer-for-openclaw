@@ -315,12 +315,25 @@ test("native Fluxer text approvals", {
             await native.presentation.buildExpiredResult({ ...context, entry });
             assert.equal(sent.length, 3);
           } finally { clock.mock.restore(); }
-          assert.match(sent.at(-1)!, /expired/);
+          assert.match(sent.at(-1)!, /expired.*check OpenClaw/i);
+          assert.doesNotMatch(sent.at(-1)!, /no change was made/i);
         }
         await withGateway({ async request() { assert.fail("stale decision reached Gateway"); } }, async () => {
           await engine.react({ channelId: target, guildId, userId: "33", messageId: "405", emoji: "👎" });
         });
       }
+      const applied = await native.transport.deliverPending(input);
+      assert.ok(applied);
+      assert.equal(seeds.splice(0).length, 1);
+      const after = t.mock.method(Date, "now", () => requestChange.expiresAtMs + 50);
+      try {
+        await native.presentation.buildResolvedResult({ ...context, entry: applied,
+          resolved: { ts: Date.now(), decision: "allow-once", applicationStatus: "applied" },
+          view: { approvalKind: "system-agent", decision: "allow-once", applicationStatus: "applied", operationSummary: "Test" } });
+        assert.match(sent.at(-1)!, /applied.*Test/);
+        await native.presentation.buildExpiredResult({ ...context, entry: applied });
+        assert.equal(sent.length, 5);
+      } finally { after.mock.restore(); }
       const entry = await native.transport.deliverPending(input);
       assert.ok(entry);
       assert.equal(seeds.splice(0).length, 1);
@@ -329,7 +342,7 @@ test("native Fluxer text approvals", {
       try {
         await assert.rejects(native.presentation.buildExpiredResult({ ...context, entry }), /ambiguous send/);
         await native.presentation.buildExpiredResult({ ...context, entry });
-        assert.equal(sent.length, 5, "no retry after ambiguous send");
+        assert.equal(sent.length, 7, "no retry after ambiguous send");
       } finally { clock.mock.restore(); }
     });
     const first = prompt(id);
