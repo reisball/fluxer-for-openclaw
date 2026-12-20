@@ -12,10 +12,23 @@ try {
     resolve(specifier, context, next) {
       if (!context.parentURL?.endsWith("/src/channel.ts")) return next(specifier, context);
       const modules: Record<string, string> = {
+        "openclaw/plugin-sdk/keyed-async-queue": `
+          export function enqueueKeyedTask({keys, tails, task, signal}) {
+            const result = Promise.allSettled(keys.map(key => tails.get(key))).then(() => {
+              signal.throwIfAborted();
+              return task();
+            });
+            for (const key of keys) tails.set(key, result);
+            const clear = () => { for (const key of keys) if (tails.get(key) === result) tails.delete(key); };
+            result.then(clear, clear);
+            return result;
+          }
+        `,
         [routing]: `
-        export function buildAgentSessionKey({agentId, channel, accountId, peer}) {
+        export function buildAgentSessionKey({agentId, channel, accountId, peer, identityLinks}) {
+          const linked = peer.kind === "direct" && Object.keys(identityLinks ?? {}).find(k => identityLinks[k].includes(peer.id));
           const prefix = peer.kind === "direct" ? accountId + ":" : "";
-          return "agent:" + agentId + ":" + channel + ":" + prefix + peer.kind + ":" + peer.id;
+          return "agent:" + agentId + ":" + channel + ":" + prefix + peer.kind + ":" + (linked || peer.id);
         }
         export function deriveLastRoutePolicy() { return "session"; }
         `,

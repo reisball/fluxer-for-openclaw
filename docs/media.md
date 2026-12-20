@@ -19,15 +19,19 @@ Set `attachments.inbound` and `attachments.outbound` separately on the account. 
 | `uploadBaseTimeoutSeconds` (outbound only) | 30 | 1–2,147,483 |
 | `assumedUploadBitsPerSecond` (outbound only) | 2,000,000 | 1–9,007,199,254,740,991 |
 
-**Incoming files.** If the message exceeds a limit, the bot sends a notice and skips the turn. If individual files fail, usable files and the caption can still reach the agent. Downloads run sequentially and can delay other conversations on that account. The next file gets a fresh attempt after one timeout. After two timeouts the bot skips remaining files. An authorized `/stop` can cancel preparation. DM access is checked again before agent handoff.
+**Incoming files.** If the message exceeds a byte or count limit, the bot sends a notice and skips the turn. Otherwise, files in one message download sequentially. If individual files fail, usable files and the caption can still reach the agent. After one file timeout the next file gets a fresh attempt within the remaining message budget. After two file timeouts the bot skips remaining files. DM access is checked again before agent handoff.
 
-**Transfer deadlines.** Incoming files and native voice downloads get 10 seconds plus the declared size at 2 Mbit/s, rounded up to milliseconds (210 seconds for 50 MB). Progress does not reset this deadline. A separate 10-second idle limit covers the wait through headers to the first byte and each subsequent wait for data. These are network limits, excluding local processing.
+**Transfer deadlines.** Incoming files and native voice downloads get 10 seconds plus the declared size at 2 Mbit/s, rounded up to milliseconds (210 seconds for 50 MB). Progress does not reset this deadline. A separate 10-second idle limit covers the wait through headers to the first byte and each subsequent wait for data, excluding local processing.
+
+**Time per incoming message.** Ordinary attachments share one preparation budget, including local processing and storage. It is the greater of 300 seconds and the largest admitted file’s transfer deadline plus 30 seconds. This allows a full 50 MB file at the default limits and scales to 2,040 seconds for a 500 MB file if enabled. Adding more files of the same size does not extend the budget.
+
+When time runs out, the bot stops the current download, skips the rest and sends one notice covering all attachment failures. It keeps completed files and the caption for the agent. An authorized `/stop` during preparation instead discards all files not yet handed off, with no attachment notice or agent turn. Late writer results are discarded in both cases.
 
 **Outgoing files.** The upload timeout is the base plus total bytes × 8 ÷ assumed bits/s, capped at 2,147,483,647 milliseconds. Lowering the assumed rate gives slow connections more time without throttling the upload.
 
 ## Use voice notes and transcripts
 
-**Receive a note.** Configure audio transcription in OpenClaw. Native WAV/M4A recordings must declare 1 byte to 10 MiB and download completely at that exact size before transcription. The plugin keeps up to 16,000 transcript characters. Ordinary audio attachments follow the file rules. Each account transcribes one recording at a time. If the provider is still busy after `/stop` or the 60-second timeout, the bot asks the next sender to resend later or use text. It neither queues that recording nor dispatches a late transcript.
+**Receive a note.** Configure audio transcription in OpenClaw. Native WAV/M4A recordings must declare 1 byte to 10 MiB and download completely at that exact size before transcription. The plugin keeps up to 16,000 transcript characters. Ordinary audio attachments follow the file rules. Each account transcribes one recording at a time. A note from another chat waits for the current transcription, not for the agent’s reply. If the provider is still busy after `/stop` or the 60-second timeout, the bot asks the next sender to resend later or use text. It neither queues that recording nor dispatches a late transcript.
 
 **Send a note.** Use `message` with audio `media` and `asVoice: true`. Compatible 16-bit PCM WAV passes through. Other supported WAV, Ogg/Opus, WebM/Opus, MP3 and AAC (raw or M4A) need `ffmpeg` and `ffprobe` on the Gateway. Raw PCM and video are unsupported. Preparation failure prevents upload.
 

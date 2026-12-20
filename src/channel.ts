@@ -522,30 +522,26 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
   signal: AbortSignal,
   consume: (message: T, diagnostic: InboundDiagnostic) => Promise<void | "retry">,
   report: (level: "warn" | "error", event: string, details?: FailureFields) => void,
-  { rememberDropped = false } = {},
+  { rememberDropped = false, parallel = false } = {},
 ) {
   const waiting: T[] = [];
   const seen = new Set<string>();
-  let draining = false;
-  async function drain() {
-    if (draining) return;
-    draining = true;
+  // Keep outstanding IDs protected even if unrelated chats cycle the recent window.
+  const running = new Set<string>();
+  async function run(message: T) {
+    running.add(message.id);
+    const diagnostic = new InboundDiagnostic();
     try {
-      while (!signal.aborted && waiting.length) {
-        const message = waiting.shift()!;
-        const diagnostic = new InboundDiagnostic();
-        try {
-          if (await consume(message, diagnostic) === "retry") seen.delete(message.id);
-        } catch (error) {
-          if (signal.aborted || error instanceof ReportedQueueDispatchError) continue;
-          if (error instanceof InboundConfigChangedError) {
-            if (!error.reported) report("error", "inbound_config_changed");
-          } else report("error", "inbound_dispatch_failed", diagnostic.fields(failureReason(error)));
-        }
-      }
+      if (await consume(message, diagnostic) === "retry") seen.delete(message.id);
+    } catch (error) {
+      if (signal.aborted || error instanceof ReportedQueueDispatchError) return;
+      if (error instanceof InboundConfigChangedError) {
+        if (!error.reported) report("error", "inbound_config_changed");
+      } else report("error", "inbound_dispatch_failed", diagnostic.fields(failureReason(error)));
     } finally {
+      running.delete(message.id);
       if (signal.aborted) waiting.length = 0;
-      draining = false;
+      else if (waiting.length) void run(waiting.shift()!);
     }
   }
   function remember(id: string) {
@@ -554,15 +550,15 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
   }
   return (message: T) => {
     if (signal.aborted) return "aborted";
-    if (seen.has(message.id)) return "duplicate";
-    if (waiting.length >= maxPending) {
+    if (running.has(message.id) || seen.has(message.id)) return "duplicate";
+    if (running.size + waiting.length >= maxPending + 1) {
       if (rememberDropped) remember(message.id);
       report("warn", "inbound_queue_full");
       return "full";
     }
     remember(message.id);
-    waiting.push(message);
-    void drain();
+    if (parallel || !running.size) void run(message);
+    else waiting.push(message);
     return "queued";
   };
 }
@@ -753,6 +749,57 @@ export async function prepareApprovalActor(ctx: any, cfg: RoutingConfig, transpo
   return admission;
 }
 
+type TurnReservation = {
+  route: CommandRoute;
+  tails: Map<string, Promise<void>>;
+};
+
+function conversationKey(message: FluxerMessage) {
+  return (message.scope ?? "channel") + ":" + message.channelId;
+}
+
+function sameRoute(a: CommandRoute, b: CommandRoute) {
+  return a.agentId === b.agentId && a.sessionKey === b.sessionKey;
+}
+
+// Only SDK-ready turns enter this pool. A blocked key consumes no slot;
+// media waiters cannot exhaust the text lane or jump ahead of older eligible work.
+function createTurnPool(signal: AbortSignal) {
+  const ready: { media: boolean; start: () => void }[] = [];
+  let active = 0, media = 0;
+  function pump() {
+    while (!signal.aborted && active < 4) {
+      const index = ready.findIndex(item => !item.media || media < 2);
+      if (index < 0) return;
+      ready.splice(index, 1)[0].start();
+    }
+  }
+  signal.addEventListener("abort", () => {
+    for (const item of ready.splice(0)) item.start();
+  }, { once: true });
+  return async (message: FluxerMessage, task: () => Promise<void>) => {
+    if (signal.aborted) return;
+    const needsMedia = !!(message.inboundAttachments?.attachments.length || message.voiceMessage);
+    const gate = Promise.withResolvers<void>();
+    ready.push({ media: needsMedia, start() {
+      if (!signal.aborted) {
+        active++;
+        if (needsMedia) media++;
+      }
+      gate.resolve();
+    } });
+    pump();
+    await gate.promise;
+    if (signal.aborted) return;
+    try { await task(); }
+    finally {
+      active--;
+      if (needsMedia) media--;
+      pump();
+    }
+  };
+}
+
 export function createInboundQueue(
   ctx: any, transport: Transport, log: ReturnType<typeof createLogger>,
   isStop: StopDetector,
@@ -764,7 +811,13 @@ export function createInboundQueue(
   // Only an active turn from this bot and native conversation is a stop target.
   // Explicit DM scopes or identity links can still share a session key.
   type ActiveTurn = { message: FluxerMessage; route: CommandRoute; stop: () => boolean };
-  let active: ActiveTurn | undefined;
+  const active = new Map<string, ActiveTurn>();
+  const pool = createTurnPool(transport.signal);
+  const tails = new Map<string, Promise<void>>();
+  transport.signal.addEventListener("abort", () => {
+    tails.clear();
+    active.clear();
+  }, { once: true });
   // A slow question can outlast the previous playout. A queued voice note
   // must wait for that read rather than fail the per-account busy check.
   const reading = new Set<Promise<unknown>>();
@@ -772,7 +825,7 @@ export function createInboundQueue(
     reading.add(read);
     void read.then(() => reading.delete(read));
   };
-  async function consume(message: FluxerMessage, diagnostic: InboundDiagnostic, approval = false) {
+  async function consume(message: FluxerMessage, diagnostic: InboundDiagnostic, approval = false, reserved?: TurnReservation) {
     diagnostic.begin(message, "admission");
     if (message.voiceMessage && !message.voiceMessage.live && reading.size) {
       await untilAborted(transport.signal, () => Promise.all(reading));
@@ -792,25 +845,40 @@ export function createInboundQueue(
     await dispatchPreparedInbound(current, transport, message, log, allowBot, transcriber, toolPresentation, direct, commands,
       (route, stop) => {
         const current = { message, route, stop };
-        active = current;
-        return () => { if (active === current) active = undefined; };
-      }, isStop, ctx.cfg, diagnostic);
+        const key = conversationKey(message);
+        active.set(key, current);
+        return () => { if (active.get(key) === current) active.delete(key); };
+      }, isStop, ctx.cfg, diagnostic, reserved);
   }
+  // Serialize only local route resolution and registration, never I/O or Core
+  // dispatch. Both keys must be published before the next registration.
+  let registering = Promise.resolve();
   const dispatch = createQueue<FluxerMessage>(transport.signal, async (message, diagnostic) => {
-    try { await consume(message, diagnostic); }
+    const registration = registering.then(async () => {
+      if (transport.signal.aborted) return;
+      diagnostic.begin(message, "routing");
+      const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
+      if (!current) return;
+      const { enqueueKeyedTask } = await import("openclaw/plugin-sdk/keyed-async-queue");
+      const route = await resolveInboundRoute(current, resolveInboundPeer(message), message, log);
+      if (!route || transport.signal.aborted) return;
+      const keys = [conversationKey(message), JSON.stringify([route.agentId, route.sessionKey])];
+      return { completion: enqueueKeyedTask({
+        tails, keys, signal: transport.signal,
+        task: () => pool(message, () => consume(message, diagnostic, false, { route, tails })),
+      }) };
+    });
+    registering = registration.then(() => {}, () => {});
+    try { await (await registration)?.completion; }
     finally {
       // A rejected route or sender may bypass take(). Never let such an
       // admitted clip influence later playbacks on this connection.
       message.voiceMessage?.live?.discard?.();
     }
-  }, log);
+  }, log, { parallel: true });
   // Cancel this dispatch through its own SDK signal, never through a host-wide session stop.
-  const stop = createQueue(transport.signal, async ({ message, target }: {
-    id: string; message: FluxerMessage; target?: ActiveTurn;
-  }, diagnostic) => {
-    diagnostic.begin(message, "stop");
-    if (!target) return;
-    const matches = () => active === target &&
+  async function stopTurn(message: FluxerMessage, target: ActiveTurn) {
+    const matches = () => active.get(conversationKey(message)) === target &&
       target.message.channelId === message.channelId && target.message.scope === message.scope;
     if (!matches()) return;
     const sender = await prepareInboundSender(ctx, message.senderId, commands);
@@ -845,7 +913,18 @@ export function createInboundQueue(
     } catch {
       if (!transport.signal.aborted) log("warn", "stop_acknowledgment_failed");
     }
-  }, log, { rememberDropped: true });
+  }
+  const stop = createQueue(transport.signal, async ({ message, target }: {
+    id: string; message: FluxerMessage; target?: ActiveTurn;
+  }, diagnostic) => {
+    diagnostic.begin(message, "stop");
+    if (!target) return;
+    const { enqueueKeyedTask } = await import("openclaw/plugin-sdk/keyed-async-queue");
+    await enqueueKeyedTask({
+      tails, keys: ["stop:" + conversationKey(message)], signal: transport.signal,
+      task: () => stopTurn(message, target),
+    });
+  }, log, { rememberDropped: true, parallel: true });
   // A turn can be waiting for its own /approve. Only standalone human
   // decisions may pass it. Core handles parsing, authorization and resolution.
   const approvals = createQueue(transport.signal, (message, diagnostic) => consume(message, diagnostic, true),
@@ -899,7 +978,7 @@ export function createInboundQueue(
       const current = inbound.cfg;
       const route = community ? resolveBaseInboundRoute(inbound, resolveInboundPeer(message), message) : undefined;
       if (isStop(trigger.body, current, route, community)) {
-        stop({ id: message.id, message, target: active });
+        stop({ id: message.id, message, target: active.get(conversationKey(message)) });
         return;
       }
     }
@@ -938,6 +1017,7 @@ async function dispatchPreparedInbound(
   registerStop?: (route: CommandRoute, stop: () => boolean) => () => void,
   isStop?: StopDetector, launchCfg: RoutingConfig = ctx.cfg,
   diagnostic = new InboundDiagnostic().begin(message, "routing"),
+  reserved?: TurnReservation,
 ) {
   diagnostic.stage = "routing";
   const { account, cfg } = ctx;
@@ -948,6 +1028,9 @@ async function dispatchPreparedInbound(
   if (peer.kind === "direct" && !direct) return;
   const route = direct?.route ?? await resolveInboundRoute(ctx, peer, message, log);
   if (!route || abortSignal.aborted) return;
+  if (reserved && !sameRoute(reserved.route, route)) {
+    throw new InboundConfigChangedError("Fluxer route changed while queued.");
+  }
   if (message.senderIsBot && !allowBot?.(message.channelId, message.senderId)) {
     log("debug", "bot_loop_guard_blocked");
     return;
@@ -1006,7 +1089,7 @@ async function dispatchPreparedInbound(
       turnTransport, message, log, route, trigger, transcriber, toolPresentation, {
       sender, command, suppress: !mayInterpretCommand, isStop,
     }, undefined, commands, direct?.channelIngress, {
-      turnStop, diagnostic,
+      turnStop, diagnostic, reserved, baseAccount: account,
       // DM reply authority begins only at handoff, never while preparing media.
       onDispatch() {
         const admit = direct ? commands?.onAdmittedDmDispatch : commands?.onAdmittedCommunityDispatch;
@@ -1062,7 +1145,7 @@ async function dispatchInboundTurn(
   }; suppress?: boolean; isStop?: StopDetector },
   expected?: FluxerCommandSession, deps?: FluxerCommandIngress,
   channelIngress?: Awaited<ReturnType<typeof resolveStableChannelMessageIngress>>,
-  lifecycle?: { diagnostic: InboundDiagnostic; turnStop?: AbortController; onDispatch?: () => () => void },
+  lifecycle?: { baseAccount: Account; diagnostic: InboundDiagnostic; reserved?: TurnReservation; turnStop?: AbortController; onDispatch?: () => () => void },
 ) {
   const { account, channelRuntime: runtime, cfg } = ctx;
   const diagnostic = lifecycle?.diagnostic ?? new InboundDiagnostic().begin(message, "preparation");
@@ -1111,6 +1194,14 @@ async function dispatchInboundTurn(
     channelIngress = refreshed.channelIngress;
     return true;
   };
+  // The provider accepts one recording per account. Serialize just this stage,
+  // not downloads or replies. A stopped provider can still outlive its turn;
+  // the existing per-account busy guard covers that case across restarts.
+  async function withTranscription<T>(signal: AbortSignal, task: () => Promise<T>) {
+    if (!lifecycle?.reserved) return task();
+    const { enqueueKeyedTask } = await import("openclaw/plugin-sdk/keyed-async-queue");
+    return enqueueKeyedTask({ tails: lifecycle.reserved.tails, keys: ["transcription"], signal, task });
+  }
   const voiceScope = { agentId: route.agentId, sessionKey: route.sessionKey };
   let transcript: string | undefined;
   if (message.voiceMessage) {
@@ -1132,7 +1223,10 @@ async function dispatchInboundTurn(
           reason = "empty";
           const cached = prepared ? await untilAborted(abortSignal, () => prepared) : null;
           transcript = cached === null
-            ? await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber, true, live ? assertCommandCurrent : undefined)
+            ? await withTranscription(abortSignal, async () => {
+              if (!await admissionCurrent()) return;
+              return transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber, true, assertCommandCurrent);
+            })
             : cached;
         }
       }
@@ -1337,7 +1431,14 @@ async function dispatchInboundTurn(
     if (abortSignal.aborted) return;
     // A media notice, transcript send, or SDK context build may have yielded
     // since the proof used to build ctxPayload. Check before granting reply authority.
-    if (peer.kind === "direct" && (message.voiceMessage || inbound) && !await admissionCurrent()) return;
+    if (peer.kind === "direct" && (lifecycle?.reserved || message.voiceMessage || inbound) && !await admissionCurrent()) return;
+    if (lifecycle?.reserved && peer.kind === "channel") {
+      const refreshed = await resolveInboundRoute(ctx, peer, message, log);
+      if (!refreshed || !sameRoute(lifecycle.reserved.route, refreshed) ||
+          // Do not inherit a previous private channel's mention exemption.
+          !await resolveInboundTrigger(message, lifecycle.baseAccount, transport)) return;
+    }
+    if (lifecycle?.reserved && ctxPayload.SessionKey && ctxPayload.SessionKey !== route.sessionKey) return;
     if (abortSignal.aborted) return;
     assertCommandCurrent();
     // An explicit model callback replaces Core's prefix observer. Compose the
@@ -1501,14 +1602,16 @@ async function dispatchInboundTurn(
                   const unwatch = policy.mode === "pause" ? live.watch?.(voiceScope, async (bytes, lifetime) => {
                     let submitted = false;
                     try {
-                      assertCommandCurrent();
-                      return await transcribeVoice(accountId, { format: "wav", bytes }, cfg, route,
-                        peer.kind, lifetime, transcriber, true, () => {
-                          assertCommandCurrent();
-                          // The first successful check is right before handoff.
-                          // SDK rechecks can also run AFTER provider execution.
-                          submitted = true;
-                        });
+                      return await withTranscription(lifetime, async () => {
+                        assertCommandCurrent();
+                        return transcribeVoice(accountId, { format: "wav", bytes }, cfg, route,
+                          peer.kind, lifetime, transcriber, true, () => {
+                            assertCommandCurrent();
+                            // The first successful check is right before handoff.
+                            // SDK rechecks can also run AFTER provider execution.
+                            submitted = true;
+                          });
+                      });
                     } catch (error) {
                       // No provider was invoked. Retire the stale playback
                       // and let this clip's own fresh admission do the read.
@@ -1724,7 +1827,7 @@ async function dispatchInboundTurn(
         throw error;
       }
     } finally {
-      deps?.questions?.close();
+      deps?.questions?.close(message);
       reactions?.finish(abortSignal.aborted ? "aborted" : reactionResult);
       endDispatch?.();
       abortSignal.removeEventListener("abort", stopTyping);
