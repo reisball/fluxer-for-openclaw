@@ -334,17 +334,25 @@ test("native Fluxer text approvals", {
         await native.presentation.buildExpiredResult({ ...context, entry: applied });
         assert.equal(sent.length, 5);
       } finally { after.mock.restore(); }
-      for (const terminalStatus of [undefined, "cancelled"] as const) {
-        const late = await native.transport.deliverPending(input);
-        assert.ok(late);
+      for (const { terminalStatus, ts, expected } of [
+        { terminalStatus: "cancelled", ts: requestChange.expiresAtMs - 1, expected: /cancelled/i },
+        { terminalStatus: "cancelled", ts: requestChange.expiresAtMs, expected: /expired.*check OpenClaw/i },
+        { terminalStatus: undefined, ts: requestChange.expiresAtMs, expected: /expired.*check OpenClaw/i },
+      ] as const) {
+        const terminal = await native.transport.deliverPending(input);
+        assert.ok(terminal);
         assert.equal(seeds.splice(0).length, 1);
         const before = sent.length;
-        await native.presentation.buildResolvedResult({ ...context, entry: late,
-          resolved: { ts: requestChange.expiresAtMs, decision: "deny", terminalStatus },
-          view: { approvalKind: "system-agent", decision: "deny", terminalStatus } });
-        assert.match(sent.at(-1)!, /expired.*check OpenClaw/i);
-        await native.presentation.buildExpiredResult({ ...context, entry: late });
-        assert.equal(sent.length, before + 1, "late terminal event and timeout share one notice");
+        // Deliver after the deadline, even when the host recorded cancellation before it.
+        const delivery = t.mock.method(Date, "now", () => requestChange.expiresAtMs + 50);
+        try {
+          await native.presentation.buildResolvedResult({ ...context, entry: terminal,
+            resolved: { ts, decision: "deny", terminalStatus },
+            view: { approvalKind: "system-agent", decision: "deny", terminalStatus } });
+          assert.match(sent.at(-1)!, expected);
+          await native.presentation.buildExpiredResult({ ...context, entry: terminal });
+          assert.equal(sent.length, before + 1, "terminal event and timeout share one notice");
+        } finally { delivery.mock.restore(); }
       }
       const entry = await native.transport.deliverPending(input);
       assert.ok(entry);
@@ -354,7 +362,7 @@ test("native Fluxer text approvals", {
       try {
         await assert.rejects(native.presentation.buildExpiredResult({ ...context, entry }), /ambiguous send/);
         await native.presentation.buildExpiredResult({ ...context, entry });
-        assert.equal(sent.length, 11, "no retry after ambiguous send");
+        assert.equal(sent.length, 13, "no retry after ambiguous send");
       } finally { clock.mock.restore(); }
     });
     const first = prompt(id);
