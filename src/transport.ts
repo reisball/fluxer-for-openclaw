@@ -86,6 +86,8 @@ export interface Transport {
   openDirectConversation(recipientId: string, signal?: AbortSignal): Promise<string>;
   resolveCommunityChannelMetadata?(channelId: string, guildId: string, classifyText?: boolean): Promise<ChannelMetadata | undefined>;
   isPrivateTextChannel?(channelId: string, guildId: string): Promise<boolean>;
+  readIngressMessage(channelId: string, messageId: string, guildId: string | undefined, senderId: string,
+    signal: AbortSignal): Promise<FluxerMessage | undefined>;
   isHumanReviewer(channelId: string, guildId: string | undefined, userId: string): Promise<boolean>;
   isDirectConversation(channelId: string, senderId: string, signal?: AbortSignal): Promise<boolean>;
   send(channelId: string, text: string, replyToId?: string, options?: SendOptions & { transcriptEmbed?: boolean }): Promise<string>;
@@ -804,6 +806,24 @@ export async function createTransport({
           throw new TransportError("fluxer_dm_open_unconfirmed");
         }
         return channel.id;
+      },
+      async readIngressMessage(channelId, messageId, guildId, senderId, signal) {
+        requireActive();
+        if (!providerSnowflake(channelId) || !providerSnowflake(messageId) || !providerSnowflake(senderId)) return;
+        const active = AbortSignal.any([lifetime.signal, signal, AbortSignal.timeout(5_000)]);
+        const result = await lookupChannel(channelId, active, "Fluxer recovery target");
+        const channel = record(result.data);
+        if (result.status !== 200 || !channel || channel.id !== channelId) return;
+        if (guildId === undefined ? !matchesDirectPeer(channel, senderId) :
+            channel.guild_id !== guildId || (channel.type !== ChannelType.GuildText && channel.type !== ChannelType.GuildVoice)) return;
+        const response = await request(api + Routes.channelMessage(channelId, messageId), active, token);
+        const data = record(response.data);
+        if (active.aborted || response.status !== 200 || !data || data.id !== messageId || data.channel_id !== channelId ||
+            (data.guild_id != null && data.guild_id !== guildId) ||
+            (data.channel_type != null && data.channel_type !== channel.type)) return;
+        // REST can omit gateway-only scope fields. Use only the freshly verified channel.
+        const message = normalizeMessage({ ...data, guild_id: guildId, channel_type: channel.type }, voiceEndpoints, inboundAttachmentLimits);
+        if (message?.senderId === senderId && !message.senderIsBot) return message;
       },
       async isHumanReviewer(channelId, guildId, userId) {
         requireActive();
