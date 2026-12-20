@@ -2,21 +2,27 @@
 
 ## 0.5.2 — 2026-12-20
 
+### 🚀 Highlight: Independent Conversation Queues
+
+A DM can now reach OpenClaw while a community channel on the same bot account is still downloading files or waiting for a long answer. [Independent chats no longer block each other](docs/messaging.md#incoming-message-order). OpenClaw schedules the agent work (#120, #312).
+
+- **Ordered within a conversation.** During normal operation, messages in the same chat or sharing an agent session run in the order they were accepted. If a queued message’s destination changes, resend it after updating the binding.
+- **Stop only the active turn.** An authorized `/stop` targets the turn active in that chat when the command arrived. Other conversations keep running.
+- **Opt in to [restart recovery](docs/accounts.md#recover-waiting-text-after-a-restart).** Set `inboundRecovery: true` on a named account and restart it to recover eligible waiting text in channels and DMs. This requires persistent OpenClaw state and message history access. The queue stores references and hashes, not message bodies. It does not replay started turns, replies, commands or media (#328).
+- **Follow each queued reply.** [Trace delivery](docs/diagnostics.md#trace-a-missing-reply) back to the source message and distinguish visible output from a confirmed final post. On supported hosts, queued answers link to the triggering message rather than the previous turn (#321, #325, #326).
+
 ### Added
 
-- [Recover waiting text after a restart](docs/accounts.md#recover-waiting-text-after-a-restart) in community channels and DMs. Set `inboundRecovery: true` on a named account and restart it. This requires persistent OpenClaw state and message history access. The queue stores references and hashes, not message bodies. It does not replay started turns, replies, commands or media (#328).
 - Decide eligible [plugin and OpenClaw change requests](docs/approvals.md) with reactions in the original conversation. System changes support one-time approval or denial only. An expired request can trigger one notice in the original DM. A timeout does not tell you whether the change took effect (#316).
-- [Trace queued replies](docs/diagnostics.md#trace-a-missing-reply) back to each source message and distinguish visible output from a confirmed final post (#325, #326).
 
 ### Changed
 
-- [Independent conversations](docs/messaging.md#incoming-message-order) can reach OpenClaw while another chat waits for an answer or downloads files. Messages sharing a conversation or agent session stay in order. If a queued message’s destination changes, resend it after updating the binding. An authorized `/stop` targets only the turn active in that chat when the command arrived (#120, #312).
 - [Incoming files](docs/media.md#send-and-receive-files) have individual deadlines, not a shared batch timeout. Voice notes from other chats wait for the current transcription, not the agent’s reply (#120, #312).
 - Automatic chat replies now participate in OpenClaw’s standard sent hooks, which can include message content. Review installed listeners and log filters: settled terminal posts can emit `final_post_confirmed` instead of `delivery_confirmed`; deferred or externally observed replies can emit `delivery_deferred` or `reply_delivery_observed` instead of `delivery_not_visible` (#325, #326).
 
 ### Fixed
 
-- Honor the configured [reply mode](docs/behavior.md#reply-links-and-quoted-text) for implicit message-tool sends. Internal session events no longer supply invalid reply links. On supported hosts, queued answers link to the triggering message rather than the previous turn. OpenClaw 2026.11.33 still sends queued answers without an explicit target as standalone messages (#321, #323).
+- Honor the configured [reply mode](docs/behavior.md#reply-links-and-quoted-text) for implicit message-tool sends. Internal session events no longer supply invalid reply links. OpenClaw 2026.11.33 still sends queued answers without an explicit target as standalone messages (#321, #323).
 - Show enabled [progress cards](docs/live-status-cards.md) for required replies sent with the message tool, including in DMs. Silent turns and answer previews keep their existing behavior (#315).
 - When OpenClaw confirms a failed run without a visible reply, keep a brief failure notice on the existing card instead of removing it silently (#323).
 
