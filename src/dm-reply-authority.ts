@@ -171,12 +171,16 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     const payload = attachProof(render(), { turn, target, sessionKey, agentId: turn.agentId,
       senderId: turn.senderId, requesterId: turn.requesterId, approvalExpiresAt: expiresAt });
     let settled = false;
-    const settle = (text?: string) => {
+    const settle = (resolution?: { text: string; ts: number }) => {
       if (settled || signal.aborted) return null;
       settled = true;
       const elapsed = Math.max(Date.now() - expiresAt, performance.now() - deadline);
-      if (text !== undefined) return elapsed < 0 ? resultForTurn(turn, { text }) : null;
-      if (elapsed < 0 || elapsed >= proofLifetimeMs) return null;
+      if (elapsed >= proofLifetimeMs) return null;
+      // The Gateway timestamp, not callback arrival time, dates a decision.
+      // Only the native expiry callback can request the fixed notice; its
+      // timer may fire just before this process observes the wall deadline.
+      if (resolution) return Number.isFinite(resolution.ts) && resolution.ts < expiresAt
+        ? resultForTurn(turn, { text: resolution.text }) : null;
       return resultForTurn(turn, { text: systemExpiryNotice });
     };
     return { payload, settle };

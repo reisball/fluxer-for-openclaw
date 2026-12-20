@@ -9,8 +9,9 @@ import { channel } from "./identity.ts";
 type Capability = NonNullable<ChannelPlugin["approvalCapability"]>;
 type Runtime = NonNullable<Capability["nativeRuntimeAsync"]>;
 type Context = Parameters<Runtime["availability"]["shouldHandle"]>[0];
+type Resolution = { text: string; ts: number };
 type Entry = { accountId: string; to: string; sessionKey: string; id: string; direct: boolean;
-  settle?: (text?: string) => ReplyPayload | null; closed?: boolean;
+  settle?: (resolution?: Resolution) => ReplyPayload | null; closed?: boolean;
 };
 export type ApprovalSend = (input: Pick<Context, "cfg"> & {
   accountId: string; to: string; payload: ReplyPayload;
@@ -35,12 +36,12 @@ export function systemApprovals(
     if (!turn && !dmReplies(accountId)?.hasApprovalTurn(to, source.sessionKey)) return;
     return { accountId, to, sessionKey: source.sessionKey, id: request.id, direct: !turn };
   }
-  async function finish(cfg: Context["cfg"], entry: Entry, text?: string) {
+  async function finish(cfg: Context["cfg"], entry: Entry, resolution?: Resolution) {
     if (entry.closed) return { kind: "leave" as const };
     entry.closed = true;
     const { accountId, to, id, direct } = entry;
     lookup(accountId)?.reactions?.clear("system-agent", id);
-    const payload = direct ? entry.settle?.(text) : { text: text ?? systemExpiryNotice };
+    const payload = direct ? entry.settle?.(resolution) : { text: resolution?.text ?? systemExpiryNotice };
     if (payload) await send({ cfg, accountId, to, payload });
     return { kind: "leave" as const };
   }
@@ -81,9 +82,9 @@ export function systemApprovals(
             "Reply with: /approve " + request.id + " " + choices.join("|"),
           ].join("\n") };
         },
-        async buildResolvedResult({ cfg, entry, view }) {
+        async buildResolvedResult({ cfg, entry, view, resolved }) {
           if (view.approvalKind !== "system-agent") return { kind: "leave" };
-          return finish(cfg, entry as Entry, buildSystemAgentApprovalResolvedText(view));
+          return finish(cfg, entry as Entry, { text: buildSystemAgentApprovalResolvedText(view), ts: resolved.ts });
         },
         async buildExpiredResult({ cfg, entry }) {
           return finish(cfg, entry as Entry);

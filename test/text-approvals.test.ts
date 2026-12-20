@@ -271,6 +271,7 @@ test("native Fluxer text approvals", {
     }
     await t.test("system changes reject stale, cancelled and expired selections", async t => {
       const sent: string[] = [];
+      let failSend = false;
       const cap = fluxerApprovals(() => replies, () => ({ communityTurns, reactions }), async ({ payload, to }) => {
         if (dm) {
           const proof = replies.resolveSend(cfg, to, undefined, payload)!;
@@ -278,6 +279,7 @@ test("native Fluxer text approvals", {
           proof.assertCurrent();
         }
         sent.push(payload.text!);
+        if (failSend) throw new Error("ambiguous send");
         await reactions.delivered(payload, to, guildId, "405");
       });
       const native = cap.nativeRuntimeAsync!;
@@ -319,6 +321,16 @@ test("native Fluxer text approvals", {
           await engine.react({ channelId: target, guildId, userId: "33", messageId: "405", emoji: "👎" });
         });
       }
+      const entry = await native.transport.deliverPending(input);
+      assert.ok(entry);
+      assert.equal(seeds.splice(0).length, 1);
+      failSend = true;
+      const clock = t.mock.method(Date, "now", () => requestChange.expiresAtMs - 1);
+      try {
+        await assert.rejects(native.presentation.buildExpiredResult({ ...context, entry }), /ambiguous send/);
+        await native.presentation.buildExpiredResult({ ...context, entry });
+        assert.equal(sent.length, 5, "no retry after ambiguous send");
+      } finally { clock.mock.restore(); }
     });
     const first = prompt(id);
     assert.ok(first.text?.includes("echo fixture") && first.text.includes("inspect first"));
@@ -529,12 +541,13 @@ test("native Fluxer text approvals", {
     let now = start;
     t.mock.method(Date, "now", () => now);
     const make = () => replies.prepareSystemApproval("77", sessionKey, start + 1000, () => ({ text: "prompt" }))!;
-    const [normal, late, expiry, changed, revoked, old, stopped] = Array.from({ length: 7 }, make);
-    assert.equal(normal.settle("Denied")?.text, "Denied");
+    const [normal, late, expiry, changed, revoked, old, stopped, delayed] = Array.from({ length: 8 }, make);
+    assert.equal(normal.settle({ text: "Denied", ts: start })?.text, "Denied");
     end();
     now += 1000;
     assert.equal(normal.settle(), null);
-    assert.equal(late.settle("Allowed"), null);
+    assert.equal(late.settle({ text: "Allowed", ts: now }), null);
+    assert.equal(delayed.settle({ text: "Denied", ts: now - 1 })?.text, "Denied");
     assert.throws(() => replies.resolveSend(cfg, "77", undefined, expiry.payload));
     const notice = expiry.settle()!;
     assert.deepEqual(notice.text, systemExpiryNotice);
