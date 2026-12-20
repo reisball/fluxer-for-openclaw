@@ -127,24 +127,23 @@ Fluxer plugin or start a gateway.
 
 ### Reproducing inbound queue behavior
 
-Run the two local characterization cases with mocked Fluxer I/O and SDK dispatch:
+Run with a pinned OpenClaw SDK to include native routing, question and card tests:
 
 ```sh
-node --test --test-name-pattern='same-account DM|an admitted DM rejected' test/channel.test.ts
+node --test test/channel.test.ts test/command-ingress.test.ts test/question-reactions.test.ts test/inbound-attachments*.test.ts
 ```
 
-- **Room available:** While community message 101 was held in dispatch, DM 501
-  on the same account passed its first admission check but did not start typing
-  or dispatch. After release it was checked again and dispatched second; neither
-  message was dropped. In one local run the DM waited 52.1 ms from enqueue to
-  dispatch, including 51.0 ms before release. The test reports both times; only
-  the ordering matters, not the machine-dependent duration.
-- **Full queue:** With 101 active and 32 community messages (200–231) waiting,
-  DM 501 passed its first check but its dispatch enqueue was rejected. The
-  fixture observed one `inbound_queue_full` warning and dispatches 101, then
-  200–231 in order, without 501. Explicitly replaying 501 after draining led
-  to one dispatch; duplicate submissions did not add another dispatch. This
-  does not imply the gateway automatically replays dropped events.
+- **Held turn:** DM 501 reaches SDK dispatch before community turn 101 is
+  released. The test reports elapsed time but asserts ordering, not a latency SLA.
+- **Slow progress:** On a simulated clock, DM 501 starts at 5 seconds. All 50
+  files finish at 400 seconds without a timeout notice. Each file has its own
+  transfer and idle deadlines. A late writer cannot publish after cancellation.
+- **Ordering:** Each account run reserves both native conversation and resolved
+  agent/session in admission order. A changed destination invalidates a
+  reservation, not the next turn.
+- **Parallelism:** Three held downloads and five independent text turns can
+  start together. With 40 messages waiting behind a held channel turn, an
+  unrelated DM still reaches dispatch once. Approval and stop commands use
+  separate queues. OpenClaw controls agent scheduling.
 
-These observations characterize ordinary messages on one account, not live
-incident frequency, end-to-end response latency, or other accounts.
+These are mocked transport and dispatch observations, not live response times.
