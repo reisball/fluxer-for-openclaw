@@ -749,6 +749,11 @@ export async function prepareApprovalActor(ctx: any, cfg: RoutingConfig, transpo
   return admission;
 }
 
+type TurnReservation = {
+  route: CommandRoute;
+  tails: Map<string, Promise<void>>;
+};
+
 function conversationKey(message: FluxerMessage) {
   return (message.scope ?? "channel") + ":" + message.channelId;
 }
@@ -820,7 +825,7 @@ export function createInboundQueue(
     reading.add(read);
     void read.then(() => reading.delete(read));
   };
-  async function consume(message: FluxerMessage, diagnostic: InboundDiagnostic, approval = false, reserved?: CommandRoute) {
+  async function consume(message: FluxerMessage, diagnostic: InboundDiagnostic, approval = false, reserved?: TurnReservation) {
     diagnostic.begin(message, "admission");
     if (message.voiceMessage && !message.voiceMessage.live && reading.size) {
       await untilAborted(transport.signal, () => Promise.all(reading));
@@ -860,7 +865,7 @@ export function createInboundQueue(
       const keys = [conversationKey(message), JSON.stringify([route.agentId, route.sessionKey])];
       return { completion: enqueueKeyedTask({
         tails, keys, signal: transport.signal,
-        task: () => pool(message, () => consume(message, diagnostic, false, route)),
+        task: () => pool(message, () => consume(message, diagnostic, false, { route, tails })),
       }) };
     });
     registering = registration.then(() => {}, () => {});
@@ -872,11 +877,7 @@ export function createInboundQueue(
     }
   }, log, { parallel: true });
   // Cancel this dispatch through its own SDK signal, never through a host-wide session stop.
-  const stop = createQueue(transport.signal, async ({ message, target }: {
-    id: string; message: FluxerMessage; target?: ActiveTurn;
-  }, diagnostic) => {
-    diagnostic.begin(message, "stop");
-    if (!target) return;
+  async function stopTurn(message: FluxerMessage, target: ActiveTurn) {
     const matches = () => active.get(conversationKey(message)) === target &&
       target.message.channelId === message.channelId && target.message.scope === message.scope;
     if (!matches()) return;
@@ -912,7 +913,18 @@ export function createInboundQueue(
     } catch {
       if (!transport.signal.aborted) log("warn", "stop_acknowledgment_failed");
     }
-  }, log, { rememberDropped: true });
+  }
+  const stop = createQueue(transport.signal, async ({ message, target }: {
+    id: string; message: FluxerMessage; target?: ActiveTurn;
+  }, diagnostic) => {
+    diagnostic.begin(message, "stop");
+    if (!target) return;
+    const { enqueueKeyedTask } = await import("openclaw/plugin-sdk/keyed-async-queue");
+    await enqueueKeyedTask({
+      tails, keys: ["stop:" + conversationKey(message)], signal: transport.signal,
+      task: () => stopTurn(message, target),
+    });
+  }, log, { rememberDropped: true, parallel: true });
   // A turn can be waiting for its own /approve. Only standalone human
   // decisions may pass it. Core handles parsing, authorization and resolution.
   const approvals = createQueue(transport.signal, (message, diagnostic) => consume(message, diagnostic, true),
@@ -1005,7 +1017,7 @@ async function dispatchPreparedInbound(
   registerStop?: (route: CommandRoute, stop: () => boolean) => () => void,
   isStop?: StopDetector, launchCfg: RoutingConfig = ctx.cfg,
   diagnostic = new InboundDiagnostic().begin(message, "routing"),
-  reserved?: CommandRoute,
+  reserved?: TurnReservation,
 ) {
   diagnostic.stage = "routing";
   const { account, cfg } = ctx;
@@ -1016,7 +1028,7 @@ async function dispatchPreparedInbound(
   if (peer.kind === "direct" && !direct) return;
   const route = direct?.route ?? await resolveInboundRoute(ctx, peer, message, log);
   if (!route || abortSignal.aborted) return;
-  if (reserved && !sameRoute(reserved, route)) {
+  if (reserved && !sameRoute(reserved.route, route)) {
     throw new InboundConfigChangedError("Fluxer route changed while queued.");
   }
   if (message.senderIsBot && !allowBot?.(message.channelId, message.senderId)) {
@@ -1133,7 +1145,7 @@ async function dispatchInboundTurn(
   }; suppress?: boolean; isStop?: StopDetector },
   expected?: FluxerCommandSession, deps?: FluxerCommandIngress,
   channelIngress?: Awaited<ReturnType<typeof resolveStableChannelMessageIngress>>,
-  lifecycle?: { diagnostic: InboundDiagnostic; reserved?: CommandRoute; turnStop?: AbortController; onDispatch?: () => () => void },
+  lifecycle?: { diagnostic: InboundDiagnostic; reserved?: TurnReservation; turnStop?: AbortController; onDispatch?: () => () => void },
 ) {
   const { account, channelRuntime: runtime, cfg } = ctx;
   const diagnostic = lifecycle?.diagnostic ?? new InboundDiagnostic().begin(message, "preparation");
@@ -1182,6 +1194,14 @@ async function dispatchInboundTurn(
     channelIngress = refreshed.channelIngress;
     return true;
   };
+  // The provider accepts one recording per account. Serialize just this stage,
+  // not downloads or replies. A stopped provider can still outlive its turn;
+  // the existing per-account busy guard covers that case across restarts.
+  async function withTranscription<T>(signal: AbortSignal, task: () => Promise<T>) {
+    if (!lifecycle?.reserved) return task();
+    const { enqueueKeyedTask } = await import("openclaw/plugin-sdk/keyed-async-queue");
+    return enqueueKeyedTask({ tails: lifecycle.reserved.tails, keys: ["transcription"], signal, task });
+  }
   const voiceScope = { agentId: route.agentId, sessionKey: route.sessionKey };
   let transcript: string | undefined;
   if (message.voiceMessage) {
@@ -1203,7 +1223,10 @@ async function dispatchInboundTurn(
           reason = "empty";
           const cached = prepared ? await untilAborted(abortSignal, () => prepared) : null;
           transcript = cached === null
-            ? await transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber, true, live ? assertCommandCurrent : undefined)
+            ? await withTranscription(abortSignal, async () => {
+              if (!await admissionCurrent()) return;
+              return transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber, true, assertCommandCurrent);
+            })
             : cached;
         }
       }
@@ -1411,7 +1434,7 @@ async function dispatchInboundTurn(
     if (peer.kind === "direct" && (lifecycle?.reserved || message.voiceMessage || inbound) && !await admissionCurrent()) return;
     if (lifecycle?.reserved && peer.kind === "channel") {
       const refreshed = await resolveInboundRoute(ctx, peer, message, log);
-      if (!refreshed || !sameRoute(lifecycle.reserved, refreshed) ||
+      if (!refreshed || !sameRoute(lifecycle.reserved.route, refreshed) ||
           !await resolveInboundTrigger(message, account, transport)) return;
     }
     if (lifecycle?.reserved && ctxPayload.SessionKey && ctxPayload.SessionKey !== route.sessionKey) return;
@@ -1578,14 +1601,16 @@ async function dispatchInboundTurn(
                   const unwatch = policy.mode === "pause" ? live.watch?.(voiceScope, async (bytes, lifetime) => {
                     let submitted = false;
                     try {
-                      assertCommandCurrent();
-                      return await transcribeVoice(accountId, { format: "wav", bytes }, cfg, route,
-                        peer.kind, lifetime, transcriber, true, () => {
-                          assertCommandCurrent();
-                          // The first successful check is right before handoff.
-                          // SDK rechecks can also run AFTER provider execution.
-                          submitted = true;
-                        });
+                      return await withTranscription(lifetime, async () => {
+                        assertCommandCurrent();
+                        return transcribeVoice(accountId, { format: "wav", bytes }, cfg, route,
+                          peer.kind, lifetime, transcriber, true, () => {
+                            assertCommandCurrent();
+                            // The first successful check is right before handoff.
+                            // SDK rechecks can also run AFTER provider execution.
+                            submitted = true;
+                          });
+                      });
                     } catch (error) {
                       // No provider was invoked. Retire the stale playback
                       // and let this clip's own fresh admission do the read.

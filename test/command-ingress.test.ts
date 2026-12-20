@@ -683,7 +683,7 @@ test("parallel chats keep approval, delayed stop and the replacement turn separa
   const errors: string[] = [];
   const authorize = deps.authorize!;
   deps.authorize = async input => {
-    if (input.ctx.CommandBody === "/stop") {
+    if (input.ctx.CommandBody === "/stop" && input.ctx.From.endsWith(":22")) {
       authorizing.resolve();
       await resume.promise;
     }
@@ -712,15 +712,13 @@ test("parallel chats keep approval, delayed stop and the replacement turn separa
   await tick();
   assert.ok(signals.has("104"));
   assert.ok(!signals.has("105"));
+  send("106", "23", "/stop");
+  await tick();
+  assert.equal(signals.get("102")!.aborted, true, "B must not wait for A's stop authorization");
   first.resolve();
   await tick();
   assert.ok(signals.has("105"));
   resume.resolve();
-  await tick();
-  assert.deepEqual(replies, []);
-  assert.equal(signals.get("105")!.aborted, false);
-  assert.equal(signals.get("102")!.aborted, false);
-  send("106", "23", "/stop");
   await tick();
   assert.equal(signals.get("102")!.aborted, true);
   assert.equal(signals.get("105")!.aborted, false);
@@ -1189,6 +1187,51 @@ test("DM stop releases a staged file and the queue before a pending pairing read
   } finally { finish.resolve(); }
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(dispatched.map(x => x.ctxPayload.messageId), ["103"]);
+});
+
+test("concurrent voice notes share transcription but do not wait for agent replies", { timeout: 5000 }, async t => {
+  const { ctx, transport, deps } = harness({
+    channels: channelsFor({ ...lab, access: { communityIds: ["11"] } }),
+  });
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<string>();
+  const downloaded = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const dispatched: string[] = [];
+  t.after(() => { release.resolve(); held.resolve(); });
+  transport.downloadVoice = async input => {
+    if (input.channelId === "23") downloaded.resolve();
+    return { format: "wav", bytes: Buffer.from("fixture") };
+  };
+  transport.send = async (_target, body) => { second.resolve(body); return "999"; };
+  ctx.channelRuntime.inbound.dispatch = async input => {
+    input.assertAuthority();
+    dispatched.push(input.ctxPayload.messageId);
+    if (input.ctxPayload.messageId === "101") await held.promise;
+    else second.resolve("dispatched");
+  };
+  const enqueue = createInboundQueue(ctx, transport, log, () => false, undefined, undefined, deps,
+    async ({ scopeContext }) => {
+      calls.push(scopeContext!.sessionKey!);
+      started.resolve();
+      if (calls.length === 1) await release.promise;
+      return { text: "voice received" };
+    });
+  const note = { ...message, text: "<@44> media", voiceMessage: { attachment: {
+    id: "77", url: "https://fluxer.example/test", size: 1, format: "wav" as const, fileName: "fixture.wav",
+  } } };
+  enqueue(note);
+  await started.promise;
+  enqueue({ ...note, channelId: "23", id: "102" });
+  await downloaded.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  release.resolve();
+  assert.equal(await second.promise, "dispatched");
+  assert.deepEqual(dispatched.sort(), ["101", "102"]);
+  assert.equal(new Set(calls).size, 2);
 });
 
 test("a voice note after /stop gets linked busy feedback until the stopped provider settles", { timeout: 5000 }, async () => {
