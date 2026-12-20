@@ -26,6 +26,8 @@ Look for `inbound_dispatch_failed` in the Gateway log. You do not need to turn o
 - `stage` identifies where the failure surfaced. Check access and bindings for `admission`, `routing`, `sender` or `command`. The `stop` stage identifies stop-queue failures. Check media handling for `voice_input`, `voice_download`, `voice_transcription` or `attachments`. Later steps include `context`, `preparation`, `dispatch`, `delivery` and `cleanup`.
 - `reason` is a category, not the underlying exception. For example, `timeout` or `network` can help narrow the search. An unrecognized error is `unknown`. The plugin does not include message content, transcripts, platform IDs, paths, URLs or raw error text in these fields.
 
+An `inbound_channel_metadata_unavailable` warning means a queued message depended on a category or channel-type exception to the mention rule. Fluxer could not confirm the exception at dequeue (`routing`) or before dispatch (`preparation`), so it did not forward the message to OpenClaw. Check the channel and role lookup permissions or resend with an explicit mention.
+
 With tracing off, `inbound_voice_unavailable` is a warning. A missing or unusable recording can produce `unavailable`, a missing or blank transcript produces `empty`, and `busy` means a previous transcription is still running. A separate `reply_delivery_failed` can mean the failure notice itself could not be sent. With tracing on, look for the specific voice event or `dispatch_failed` instead. For example, `voice_admission_failed` indicates that the access recheck after download failed. A failure is not proof that no reply was posted.
 
 ## Trace a missing reply

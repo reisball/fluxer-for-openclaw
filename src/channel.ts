@@ -502,7 +502,9 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
 
 // Cheap filtering can run before enqueue. Admission and dispatch each check
 // visibility, so queued messages cannot rely on stale permissions.
-export async function resolveInboundTrigger(message: FluxerMessage, account: Account, transport: Transport) {
+export async function resolveInboundTrigger(message: FluxerMessage, account: Account, transport: Transport,
+  recheck?: { log: ReturnType<typeof createLogger>; diagnostic: InboundDiagnostic },
+) {
   const candidate = inboundTrigger(message, account, transport.botId, "pending");
   if (!candidate || !message.guildId || message.scope === "direct") return candidate;
   const community = behaviorCommunity(account.behaviorConfig, message.guildId);
@@ -512,7 +514,14 @@ export async function resolveInboundTrigger(message: FluxerMessage, account: Acc
   if (transport.signal.aborted) return;
   const metadata = await transport.resolveCommunityChannelMetadata?.(message.channelId, message.guildId, classifyText);
   if (transport.signal.aborted) return;
-  return inboundTrigger(message, account, transport.botId, "unknown", metadata);
+  const trigger = inboundTrigger(message, account, transport.botId, "unknown", metadata);
+  // Only warn for an admitted turn that lost its mention exemption without
+  // a conclusive lookup. Ordinary chatter and confirmed denials stay quiet.
+  if (!trigger && candidate.needsPrivateVisibility && recheck &&
+      (!metadata || (classifyText && metadata.kind === "text" && !metadata.textVisibility))) {
+    recheck.log("warn", "inbound_channel_metadata_unavailable", recheck.diagnostic.fields("unavailable"));
+  }
+  return trigger;
 }
 
 // Private to the queue boundary; standalone callers still receive the original error.
@@ -986,7 +995,7 @@ async function dispatchPreparedInbound(
   diagnostic.stage = "routing";
   const { account, cfg } = ctx;
   const abortSignal = transport.signal;
-  const trigger = await resolveInboundTrigger(message, account, transport);
+  const trigger = await resolveInboundTrigger(message, account, transport, reserved ? { log, diagnostic } : undefined);
   if (!trigger || abortSignal.aborted) return;
   const peer = resolveInboundPeer(message);
   if (peer.kind === "direct" && !direct) return;
@@ -1397,10 +1406,9 @@ async function dispatchInboundTurn(
     // since the proof used to build ctxPayload. Check before granting reply authority.
     if (peer.kind === "direct" && (lifecycle?.reserved || message.voiceMessage || inbound) && !await admissionCurrent()) return;
     if (lifecycle?.reserved && peer.kind === "channel") {
-      const refreshed = await resolveInboundRoute(ctx, peer, message, log);
-      if (!refreshed || !sameRoute(lifecycle.reserved.route, refreshed) ||
-          // Do not inherit a previous private channel's mention exemption.
-          !await resolveInboundTrigger(message, lifecycle.baseAccount, transport)) return;
+      // Dequeue checked the reserved route against this snapshot; assertCommandCurrent
+      // below rejects reloads. Category and visibility can change independently.
+      if (!await resolveInboundTrigger(message, lifecycle.baseAccount, transport, { log, diagnostic })) return;
     }
     if (lifecycle?.reserved && ctxPayload.SessionKey && ctxPayload.SessionKey !== route.sessionKey) return;
     if (abortSignal.aborted) return;

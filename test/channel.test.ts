@@ -1452,20 +1452,67 @@ test("admitted private messages recheck visibility before dispatch", async t => 
   assert.deepEqual(f.dispatched, [message.id]);
 });
 
-for (const finalVisibility of ["visible", "unknown", "private"] as const) {
+for (const finalVisibility of ["visible", "unknown", "unavailable", "private"] as const) {
   test(`private mention exception is re-evaluated at handoff: ${finalVisibility}`, async t => {
     const f = queuedDmFixture();
     t.after(() => { f.controller.abort(); f.waitingTurn.resolve(); });
     let lookups = 0;
     f.transport.resolveCommunityChannelMetadata = async () => {
       if (++lookups <= 2) return { kind: "text", textVisibility: "private" };
-      return finalVisibility === "unknown" ? undefined : { kind: "text", textVisibility: finalVisibility };
+      if (finalVisibility === "unavailable") return;
+      return { kind: "text", textVisibility: finalVisibility === "unknown" ? undefined : finalVisibility };
     };
-    const enqueue = createInboundQueue({ ...f.ctx, account: privateBot }, f.transport, () => {}, () => false);
+    const warnings: unknown[] = [];
+    const enqueue = createInboundQueue({ ...f.ctx, account: privateBot }, f.transport, (level, event, details) => {
+      if (level === "warn") warnings.push({ event, details });
+    }, () => false);
     enqueue({ ...message, text: "hello", mentionedIds: [] });
     await setImmediate();
     assert.equal(lookups, 3, "admission, execution and handoff");
     assert.deepEqual(f.dispatched, finalVisibility === "private" ? [message.id] : []);
+    assert.deepEqual(warnings, finalVisibility === "unknown" || finalVisibility === "unavailable" ? [{
+      event: "inbound_channel_metadata_unavailable", details: { inputKind: "text", stage: "preparation", reason: "unavailable" },
+    }] : []);
+  });
+}
+
+for (const scenario of ["routing", "preparation", "moved", "reload", "mentioned", "unchanged"]) {
+  test(`community handoff with a category mention exception: ${scenario}`, async t => {
+    const f = queuedDmFixture();
+    t.after(() => { f.controller.abort(); f.waitingTurn.resolve(); });
+    const cfg = labConfig({ communities: { "11": { categories: { "66": { behavior: { requireMention: false } } } } } });
+    let live = cfg;
+    let lookups = 0;
+    const mentioned = scenario === "mentioned";
+    f.transport.resolveCommunityChannelMetadata = async () => {
+      ++lookups;
+      if (scenario === "routing" && lookups === 2) return;
+      if (lookups === (mentioned ? 2 : 3)) {
+        if (scenario === "preparation" || mentioned) return;
+        if (scenario === "moved") return { kind: "text", categoryId: "77" };
+        if (scenario === "reload") live = labConfig({ access: { channelIds: ["23"] } });
+      }
+      return { kind: "text", categoryId: "66" };
+    };
+    const reports: unknown[] = [];
+    const route = t.mock.method(f.ctx.channelRuntime.routing, "resolveAgentRoute");
+    let preparedAt: number | undefined;
+    f.ctx.channelRuntime.inbound.buildContext = facts => {
+      preparedAt = route.mock.callCount();
+      return facts;
+    };
+    const enqueue = createInboundQueue({ ...f.ctx, cfg, account: resolveAccount(cfg) }, f.transport,
+      (level, event, details) => { if (level !== "debug") reports.push({ level, event, details }); },
+      () => false, undefined, undefined, { readConfig: () => live });
+    enqueue(mentioned ? message : { ...message, text: "private text", mentionedIds: [] });
+    await setImmediate();
+    assert.equal(lookups, scenario === "routing" || mentioned ? 2 : 3);
+    assert.deepEqual(f.dispatched, mentioned || scenario === "unchanged" ? [message.id] : []);
+    assert.deepEqual(reports, scenario === "routing" || scenario === "preparation" ? [{
+      level: "warn", event: "inbound_channel_metadata_unavailable",
+      details: { inputKind: "text", stage: scenario, reason: "unavailable" },
+    }] : scenario === "reload" ? [{ level: "error", event: "inbound_config_changed", details: undefined }] : []);
+    if (scenario !== "routing") assert.equal(route.mock.callCount(), preparedAt, "no repeat route lookup on the dequeue snapshot");
   });
 }
 
