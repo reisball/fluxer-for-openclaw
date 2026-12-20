@@ -1351,6 +1351,72 @@ test("private mention mode can be scoped without changing other community rules"
   assert.equal(inboundTrigger(other, global, "44", "private", metadata)?.requireMention, false);
 });
 
+test("only a confirmed failed original run with no visible delivery keeps its progress card", {
+  skip: !hasProgressSdk,
+}, async () => {
+  for (const scenario of ["failed", "callback only", "result only", "no progress", "preview", "aborted", "completed",
+    "queued", "replaced", "restart", "visible final", "visible error", "pending", "partial", "missing receipt",
+    "message tool", "deferred", "queued final", "silent", "unknown"]) {
+    const events: string[] = [];
+    const transport = {
+      signal: new AbortController().signal, botId: "44", async typing() {},
+      async send(_target: string, text: string) {
+        events.push(text === "Reply" ? text : "progress");
+        return String(200 + events.length);
+      },
+      async editText(_target: string, id: string, text: string) { events.push(id + " " + text); },
+      async deleteMessage(_target: string, id: string) { events.push("delete " + id); },
+    } as any;
+    const cfg = labConfig({ behavior: {
+      streaming: { mode: scenario === "preview" ? "partial" : "progress", progress: { toolProgress: true } },
+      statusCard: { summary: { enabled: false } },
+    } });
+    const ctx = {
+      cfg, account: resolveAccount(cfg),
+      channelRuntime: {
+        routing: { resolveAgentRoute: () => ({ agentId: account.agentId, sessionKey: "fixture", matchedBy: "binding.peer" }) },
+        inbound: {
+          buildContext: (facts: unknown) => facts,
+          async dispatch({ replyOptions: o, delivery }: any) {
+            o.onPreparedAgentRunStart({ runId: "original" });
+            if (scenario === "queued") await o.onQueuedFollowupAdmitted();
+            if (scenario !== "no progress") {
+              o.onItemEvent({ kind: "tool", phase: "start", name: "read", toolCallId: "a", status: "running" });
+              await setImmediate();
+            }
+            if (scenario === "replaced") o.onPreparedAgentRunStart({ runId: "other" });
+            if (scenario === "restart") await o.onRestartResumeSaved(new AbortController().signal);
+            if (scenario !== "result only" && scenario !== "unknown") {
+              o.onAgentRunTerminalOutcome(scenario === "aborted" ? "aborted" : "failed");
+            }
+            if (scenario === "visible final" || scenario === "visible error") {
+              await delivery.deliver({ text: "Reply", isError: scenario === "visible error" },
+                { kind: scenario === "visible error" ? "block" : "final" });
+            }
+            const final = { delivered: 0, failedBeforeSend: 0, failedAfterSend: Number(scenario === "partial") };
+            return { dispatchResult: {
+              [Symbol.for("openclaw.agentRunTerminalOutcome")]: scenario === "callback only" || scenario === "unknown"
+                ? undefined : scenario === "completed" ? "completed" : "failed",
+              [Symbol.for("openclaw.agentRunTerminalError")]: "private provider detail",
+              queuedFinal: scenario === "queued final", observedReplyDelivery: scenario === "message tool",
+              deferredToActiveRun: scenario === "deferred", deliberateSilentTerminalReply: scenario === "silent",
+              settledReceipt: scenario === "missing receipt" ? undefined : {
+                counts: { final }, anyVisibleDelivered: scenario === "partial", hasPendingDelivery: scenario === "pending",
+              },
+            } };
+          },
+        },
+      },
+    };
+    await dispatchInbound(ctx, transport, message, () => {}, undefined, undefined, name => ({ label: name }));
+    const expected = ["failed", "callback only", "result only"].includes(scenario) ? ["progress", "201 ❌ Run failed."]
+      : scenario === "no progress" ? [] : scenario === "restart" ? ["progress", "201 💾 Continuation saved for restart."]
+      : ["visible final", "visible error"].includes(scenario) ? ["progress", "Reply", "delete 201"]
+      : ["progress", "delete 201"];
+    assert.deepEqual(events, expected, scenario);
+  }
+});
+
 test("native restart saves stop typing and leave the next run to start its own progress", {
   skip: !hasProgressSdk,
 }, async t => {

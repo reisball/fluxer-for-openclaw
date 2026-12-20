@@ -92,6 +92,35 @@ test("no card before prepared tool work; a queued, replaced, or aborted run cann
   }
 });
 
+test("failure edits serialize with progress, keep only confirmed edits and reject late activity", async t => {
+  const tick = mockClock(t);
+  for (const fail of [undefined, "edit"] as const) {
+    const edit = Promise.withResolvers<void>();
+    const card = fixture({ deferEdit: edit.promise, fail });
+    card.start();
+    card.tool("read", "running");
+    await setImmediate();
+    if (!fail) {
+      card.tool("read", "completed");
+      tick(1250);
+      await setImmediate();
+    }
+    card.end("failed");
+    const closing = card.close(undefined, true);
+    await setImmediate();
+    assert.deepEqual(card.operations.map(e => e.method), ["POST", "PATCH"]);
+    edit.resolve();
+    await closing;
+    card.tool("late", "running");
+    await card.close();
+    tick(60_000);
+    await setImmediate();
+    assert.deepEqual(card.operations.map(e => e.method), fail ? ["POST", "PATCH", "DELETE"] : ["POST", "PATCH", "PATCH"]);
+    assert.equal(card.operations[fail ? 1 : 2].text, "❌ Run failed.");
+    assert.deepEqual(card.errors, fail ? ["status_card_delivery_failed"] : []);
+  }
+});
+
 test("a saved continuation freezes one visible card even when the run never resumes", async t => {
   const tick = mockClock(t);
   const card = fixture({ summary: true, recap: true, behavior: {
