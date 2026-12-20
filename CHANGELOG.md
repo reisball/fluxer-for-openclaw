@@ -17,6 +17,8 @@ A DM can now reach OpenClaw while a community channel on the same bot account is
 
 ### Changed
 
+- Native human posts in communities and DMs now carry [sender evidence](docs/commands.md#sender-verification-and-gateway-permissions) on single-origin setups. OpenClaw still controls plugin trust and operator permissions. Review owner grants before upgrading a trusted installation (#338).
+
 - [Incoming files](docs/media.md#send-and-receive-files) have individual deadlines, not a shared batch timeout. Voice notes from other chats wait for the current transcription, not the agent’s reply (#120, #312).
 - Automatic chat replies now participate in OpenClaw’s standard sent hooks, which can include message content. Review installed listeners and log filters: settled terminal posts can emit `final_post_confirmed` instead of `delivery_confirmed`; deferred or externally observed replies can emit `delivery_deferred` or `reply_delivery_observed` instead of `delivery_not_visible` (#325, #326).
 

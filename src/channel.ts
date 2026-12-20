@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
 import type { ResolvedAgentRoute, RoutePeer } from "openclaw/plugin-sdk/routing";
 import type { resolveStableChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
-import { messageTextLimit, type FluxerMessage, type FluxerReaction, type Transport } from "./transport.ts";
+import { hasNativeHumanAuthor, messageTextLimit, type FluxerMessage, type FluxerReaction, type Transport } from "./transport.ts";
 import { attachmentFailureNotice, attachmentLimitNotice, discardStoredAttachments, releaseStoredAttachments } from "./inbound-attachments.ts";
 import { resolveAttachmentLimits, resolveOutboundAttachmentSettings } from "./attachment-limits.ts";
 import type { StoredAttachment } from "./inbound-attachments.ts";
@@ -702,6 +702,10 @@ async function prepareDirectIngress(
   const channelIngress: Awaited<ReturnType<typeof resolveStableChannelMessageIngress>> = await runtime.inbound.ingress.resolveStable({
     cfg, channelId: channel, accountId, dmPolicy: account.dmPolicy, allowFrom: account.allowFrom,
     useDefaultPairingStore: true,
+    // DM admission always uses raw IDs. Never attest a bare ID when
+    // OpenClaw receives an account-qualified command sender.
+    ...(hasNativeHumanAuthor(message) && accountCommandScope(cfg, account) === "raw"
+      ? { identity: { authentication: "verified" } } : {}),
     subject: { stableId: message.senderId },
     conversation: { kind: "direct", id: message.channelId },
     contextBinding: {
@@ -1368,6 +1372,26 @@ async function dispatchInboundTurn(
     diagnostic.stage = "context";
     const quote = await resolveReferencedText(message, account, transport.botId);
     if (abortSignal.aborted) return;
+    // Resolve only after the existing community, visibility, sender and
+    // mention gates. A DM pairing grant must never admit a community post.
+    if (peer.kind === "channel" && hasNativeHumanAuthor(message) && sender.id === message.senderId &&
+        runtime.inbound.ingress?.resolveStable) {
+      const allowed = account.channelAllowFrom?.[message.channelId];
+      channelIngress = await runtime.inbound.ingress.resolveStable({
+        cfg, channelId: channel, accountId,
+        identity: { authentication: "verified" },
+        subject: { stableId: message.senderId },
+        conversation: { kind: "channel", id: message.channelId },
+        groupPolicy: allowed === undefined ? "open" : "allowlist",
+        groupAllowFrom: allowed, groupAllowFromFallbackToAllowFrom: false,
+        contextBinding: {
+          agentId: route.agentId, sessionKey: route.sessionKey, messageId: message.id,
+          nativeChannelId: message.channelId, inboundEventKind: "user_request",
+        },
+      });
+      if (abortSignal.aborted || channelIngress?.ingress.admission !== "dispatch") return;
+      assertCommandCurrent();
+    }
     const ctxPayload = await runtime.inbound.buildContext({
       channel, accountId, messageId: message.id, from: address,
       sender: { id: message.senderId, name: message.senderName, isBot: message.senderIsBot, isSelf: false },

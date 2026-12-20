@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { after, before, test, type TestContext } from "node:test";
 import type { MediaStreamWriter } from "../src/inbound-attachments.ts";
-import { SendRejectedError, createTransport, explicitMentionUsers, type CommunityJoin, type FluxerMessage, type FluxerReaction } from "../src/transport.ts";
+import { SendRejectedError, createTransport, hasNativeHumanAuthor, explicitMentionUsers, type CommunityJoin, type FluxerMessage, type FluxerReaction } from "../src/transport.ts";
 import { dispatchInbound, inboundTrigger, resolveAccount } from "../src/channel.ts";
 import { createReactionEngine } from "../src/reaction-engine.ts";
 import { createQuestionReactions } from "../src/question-reactions.ts";
@@ -243,6 +243,58 @@ test("normalizes native guild sender, mention IDs, and scoped reply metadata", a
   ]) socket.dispatch("MESSAGE_CREATE", { ...message, ...malformed });
   socket.dispatch("MESSAGE_UPDATE", message);
   assert.equal(messages.length, 3);
+});
+
+test("native author evidence stays with the transport post and respects current channel admission", async t => {
+  const { messages, promise } = setup(t);
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  const transport = await promise;
+  t.after(() => transport.stop());
+  socket.dispatch("MESSAGE_CREATE", { ...message, type: 19,
+    message_reference: { channel_id: "20", message_id: "18", guild_id: "30" },
+    referenced_message: { id: "18", channel_id: "20", guild_id: "30", author: { id: "41" } } });
+  socket.dispatch("MESSAGE_CREATE", { ...message, id: "11", author: { id: "42", bot: true } });
+  const [post, bot] = messages;
+  assert.equal(hasNativeHumanAuthor(post), true);
+  assert.equal(hasNativeHumanAuthor(bot), false);
+  assert.equal(hasNativeHumanAuthor({ ...post }), false);
+
+  const channel = "fluxer-for-openclaw";
+  const lab = { enabled: true, origin, token, agentId: "example",
+    access: { channelAllowFrom: { "20": ["40"] } } };
+  const route = { agentId: "example", sessionKey: "agent:example:fluxer-for-openclaw:channel:lab-20", matchedBy: "binding.peer" };
+  const calls: any[] = [];
+  const turns: any[] = [];
+  const proof = { ingress: { admission: "drop" } };
+  async function send(accounts: object) {
+    const cfg = { channels: { [channel]: { accounts } } };
+    const ctx = { cfg, account: resolveAccount(cfg, {}, "lab"), channelRuntime: {
+      routing: { resolveAgentRoute: () => route },
+      inbound: {
+        ingress: { resolveStable(input: unknown) { calls.push(input); return proof; } },
+        buildContext: (input: unknown) => input,
+        dispatch: async ({ ctxPayload }: any) => { turns.push(ctxPayload); },
+      },
+    } };
+    await dispatchInbound(ctx, transport, post, () => {});
+  }
+  await send({ lab });
+  assert.equal(turns.length, 0);
+  assert.equal(calls[0].identity.authentication, "verified");
+  assert.equal(calls[0].subject.stableId, "40");
+  assert.equal(calls[0].groupPolicy, "allowlist");
+  assert.deepEqual(calls[0].groupAllowFrom, ["40"]);
+  proof.ingress.admission = "dispatch";
+  await send({ lab });
+  assert.equal(turns[0].channelIngress, proof);
+  await send({ lab, other: { ...lab, enabled: false, origin: "https://second.invalid" } });
+  assert.equal(calls.length, 2);
+  assert.equal(turns[1].extra.SenderId, "lab:40");
+  assert.equal(turns[1].channelIngress, undefined);
+  post.senderId = "41";
+  assert.equal(hasNativeHumanAuthor(post), false);
 });
 
 test("admits only explicitly typed one-to-one DMs among guild-less gateway messages", async (t) => {

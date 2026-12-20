@@ -257,14 +257,39 @@ function start(accountId, accountConfig = cfg, check = checkDm, expectedId = "10
   const abort = new AbortController();
   controllers.push(abort);
   let status = { accountId };
+  const evidence = new WeakMap();
   const task = plugin.gateway.startAccount({
     cfg: accountConfig, accountId, account: plugin.config.resolveAccount(accountConfig, accountId), abortSignal: abort.signal,
     getStatus: () => status, setStatus: value => { status = value; },
     channelRuntime: {
       routing: { resolveAgentRoute }, text: { chunkText },
       inbound: {
-        ingress: { resolveStable: resolveStableChannelMessageIngress },
-        buildContext: buildChannelInboundEventContext,
+        ingress: { async resolveStable(input) {
+          const result = await resolveStableChannelMessageIngress(input);
+          evidence.set(result, input);
+          return result;
+        } },
+        buildContext(facts) {
+          const input = evidence.get(facts.channelIngress);
+          const context = buildChannelInboundEventContext(facts);
+          evidence.delete(facts.channelIngress);
+          if (facts.sender.isBot) {
+            assert.notEqual(input?.identity?.authentication, "verified");
+          } else if (facts.sender.id === "40" && facts.messageId === expectedId) {
+            try {
+              assert.equal(input?.identity?.authentication, "verified", "native message author authentication");
+              assert.equal(input.subject.stableId, "40");
+              assert.equal(input.channelId, channel);
+              assert.equal(input.accountId, accountId);
+              assert.equal(input.conversation.id, facts.conversation.nativeChannelId);
+              assert.deepEqual(input.contextBinding, {
+                agentId: facts.route.agentId, sessionKey: facts.route.routeSessionKey, messageId: expectedId,
+                nativeChannelId: facts.conversation.nativeChannelId, inboundEventKind: "user_request",
+              });
+            } catch (error) { failures.push(error); throw error; }
+          }
+          return context;
+        },
         async dispatch(input) {
           try {
             assert.equal(input.ctxPayload.MessageSid, expectedId, "only the admitted event may dispatch");
