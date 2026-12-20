@@ -41,7 +41,7 @@ function fixture() {
       options.assertCurrent();
       if (completed.has(id)) return { kind: "completed" };
       if (pending.has(id)) return { kind: "pending" };
-      pending.set(id, { id, receivedAt: options.receivedAt, payload: JSON.parse(JSON.stringify(payload)) });
+      pending.set(id, { id, laneKey: options.laneKey, receivedAt: options.receivedAt, payload: JSON.parse(JSON.stringify(payload)) });
       return { kind: "accepted" };
     },
     async listPending() { return [...pending.values()]; },
@@ -57,13 +57,13 @@ function fixture() {
   };
   const state = {
     openChannelIngressQueue({ accountId }: any) { assert.equal(accountId, "lab"); return queue; },
-    openChannelIngressDrain({ dispatchClaimedEvent, abortSignal, startLimit }: any) {
+    openChannelIngressDrain({ dispatchClaimedEvent, abortSignal, startLimit, prioritizePending }: any) {
       assert.equal(startLimit, 1);
       let task: Promise<void>;
       return {
         async recoverStaleClaims() { events.push("recover"); },
         async drainOnce() {
-          const first = pending.values().next().value;
+          const first = [...pending.values()].find(prioritizePending) ?? pending.values().next().value;
           if (!first) return { started: 0 };
           task = dispatchClaimedEvent({ ...first, claim: { token: "current" } }, { abortSignal });
           return { started: 1 };
@@ -189,6 +189,25 @@ test("no fallback dispatch on lost authority or lost claim; controls stay volati
   assert.deepEqual([...f.pending.keys()], ["102"]);
   assert.deepEqual(f.dispatched, ["105"]);
   assert.ok(f.events.includes("ingress_claim_lost"));
+  first.stop();
+});
+
+test("a lost claim does not block later ordinary messages on the same account", async () => {
+  const f = fixture();
+  const first = await f.start();
+  f.control.loseClaim = true;
+  first.send(text("101"));
+  await until(() => f.events.includes("ingress_claim_lost"));
+  f.control.loseClaim = false;
+  first.send(text("102"));
+  first.send(dm);
+  // DMs pass a separate, asynchronous pairing check before joining dispatch.
+  await until(() => f.pending.has(dm.id) || f.completed.has(dm.id));
+  first.send(text("105", { text: "/help" }));
+  await until(() => f.dispatched.includes("105"));
+  assert.deepEqual(f.dispatched, ["102", "104", "105"]);
+  assert.deepEqual([...f.pending.keys()], ["101"]);
+  assert.equal(f.pending.get("101").laneKey, "101");
   first.stop();
 });
 

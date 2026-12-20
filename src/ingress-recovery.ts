@@ -81,10 +81,16 @@ export async function openIngressRecovery(state: IngressState | undefined, accou
 
   const drain = state.openChannelIngressDrain<Envelope>({
     queue, abortSignal: signal, startLimit: 1,
+    // A previous slot can leave an orphan pending. Prefer this slot and
+    // isolate retry backoff by ID; the RAM queue serializes all turns.
+    prioritizePending: row => row.id === pass?.id,
     formatError: () => "fluxer_ingress_failed", onLog: () => warn("ingress_drain_failed"),
     async dispatchClaimedEvent(claim, lifecycle) {
       const current = pass;
-      if (!current || current.id !== claim.id) return { kind: "pending" } as const;
+      if (!current || current.id !== claim.id) {
+        warn("ingress_slot_unavailable");
+        return { kind: "pending" } as const;
+      }
       const active = AbortSignal.any([signal, lifecycle.abortSignal]);
       const message = await resolve(claim, active, current).catch(() => undefined);
       if (active.aborted) return { kind: "pending" } as const;
@@ -123,7 +129,7 @@ export async function openIngressRecovery(state: IngressState | undefined, accou
         v: 1, identity, binding, channelId: message.channelId, senderId: message.senderId,
         ...(message.guildId ? { guildId: message.guildId } : {}), digest: digest(identity, message, botId),
       }, {
-        laneKey: "account", receivedAt,
+        laneKey: message.id, receivedAt,
         assertCurrent() {
           signal.throwIfAborted();
           if (transport.botId !== botId) throw new Error("Fluxer identity changed");
@@ -140,6 +146,7 @@ export async function openIngressRecovery(state: IngressState | undefined, accou
       pass = current;
       try {
         if ((await drain.drainOnce()).started) await drain.waitForIdle();
+        else if (!signal.aborted) warn("ingress_slot_unavailable");
         await queue.prune(retention).catch(() => warn("ingress_prune_failed"));
         return current.committed;
       } finally {
