@@ -4,6 +4,8 @@
 
 ### Added
 
+- [Trace queued replies](docs/diagnostics.md#trace-a-missing-reply) by source and distinguish observed output from a confirmed final post. Automatic chat replies now participate in OpenClaw’s standard sent hooks, which can include message content (#325, #326).
+
 - Decide eligible [plugin and OpenClaw change requests](docs/approvals.md) with reactions in the originating conversation. System changes support one-time approval or denial only (#316).
 
 ### Fixed
