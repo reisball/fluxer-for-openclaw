@@ -74,6 +74,9 @@ the sole recipient. Unsupported formats block the run before sending.
 For **cards** and **dmCards**, require a visible 📊 ✅ Session Status tool row;
 missing completion evidence blocks the check. Both request three calls, then
 check that only the input and one answer remain before and after reload.
+The card observer reads visible, loaded tool and status emoji images in line
+order as well as plain text. Check the effective DM profile before running:
+a missing QA label or disabled status icons cannot verify the same contract.
 For a delivery-mode comparison, run chat with the same bot and runtime under
 both automatic and message-tool-only delivery. Verify the effective mode for
 each turn separately; the browser cannot determine who sent the final reply.

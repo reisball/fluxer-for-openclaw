@@ -68,7 +68,7 @@ export async function client(env, key, role = "viewer") {
     return id;
   }
 
-  async function send(text, { mention = !direct, done = s => !!s, reload = false } = {}) {
+  async function send(text, { mention = !direct, done = s => !!s, reload = false, toolStatus = false } = {}) {
     await guard();
     const clean = s => s.replace(/Vollständiger Benutzer-Tag: @[^ ]+#[0-9]+/g, "").trim().replace(/\s+/g, " ");
     requireReady(!(await box.innerText()).trim() && !await box.locator('[data-lexical-composer-mention]').count());
@@ -90,21 +90,7 @@ export async function client(env, key, role = "viewer") {
     const last = before.at(-1)?.id ?? "0";
     requireReady(decimal(last));
     // Capture transient updates, not just the DOM left after a turn.
-    const watch = await articles.evaluateAll((list, { channel, last }) => {
-      const frames = [];
-      const observer = new globalThis.MutationObserver(() => {
-        for (const a of globalThis.document.querySelectorAll('[id^="chat-messages-' + channel + '-"]:is(article,[role=article])')) {
-          const id = a.id.split("-").at(-1);
-          if (!/^\d+$/.test(id) || BigInt(id) <= BigInt(last)) continue;
-          const text = a.querySelector('[class*=messageContent] [class*=markup]')?.innerText?.trim();
-          if (text && frames.length < 500 && (frames.at(-1)?.text !== text || frames.at(-1)?.id !== id)) frames.push({ id, text, author: a.getAttribute("data-flx-author-id") });
-        }
-      });
-      observer.observe(globalThis.document.body, { childList: true, characterData: true, subtree: true });
-      globalThis.qaTurn?.disconnect();
-      globalThis.qaTurn = { disconnect: () => observer.disconnect(), frames };
-      return true;
-    }, { channel, last });
+    const watch = await articles.evaluateAll(observeTurn, { channel, last, toolStatus });
     requireReady(watch);
     let input, frames;
     const fresh = async () => (await rows()).filter(r => decimal(r.id) && BigInt(r.id) > BigInt(last));
@@ -187,4 +173,52 @@ export async function client(env, key, role = "viewer") {
     return replies[0].id;
   }
   return { send, react, guard, article, page, user, channel };
+}
+
+// Runs in the page. Fluxer renders tool/status emoji as images, not innerText.
+export function observeTurn(_list, { channel, last, toolStatus }) {
+  const doc = globalThis.document;
+  const frames = [];
+  function cardText(body) {
+    const raw = body.innerText;
+    if (!toolStatus || !body.querySelector("img")) return raw;
+    let plain = "", rendered = "";
+    function visit(node) {
+      if (node.nodeType === 3) {
+        plain += node.data;
+        rendered += node.data;
+        return;
+      }
+      if (node.nodeType !== 1 || !node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return;
+      if (node.tagName === "TIME") return;
+      if (node.tagName === "IMG") {
+        if (node.complete && node.naturalWidth && node.width && node.height &&
+            /^(?:📊|✅|⏳|❌|❔|⏸️?|⏭️?|⏹️?)$/u.test(node.alt)) rendered += node.alt;
+        return;
+      }
+      for (const child of node.childNodes) visit(child);
+    }
+    visit(body);
+    // Never infer a line boundary. Ignore a trailing edit timestamp only.
+    const visible = raw.replace(/\s*\(bearbeitet\)\s*$/, "").trimEnd();
+    return plain.trimEnd() === visible || plain === raw ? rendered : raw;
+  }
+  function capture() {
+    for (const a of doc.querySelectorAll('[id^="chat-messages-' + channel + '-"]:is(article,[role=article])')) {
+      const id = a.id.split("-").at(-1);
+      if (!/^\d+$/.test(id) || BigInt(id) <= BigInt(last)) continue;
+      const body = a.querySelector('[class*=messageContent] [class*=markup]');
+      const text = body && cardText(body).trim();
+      if (text && frames.length < 500 && (frames.at(-1)?.text !== text || frames.at(-1)?.id !== id)) frames.push({ id, text, author: a.getAttribute("data-flx-author-id") });
+    }
+  }
+  const observer = new globalThis.MutationObserver(capture);
+  globalThis.qaTurn?.disconnect();
+  observer.observe(doc.body, { childList: true, characterData: true, subtree: true, attributes: toolStatus });
+  if (toolStatus) doc.addEventListener("load", capture, true);
+  globalThis.qaTurn = { disconnect() {
+    observer.disconnect();
+    doc.removeEventListener("load", capture, true);
+  }, frames };
+  return true;
 }
