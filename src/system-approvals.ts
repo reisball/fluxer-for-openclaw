@@ -82,12 +82,14 @@ export function systemApprovals(
             "Reply with: /approve " + request.id + " " + choices.join("|"),
           ].join("\n") };
         },
-        async buildResolvedResult({ cfg, entry, view, resolved }) {
+        async buildResolvedResult({ cfg, entry, view, resolved, request }) {
           if (view.approvalKind !== "system-agent") return { kind: "leave" };
-          if (view.terminalStatus === "expired") return finish(cfg, entry as Entry);
+          const applicationResult = view.applicationStatus === "applied" || view.applicationStatus === "not-applied";
+          if (view.terminalStatus === "expired" || (!applicationResult && resolved.ts >= request.expiresAtMs)) {
+            return finish(cfg, entry as Entry);
+          }
           return finish(cfg, entry as Entry, {
-            text: buildSystemAgentApprovalResolvedText(view), ts: resolved.ts,
-            applicationResult: view.applicationStatus === "applied" || view.applicationStatus === "not-applied",
+            text: buildSystemAgentApprovalResolvedText(view), ts: resolved.ts, applicationResult,
           });
         },
         async buildExpiredResult({ cfg, entry }) {

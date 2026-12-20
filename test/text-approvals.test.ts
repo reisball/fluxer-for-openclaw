@@ -334,6 +334,14 @@ test("native Fluxer text approvals", {
         await native.presentation.buildExpiredResult({ ...context, entry: applied });
         assert.equal(sent.length, 5);
       } finally { after.mock.restore(); }
+      const late = await native.transport.deliverPending(input);
+      assert.ok(late);
+      assert.equal(seeds.splice(0).length, 1);
+      await native.presentation.buildResolvedResult({ ...context, entry: late,
+        resolved: { ts: requestChange.expiresAtMs, decision: "deny" },
+        view: { approvalKind: "system-agent", decision: "deny" } });
+      assert.match(sent.at(-1)!, /expired.*check OpenClaw/i);
+      assert.equal(sent.length, 7);
       const entry = await native.transport.deliverPending(input);
       assert.ok(entry);
       assert.equal(seeds.splice(0).length, 1);
@@ -342,7 +350,7 @@ test("native Fluxer text approvals", {
       try {
         await assert.rejects(native.presentation.buildExpiredResult({ ...context, entry }), /ambiguous send/);
         await native.presentation.buildExpiredResult({ ...context, entry });
-        assert.equal(sent.length, 7, "no retry after ambiguous send");
+        assert.equal(sent.length, 9, "no retry after ambiguous send");
       } finally { clock.mock.restore(); }
     });
     const first = prompt(id);
