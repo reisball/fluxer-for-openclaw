@@ -1774,3 +1774,92 @@ test("leave inline and new drops to Core; do not retry failed notices or send af
     assert.equal(f.events.includes("followup_notice_failed"), scenario === "failed");
   }
 });
+
+test("queued follow-up keeps its own delivery, references and card after late settlement", { timeout: 20000 }, async t => {
+  if (!process.env.OPENCLAW_SDK_ROOT) {
+    try { import.meta.resolve("openclaw/plugin-sdk/routing"); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND") throw error;
+      return t.skip("Requires an installed OpenClaw peer SDK");
+    }
+  }
+  const mediaUrl = mockMultipartDeliverySdk(t);
+  for (const direct of [false, true]) for (const failure of [false, true]) {
+    const f = queuedDmFixture();
+    const a = direct ? f.dm : message;
+    const b = { ...a, id: "602", text: "<@44> Next" };
+    const seen: string[] = [];
+    const cards: string[] = [];
+    const parts: unknown[] = [];
+    const errors: unknown[] = [];
+    const entered = Promise.withResolvers<void>();
+    const finished = Promise.withResolvers<void>();
+    let prior: any;
+    const ctx = f.ctx as any;
+    ctx.account = { ...ctx.account, behaviorConfig: { account: {
+      streaming: { mode: "progress", progress: { toolProgress: true } },
+      messages: { replyToMode: "all" }, statusCard: { replyToMessage: true, summary: { enabled: false } },
+    } } };
+    ctx.channelRuntime.text = { chunkText: (text: string) => [text] };
+    const enqueue = createInboundQueue(ctx, f.transport, () => {}, () => false, undefined, name => ({ label: name }));
+    const record = (target: string, value: string, replyTo: string) => {
+      parts.push([target, value, replyTo]);
+      if (failure && value === "z") throw new Error("unconfirmed second part");
+      return String(800 + parts.length);
+    };
+    Object.assign(f.transport, {
+      voiceLimits: { maxBytes: 1_000_000, maxSeconds: 30 },
+      async send(to: string, text: string, ref: string, options: { silent?: boolean }) {
+        if (options?.silent) {
+          cards.push("open:" + ref);
+          return String(700 + cards.length);
+        }
+        return record(to, text.length === 3900 ? "chunk" : text, ref);
+      },
+      async deleteMessage(_to: string, id: string) { cards.push("clear:" + id); },
+      async editText() {},
+      async sendAttachments(to: string, _files: unknown, _text: string, ref: string) { return record(to, "file", ref); },
+      async sendVoice(to: string, _data: unknown, _meta: unknown, ref: string) { return record(to, "voice", ref); },
+    });
+    ctx.channelRuntime.inbound.dispatch = async ({ ctxPayload, replyOptions, delivery }: any) => {
+      const id = ctxPayload.messageId;
+      seen.push(id);
+      try {
+        replyOptions.onPreparedAgentRunStart({ runId: id, transcriptStart: null });
+        replyOptions.onItemEvent({ kind: "tool", toolCallId: id, name: "Read", phase: "end", status: "completed" });
+        await setImmediate();
+        if (id === a.id) {
+          prior = replyOptions;
+          entered.resolve();
+          await f.waitingTurn.promise;
+          await delivery.deliver({ text: "first" });
+        } else {
+          await prior.onQueuedFollowupSettled();
+          assert.deepEqual(cards, ["open:" + a.id, "clear:701", "open:" + b.id]);
+          await delivery.deliver({ mediaUrl });
+          await delivery.deliver({ mediaUrl, audioAsVoice: true });
+          const split = delivery.deliver({ text: "x".repeat(3900) + "z" });
+          if (failure) await assert.rejects(split);
+          else await split;
+        }
+      } catch (error) { errors.push(error); }
+      finally { if (id === a.id) entered.resolve(); else finished.resolve(); }
+    };
+    try {
+      enqueue(a);
+      await entered.promise;
+      assert.deepEqual(errors, []);
+      enqueue(b);
+      await setImmediate();
+      assert.deepEqual(seen, [a.id]);
+      f.waitingTurn.resolve();
+      await finished.promise;
+      await setImmediate();
+      assert.deepEqual(errors, []);
+      assert.deepEqual(seen, [a.id, b.id]);
+      assert.deepEqual(cards, ["open:" + a.id, "clear:701", "open:" + b.id, "clear:703"]);
+      assert.deepEqual(parts, ["first", "file", "voice", "chunk", "z"].map((part, i) =>
+        [a.channelId, part, i ? b.id : a.id]));
+    } finally { f.waitingTurn.resolve(); f.controller.abort(); }
+  }
+});
