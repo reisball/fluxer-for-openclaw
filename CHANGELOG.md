@@ -1,18 +1,28 @@
 # Changelog
 
-## Unreleased
+## 0.5.2 — 2026-12-20
 
 ### Added
 
-- [Trace queued replies](docs/diagnostics.md#trace-a-missing-reply) by source and distinguish observed output from a confirmed final post. Automatic chat replies now participate in OpenClaw’s standard sent hooks, which can include message content (#325, #326). For log filters, settled terminal posts can now emit `final_post_confirmed` instead of `delivery_confirmed`; deferred or externally observed replies can emit `delivery_deferred` or `reply_delivery_observed` instead of `delivery_not_visible`.
+- [Recover waiting text after a restart](docs/accounts.md#recover-waiting-text-after-a-restart) in community channels and DMs. Set `inboundRecovery: true` on a named account and restart it. This requires persistent OpenClaw state and message history access. The queue stores references and hashes, not message bodies. It does not replay started turns, replies, commands or media (#328).
+- Decide eligible [plugin and OpenClaw change requests](docs/approvals.md) with reactions in the original conversation. System changes support one-time approval or denial only. An expired request can trigger one notice in the original DM. A timeout does not tell you whether the change took effect (#316).
+- [Trace queued replies](docs/diagnostics.md#trace-a-missing-reply) back to each source message and distinguish visible output from a confirmed final post (#325, #326).
 
-- Decide eligible [plugin and OpenClaw change requests](docs/approvals.md) with reactions in the originating conversation. System changes support one-time approval or denial only (#316).
+### Changed
+
+- [Independent conversations](docs/messaging.md#incoming-message-order) can reach OpenClaw while another chat waits for an answer or downloads files. Messages sharing a conversation or agent session stay in order. If a queued message’s destination changes, resend it after updating the binding. An authorized `/stop` targets only the turn active in that chat when the command arrived (#120, #312).
+- [Incoming files](docs/media.md#send-and-receive-files) have individual deadlines, not a shared batch timeout. Voice notes from other chats wait for the current transcription, not the agent’s reply (#120, #312).
+- Automatic chat replies now participate in OpenClaw’s standard sent hooks, which can include message content. Review installed listeners and log filters: settled terminal posts can emit `final_post_confirmed` instead of `delivery_confirmed`; deferred or externally observed replies can emit `delivery_deferred` or `reply_delivery_observed` instead of `delivery_not_visible` (#325, #326).
 
 ### Fixed
 
-- Honor the community channel’s reply mode for implicit message-tool sends instead of adding unwanted reply links or rejecting standalone updates. Keep internal event IDs out of implicit reply links (#321, #323).
-- Show enabled progress cards during required replies delivered by the message tool, including in DMs. Silent turns and answer previews keep their existing behavior (#315).
-- Keep an existing [progress card](docs/live-status-cards.md) as a brief failure notice when the run fails without a visible reply (#323).
+- Honor the configured [reply mode](docs/behavior.md#reply-links-and-quoted-text) for implicit message-tool sends. Internal session events no longer supply invalid reply links. On supported hosts, queued answers link to the triggering message rather than the previous turn. OpenClaw 2026.11.33 still sends queued answers without an explicit target as standalone messages (#321, #323).
+- Show enabled [progress cards](docs/live-status-cards.md) for required replies sent with the message tool, including in DMs. Silent turns and answer previews keep their existing behavior (#315).
+- When OpenClaw confirms a failed run without a visible reply, keep a brief failure notice on the existing card instead of removing it silently (#323).
+
+### Upgrading
+
+No configuration migration is required from 0.5.1. Independent conversation handling is automatic. Restart recovery is off by default. For versions before 0.5.0, follow the [migration guide](docs/migration.md).
 
 ## 0.5.1 — 2026-12-20
 
