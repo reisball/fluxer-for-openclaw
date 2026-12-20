@@ -1426,6 +1426,7 @@ async function dispatchInboundTurn(
     const finalPosts = trace ? new WeakMap<object, string[]>() : undefined;
     let confirmedAnswer = false;
     let finalStarted = false;
+    let failedWithoutReply = false;
     let deliveryError: FailureFields | undefined;
     let reactions: ReturnType<NonNullable<typeof startReactions>>;
     let reactionResult: "failed" | "delivered" | "unknown" = "failed";
@@ -1764,7 +1765,17 @@ async function dispatchInboundTurn(
       releaseStoredAttachments(stored);
       // The observer qualifies the content; the SDK's completed dispatch result
       // also rejects a later failed, partial, or transport-pending final.
-      const receipt = turn?.dispatchResult?.settledReceipt;
+      const result = turn?.dispatchResult;
+      const receipt = result?.settledReceipt;
+      // A failure callback can precede a visible error reply. Wait for settlement
+      // and account for replies sent outside the dispatcher (e.g. the message tool).
+      if (card && !answerPreview && !finalStarted && !hasConfirmedPost && !deliveryError &&
+          receipt?.anyVisibleDelivered === false && !receipt.hasPendingDelivery &&
+          !result.queuedFinal && !result.observedReplyDelivery && !result.noVisibleReplyFallbackDelivered &&
+          !result.deferredToActiveRun && !result.deliberateSilentTerminalReply && !result.sendPolicyDenied) {
+        const { readAgentRunTerminalOutcome } = await import("openclaw/plugin-sdk/channel-inbound");
+        failedWithoutReply = (readAgentRunTerminalOutcome(result) ?? card.terminalOutcome) === "failed";
+      }
       if (trace || reactions) {
         if (turn?.dispatchResult?.observedReplyDelivery) observations?.observe();
         const counts = Object.values(receipt?.counts ?? {}) as {
@@ -1811,7 +1822,7 @@ async function dispatchInboundTurn(
       stopTyping();
       const previousStage = diagnostic.stage;
       diagnostic.stage = "cleanup";
-      await card?.close(confirmedFinalReply);
+      await card?.close(confirmedFinalReply, failedWithoutReply);
       diagnostic.stage = previousStage;
     }
     return true;

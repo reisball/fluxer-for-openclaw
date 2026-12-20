@@ -174,17 +174,17 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     transport.signal.removeEventListener("abort", stop);
   }
   function clear() {
-    if (finalized) return Promise.resolve();
     if (!clearing) {
       stop();
-      clearing = events.then(() => finalized ? undefined : draft.clear()).catch(failed);
+      // Retry stale deletes from clearActivity without retiring a confirmed final message.
+      clearing = events.then(() => finalized ? draft.cleanupPending() : draft.clear()).catch(failed);
     }
     return clearing;
   }
   transport.signal.addEventListener("abort", stop, { once: true });
   return {
     enqueue,
-    showRestartSaved(signal: AbortSignal) {
+    showTerminalNotice(text: string, signal: AbortSignal) {
       stop();
       if (!messageId || broken) return Promise.resolve();
       // Serialize the last edit with both in-flight progress and dispatch cleanup.
@@ -192,7 +192,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
       events = events.then(async () => {
         await draft.stopForClear();
         if (signal.aborted || broken || !messageId) return;
-        await transport.editText(target, messageId, "💾 Continuation saved for restart.", signal);
+        await transport.editText(target, messageId, text, signal);
         finalized = true;
       }).catch(() => { if (!signal.aborted) failed(); });
       return events;
