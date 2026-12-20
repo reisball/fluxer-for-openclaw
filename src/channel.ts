@@ -1089,7 +1089,7 @@ async function dispatchPreparedInbound(
       turnTransport, message, log, route, trigger, transcriber, toolPresentation, {
       sender, command, suppress: !mayInterpretCommand, isStop,
     }, undefined, commands, direct?.channelIngress, {
-      turnStop, diagnostic, reserved,
+      turnStop, diagnostic, reserved, baseAccount: account,
       // DM reply authority begins only at handoff, never while preparing media.
       onDispatch() {
         const admit = direct ? commands?.onAdmittedDmDispatch : commands?.onAdmittedCommunityDispatch;
@@ -1145,7 +1145,7 @@ async function dispatchInboundTurn(
   }; suppress?: boolean; isStop?: StopDetector },
   expected?: FluxerCommandSession, deps?: FluxerCommandIngress,
   channelIngress?: Awaited<ReturnType<typeof resolveStableChannelMessageIngress>>,
-  lifecycle?: { diagnostic: InboundDiagnostic; reserved?: TurnReservation; turnStop?: AbortController; onDispatch?: () => () => void },
+  lifecycle?: { baseAccount: Account; diagnostic: InboundDiagnostic; reserved?: TurnReservation; turnStop?: AbortController; onDispatch?: () => () => void },
 ) {
   const { account, channelRuntime: runtime, cfg } = ctx;
   const diagnostic = lifecycle?.diagnostic ?? new InboundDiagnostic().begin(message, "preparation");
@@ -1435,7 +1435,8 @@ async function dispatchInboundTurn(
     if (lifecycle?.reserved && peer.kind === "channel") {
       const refreshed = await resolveInboundRoute(ctx, peer, message, log);
       if (!refreshed || !sameRoute(lifecycle.reserved.route, refreshed) ||
-          !await resolveInboundTrigger(message, account, transport)) return;
+          // Do not inherit a previous private channel's mention exemption.
+          !await resolveInboundTrigger(message, lifecycle.baseAccount, transport)) return;
     }
     if (lifecycle?.reserved && ctxPayload.SessionKey && ctxPayload.SessionKey !== route.sessionKey) return;
     if (abortSignal.aborted) return;

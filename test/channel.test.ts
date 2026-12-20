@@ -1467,6 +1467,23 @@ test("admitted private messages recheck visibility before dispatch", async t => 
   assert.deepEqual(f.dispatched, [message.id]);
 });
 
+for (const finalVisibility of ["visible", "unknown", "private"] as const) {
+  test(`private mention exception is re-evaluated at handoff: ${finalVisibility}`, async t => {
+    const f = queuedDmFixture();
+    t.after(() => { f.controller.abort(); f.waitingTurn.resolve(); });
+    let lookups = 0;
+    f.transport.resolveCommunityChannelMetadata = async () => {
+      if (++lookups <= 2) return { kind: "text", textVisibility: "private" };
+      return finalVisibility === "unknown" ? undefined : { kind: "text", textVisibility: finalVisibility };
+    };
+    const enqueue = createInboundQueue({ ...f.ctx, account: privateBot }, f.transport, () => {}, () => false);
+    enqueue({ ...message, text: "hello", mentionedIds: [] });
+    await setImmediate();
+    assert.equal(lookups, 3, "admission, execution and handoff");
+    assert.deepEqual(f.dispatched, finalVisibility === "private" ? [message.id] : []);
+  });
+}
+
 test("private mention mode can be scoped without changing other community rules", () => {
   const local = resolveAccount(labConfig({ access: {}, communities: { "11": { channelTypes } } }));
   const metadata = { kind: "text", textVisibility: "private" } as const;
