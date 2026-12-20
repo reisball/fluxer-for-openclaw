@@ -4,19 +4,6 @@
 
 [Send to a community channel](#send-to-a-community-channel) · [Find a destination by name](#find-a-destination-by-name) · [Send and receive community stickers](#send-and-receive-community-stickers) · [Pinned messages](#pinned-messages) · [Native polls](#native-polls)
 
-## Incoming message order
-
-An unrelated DM can reach OpenClaw while a channel is waiting for an answer or
-[downloading files](media.md). Messages in the same conversation or sharing an
-agent session still run in admission order. Each connected bot can have up to
-33 ordinary messages in flight or waiting. Up to four run at once, including at
-most two with media. OpenClaw controls when agents run.
-
-At capacity, new ordinary messages are dropped with a warning. A message whose
-reserved destination changes while waiting is not forwarded to a different
-agent or session. Send it again after changing the binding. An authorized
-`/stop` targets only the turn active in that chat when the command arrived.
-
 ## Send to a community channel
 
 Automatic replies use the receiving bot. For explicit OpenClaw `message` actions, select the intended `accountId` and use a numeric channel ID or `fluxer-for-openclaw:<channel-id>` as the target. The plugin checks the destination community and channel against that account’s filters. Inbound sender and mention rules do not limit destinations. It never switches bots to bypass a denial. Explicit sends, polls and scheduled deliveries use the account’s `outbound.linkPreview` (default `true`), not `behavior.messages.linkPreview`. See [choosing an account](accounts.md#choosing-an-account).

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { storeAttachments } from "../src/inbound-attachments.ts";
 import { registerHooks } from "node:module";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { acceptsChannel, configurationError, createInboundQueue, createLogger, createQueue, dispatchInbound, inboundTrigger, listAccountIds, normalizeTarget, resolveAccount, resolveChannelAccount } from "../src/channel.ts";
 import { SendRejectedError, type FluxerMessage } from "../src/transport.ts";
 import { channel } from "../src/identity.ts";
@@ -473,7 +473,7 @@ try {
   hasProgressSdk = false;
 }
 
-test("inbound status writes stay bound to their own destination and never block ordinary replies on failure", { skip: !hasProgressSdk, timeout: 30000 }, async t => {
+test("inbound status writes stay bound to their own destination and never block ordinary replies on failure", { skip: !hasProgressSdk }, async t => {
   mockDeliverySdk(t);
   const sent: string[][] = [];
   const deleted: string[][] = [];
@@ -528,35 +528,6 @@ test("inbound status writes stay bound to their own destination and never block 
   assert.deepEqual(deleted, [["22", "202"]]);
   assert.equal(reports.filter(e => e === "status_card_delivery_failed").length, 1);
   assert.ok(!reports.includes("reply_delivery_failed"));
-  // Use one account queue and hold both turns at dispatch, not just independent calls.
-  sent.length = deleted.length = 0;
-  const queued = makeContext("progress");
-  const deliver = queued.channelRuntime.inbound.dispatch;
-  const done = Promise.withResolvers<void>();
-  let delivered = 0;
-  const release = Promise.withResolvers<void>();
-  t.after(() => release.resolve());
-  const ids: string[] = [];
-  queued.channelRuntime.inbound.dispatch = async input => {
-    ids.push(input.ctxPayload.messageId);
-    await release.promise;
-    await deliver(input).catch(done.reject);
-    if (++delivered === 2) done.resolve();
-  };
-  const enqueue = createInboundQueue(queued, transport, (_level, event) => reports.push(event),
-    () => false, undefined, name => ({ label: name }));
-  enqueue(message);
-  enqueue({ ...message, id: "102", channelId: "23" });
-  await setImmediate();
-  assert.deepEqual(ids.sort(), ["101", "102"]);
-  release.resolve();
-  await done.promise;
-  await setImmediate();
-  assert.deepEqual(sent.filter(e => e[1].startsWith("Reply")).sort(), [
-    ["22", "Reply 101", "101"], ["23", "Reply 102", "102"],
-  ]);
-  assert.deepEqual(deleted, [["22", "202"]]);
-
   for (const mode of ["off", "progress"]) {
     for (const enabled of [false, true]) await run("22", "104", mode, enabled);
   }
@@ -1051,83 +1022,41 @@ function queuedDmFixture(onDispatch?: (id: string) => void) {
   return { ctx, controller, transport, waitingTurn, dispatched, checked, effects, events, dm, enqueue, revoke: () => { approved = false; } };
 }
 
-test("same-account DM reaches Core while a community turn is still held", async t => {
+test("same-account DM passes admission but dispatch waits for a slow community turn", async t => {
   const started = new Map<string, number>();
   const f = queuedDmFixture(id => started.set(id, performance.now()));
-  t.after(() => { f.controller.abort(); f.waitingTurn.resolve(); });
-  f.enqueue(message);
-  await setImmediate();
-  assert.deepEqual(f.dispatched, [message.id]);
-  const arrived = performance.now();
-  f.enqueue(f.dm);
-  await setImmediate();
-  assert.deepEqual(f.dispatched, [message.id, f.dm.id]);
-  assert.deepEqual(f.checked, [f.dm.id, f.dm.id, f.dm.id]);
-  assert.deepEqual(f.effects, ["typing"]);
-  assert.deepEqual(f.events.filter(event => event !== "inbound_dispatched"), []);
-  t.diagnostic(`DM enqueue to dispatch: ${(started.get(f.dm.id)! - arrived).toFixed(1)} ms before releasing A`);
-});
+  try {
+    f.enqueue(message);
+    await setImmediate();
+    assert.deepEqual(f.dispatched, [message.id]);
 
-test("shared session and native DM keys serialize without occupying unrelated slots", async t => {
-  const f = queuedDmFixture();
-  t.after(() => { f.controller.abort(); f.waitingTurn.resolve(); });
-  f.ctx.cfg = { ...config, session: { identityLinks: { linked: ["33", "34"] } } };
-  f.enqueue({ ...f.dm, id: message.id });
-  await setImmediate();
-  // Different channel, same resolved session. Then same native channel, different session.
-  f.enqueue({ ...f.dm, id: "502", senderId: "34", channelId: "78" });
-  f.enqueue({ ...f.dm, id: "503", senderId: "35", channelId: "78" });
-  f.enqueue({ ...f.dm, id: "504", senderId: "35", channelId: "79" });
-  f.enqueue({ ...f.dm, id: "505", senderId: "36", channelId: "80" });
-  await setImmediate();
-  assert.deepEqual(f.dispatched, [message.id, "505"]);
-  f.waitingTurn.resolve();
-  await setImmediate();
-  assert.deepEqual(f.dispatched, [message.id, "505", "502", "503", "504"]);
-});
+    const arrived = performance.now();
+    f.enqueue(f.dm);
+    await delay(50); // Simulate work in the held turn, not a latency threshold.
+    assert.deepEqual(f.checked, [f.dm.id]);
+    assert.deepEqual(f.dispatched, [message.id]);
+    assert.deepEqual(f.effects, []);
 
-test("saturated media leaves text slots, with bounded starts and no late work on shutdown", async t => {
-  const f = queuedDmFixture();
-  const second = queuedDmFixture();
-  const held = Promise.withResolvers<void>();
-  t.after(() => { f.controller.abort(); second.controller.abort(); held.resolve(); });
-  const starts: string[] = [];
-  f.transport.storeAttachments = async (m: FluxerMessage) => {
-    starts.push(m.id);
-    await held.promise;
-    return { stored: [], failures: new Set() };
-  };
-  f.ctx.channelRuntime.inbound.dispatch = async ({ ctxPayload }: any) => {
-    f.dispatched.push(ctxPayload.messageId);
-    await held.promise;
-  };
-  for (let i = 0; i < 6; i++) {
-    const id = String(700 + i);
-    const file = { id, kind: "file" as const, size: 1, fileName: "a.txt", contentType: "text/plain", url: "https://fluxer.example/a" };
-    f.enqueue({ ...f.dm, id, senderId: String(800 + i), channelId: String(900 + i),
-      ...(i < 3 ? { inboundAttachments: { attachments: [file], failures: new Set<never>() } } : {}) });
+    const released = performance.now();
+    f.waitingTurn.resolve();
+    await setImmediate();
+    assert.deepEqual(f.dispatched, [message.id, f.dm.id]);
+    assert.deepEqual(f.checked, [f.dm.id, f.dm.id]);
+    assert.deepEqual(f.effects, ["typing"]);
+    assert.deepEqual(f.events.filter(event => event !== "inbound_dispatched"), []);
+    const dmStarted = started.get(f.dm.id)!;
+    assert.ok(dmStarted >= released);
+    t.diagnostic(`DM enqueue to dispatch: ${(dmStarted - arrived).toFixed(1)} ms (${(released - arrived).toFixed(1)} ms before release)`);
+  } finally {
+    f.controller.abort();
+    f.waitingTurn.resolve();
   }
-  await setImmediate();
-  assert.deepEqual(starts, ["700", "701"]);
-  assert.deepEqual(f.dispatched, ["703", "704"]);
-  second.enqueue({ ...second.dm, id: "705", senderId: "805", channelId: "905" });
-  await setImmediate();
-  assert.deepEqual(second.dispatched, ["705"]);
-  f.controller.abort();
-  held.resolve();
-  await setImmediate();
-  assert.deepEqual(starts, ["700", "701"]);
-  assert.deepEqual(f.dispatched, ["703", "704"]);
 });
 
 test("queued DM rechecks pairing after revocation, before media, without a new challenge", async () => {
   const f = queuedDmFixture();
   try {
-    f.enqueue({ ...f.dm, id: message.id });
-    await setImmediate();
-    assert.deepEqual(f.dispatched, [message.id]);
-    assert.deepEqual(f.effects.splice(0), ["typing"]);
-    assert.deepEqual(f.checked.splice(0), [message.id, message.id, message.id]);
+    f.enqueue(message);
     f.enqueue({
       ...f.dm,
       inboundAttachments: {
@@ -1155,64 +1084,6 @@ test("queued DM rechecks pairing after revocation, before media, without a new c
   }
 });
 
-test("slowly progressing community files expire at 300s while a DM starts at 5s", async t => {
-  const dir = await mkdtemp(join(tmpdir(), "fluxer-batch-"));
-  const clock = transferClock(t);
-  let ms = 0, requests = 0;
-  const started = new Map<string, number>();
-  const f = queuedDmFixture(id => started.set(id, ms));
-  t.after(async () => { f.controller.abort(); f.waitingTurn.resolve(); await rm(dir, { recursive: true, force: true }); });
-  const origin = "https://fluxer.example";
-  const attachments = Array.from({ length: 50 }, (_, i) => ({
-    kind: "file" as const, id: String(701 + i), fileName: "file.bin", size: 2, contentType: "application/octet-stream",
-    url: origin + "/attachments/22/" + (701 + i) + "/file.bin",
-  }));
-  let stream: ReadableStreamDefaultController<Uint8Array>;
-  t.mock.method(globalThis, "fetch", async () => {
-    requests++;
-    return new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }));
-  });
-  const notices: string[][] = [];
-  f.transport.send = async (...args: string[]) => { notices.push(args.slice(0, 3)); return "1000"; };
-  let saved = 0;
-  f.transport.storeAttachments = (_message: FluxerMessage, signal: AbortSignal) =>
-    storeAttachments(attachments, [origin], "22", signal, async body => {
-      for await (const chunk of body) assert.equal(chunk.length, 1);
-      return { path: join(dir, String(++saved)), size: 2 };
-    });
-  f.enqueue({ ...message, inboundAttachments: { attachments, failures: new Set() } });
-  await setImmediate();
-  for (let i = 1; i <= 74; i++) {
-    ms = i * 4000;
-    clock.tick(i === 2 ? 3000 : 4000);
-    stream!.enqueue(new Uint8Array([1]));
-    if (i % 2 === 0) stream!.close();
-    await setImmediate();
-    if (i === 1) {
-      ms += 1000;
-      clock.tick(1000);
-      f.enqueue(f.dm);
-      await setImmediate();
-      assert.equal(started.get(f.dm.id), 5000);
-    }
-  }
-  ms = 299999;
-  clock.tick(3999);
-  await setImmediate();
-  assert.deepEqual(f.dispatched, [f.dm.id]);
-  ms++;
-  clock.tick(1);
-  await setImmediate();
-  assert.equal(started.get(message.id), 300000);
-  assert.equal(saved, 37);
-  assert.equal(requests, 38);
-  assert.equal(notices.length, 1);
-  assert.equal(notices[0][0], "22");
-  assert.match(notices[0][1], /timed out/);
-  assert.equal(notices[0][2], message.id);
-  t.diagnostic("DM dispatched at 5s, community at 300s; 37 complete, 1 interrupted, 12 not started");
-});
-
 for (const revoked of [false, true]) {
   test(`stalled DM media yields to a waiting community turn (pairing revoked: ${revoked})`, async t => {
     const clock = transferClock(t);
@@ -1237,15 +1108,13 @@ for (const revoked of [false, true]) {
     await attempts[0].promise;
     f.enqueue({ ...message, id: "502" });
     if (revoked) f.revoke();
-    await setImmediate();
-    assert.deepEqual(f.dispatched, ["502"], "independent text starts before any timeout");
     clock.tick(10_000);
     await attempts[1].promise;
-    assert.deepEqual(f.dispatched, ["502"]);
+    assert.deepEqual(f.dispatched, []);
     clock.tick(10_000);
     await setImmediate();
     assert.equal(fetches, 2);
-    assert.deepEqual(f.dispatched, revoked ? ["502"] : ["502", f.dm.id]);
+    assert.deepEqual(f.dispatched, revoked ? ["502"] : [f.dm.id, "502"]);
     assert.deepEqual(f.effects, revoked ? [] : ["send", "typing"]);
   });
 }
@@ -1271,7 +1140,7 @@ test("an admitted DM rejected by a full dispatch queue can replay once capacity 
     f.enqueue(f.dm);
     await setImmediate();
     assert.deepEqual(f.dispatched, [message.id, ...communityIds, f.dm.id]);
-    assert.deepEqual(f.checked, [f.dm.id, f.dm.id, f.dm.id, f.dm.id]);
+    assert.deepEqual(f.checked, [f.dm.id, f.dm.id, f.dm.id]);
     assert.deepEqual(f.effects, ["typing"]);
   } finally {
     f.controller.abort();
@@ -1407,9 +1276,9 @@ test("private text opt-in dispatches two rooms separately and preserves sender a
   enqueue({ ...message, id: "506" });
   await setImmediate();
   // The explicit mention also resolves channel-type behavior, but requires no admission pass.
-  assert.deepEqual(lookedUp.filter(id => id === "22"), ["22", "22", "22", "22", "22", "22"]);
-  assert.deepEqual(lookedUp.filter(id => id === "23"), ["23", "23", "23"]);
-  assert.equal(lookedUp.length, 9, "blocked senders and bots do not enter admission");
+  assert.deepEqual(lookedUp.filter(id => id === "22"), ["22", "22", "22", "22"]);
+  assert.deepEqual(lookedUp.filter(id => id === "23"), ["23", "23"]);
+  assert.equal(lookedUp.length, 6, "blocked senders and bots do not enter admission");
   const session = "agent:example-agent:fluxer-for-openclaw:channel:lab-";
   assert.deepEqual(dispatched, [["501", session + "22"], ["502", session + "23"], ["506", session + "22"]]);
 });
@@ -1456,33 +1325,16 @@ test("admitted private messages recheck visibility before dispatch", async t => 
   enqueue(message);
   await setImmediate();
   assert.deepEqual(f.dispatched, [message.id]);
-  assert.equal(lookups, 2, "resolve behavior at execution and recheck at handoff");
+  assert.equal(lookups, 1, "the initial mention also resolves channel-type behavior");
   enqueue({ ...message, id: "601", text: "hello", mentionedIds: [] });
   await setImmediate();
-  assert.equal(lookups, 3, "admit before entering the dispatch queue");
+  assert.equal(lookups, 2, "admit before entering the dispatch queue");
   isPrivate = false;
   f.waitingTurn.resolve();
   await setImmediate();
-  assert.equal(lookups, 4);
+  assert.equal(lookups, 3);
   assert.deepEqual(f.dispatched, [message.id]);
 });
-
-for (const finalVisibility of ["visible", "unknown", "private"] as const) {
-  test(`private mention exception is re-evaluated at handoff: ${finalVisibility}`, async t => {
-    const f = queuedDmFixture();
-    t.after(() => { f.controller.abort(); f.waitingTurn.resolve(); });
-    let lookups = 0;
-    f.transport.resolveCommunityChannelMetadata = async () => {
-      if (++lookups <= 2) return { kind: "text", textVisibility: "private" };
-      return finalVisibility === "unknown" ? undefined : { kind: "text", textVisibility: finalVisibility };
-    };
-    const enqueue = createInboundQueue({ ...f.ctx, account: privateBot }, f.transport, () => {}, () => false);
-    enqueue({ ...message, text: "hello", mentionedIds: [] });
-    await setImmediate();
-    assert.equal(lookups, 3, "admission, execution and handoff");
-    assert.deepEqual(f.dispatched, finalVisibility === "private" ? [message.id] : []);
-  });
-}
 
 test("private mention mode can be scoped without changing other community rules", () => {
   const local = resolveAccount(labConfig({ access: {}, communities: { "11": { channelTypes } } }));

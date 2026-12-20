@@ -22,11 +22,9 @@ function legacyResolver(version: string) {
 }
 
 export function createQuestionReactions(engine: ReactionEngine, version: string, current: () => boolean) {
-  // One prompt per active turn. Finishing another chat must not release its slot.
-  const pending = new Map<FluxerMessage, {
-    reply(message: FluxerMessage, body: string): Promise<void> | undefined;
-    close(): void;
-  }>();
+  // The account queue runs one foreground turn at a time. Only an explicit
+  // text reply to its prompt may bypass that queue. Clicks belong to the engine.
+  let pending: { reply(message: FluxerMessage, body: string): Promise<void> | undefined; close(): void } | undefined;
 
   async function deliver(payload: ReplyPayload, turn: Turn, send: (text: string) => Promise<string | undefined>) {
     const { questionGatewayRuntime: sdk } = await import("openclaw/plugin-sdk/question-gateway-runtime");
@@ -49,7 +47,7 @@ export function createQuestionReactions(engine: ReactionEngine, version: string,
       kind: "question", expiresAtMs: Date.now() + 86_400_000, current,
       onRelease() {
         signal.removeEventListener("abort", close);
-        if (pending.get(message)?.close === close) pending.delete(message);
+        if (pending?.close === close) pending = undefined;
       },
     });
     function close() { slot?.release(); }
@@ -89,8 +87,8 @@ export function createQuestionReactions(engine: ReactionEngine, version: string,
       if (!isId(messageId) || !active()) return;
       sdk.registerChannelDelivery({ questionId, deliveryId: [channel, accountId, channelId, messageId].join(":"), finalize: close });
       if (!active()) return;
-      pending.get(message)?.close();
-      pending.set(message, {
+      pending?.close();
+      pending = {
         close,
         reply(reply, body) {
           if (reply.referenceId !== messageId || reply.channelId !== channelId || reply.guildId !== guildId ||
@@ -98,7 +96,7 @@ export function createQuestionReactions(engine: ReactionEngine, version: string,
           const index = /^[1-4]$/.test(body) ? Number(body) - 1 : -1;
           return answer(values[index] ? { optionValue: values[index] } : { text: body });
         },
-      });
+      };
       void slot.bind({
         channelId, guildId, messageId, emojis,
         async handle(event) {
@@ -108,18 +106,13 @@ export function createQuestionReactions(engine: ReactionEngine, version: string,
         },
       });
     } finally {
-      if (pending.get(message)?.close !== close) close();
+      if (pending?.close !== close) close();
     }
   }
 
   return {
     deliver,
-    reply(message: FluxerMessage, body: string) {
-      for (const prompt of pending.values()) {
-        const answer = prompt.reply(message, body);
-        if (answer) return answer;
-      }
-    },
-    close: (message: FluxerMessage) => pending.get(message)?.close(),
+    reply: (message: FluxerMessage, body: string) => pending?.reply(message, body),
+    close: () => pending?.close(),
   };
 }
