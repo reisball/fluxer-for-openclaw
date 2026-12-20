@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.1 — 2026-12-19
+## 0.5.1 — 2026-12-20
 
 ### Added
 
@@ -20,6 +20,8 @@
 ### Upgrading
 
 No configuration changes are required from 0.5.0. For earlier versions, follow the [manual migration guide](docs/migration.md).
+
+Existing OpenClaw sessions may retain previous tool definitions after upgrading. If the new Fluxer actions are unavailable, start a new session with `/new`.
 
 ## 0.5.0 — 2026-12-19
 
