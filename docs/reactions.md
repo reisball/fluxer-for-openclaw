@@ -2,7 +2,7 @@
 
 [Documentation](README.md)
 
-[Agent questions](#agent-questions) · [Automatic reactions](#automatic-reactions) · [React to a community message](#react-to-a-community-message) · [Command menus](commands.md#reaction-menus)
+[Agent questions](#agent-questions) · [Automatic reactions](#automatic-reactions) · [React to a community message](#react-to-a-community-message) · [Command menus](commands.md#reaction-menus) · [Approval reactions](approvals.md#which-requests-support-reactions)
 
 ## Agent questions
 
@@ -12,7 +12,9 @@ Only the person who started the turn can answer in that conversation. A selectio
 
 If a number is missing, use Fluxer’s **Reply** on the question and type the option number. For multiple questions, multiple selections or a custom answer, reply to the prompt following its text instructions. In communities, check **Read Message History** and **Add Reactions** if the bot cannot attach the numbers.
 
-Ordinary numbered lists stay plain text. [Command menus](commands.md#reaction-menus) and [exec approvals](approvals.md) keep their own permissions.
+Ordinary numbered lists stay plain text. [Command menus](commands.md#reaction-menus) and [approval requests](approvals.md#respond-to-a-request) have separate permission checks. Numbered reactions cannot approve a request.
+
+For exec, plugin and OpenClaw system change requests, use only the reactions listed on the original prompt. A click submits a decision immediately. Wait for confirmation. System changes allow one-time approval or denial, never permanent approval.
 
 ## Automatic reactions
 

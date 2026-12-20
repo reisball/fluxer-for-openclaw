@@ -5,7 +5,7 @@
 ## Which requests support reactions?
 
 - **Exec:** forwarded session requests on OpenClaw 2026.12.7 or later. See the example below.
-- **Plugin:** forwarded session requests on the same hosts. Configure `approvals.plugin` separately from `approvals.exec` if you want plugin forwarding. Only the decisions offered by OpenClaw are shown. A channel that cannot enforce a configured scoped reviewer policy may not receive the prompt.
+- **Plugin:** forwarded session requests on the same hosts. [Configure plugin forwarding](#plugin-approvals) separately from `approvals.exec`. Only the decisions offered by OpenClaw are shown. A channel that cannot enforce a configured scoped reviewer policy may not receive the prompt.
 - **OpenClaw changes (system agent):** on hosts with native system approval routing, the original active conversation can show 👍 for one change and 👎 to deny. Permanent approval is not available. This uses the native system route, not the exec forwarding switch. A decision and successful application of a change are different events.
 
 The original conversation may be a community channel or one-to-one DM. The channel does not add decision reactions to arbitrary forwarded copies. The controls need a matching live account, conversation and human turn. If there is no legend, use the commands offered on the request or review it in OpenClaw. If the bot cannot add a listed emoji, add that reaction manually. The text route remains available.
@@ -37,9 +37,27 @@ OpenClaw sends the command and available decisions as a text message. If a progr
 
 Everyone who can read the destination can see the forwarded command and its details. Use a trusted room or a one-to-one DM. The session filter matches session keys by substring. Preserve any other forwarding routes and owner grants you already use.
 
+## Plugin approvals
+
+To forward plugin requests to the chat where they started, merge the following into the **top level** of your OpenClaw configuration. Keep any existing `approvals.exec` settings. The example uses one trusted Fluxer channel. Replace the sample session key with the key for your own channel or one-to-one DM. The filter matches substrings, not exact IDs.
+
+```json openclaw
+{
+  "approvals": {
+    "plugin": {
+      "enabled": true,
+      "mode": "session",
+      "sessionFilter": ["agent:main:fluxer-for-openclaw:channel:lab-456789012345678901"]
+    }
+  }
+}
+```
+
+Forwarding does not grant permission to decide. The [command and owner grants](commands.md) still apply. Enabling plugin forwarding does not enable exec forwarding or control OpenClaw system change requests.
+
 ## Respond to a request
 
-Read the command, warnings and expiry in the original conversation. On OpenClaw 2026.12.7 or later, a forwarded prompt from an active community or one-to-one DM turn can include a reaction legend. Click a listed reaction **on that message** (the last part of a long prompt). The click submits the decision immediately. Use only a choice listed on that prompt:
+Read the requested action, warnings and expiry in the original conversation. On OpenClaw 2026.12.7 or later, a forwarded prompt from an active community or one-to-one DM turn can include a reaction legend. Click a listed reaction **on that message** (the last part of a long prompt). The click submits the decision immediately. Use only a choice listed on that prompt:
 
 - 👍 **Allow Once** — approve this request only.
 - ♾️ **Allow Always** — persist the grant. Use this only if you intend to allow future matches.

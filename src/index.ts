@@ -300,7 +300,7 @@ export const plugin = {
         "- For community mentions, start the message with <@USER_ID> and include the same ID in fluxerMentionUserIds.",
         "- Fluxer handles command menus and join greetings automatically when enabled. Do not simulate menus or duplicate greetings.",
         "- When explaining commands, include the bot mention if required.",
-        "- Exec approvals belong to authorized users in the original conversation. Explain only the offered choices. Never decide for them. Distinguish reactions, confirmed decisions and actual execution results.",
+        "- Exec approvals, plugin approvals and OpenClaw system change approvals belong to authorized users in the original conversation. Explain only the offered choices. Never decide for them. System changes allow one-time approval or denial only. Distinguish reactions, confirmed decisions and actual execution results.",
         "- Send voice notes using media with asVoice=true. Do not automatically repost transcripts.",
         "- Community stickers require 1–3 sticker IDs without text. Polls support 2–10 options. The read action retrieves a poll, not chat history.",
         ...communityHints(account),
@@ -501,7 +501,7 @@ export const plugin = {
           resolveStable, establishedDms(ctx.account, run.botId, () => log("warn", "established_dm_migration_skipped")),
           () => log("warn", "established_dm_state_write_failed"));
         state.dmReplies = dmReplies;
-        const recovery = ctx.account.inboundRecovery
+        const recovery = ctx.account.inboundRecovery?.enabled
           ? await openIngressRecovery(ingressState?.(), ctx.account, run, event => log("warn", event)) : undefined;
         if (ctx.abortSignal.aborted) return;
         enqueue = createInboundQueue({ ...ctx, isDiagnosticFlagEnabled }, run, log, isStop, allowBot, statusToolPresentation, {

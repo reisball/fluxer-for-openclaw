@@ -1387,3 +1387,30 @@ test("settling an admitted queue card removes only its own active draft", async 
   await b.close();
   assert.deepEqual(b.operations.map(op => op.method), ["POST", "DELETE"]);
 });
+
+for (const toolStatusIcons of [false, true]) {
+  test(`one blank line separates activity from the plan (tool icons: ${toolStatusIcons})`, async t => {
+    const tick = mockClock(t);
+    const card = fixture({ behavior: {
+      streaming: { mode: "progress", progress: { toolProgress: true, maxLines: 8 } },
+      fluxer: { toolStatusIcons, status: { mode: "list" } },
+    } });
+    card.start();
+    card.tool("exec", "completed");
+    await setImmediate();
+    const before = card.operations.at(-1)!.text!;
+    assert.match(before, /Exec[^\n]*$/);
+    tick(1300);
+    card.options.onPlanUpdate({ steps: [
+      { step: "Check", status: "in_progress" }, { step: "Compare", status: "pending" },
+    ] });
+    await setImmediate();
+    const withPlan = card.operations.at(-1)!.text!;
+    assert.equal(withPlan, before + "\n\n▸ Check\n▢ Compare");
+    tick(1300);
+    card.options.onPlanUpdate({ steps: [] });
+    await setImmediate();
+    assert.equal(card.operations.at(-1)!.text, before);
+    await card.close();
+  });
+}

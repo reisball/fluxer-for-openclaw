@@ -23,8 +23,18 @@ type Pass = {
   committed?: { message: FluxerMessage; binding: string };
 };
 
-const retention = {
-  pendingTtlMs: 15 * 60_000, pendingMaxEntries: 32,
+export function resolveRecovery(value: unknown = {}) {
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      Object.keys(value).some(key => !["enabled", "maxAgeMinutes", "maxEntries"].includes(key))) return;
+  const { enabled = false, maxAgeMinutes = 15, maxEntries = 32 } = value as Record<string, unknown>;
+  if (typeof enabled !== "boolean" ||
+      typeof maxAgeMinutes !== "number" || !Number.isSafeInteger(maxAgeMinutes * 60_000) ||
+      !Number.isInteger(maxAgeMinutes) || maxAgeMinutes < 0 ||
+      typeof maxEntries !== "number" || !Number.isSafeInteger(maxEntries) || maxEntries < 0) return;
+  return { enabled, maxAgeMinutes, maxEntries };
+}
+
+const terminalRetention = {
   completedTtlMs: 24 * 60 * 60_000, completedMaxEntries: 2048,
   failedTtlMs: 15 * 60_000, failedMaxEntries: 32,
 };
@@ -51,6 +61,10 @@ export async function openIngressRecovery(state: IngressState | undefined, accou
   const { signal, botId } = transport;
   const identity = hash([account.accountId, new URL(account.origin).origin, botId]);
   if (!state) throw new Error("Missing Fluxer ingress runtime");
+  if (!account.inboundRecovery?.enabled) throw new Error("Missing Fluxer recovery opt-in");
+  const { maxAgeMinutes, maxEntries } = account.inboundRecovery;
+  const maxAgeMs = maxAgeMinutes * 60_000;
+  const startedAt = Date.now();
   const queue = state.openChannelIngressQueue<Envelope>({ accountId: account.accountId });
   if (!queue.enqueueAuthorized) throw new Error("Fluxer requires guarded ingress");
   let pass: Pass | undefined;
@@ -61,9 +75,12 @@ export async function openIngressRecovery(state: IngressState | undefined, accou
         !id(row.id) || !id(p.channelId) || !id(p.senderId) || (p.guildId !== undefined && !id(p.guildId)) ||
         typeof p.digest !== "string" || !/^[0-9a-f]{64}$/.test(p.digest) ||
         typeof p.binding !== "string" || !/^[0-9a-f]{64}$/.test(p.binding) ||
-        !Number.isFinite(row.receivedAt) || Date.now() - row.receivedAt >= retention.pendingTtlMs) return;
+        !Number.isFinite(row.receivedAt)) return;
     let message = current.live;
     if (!message) {
+      // SDK pruning uses last update, not receipt. Freeze eligibility at startup:
+      // waiting behind an earlier turn cannot age a recovered message out.
+      if (maxAgeMs && startedAt - row.receivedAt >= maxAgeMs) return;
       // ID-only preflight, never a dispatchable reconstruction of the text.
       const allowed = await current.mayRead({
         id: row.id, channelId: p.channelId, ...(p.guildId ? { guildId: p.guildId } : { scope: "direct" }),
@@ -109,7 +126,12 @@ export async function openIngressRecovery(state: IngressState | undefined, accou
   try {
     signal.throwIfAborted();
     await drain.recoverStaleClaims();
-    await queue.prune(retention);
+    // Zero disables a limit; passing zero to the SDK would delete all pending rows.
+    await queue.prune({
+      ...terminalRetention,
+      ...(maxAgeMs ? { pendingTtlMs: maxAgeMs } : {}),
+      ...(maxEntries ? { pendingMaxEntries: maxEntries } : {}),
+    });
     pending = await queue.listPending({ limit: "all", orderBy: "received" });
     signal.throwIfAborted();
   } catch (error) {
@@ -118,12 +140,13 @@ export async function openIngressRecovery(state: IngressState | undefined, accou
     throw error;
   }
 
-  let receivedAt = Math.max(0, ...pending.map(row => row.receivedAt));
+  const byId = new Map(pending.map(row => [row.id, row.payload]));
+  let receivedAt = pending.reduce((last, row) => Math.max(last, row.receivedAt), 0);
   return {
     pending: pending.map(row => row.id),
     // ID-only routing hint for scheduling. Never authorize or dispatch it.
     routingHint(messageId: string): FluxerMessage | undefined {
-      const p = pending.find(row => row.id === messageId)?.payload;
+      const p = byId.get(messageId);
       if (!p || !id(p.channelId) || !id(p.senderId) || (p.guildId !== undefined && !id(p.guildId))) return;
       return {
         id: messageId, channelId: p.channelId, ...(p.guildId ? { guildId: p.guildId } : { scope: "direct" }),
@@ -149,15 +172,14 @@ export async function openIngressRecovery(state: IngressState | undefined, accou
     },
     // Called serially by the account dispatch queue. Never let a turn
     // exception reach the SDK retry policy after irreversible dequeue.
-    async take(id: string, mayRead: MayRead, waiting: ReadonlySet<string>, message?: FluxerMessage) {
+    async take(id: string, mayRead: MayRead, message?: FluxerMessage) {
       signal.throwIfAborted();
       const current: Pass = { id, mayRead, live: message };
       pass = current;
       try {
         if ((await drain.drainOnce()).started) await drain.waitForIdle();
         else if (!signal.aborted) warn("ingress_slot_unavailable");
-        const protectIds = [...waiting].filter(other => other !== id);
-        await queue.prune({ ...retention, protectIds }).catch(() => warn("ingress_prune_failed"));
+        await queue.prune(terminalRetention).catch(() => warn("ingress_prune_failed"));
         return current.committed;
       } finally {
         pass = undefined;

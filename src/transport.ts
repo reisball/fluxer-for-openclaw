@@ -226,6 +226,13 @@ function wireUser(value: unknown) {
   return { id: user.id, bot: user.bot === true, name: user.global_name ?? user.username };
 }
 
+// Only native gateway posts and freshly fetched recovery posts pass this
+// boundary. A reaction, live transcript or copied message is not a new post.
+const nativeAuthors = new WeakMap<FluxerMessage, string>();
+export function hasNativeHumanAuthor(message: FluxerMessage) {
+  return message.senderIsBot === false && nativeAuthors.get(message) === message.senderId;
+}
+
 function normalizeMessage(
   value: unknown, voiceEndpoints: VoiceEndpoints, inboundAttachmentLimits?: AttachmentLimits, includeReplyContext?: boolean,
 ): FluxerMessage | undefined {
@@ -289,7 +296,7 @@ function normalizeMessage(
   const inboundAttachments = voice ? undefined : normalizeAttachments(
     data.attachments, voiceEndpoints.mediaOrigins, data.channel_id, inboundAttachmentLimits,
   );
-  return {
+  const message: FluxerMessage = {
     id: data.id, ...(direct ? { scope: "direct" } : { guildId }), channelId: data.channel_id,
     senderId: author.id, ...(senderName ? { senderName } : {}), senderIsBot: author.bot,
     ...(stickers.length ? { stickers } : {}),
@@ -301,6 +308,8 @@ function normalizeMessage(
       inboundAttachments.failures.size || inboundAttachments.limitViolation) ? { inboundAttachments } : {}),
     ...(voice ? { voiceMessage: attachment ? { attachment } : {} } : {}),
   };
+  if (!author.bot) nativeAuthors.set(message, author.id);
+  return message;
 }
 
 function endpoint(value: unknown, protocol: "https:" | "wss:") {

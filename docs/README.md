@@ -15,7 +15,7 @@ Start with [one bot in one channel](setup.md). Upgrading from any version before
 - [Community join greetings](behavior.md#community-join-greetings) — Send a shared welcome or separate channel and DM messages.
 - [Live status cards](live-status-cards.md) — Answer previews, plans, tool activity and summaries.
 - [Commands and menus](commands.md) — Command grants, session commands and optional reaction menus in channels and DMs.
-- [Approval requests](approvals.md) — Request forwarding and replies with `/approve`.
+- [Approval requests](approvals.md) — Forward exec and plugin requests. Respond to supported requests with reactions or `/approve`.
 
 ## Messages and media
 

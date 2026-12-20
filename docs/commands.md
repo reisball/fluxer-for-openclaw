@@ -22,6 +22,12 @@ This grants OpenClaw command access beyond the menus. Community and DM allowlist
 
 Use the configured account ID in qualified grants, never `default`. The same grant format applies to the global `commands.allowFrom["*"]` fallback. A list entry of `"*"` authorizes every otherwise eligible human in scope. Owner checks also apply to ordinary messages. Keep raw IDs for pairing and DM access.
 
+## Sender verification and Gateway permissions
+
+For accounts on one Fluxer origin, the plugin passes the human author's stable ID from a native community post or DM to OpenClaw's channel ingress. The evidence belongs to that message, account and route. Bot posts, reaction-generated commands and live microphone events do not carry this proof. With multiple configured origins the plugin keeps qualified command identities and does not attest bare sender IDs.
+
+This does **not** grant operator access. OpenClaw 2026.12.16 binds verified channel identities to Gateway permissions only for bundled channels or installations it recognizes as trusted official plugins. An ordinary third-party installation can therefore support owner-only commands but still refuse operator actions. On a trusted installation, review explicit owner grants before upgrading: a verified owner can receive Gateway administrative permissions. See [OpenClaw channel identity links](https://docs.openclaw.ai/concepts/user-model#channel-identity-links).
+
 ## Voice channel and browser sharing
 
 > **Experimental:** This applies to voice calls, screen sharing, live microphone input and [spoken replies in the call](media.md#replies-to-live-speech), not ordinary voice notes.
