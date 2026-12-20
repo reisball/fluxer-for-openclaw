@@ -267,8 +267,8 @@ function start(accountId, accountConfig = cfg, check = checkDm, expectedId = "10
             assert.equal(input.ctxPayload.MessageSid, expectedId, "only the admitted event may dispatch");
             return await dispatchChannelInboundTurn({
               ...input,
-              dispatchReplyFromConfig: async ({ dispatcher }) => {
-                await check(input);
+              dispatchReplyFromConfig: async ({ dispatcher, replyOptions }) => {
+                await check(input, replyOptions);
                 const queuedFinal = dispatcher.sendFinalReply({ text: "Automatic DM reply" });
                 return { queuedFinal, counts: dispatcher.getQueuedCounts() };
               },
@@ -290,7 +290,8 @@ function start(accountId, accountConfig = cfg, check = checkDm, expectedId = "10
 function postsSince(count) {
   return posts.slice(count).map(p => [p.accountId, p.target, p.fields.content, p.fields.message_reference?.message_id]);
 }
-async function checkDm(input) {
+async function checkDm(input, options) {
+  assert.equal(options?.queuedOriginReply, undefined, "DM off has no queued target");
   const p = input.ctxPayload;
   assert.equal(p.ChatType, "direct");
   assert.equal(p.NativeChannelId, "22");
@@ -794,7 +795,8 @@ setActivePluginRegistry(registry, "fluxer-bot-dm-fixture");
 done = false;
 const botTarget = { cfg: botCfg, accountId: "beta", to: channel + ":22" };
 let botProof;
-const botRun = start("beta", botCfg, async ({ ctxPayload: p }) => {
+const botRun = start("beta", botCfg, async ({ ctxPayload: p }, options) => {
+  assert.deepEqual(options.queuedOriginReply, { source: "implicit", replyToId: "101", mode: "all" });
   assert.equal(p.CommandInterpretationSuppressed, true);
   assert.equal(p.ReplyToMode, "all", "account DM override wins over shared off");
   const toolContext = { ...buildThreadingToolContext({ config: botCfg, sessionCtx: p }), currentChatType: p.ChatType };
@@ -931,8 +933,22 @@ for (const [index, [base, override]] of [
   done = false;
   const id = String(301 + index);
   const expected = override ?? base;
-  const run = start("alpha", config, async ({ ctxPayload: p }) => {
+  const run = start("alpha", config, async ({ ctxPayload: p }, options) => {
     assert.equal(p.ChatType, "channel");
+    // Use the source-owned target that reached Core, not a prefilled payload.
+    assert.deepEqual(options?.queuedOriginReply, expected === "off" ? undefined :
+      { source: "implicit", replyToId: id, mode: expected ?? "all" });
+    if (finalRouting) {
+      const routeReply = await bind("route-reply", "routeReply");
+      const count = posts.length;
+      const routed = await routeReply({
+        cfg: config, channel, accountId: p.AccountId, agentId: "fixture", sessionKey: p.SessionKey,
+        to: channel + ":20", currentMessageId: id, replyKind: "final", mirror: false,
+        payload: { text: "Queued answer" }, implicitReply: options?.queuedOriginReply,
+      });
+      assert.equal(routed.delivered, true, routed.error);
+      assert.deepEqual(postsSince(count), [["alpha", "20", "Queued answer", expected === "off" ? undefined : id]]);
+    }
     // A continuation can lack the turn's resolved scope. Core's account
     // resolver gets a chat type but no guild/channel metadata.
     assert.equal(resolveReplyToMode(config, channel, p.AccountId, "channel"), base ?? "all");

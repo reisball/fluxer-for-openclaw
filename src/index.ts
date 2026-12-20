@@ -341,7 +341,7 @@ export const plugin = {
     },
     resolveReplyTransport({ replyToId, replyToIsExplicit, currentMessageId }) {
       // Leave explicit targets to the normal validation path.
-      // Core can still attach the current ID after this hook for queued sends.
+      // Core applies deferred implicit targets after this hook.
       const anchor = replyToId ?? currentMessageId;
       return replyToIsExplicit === false && anchor != null && !isId(anchor) ? { replyToId: null } : null;
     },
