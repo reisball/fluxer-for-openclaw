@@ -1,4 +1,4 @@
-import { bindingDigest, plainText, type IngressRecovery } from "./ingress-recovery.ts";
+import { bindingDigest, plainText, resolveRecovery, type IngressRecovery } from "./ingress-recovery.ts";
 import type { VoiceCallConfig } from "./share-tool.ts";
 import { interruptionSettings, SpeechDecision } from "./live-floor.ts";
 import { liveWav } from "./live-output.ts";
@@ -354,7 +354,7 @@ export function resolveAccount(cfg: any, _env = process.env, id = defaultAccount
     dmPolicy: dm?.policy === undefined ? "disabled" : dm.policy,
     allowFrom: dm?.allowFrom === undefined ? [] : dm.allowFrom,
     outboundDmRecipients: (dm?.outboundRecipients === undefined ? [] : dm.outboundRecipients) as string[],
-    inboundRecovery: raw?.inboundRecovery === undefined ? false : raw.inboundRecovery as boolean,
+    inboundRecovery: resolveRecovery(raw?.inboundRecovery),
     presence: raw?.presence as FluxerPresence | undefined,
     voiceCall: raw?.voiceCall as VoiceCallConfig | undefined,
     directory: { channels: raw?.directory?.channels === true, dms: raw?.directory?.dms === true },
@@ -421,7 +421,7 @@ export function configurationError(account: Account) {
       (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId))) {
     return errors.agentId.message;
   }
-  if (typeof account.inboundRecovery !== "boolean") return errors.inboundRecovery.message;
+  if (!account.inboundRecovery) return errors.inboundRecovery.message;
   if (account.presence !== undefined && !validPresence(account.presence)) return errors.presence.message;
   if (typeof account.linkPreview !== "boolean") return errors.linkPreview.message;
   if (account.replyToMode !== undefined && !["off", "first", "all"].includes(account.replyToMode)) {
@@ -821,7 +821,7 @@ export function createInboundQueue(
     // Recheck with the SDK before media or dispatch; only admission can issue a challenge.
     const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg, approval || binding !== undefined);
     if (!current || (approval && current.cfg.commands?.text === false)) return;
-    if (binding !== undefined && !current.account.inboundRecovery) return;
+    if (binding !== undefined && !current.account.inboundRecovery?.enabled) return;
     const direct = message.scope === "direct"
       ? await prepareDirectIngress(current, transport, message, log, { issuePairingChallenge: false })
       : undefined;
@@ -846,7 +846,7 @@ export function createInboundQueue(
   }
   async function mayRead(message: FluxerMessage, binding: string, abortSignal: AbortSignal) {
     const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg, true);
-    if (!current?.account.inboundRecovery || abortSignal.aborted) return false;
+    if (!current?.account.inboundRecovery?.enabled || abortSignal.aborted) return false;
     const { account } = current;
     if (message.scope === "direct" ? account.dmPolicy === "disabled" :
       !acceptsCommunity(account, message.guildId) || !acceptsChannel(account, message.channelId) ||
@@ -863,7 +863,7 @@ export function createInboundQueue(
     const { message, cfg, body } = slot;
     if (!message || !cfg || !body || !plainText(message)) return "volatile";
     const current = inboundSnapshotContext(ctx, cfg, true);
-    if (!current?.account.inboundRecovery || transport.signal.aborted) return "skip";
+    if (!current?.account.inboundRecovery?.enabled || transport.signal.aborted) return "skip";
     const route = await resolveInboundRoute(current, resolveInboundPeer(message), message, log);
     if (!route) return "skip";
     if (!await ordinary(message, cfg, body, route)) return "volatile";
@@ -876,7 +876,6 @@ export function createInboundQueue(
   // a previous turn or storage write while registering an unrelated chat.
   let registering = Promise.resolve();
   let taking = Promise.resolve();
-  const waitingForClaim = new Set<string>();
   const dispatch = createQueue<Slot>(transport.signal, async (slot, diagnostic) => {
     const registration = registering.then(async () => {
       const message = slot.message ?? slot.restored;
@@ -897,10 +896,9 @@ export function createInboundQueue(
           if (recovery && (!slot.message || mode === "persistent")) {
             // One shared SDK drain: never overlap its passes. Complete a
             // claim only when this conversation can actually start the turn.
-            const claim = taking.then(() => recovery.take(slot.id, mayRead, waitingForClaim, slot.message));
+            const claim = taking.then(() => recovery.take(slot.id, mayRead, slot.message));
             taking = claim.then(() => {}, () => {});
             const ready = await claim;
-            waitingForClaim.delete(slot.id);
             if (ready && !transport.signal.aborted) await consume(ready.message, diagnostic, false, reserved, ready.binding);
           } else if (slot.message) await consume(slot.message, diagnostic, false, reserved);
         },
@@ -909,16 +907,12 @@ export function createInboundQueue(
     registering = registration.then(() => {}, () => {});
     try { await (await registration)?.completion; }
     finally {
-      waitingForClaim.delete(slot.id);
       // A rejected route or sender may bypass take(). Never let such an
       // admitted clip influence later playbacks on this connection.
       slot.message?.voiceMessage?.live?.discard?.();
     }
   }, log, { mode: "dispatch", onQueued(slot) {
-    if (!recovery) return;
-    // Another conversation can prune while this slot waits behind its key.
-    waitingForClaim.add(slot.id);
-    if (!slot.message) return;
+    if (!recovery || !slot.message) return;
     // Serialize writes in admission order but never wait for an agent turn.
     slot.admission = admissions.then(() => admit(slot, recovery)).catch(() => {
       if (!transport.signal.aborted) log("warn", "ingress_admission_failed");
