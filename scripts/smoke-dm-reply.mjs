@@ -19,6 +19,9 @@ const sdk = name => hostModule("plugin-sdk/" + name + ".js");
 const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8"));
 const bind = await nativeFixture(sdkPath);
 const finalRouting = !["2026.11.12", "2026.12.1", "2026.12.2"].includes(version);
+// Extended Stable 2026.11.33 routes finals but does not consume implicitReply.
+// Keep testing the actual send, source options and explicit references there.
+const routesQueuedOrigin = version !== "2026.11.33";
 const setActivePluginRegistry = await bind("runtime", "setActivePluginRegistry");
 const createEmptyPluginRegistry = await bind("registry-empty", "createEmptyPluginRegistry");
 const runMessageAction = await bind("message-action-runner", "runMessageAction");
@@ -947,7 +950,8 @@ for (const [index, [base, override]] of [
         payload: { text: "Queued answer" }, implicitReply: options?.queuedOriginReply,
       });
       assert.equal(routed.delivered, true, routed.error);
-      assert.deepEqual(postsSince(count), [["alpha", "20", "Queued answer", expected === "off" ? undefined : id]]);
+      const reference = routesQueuedOrigin && expected !== "off" ? id : undefined;
+      assert.deepEqual(postsSince(count), [["alpha", "20", "Queued answer", reference]]);
     }
     // A continuation can lack the turn's resolved scope. Core's account
     // resolver gets a chat type but no guild/channel metadata.
@@ -971,7 +975,8 @@ for (const [index, [base, override]] of [
           ...(deferred && { implicitReply: { mode: "all", replyToId: currentMessageId } }),
         });
         assert.equal(routed.delivered, true, routed.error);
-        assert.deepEqual(postsSince(count), [["alpha", "20", "Routed", currentMessageId === id ? id : undefined]]);
+        const reference = currentMessageId === id && (!deferred || routesQueuedOrigin) ? id : undefined;
+        assert.deepEqual(postsSince(count), [["alpha", "20", "Routed", reference]]);
       }
     }
     for (const anchor of [id, eventId, eventId + ":readmission-1", undefined]) {
