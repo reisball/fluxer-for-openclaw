@@ -1242,8 +1242,8 @@ async function dispatchInboundTurn(
       extra: {
         ...(live ? { FluxerLiveVoice: { startedAt: live.startedAt, durationMs: live.durationMs } } : {}),
         // Let Core plan implicit message-tool replies with the same effective
-        // DM mode as automatic delivery. Explicit reply targets remain intact.
-        ...(live ? { ReplyToMode: "off" } : peer.kind === "direct" && account.replyToMode !== undefined
+        // DM or community mode as automatic delivery. Explicit reply targets remain intact.
+        ...(live ? { ReplyToMode: "off" } : account.replyToMode !== undefined
           ? { ReplyToMode: account.replyToMode } : {}),
         // Keep the platform ID for DM admission and routing. The SDK also uses
         // final SenderId for owner checks, independently of command suppression.

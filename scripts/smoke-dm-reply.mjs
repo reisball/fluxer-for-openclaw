@@ -264,7 +264,7 @@ function start(accountId, accountConfig = cfg, check = checkDm, expectedId = "10
         buildContext: buildChannelInboundEventContext,
         async dispatch(input) {
           try {
-            assert.equal(input.ctxPayload.MessageSid, expectedId, "only the admitted direct event may dispatch");
+            assert.equal(input.ctxPayload.MessageSid, expectedId, "only the admitted event may dispatch");
             return await dispatchChannelInboundTurn({
               ...input,
               dispatchReplyFromConfig: async ({ dispatcher }) => {
@@ -914,3 +914,83 @@ try {
   setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-dm-reset");
 }
 console.log("OpenClaw " + version + " native DM initiation, receiver first reply, scoped transcript routing, and queue/adapter authorization smoke passed (mock Fluxer)");
+
+// Use the real inbound context and native message tool, including Core's fallback
+// when the plugin omits ReplyToMode. Only the Fluxer network is simulated.
+for (const [index, [base, override]] of [
+  ["off"], ["all", "off"], ["off", "first"], ["off", "all"], [undefined],
+].entries()) {
+  const config = structuredClone(cfg);
+  const account = config.channels[channel].accounts.alpha;
+  account.behavior.messages = base ? { replyToMode: base } : {};
+  if (override) account.communities = { "30": { channels: {
+    "20": { behavior: { messages: { replyToMode: override } } },
+  } } };
+  setActivePluginRegistry(registry, "fluxer-community-fixture");
+  setRuntimeConfigSnapshot(config);
+  done = false;
+  const id = String(301 + index);
+  const expected = override ?? base;
+  const run = start("alpha", config, async ({ ctxPayload: p }) => {
+    assert.equal(p.ChatType, "channel");
+    // A continuation can lack the turn's resolved scope. Core's account
+    // resolver gets a chat type but no guild/channel metadata.
+    assert.equal(resolveReplyToMode(config, channel, p.AccountId, "channel"), base ?? "all");
+    assert.equal(resolveReplyToMode(config, channel, p.AccountId, "direct"), "off");
+    for (const anchor of expected === "off" ? [id, "completion-event", undefined] : [id]) {
+      // Model a resumed send with only account policy, or a retained channel override.
+      const turnMode = anchor === id || override ? p.ReplyToMode : undefined;
+      const ReplyToMode = turnMode ?? resolveReplyToMode(config, channel, p.AccountId, p.ChatType);
+      const sessionCtx = { ...p, ReplyToMode, MessageSid: anchor, MessageSidFull: anchor };
+      const context = buildThreadingToolContext({ config, sessionCtx, hasRepliedRef: { value: false } });
+      assert.equal(context.currentMessageId, anchor);
+      const runId = "community-" + id + "-" + anchor;
+      const sessionId = "session-" + runId;
+      const token = mint({ agentId: "fixture", sessionId, sessionKey: p.SessionKey, runId,
+        requesterAccountId: p.AccountId, requesterSenderId: p.SenderId,
+        toolContext: { ...context, currentChatType: p.ChatType } });
+      try {
+        const tool = createOpenClawTools({
+          config, disablePluginTools: true, workspaceDir: stateDir, runId, sessionId,
+          agentSessionKey: p.SessionKey, runSessionKey: p.SessionKey, requesterAgentIdOverride: "fixture",
+          agentChannel: channel, agentAccountId: p.AccountId, agentTo: p.OriginatingTo,
+          currentChannelId: context.currentChannelId, currentMessageId: context.currentMessageId,
+          replyToMode: context.replyToMode, hasRepliedRef: context.hasRepliedRef,
+          currentChatType: p.ChatType, requesterSenderId: p.SenderId, messageActionTurnCapability: token,
+        }).find(tool => tool.name === "message");
+        const send = (message, replyTo) => tool.execute(runId + message, {
+          action: "send", message, ...(replyTo && { replyTo }),
+        });
+        const count = posts.length;
+        await send("Implicit");
+        assert.deepEqual(postsSince(count), [["alpha", "20", "Implicit", expected === "off" ? undefined : id]]);
+        assert.equal(p.ReplyToMode, expected);
+        if (expected === "first" || expected === "all") {
+          await send("Second");
+          assert.deepEqual(postsSince(count + 1), [["alpha", "20", "Second", expected === "first" ? undefined : id]]);
+        }
+        if (expected === "off" && anchor === id) {
+          await send("Explicit", "123");
+          assert.deepEqual(postsSince(count + 1), [["alpha", "20", "Explicit", "123"]]);
+          await assert.rejects(send("Invalid", "invalid-id"), /Invalid Fluxer reply ID/);
+          assert.equal(posts.length, count + 2);
+        }
+      } finally { revoke(token); }
+    }
+  }, id);
+  try {
+    await waitFor(run.connected);
+    sockets.get("alpha").frame({ op: 0, t: "MESSAGE_CREATE", s: Number(id), d: {
+      id, guild_id: "30", channel_id: "20", channel_type: 0, type: 0,
+      author: { id: "40" }, content: "Hello in channel", mentions: [],
+    } });
+    await waitFor(() => done);
+    assert.deepEqual(unexpected, []);
+  } finally {
+    run.abort.abort();
+    await run.task;
+    clearRuntimeConfigSnapshot();
+    setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-community-reset");
+  }
+}
+console.log("Native community message-tool reply modes and account fallback passed (mock Fluxer)");

@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Honor the community channel’s reply mode for implicit message-tool sends instead of adding unwanted reply links or rejecting standalone updates (#321).
 - Show enabled progress cards during required replies delivered by the message tool, including in DMs. Silent turns and answer previews keep their existing behavior (#315).
 
 ## 0.5.1 — 2026-12-20
