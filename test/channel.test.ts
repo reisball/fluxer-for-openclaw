@@ -503,7 +503,7 @@ test("inbound status writes stay bound to their own destination and never block 
             ? mode !== "off" : !toolProgressMessages);
           if (replyOptions.onItemEvent) {
             assert.equal(replyOptions.progressRequiresReply, true);
-            assert.equal(replyOptions.allowProgressCallbacksWhenSourceDeliverySuppressed, undefined);
+            assert.equal(replyOptions.allowProgressCallbacksWhenSourceDeliverySuppressed, mode === "progress" ? true : undefined);
             replyOptions.onPreparedAgentRunStart({ runId: ctxPayload.messageId, transcriptStart: null });
             replyOptions.onItemEvent({ kind: "tool", toolCallId: "reused", name: ctxPayload.messageId, phase: "start", status: "running" });
             await setImmediate();

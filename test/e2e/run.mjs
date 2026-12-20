@@ -9,7 +9,7 @@ import { plan } from "./impact.mjs";
 export const suites = {
   off: ["off"], question: ["question"], media: ["media"],
   smoke: ["echo"],
-  chat: ["echo", "cards", "off", "disabled", "dm", "directMenu", "think", "reasoning", "model", "verbose"],
+  chat: ["echo", "cards", "off", "disabled", "dm", "dmCards", "directMenu", "think", "reasoning", "model", "verbose"],
   preview: ["partial", "block"],
 };
 

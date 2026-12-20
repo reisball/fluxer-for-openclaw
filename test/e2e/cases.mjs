@@ -12,17 +12,17 @@ export function evidence(turn) {
 export function isDM(text, nonce) {
   return text === nonce || (text.startsWith(nonce) && /^\n\n[ \t]+\d{2}:[0-5]\d · 0 calls$/.test(text.slice(nonce.length)));
 }
-async function chat(env, key) {
+async function chat(env, key, activity = key) {
   const c = await client(env, key);
   const nonce = tag();
-  const tools = key === 'off' || key === 'cards';
+  const tools = activity === 'off' || activity === 'cards';
   const prompt = tools ? 'Nutze dreimal nur session_status ohne Details wiederzugeben.' : 'Keine Tools.';
   const turn = await c.send(prompt + ' Antworte nur mit ' + nonce, {
     done: s => tools ? s === nonce || (s.startsWith(nonce) && /^\n\n[ \t]+\d{2}:[0-5]\d · \d+ calls?$/.test(s.slice(nonce.length))) : isDM(s, nonce),
     reload: true
   });
   if (tools)
-    checkCard(key, turn, env.bot.id, nonce);
+    checkCard(activity, turn, env.bot.id, nonce);
   return evidence(turn);
 }
 export class MissingToolEvidence extends Blocked {
@@ -107,6 +107,7 @@ export const cases = {
   off: e => chat(e, "off"),
   disabled: e => menu(e, "off", "verbose"),
   dm: e => chat(e, "dm"),
+  dmCards: e => chat(e, "dm", "cards"),
   directMenu: e => menu(e, "dm", "verbose"),
   ...Object.fromEntries(["think", "reasoning", "model", "verbose"].map(k => [k, e => menu(e, "commands", k)])),
   partial: e => preview(e, "partial"),
