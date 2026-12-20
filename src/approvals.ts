@@ -1,8 +1,10 @@
-import { buildApprovalResolvedReplyPayload, formatApprovalDecisionLabel } from "openclaw/plugin-sdk/approval-runtime";
+import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
+import { systemApprovals, type ApprovalSend } from "./system-approvals.ts";
+import { buildApprovalResolvedReplyPayload, buildPluginApprovalPendingReplyPayload, formatApprovalDecisionLabel } from "openclaw/plugin-sdk/approval-runtime";
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { markImplicitSameChatApprovalAuthorization } from "openclaw/plugin-sdk/approval-auth-runtime";
 import {
-  buildExecApprovalPendingReplyPayload, resolveExecApprovalCommandDisplay, resolveExecApprovalRequestAllowedDecisions,
+  getExecApprovalReplyMetadata, buildExecApprovalPendingReplyPayload, resolveExecApprovalCommandDisplay, resolveExecApprovalRequestAllowedDecisions,
 } from "openclaw/plugin-sdk/approval-reply-runtime";
 import { accountCommandScope, isId, normalizeTarget, resolveChannelAccount } from "./channel.ts";
 import type { createDmReplyAuthority } from "./dm-reply-authority.ts";
@@ -13,7 +15,7 @@ import type { createApprovalReactions } from "./approval-reactions.ts";
 type Capability = NonNullable<ChannelPlugin["approvalCapability"]>;
 type DmReplies = ReturnType<typeof createDmReplyAuthority>;
 
-function matchesOrigin(origin: {
+export function matchesOrigin(origin: {
   turnSourceChannel?: string | null; turnSourceAccountId?: string | null;
   turnSourceTo?: string | null; turnSourceThreadId?: string | number | null;
 }, accountId: string, target: string) {
@@ -21,14 +23,16 @@ function matchesOrigin(origin: {
     origin.turnSourceThreadId == null && normalizeTarget(origin.turnSourceTo) === target;
 }
 
-type ApprovalRun = {
+export type ApprovalRun = {
   reactions?: ReturnType<typeof createApprovalReactions>;
   communityTurns: ReadonlyMap<string, { senderIsBot: boolean; sessionKey: string }>;
 };
 
 export function fluxerApprovals(dmReplies: (id: string) => DmReplies | undefined,
-  lookup?: (id: string) => ApprovalRun | undefined): Capability {
+  lookup?: (id: string) => ApprovalRun | undefined, send?: ApprovalSend): Capability {
+  const system = send && lookup ? systemApprovals(dmReplies, lookup, send) : undefined;
   return {
+    ...system,
     // Core asks once at command admission and again with the actual pending
     // request at resolution. Older hosts lack the conversation binding.
     async authorizeActorActionAsync({ cfg, accountId, senderId, conversationId, request }) {
@@ -59,7 +63,7 @@ export function fluxerApprovals(dmReplies: (id: string) => DmReplies | undefined
         const id = target.accountId;
         if (target.channel !== channel || target.source !== "session" || !id || !isId(to) || target.threadId != null ||
             (resolved.request && !matchesOrigin(resolved.request, id, to))) return null;
-        lookup?.(id)?.reactions?.clear(resolved.id);
+        lookup?.(id)?.reactions?.clear("exec", resolved.id);
         const label = formatApprovalDecisionLabel(resolved.decision);
         return dmReplies(id)?.prepareApprovalResult(resolved.id, to, resolved.request?.sessionKey,
           buildApprovalResolvedReplyPayload({
@@ -95,11 +99,46 @@ export function fluxerApprovals(dmReplies: (id: string) => DmReplies | undefined
           // The SDK text already includes the commands for each offered decision.
           const plain = { ...payload, presentation: undefined };
           return run?.reactions?.prepare(plain, {
-            approvalId: request.id, target: to, sessionKey, direct: !community,
+            kind: "exec", approvalId: request.id, target: to, sessionKey, direct: !community,
             allowedDecisions, expiresAtMs: request.expiresAtMs,
           }) ?? plain;
         };
         return community ? render() : replies.prepareApproval(request.id, to, sessionKey, request.expiresAtMs, render);
+      },
+    }, plugin: {
+      buildPendingPayload({ request, target, nowMs }) {
+        const to = normalizeTarget(target.to);
+        const id = target.accountId;
+        const { sessionKey } = request.request;
+        if (target.channel !== channel || target.source !== "session" || !id || !isId(to) ||
+            target.threadId != null || !sessionKey || !matchesOrigin(request.request, id, to)) return null;
+        const run = lookup?.(id);
+        const turn = run?.communityTurns.get(to);
+        const community = turn && !turn.senderIsBot && turn.sessionKey === sessionKey;
+        const render = (): ReplyPayload => {
+          const payload = buildPluginApprovalPendingReplyPayload({ request, nowMs });
+          const plain = { ...payload, presentation: undefined };
+          const allowedDecisions = getExecApprovalReplyMetadata(payload)?.allowedDecisions;
+          if (!allowedDecisions?.length) return plain;
+          return run?.reactions?.prepare(plain, {
+            kind: "plugin", approvalId: request.id, target: to, sessionKey, direct: !community,
+            allowedDecisions, expiresAtMs: request.expiresAtMs,
+          }) ?? plain;
+        };
+        return community ? render() : dmReplies(id)?.prepareApproval("plugin:" + request.id, to,
+          sessionKey, request.expiresAtMs, render) ?? null;
+      },
+      buildResolvedPayload({ resolved, target }) {
+        const to = normalizeTarget(target.to);
+        const id = target.accountId;
+        if (target.channel !== channel || target.source !== "session" || !id || !isId(to) || target.threadId != null ||
+            (resolved.request && !matchesOrigin(resolved.request, id, to))) return null;
+        lookup?.(id)?.reactions?.clear("plugin", resolved.id);
+        return dmReplies(id)?.prepareApprovalResult("plugin:" + resolved.id, to, resolved.request?.sessionKey,
+          buildApprovalResolvedReplyPayload({
+            approvalId: resolved.id, approvalSlug: resolved.id.slice(0, 8),
+            text: "Plugin approval: " + formatApprovalDecisionLabel(resolved.decision) + ". ID: " + resolved.id,
+          })) ?? null;
       },
     } },
   };

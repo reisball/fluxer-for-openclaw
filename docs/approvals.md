@@ -1,6 +1,18 @@
-# Exec approvals
+# Approval requests
 
 [Documentation](README.md)
+
+## Which requests support reactions?
+
+- **Exec:** forwarded session requests on OpenClaw 2026.12.7 or later. See the example below.
+- **Plugin:** forwarded session requests on the same hosts. Configure `approvals.plugin` separately from `approvals.exec` if you want plugin forwarding. Only the decisions offered by OpenClaw are shown. A channel that cannot enforce a configured scoped reviewer policy may not receive the prompt.
+- **OpenClaw changes (system agent):** on hosts with native system approval routing, the original active conversation can show 👍 for one change and 👎 to deny. Permanent approval is not available. This uses the native system route, not the exec forwarding switch. A decision and successful application of a change are different events.
+
+The original conversation may be a community channel or one-to-one DM. The channel does not add decision reactions to arbitrary forwarded copies. The controls need a matching live account, conversation and human turn. If there is no legend, use the commands offered on the request or review it in OpenClaw. If the bot cannot add a listed emoji, add that reaction manually. The text route remains available.
+
+Adapter tests use simulated Fluxer delivery. The native system route and plugin reaction flow still need live-client confirmation.
+
+## Exec approvals
 
 OpenClaw sends the command and available decisions as a text message. If a progress card is active, it also shows that the turn is waiting. To forward exec requests to their originating session, merge these **top-level** settings into your OpenClaw configuration. Replace the example user ID with the intended command owner. For multiple Fluxer origins, use the qualified IDs in the [command grants table](commands.md).
 
@@ -25,7 +37,7 @@ Everyone who can read the destination can see the forwarded command and its deta
 
 ## Respond to a request
 
-Read the command, warnings and expiry in the original conversation. On OpenClaw 2026.12.7 or later, a forwarded prompt from an active community or one-to-one DM turn can include a reaction legend. Click a listed reaction **on that message** (the last part of a long prompt). The click submits the decision immediately:
+Read the command, warnings and expiry in the original conversation. On OpenClaw 2026.12.7 or later, a forwarded prompt from an active community or one-to-one DM turn can include a reaction legend. Click a listed reaction **on that message** (the last part of a long prompt). The click submits the decision immediately. Use only a choice listed on that prompt:
 
 - 👍 **Allow Once** — approve this request only.
 - ♾️ **Allow Always** — persist the grant. Use this only if you intend to allow future matches.

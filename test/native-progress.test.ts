@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { nativeFixture } from "./fixtures/sdk-bindings.mjs";
+
+let sdkEntry: string | undefined;
+try {
+  sdkEntry = import.meta.resolve("openclaw/plugin-sdk/channel-inbound");
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND") throw error;
+}
+
+test("native progress dispatch keeps cards separate from source reply delivery", {
+  skip: !sdkEntry && !process.env.OPENCLAW_SDK_ROOT && "Requires an installed OpenClaw peer SDK",
+  timeout: 30_000,
+}, async t => {
+  assert.ok(sdkEntry);
+  const stateDir = await mkdtemp(join(tmpdir(), "fluxer-progress-"));
+  const env = {
+    OPENCLAW_STATE_DIR: stateDir,
+    OPENCLAW_CONFIG_PATH: join(stateDir, "openclaw.json"),
+    OPENCLAW_AGENT_DIR: join(stateDir, "agent"),
+  };
+  const oldEnv = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  t.after(async () => {
+    for (const [key, value] of Object.entries(oldEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(stateDir, { recursive: true, force: true });
+  });
+  t.mock.method(globalThis, "fetch", async () => assert.fail("Unexpected network request"));
+
+  const bind = await nativeFixture(fileURLToPath(new URL("../../", sdkEntry)));
+  const setActivePluginRegistry = await bind("runtime", "setActivePluginRegistry");
+  const createEmptyPluginRegistry = await bind("registry-empty", "createEmptyPluginRegistry");
+  const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import("openclaw/plugin-sdk/channel-inbound");
+  const { resolveAgentRoute } = await import("openclaw/plugin-sdk/routing");
+  const { chunkText } = await import("openclaw/plugin-sdk/reply-runtime");
+  const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
+  const { plugin } = await import("../src/index.ts");
+  const { dispatchInbound, resolveAccount } = await import("../src/channel.ts");
+  const channel = plugin.id;
+  const registry = createEmptyPluginRegistry();
+  registry.channels.push({ pluginId: channel, plugin, source: "fluxer-progress-fixture" });
+  setActivePluginRegistry(registry, "fluxer-progress-fixture");
+  t.after(() => {
+    clearRuntimeConfigSnapshot();
+    setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-progress-reset");
+  });
+
+  for (const [index, [scope, delivery, scenario]] of ([
+    ["DM", "automatic", "progress"],
+    ["DM", "message_tool_only", "progress"],
+    ["community", "automatic", "progress"],
+    ["community", "message_tool_only", "progress"],
+    ["DM", "automatic", "off"],
+    ["DM", "message_tool_only", "off"],
+    ["community", "automatic", "off"],
+    ["community", "message_tool_only", "off"],
+    ["DM", "message_tool_only", "partial"],
+    ["DM", "message_tool_only", "block"],
+    ["DM", "message_tool_only", "denied"],
+    ["community", "message_tool_only", "optional"],
+    ["community", "message_tool_only", "ambient"],
+  ] as const).entries()) {
+    await t.test([scope, delivery, scenario].join(" "), async () => {
+      const id = String(101 + index);
+      const direct = scope === "DM";
+      const explicit = delivery === "message_tool_only";
+      const unmentioned = scenario === "ambient" || scenario === "optional";
+      const silent = unmentioned || scenario === "denied";
+      const local = ["off", "partial", "block"].includes(scenario) ? { streaming: { mode: scenario } } : {};
+      const channelId = direct ? "22" : "20";
+      const cfg = {
+        channels: { [channel]: {
+          behavior: {
+            requireMention: false,
+            streaming: { mode: "progress", progress: { toolProgress: true, commentary: true } },
+            statusCard: { summary: { enabled: false } },
+          },
+          dm: { behavior: { messages: { replyToMode: "off" } } },
+          accounts: { fixture: {
+            enabled: true, origin: "https://fixture.fluxer.invalid", token: "fixture-token",
+            access: { communityIds: ["30"] },
+            dm: { policy: "allowlist", allowFrom: ["40"], behavior: local },
+            communities: { "30": { channels: { "20": { behavior: local } } } },
+          } },
+        } },
+        messages: { visibleReplies: explicit ? "message_tool" : "automatic" },
+        ...(scenario === "denied" && { session: { sendPolicy: { default: "deny" } } }),
+        agents: { defaults: { silentReply: { group: "allow" } }, list: [{ id: "fixture", default: true, workspace: stateDir }] },
+        bindings: [{ agentId: "fixture", match: { channel, accountId: "fixture" } }],
+        logging: { file: join(stateDir, "fixture.log") },
+      };
+      await writeFile(env.OPENCLAW_CONFIG_PATH, JSON.stringify(cfg));
+      setRuntimeConfigSnapshot(cfg);
+      const posts: Array<{ target: string; text: string; silent: boolean }> = [];
+      const deletes: string[][] = [];
+      const transport = {
+        botId: "90", signal: new AbortController().signal,
+        async typing() {},
+        async send(target: string, text: string, _reply?: string, options?: { silent?: boolean }) {
+          posts.push({ target, text, silent: !!options?.silent });
+          return String(200 + posts.length);
+        },
+        async deleteMessage(target: string, receipt: string) { deletes.push([target, receipt]); },
+      };
+      const modes: unknown[] = [];
+      let live = 0;
+      await dispatchInbound({
+        cfg, account: resolveAccount(cfg, {}, "fixture"),
+        channelRuntime: {
+          routing: { resolveAgentRoute }, text: { chunkText },
+          inbound: {
+            ingress: { resolveStable: async () => ({ ingress: { admission: "dispatch" } }) },
+            buildContext: buildChannelInboundEventContext,
+            dispatch: (input: Parameters<typeof dispatchChannelInboundTurn>[0]) => dispatchChannelInboundTurn({
+              ...input,
+              ...(scenario === "ambient" && { ctxPayload: { ...input.ctxPayload, InboundEventKind: "room_event" } }),
+              // Only replace generation. Invoke the callbacks Core gives the
+              // resolver, never the unfiltered adapter callbacks on input.
+              async replyResolver(_ctx, options) {
+                modes.push(options?.sourceReplyDeliveryMode);
+                await options?.onPreparedAgentRunStart?.({ runId: id });
+                await options?.onPartialReply?.({ text: "Private reasoning", isReasoning: true });
+                await options?.onItemEvent?.({
+                  itemId: "tool:probe", toolCallId: "probe", kind: "tool", name: "read",
+                  phase: "start", status: "running",
+                });
+                await setImmediate();
+                live = posts.length;
+                // Stand in for a send by the message tool. The resolver's
+                // return value must not also be delivered to this chat.
+                if (silent) return;
+                if (explicit) await transport.send(channelId, "Answer");
+                return { text: explicit ? "Private return" : "Answer" };
+              },
+            }),
+          },
+        },
+      }, transport as unknown as Parameters<typeof dispatchInbound>[1], {
+        id, channelId, senderId: "40", senderIsBot: false,
+        ...(direct ? { scope: "direct" as const, text: "Please reply", mentionedIds: [] }
+          : unmentioned ? { guildId: "30", text: "Background", mentionedIds: [] }
+          : { guildId: "30", text: "<@90> Please reply", mentionedIds: ["90"] }),
+      }, () => {}, undefined, undefined, name => ({ label: name }));
+      assert.deepEqual(modes, [delivery]);
+      assert.deepEqual(posts.filter(p => !p.silent), silent ? [] : [{ target: channelId, text: "Answer", silent: false }]);
+      if (scenario !== "progress") {
+        assert.equal(live, 0);
+        assert.deepEqual(posts.filter(p => p.silent), []);
+        assert.deepEqual(deletes, []);
+        return;
+      }
+      assert.equal(live, 1, "expected a card before the final reply");
+      assert.equal(posts.length, 2);
+      assert.equal(posts[0].target, channelId);
+      assert.doesNotMatch(posts[0].text, /private/i);
+      assert.match(posts[0].text, /read/i);
+      assert.deepEqual(deletes, [[channelId, "201"]]);
+    });
+  }
+});

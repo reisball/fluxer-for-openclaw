@@ -89,6 +89,8 @@ Set `behavior.streaming.mode` to `progress` for one temporary message that OpenC
 
 For example, set `"streaming": { "progress": { "commandText": "raw" } }` in `dm.behavior` to show command text on progress cards in DMs only. Set `"streaming": { "mode": "off" }` in a room's behavior to disable its card and summary.
 
+In DMs and community channels, progress cards can appear when OpenClaw requires a reply, even if the agent must send it with the message tool. The card does not replace that send or enable automatic delivery of the final answer. Optional turns, ambient room events and turns blocked by send policy stay card-free.
+
 OpenClaw formats the card from structured events. Depending on the runtime, it can show plan steps, pending approvals, subagent activity, successful file change statistics and context compaction. Approval prompts remain actionable separately. The final answer arrives normally. Fluxer removes the temporary message at the end of the turn. Short turns may finish before a card appears.
 
 Set `behavior.statusCard.showToolStatusIcons` to `true` to add a status icon to each matching tool row. With `streaming.progress.toolProgress: true`, the card can show rows like these.

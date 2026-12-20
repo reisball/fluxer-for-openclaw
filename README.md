@@ -79,7 +79,7 @@ If OpenClaw asks for capability consent, review the requested capabilities. If y
 
 For an installed plugin, use the guides in its `docs/` directory. You can also [browse the latest guides on GitHub](https://github.com/reisball/fluxer-for-openclaw/tree/main/docs).
 
-See [Live status cards](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/live-status-cards.md), [exec approvals](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/approvals.md), [destination lookup](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/messaging.md#find-a-destination-by-name) and [diagnostics](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/diagnostics.md).
+See [Live status cards](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/live-status-cards.md), [approval requests](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/approvals.md), [destination lookup](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/messaging.md#find-a-destination-by-name) and [diagnostics](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/diagnostics.md).
 
 <a name="build-from-source"></a>
 

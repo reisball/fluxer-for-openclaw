@@ -105,6 +105,9 @@ export function createStatusCard(params: SummaryOptions & {
   const options = {
     suppressDefaultToolProgressMessages: sdk.resolveChannelStreamingSuppressDefaultToolProgressMessages(entry),
     progressRequiresReply: true,
+    // A temporary card can accompany a message-tool reply. Keep answer
+    // previews subject to automatic source delivery.
+    ...(mode === "progress" && { allowProgressCallbacksWhenSourceDeliverySuppressed: true }),
     preserveProgressCallbackStartOrder: true,
     allowToolLifecycleWhenProgressHidden: true,
     commentaryProgressEnabled: commentary,

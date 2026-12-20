@@ -62,7 +62,7 @@ Only rooms for the chosen groups are required.
 | --- | --- |
 | media | Uploads enabled, text files and image understanding available; no extra caption or summary in answers |
 | commands | Mentions, all four reaction menus enabled, verbose already off |
-| dm | Existing one-to-one thread with the bot, verbose menu enabled and verbose already off |
+| dm | Existing one-to-one thread with the bot, verbose menu enabled, verbose already off and the same progress settings as **cards** |
 | cards | `streaming.mode: progress`, `streaming.progress.label: QA Working`, `streaming.progress.toolProgress: true`, no minimal mode, `statusCard.showToolStatusIcons: true` and rolling status rows |
 | off | `streaming.mode: off`, `reactionMenus.enabled: false`, verbose off |
 | partial, block | Corresponding streaming mode, `streaming.preview.toolProgress: true`, linked reply to input, no summary or recap |
@@ -71,7 +71,12 @@ See [streaming](../../docs/live-status-cards.md) for settings. Keep prompts and
 answers in a single message; allow roughly 3,600 characters for previews.
 For **dm**, the client must expose a zstd-stream READY event identifying
 the sole recipient. Unsupported formats block the run before sending.
-For **cards**, require a visible 📊 ✅ Session Status tool row; missing completion evidence blocks this check.
+For **cards** and **dmCards**, require a visible 📊 ✅ Session Status tool row;
+missing completion evidence blocks the check. Both request three calls, then
+check that only the input and one answer remain before and after reload.
+For a delivery-mode comparison, run chat with the same bot and runtime under
+both automatic and message-tool-only delivery. Verify the effective mode for
+each turn separately; the browser cannot determine who sent the final reply.
 For **off**, neither the absence of a card nor a total call count proves
 successful session_status activity. Confirm that separately for the turn.
 This check stays BLOCKED even if later menu checks pass. A blocked or failed
@@ -119,7 +124,7 @@ Run outside CI. No automatic retries. Check the last delivery and drafts
 before repeating interrupted checks.
 
 - **smoke**: unique mention and one matching answer surviving reload.
-- **chat**: smoke, temporary card, card and menu suppression, DM echo,
+- **chat**: smoke, temporary card, card and menu suppression, DM echo and temporary DM card,
   think/reasoning/model/verbose menus and confirmation of the already-off
   verbose choice in channel and DM.
 - **preview**: partial and block modes. Requires tool activity, linked reply,

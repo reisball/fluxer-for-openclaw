@@ -32,11 +32,21 @@ Configure **every bot** under `channels.fluxer-for-openclaw.accounts.<id>`. Cred
 | `accounts` | Optional, root only | Map account IDs to complete bot configurations. Account and agent IDs use 1–64 lowercase letters, digits, underscores or hyphens, starting with a letter or digit. The account names `default`, `constructor` and `prototype` are reserved. |
 | `token` | Required for every enabled bot | Prefer a SecretRef with `source` (`env`, `file`, `exec` or `store`), `provider` and `id`. A nonblank string is also accepted. Use distinct tokens on the same origin. There is no automatic environment fallback. |
 | `logLevel` | `info` | Choose `debug`, `info`, `warn` or `error`. [Delivery tracing](diagnostics.md#trace-a-missing-reply) is separately opt-in. |
+| [`inboundRecovery`](#recover-waiting-text-after-a-restart) | `false` | Keep references to waiting human text in OpenClaw state for restart recovery. |
 | [`presence`](#public-bot-presence) | Unset | Default availability and optional public activity for this bot only. |
 | `behavior` | Unset | Chat behavior for every conversation of this bot. At the root, it supplies the shared default for all bots. See [Inherit chat behavior](behavior.md). |
 | `communities` | Unset | Behavior overrides keyed by community ID, with optional channel type, category and channel levels. Grants no access. |
 
 To extend the [setup example](setup.md), add IDs to `access.channelIds`. Review [community access](access-control.md) and [DM policy](direct-messages.md#incoming-dms) separately.
+
+## Recover waiting text after a restart
+
+Set `"inboundRecovery": true` on a named account and restart it. Leave it off for the normal memory-only queue. Use one running gateway per account, persistent OpenClaw state and a bot that can read message history. No extra service or plugin database is needed.
+
+- **What can return?** Admitted, bound human text in community channels and one-to-one DMs. Replies (including question answers), bot messages, stops, approvals, commands, stickers, attachments and voice stay outside recovery. To avoid interpreting replayed text as a command, text containing a slash or starting with `!` also stays in memory.
+- **When is it protected?** Only after OpenClaw commits the guarded enqueue. Missed events, startup buffering, admission, queue overflow and interrupted writes are not guaranteed. On startup the SDK drain recovers eligible abandoned claims. The plugin reads waiting messages again from Fluxer, checks the bot, origin, sender, destination, text and mention, and uses current access, pairing and binding checks. It does not issue a pairing challenge during replay. Changed agent or session, revoked access, edits, missing history or a failed lookup can drop the message.
+- **When does protection end?** The plugin confirms completion of the exact claim **before** starting the turn, not after sending a reply. This deliberately favors losing a turn over repeating its effects. A crash in that gap, an ambiguous completion, or a later dispatch error can lose work. No automatic replay of a started turn, no guarantee of exactly-once processing and no outbound recovery. A failed reservation does not stall later messages. An earlier pending message may be recovered on a later restart, out of order. If SDK storage is unavailable there is no fallback dispatch for a failed durable admission.
+- **What remains on disk?** Account-scoped message, channel, community and sender IDs, timestamps, queue bookkeeping and hashes for identity, binding and message verification. No message bodies, names, credentials or media URLs in these records. Hashes are not encryption. The plugin requests pruning at startup and after drain passes: 15 minutes or 32 entries for pending and failed records separately; 24 hours or 2,048 completed markers for duplicate detection. During a run the SDK excludes IDs still waiting for their turn from pruning, so a busy chat can temporarily exceed 32 stored entries. The age check at dispatch still applies. Startup pruning has no such exclusion: older overflow may be lost on restart. Claims have their own SDK lifecycle. This is not secure erasure or background cleanup while disabled. Re-enabling can recover still-eligible records. After marker removal or state loss a repeated gateway event can run again.
 
 ## Public bot presence
 

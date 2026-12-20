@@ -1,8 +1,10 @@
+import { bindingDigest, plainText, type IngressRecovery } from "./ingress-recovery.ts";
 import type { VoiceCallConfig } from "./share-tool.ts";
 import { interruptionSettings, SpeechDecision } from "./live-floor.ts";
 import { liveWav } from "./live-output.ts";
 import { leaveNotice } from "./leave-notice.ts";
 import { InboundDiagnostic, failureReason, type FailureFields, type FailureReason } from "./inbound-diagnostics.ts";
+import { createDeliveryObservations } from "./delivery-observations.ts";
 import { prepareMessageReactions } from "./message-reactions.ts";
 import type { createQuestionReactions } from "./question-reactions.ts";
 import { behaviorCommunity, behaviorOverrides, mergeBehavior, type BehaviorConfig, type ChannelMetadata, type TranscriptStyle } from "./behavior.ts";
@@ -352,6 +354,7 @@ export function resolveAccount(cfg: any, _env = process.env, id = defaultAccount
     dmPolicy: dm?.policy === undefined ? "disabled" : dm.policy,
     allowFrom: dm?.allowFrom === undefined ? [] : dm.allowFrom,
     outboundDmRecipients: (dm?.outboundRecipients === undefined ? [] : dm.outboundRecipients) as string[],
+    inboundRecovery: raw?.inboundRecovery === undefined ? false : raw.inboundRecovery as boolean,
     presence: raw?.presence as FluxerPresence | undefined,
     voiceCall: raw?.voiceCall as VoiceCallConfig | undefined,
     directory: { channels: raw?.directory?.channels === true, dms: raw?.directory?.dms === true },
@@ -418,6 +421,7 @@ export function configurationError(account: Account) {
       (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId))) {
     return errors.agentId.message;
   }
+  if (typeof account.inboundRecovery !== "boolean") return errors.inboundRecovery.message;
   if (account.presence !== undefined && !validPresence(account.presence)) return errors.presence.message;
   if (typeof account.linkPreview !== "boolean") return errors.linkPreview.message;
   if (account.replyToMode !== undefined && !["off", "first", "all"].includes(account.replyToMode)) {
@@ -534,8 +538,8 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
   signal: AbortSignal,
   consume: (message: T, diagnostic: InboundDiagnostic) => Promise<void | "retry">,
   report: (level: "warn" | "error", event: string, details?: FailureFields) => void,
-  { rememberDropped = false, mode = "serial" }: {
-    rememberDropped?: boolean; mode?: "serial" | "control" | "dispatch";
+  { rememberDropped = false, mode = "serial", onQueued }: {
+    rememberDropped?: boolean; onQueued?: (message: T) => void; mode?: "serial" | "control" | "dispatch";
   } = {},
 ) {
   const waiting: T[] = [];
@@ -572,6 +576,7 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
       report("warn", "inbound_queue_full");
       return "full";
     }
+    onQueued?.(message);
     remember(message.id);
     if (mode !== "serial" || !running.size) void run(message);
     else waiting.push(message);
@@ -785,6 +790,7 @@ export function createInboundQueue(
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
   commands?: FluxerCommandIngress,
   transcriber?: VoiceTranscriber,
+  recovery?: IngressRecovery,
 ) {
   // Only an active turn from this bot and native conversation is a stop target.
   // Explicit DM scopes or identity links can still share a session key.
@@ -802,15 +808,16 @@ export function createInboundQueue(
     reading.add(read);
     void read.then(() => reading.delete(read));
   };
-  async function consume(message: FluxerMessage, diagnostic: InboundDiagnostic, approval = false, reserved?: TurnReservation) {
+  async function consume(message: FluxerMessage, diagnostic: InboundDiagnostic, approval = false, reserved?: TurnReservation, binding?: string) {
     diagnostic.begin(message, "admission");
     if (message.voiceMessage && !message.voiceMessage.live && reading.size) {
       await untilAborted(transport.signal, () => Promise.all(reading));
     }
     // Pairing approval may have been revoked while this DM waited to run.
     // Recheck with the SDK before media or dispatch; only admission can issue a challenge.
-    const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg, approval);
+    const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg, approval || binding !== undefined);
     if (!current || (approval && current.cfg.commands?.text === false)) return;
+    if (binding !== undefined && !current.account.inboundRecovery) return;
     const direct = message.scope === "direct"
       ? await prepareDirectIngress(current, transport, message, log, { issuePairingChallenge: false })
       : undefined;
@@ -825,14 +832,51 @@ export function createInboundQueue(
         const key = conversationKey(message);
         active.set(key, current);
         return () => { if (active.get(key) === current) active.delete(key); };
-      }, isStop, ctx.cfg, diagnostic, reserved);
+      }, isStop, ctx.cfg, diagnostic, reserved, binding === undefined ? undefined : async (body, route) =>
+        bindingDigest(route) === binding && await ordinary(message, current.cfg, body, route));
   }
-  // Serialize only local route resolution and registration, never I/O or Core
-  // dispatch. Both keys must be published before the next registration.
+  async function ordinary(message: FluxerMessage, cfg: RoutingConfig, body: string, route: CommandRoute) {
+    return plainText(message) && !body.includes("/") && !body.startsWith("!") &&
+      !isStop(body, cfg, route, message.scope !== "direct") &&
+      (!cfg.session?.resetTriggers?.length || !await couldBeNativeCommand(body, cfg));
+  }
+  async function mayRead(message: FluxerMessage, binding: string, abortSignal: AbortSignal) {
+    const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg, true);
+    if (!current?.account.inboundRecovery || abortSignal.aborted) return false;
+    const { account } = current;
+    if (message.scope === "direct" ? account.dmPolicy === "disabled" :
+      !acceptsCommunity(account, message.guildId) || !acceptsChannel(account, message.channelId) ||
+      !acceptsCommunitySender(account, message.channelId, message.senderId)) return false;
+    const route = message.scope === "direct"
+      ? (await prepareDirectIngress(current, transport, message, log, { issuePairingChallenge: false, abortSignal }))?.route
+      : await resolveInboundRoute(current, resolveInboundPeer(message), message, log);
+    return !!route && bindingDigest(route) === binding && (commands?.readConfig?.() ?? ctx.cfg) === current.cfg;
+  }
+  type Slot = { id: string; restored?: FluxerMessage; message?: FluxerMessage; cfg?: RoutingConfig; body?: string;
+    admission?: Promise<"volatile" | "persistent" | "skip"> };
+  let admissions = Promise.resolve();
+  async function admit(slot: Slot, store: IngressRecovery) {
+    const { message, cfg, body } = slot;
+    if (!message || !cfg || !body || !plainText(message)) return "volatile";
+    const current = inboundSnapshotContext(ctx, cfg, true);
+    if (!current?.account.inboundRecovery || transport.signal.aborted) return "skip";
+    const route = await resolveInboundRoute(current, resolveInboundPeer(message), message, log);
+    if (!route) return "skip";
+    if (!await ordinary(message, cfg, body, route)) return "volatile";
+    const accepted = await store.persist(message, bindingDigest(route), () => {
+      if ((commands?.readConfig?.() ?? ctx.cfg) !== cfg) throw new InboundConfigChangedError();
+    });
+    return accepted ? "persistent" : "skip";
+  }
+  // Register both scheduling keys before the next slot. Never wait for
+  // a previous turn or storage write while registering an unrelated chat.
   let registering = Promise.resolve();
-  const dispatch = createQueue<FluxerMessage>(transport.signal, async (message, diagnostic) => {
+  let taking = Promise.resolve();
+  const waitingForClaim = new Set<string>();
+  const dispatch = createQueue<Slot>(transport.signal, async (slot, diagnostic) => {
     const registration = registering.then(async () => {
-      if (transport.signal.aborted) return;
+      const message = slot.message ?? slot.restored;
+      if (!message || transport.signal.aborted) return;
       diagnostic.begin(message, "routing");
       const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
       if (!current) return;
@@ -842,17 +886,43 @@ export function createInboundQueue(
       const keys = [conversationKey(message), JSON.stringify([route.agentId, route.sessionKey])];
       return { completion: enqueueKeyedTask({
         tails, keys, signal: transport.signal,
-        task: () => consume(message, diagnostic, false, { route, tails }),
+        task: async () => {
+          const mode = slot.admission && await slot.admission;
+          if (mode === "skip" || transport.signal.aborted) return;
+          const reserved = { route, tails };
+          if (recovery && (!slot.message || mode === "persistent")) {
+            // One shared SDK drain: never overlap its passes. Complete a
+            // claim only when this conversation can actually start the turn.
+            const claim = taking.then(() => recovery.take(slot.id, mayRead, waitingForClaim, slot.message));
+            taking = claim.then(() => {}, () => {});
+            const ready = await claim;
+            waitingForClaim.delete(slot.id);
+            if (ready && !transport.signal.aborted) await consume(ready.message, diagnostic, false, reserved, ready.binding);
+          } else if (slot.message) await consume(slot.message, diagnostic, false, reserved);
+        },
       }) };
     });
     registering = registration.then(() => {}, () => {});
     try { await (await registration)?.completion; }
     finally {
+      waitingForClaim.delete(slot.id);
       // A rejected route or sender may bypass take(). Never let such an
       // admitted clip influence later playbacks on this connection.
-      message.voiceMessage?.live?.discard?.();
+      slot.message?.voiceMessage?.live?.discard?.();
     }
-  }, log, { mode: "dispatch" });
+  }, log, { mode: "dispatch", onQueued(slot) {
+    if (!recovery) return;
+    // Another conversation can prune while this slot waits behind its key.
+    waitingForClaim.add(slot.id);
+    if (!slot.message) return;
+    // Serialize writes in admission order but never wait for an agent turn.
+    slot.admission = admissions.then(() => admit(slot, recovery)).catch(() => {
+      if (!transport.signal.aborted) log("warn", "ingress_admission_failed");
+      return "skip" as const;
+    });
+    admissions = slot.admission.then(() => {});
+  } });
+  if (recovery) for (const id of recovery.pending) dispatch({ id, restored: recovery.routingHint(id) });
   // Cancel this dispatch through its own SDK signal, never through a host-wide session stop.
   async function stopTurn(message: FluxerMessage, target: ActiveTurn) {
     const matches = () => active.get(conversationKey(message)) === target &&
@@ -919,7 +989,7 @@ export function createInboundQueue(
         return "queued";
       }
     }
-    const result = dispatch(message);
+    const result = dispatch({ id: message.id, message, ...(recovery ? { cfg, body } : {}) });
     if (result === "queued") message.voiceMessage?.live?.admitted?.(trackRead);
     return result;
   }
@@ -944,7 +1014,9 @@ export function createInboundQueue(
   }, (level, event, details) => log(level, event === "inbound_queue_full"
     ? "private_channel_admission_queue_full" : "private_channel_admission_failed", details));
   return (message: FluxerMessage) => {
-    if (transport.signal.aborted) return;
+    // A redelivery of a restored row must not prompt for pairing or
+    // become a control action before reaching the ordinary queue's dedupe.
+    if (transport.signal.aborted || recovery?.pending.includes(message.id)) return;
     const community = message.scope !== "direct";
     const inbound = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
     if (!inbound) return;
@@ -994,6 +1066,7 @@ async function dispatchPreparedInbound(
   isStop?: StopDetector, launchCfg: RoutingConfig = ctx.cfg,
   diagnostic = new InboundDiagnostic().begin(message, "routing"),
   reserved?: TurnReservation,
+  verifyRecovery?: (body: string, route: ResolvedAgentRoute) => Promise<boolean>,
 ) {
   diagnostic.stage = "routing";
   const { account, cfg } = ctx;
@@ -1004,6 +1077,7 @@ async function dispatchPreparedInbound(
   if (peer.kind === "direct" && !direct) return;
   const route = direct?.route ?? await resolveInboundRoute(ctx, peer, message, log);
   if (!route || abortSignal.aborted) return;
+  if (verifyRecovery && (!await verifyRecovery(trigger.body, route) || abortSignal.aborted)) return;
   if (reserved && !sameRoute(reserved.route, route)) {
     throw new InboundConfigChangedError("Fluxer route changed while queued.");
   }
@@ -1430,12 +1504,17 @@ async function dispatchInboundTurn(
       onError: event => log("warn", event),
     }) : undefined;
     const stopTyping = startTyping(transport, message.channelId, log);
+    const observations = trace ? createDeliveryObservations(trace) : undefined;
     const wantsRecap = !!card && (summary || recap);
     const appendSummary = !!card && summary && summaryPlacement === "append";
     let confirmedFinalReply: ConfirmedFinalReply | undefined;
     let lastAcceptedFinalReply: ConfirmedFinalReply | undefined;
     let lastSentFinalText: { id: string; text: string } | undefined;
     let hasConfirmedPost = false;
+    // Match a settled final to this turn's physical posts, not an earlier
+    // notice, a preview, a hook event or another source in a collected batch.
+    const finalPosts = trace ? new WeakMap<object, string[]>() : undefined;
+    let confirmedAnswer = false;
     let finalStarted = false;
     let deliveryError: FailureFields | undefined;
     let reactions: ReturnType<NonNullable<typeof startReactions>>;
@@ -1471,6 +1550,9 @@ async function dispatchInboundTurn(
         afterRecord: () => releaseStoredAttachments(stored),
         delivery: {
           durable: false,
+          // Core owns canonical sent hooks for direct chat delivery. Routed
+          // sends already emit their own events; live playout isn't a post.
+          ...(!live && { observeMessageSent: true }),
           deliver: async (payload: ReplyPayload, info?: { kind: string; adoptProgressDraft?: AdoptDraft }) => {
             if (abortSignal.aborted) return { visibleReplySent: false };
             if (info?.kind === "final") finalStarted = true;
@@ -1678,13 +1760,16 @@ async function dispatchInboundTurn(
             if (track) {
               if (!results.length) return { visibleReplySent: false };
               const result = accepted();
+              if (finalReply && finalPosts && results.every(part => isId(part.messageId))) {
+                finalPosts.set(result, results.map(part => part.messageId));
+              }
               // Keep only the last chunk of a plain text post, never a media
               // caption. The observer pairs it with the SDK receipt by Fluxer ID.
               if (trackRecap) lastSentFinalText = finalTextChunk;
               return result;
             }
           },
-          ...(wantsRecap ? {
+          ...(wantsRecap || trace ? {
             // Core calls this only once an attempt settles. Require a real Fluxer
             // receipt and terminal content, not a queued final or supplemental notice.
             onDelivered: async (payload: Parameters<typeof import("openclaw/plugin-sdk/reply-payload").isReplyPayloadTerminalContent>[0],
@@ -1695,6 +1780,10 @@ async function dispatchInboundTurn(
               if (!replyId) return;
               const { isReplyPayloadTerminalContent } = await import("openclaw/plugin-sdk/reply-payload");
               if (isReplyPayloadTerminalContent(payload)) {
+                const ids = finalPosts?.get(result);
+                if (!payload.isError && ids && ids.length === result.messageIds?.length &&
+                    ids.every((id, i) => id === result.messageIds?.[i])) confirmedAnswer = true;
+                if (!wantsRecap) return;
                 lastAcceptedFinalReply = {
                   id: replyId,
                   text: lastSentFinalText?.id === replyId ? lastSentFinalText.text : undefined,
@@ -1714,6 +1803,7 @@ async function dispatchInboundTurn(
         },
         ...(onModelSelected ? { dispatcherOptions } : { replyPipeline: {} }),
         replyOptions: {
+          ...observations?.options,
           ...card?.options, ...reactions?.options, abortSignal,
           ...(card && !answerPreview && {
             async onRestartResumeSaved(signal: AbortSignal) {
@@ -1768,6 +1858,7 @@ async function dispatchInboundTurn(
       // also rejects a later failed, partial, or transport-pending final.
       const receipt = turn?.dispatchResult?.settledReceipt;
       if (trace || reactions) {
+        if (turn?.dispatchResult?.observedReplyDelivery) observations?.observe();
         const counts = Object.values(receipt?.counts ?? {}) as {
           delivered: number; failedAfterSend: number; failedBeforeSend: number;
         }[];
@@ -1779,7 +1870,10 @@ async function dispatchInboundTurn(
         else if (receipt?.hasPendingDelivery) trace?.("warn", "delivery_pending");
         else if (failed) trace?.("error", "delivery_failed", deliveryError ?? diagnostic.fields("unknown", "delivery"));
         else if (!counts.length || (delivered && !hasConfirmedPost)) trace?.("warn", "delivery_receipt_missing");
-        else trace?.("info", delivered ? "delivery_confirmed" : "delivery_not_visible");
+        else if (confirmedAnswer && receipt.counts.final?.delivered > 0) trace?.("info", "final_post_confirmed");
+        else if (delivered) trace?.("info", "delivery_confirmed");
+        else if (turn?.dispatchResult?.deferredToActiveRun) trace?.("info", "delivery_deferred");
+        else if (!observations?.observed) trace?.("info", "delivery_not_visible");
       }
       const final = receipt?.counts?.final;
       if (!receipt?.hasPendingDelivery && final?.delivered > 0 &&
