@@ -24,6 +24,7 @@ test("native progress dispatch keeps cards separate from source reply delivery",
     OPENCLAW_STATE_DIR: stateDir,
     OPENCLAW_CONFIG_PATH: join(stateDir, "openclaw.json"),
     OPENCLAW_AGENT_DIR: join(stateDir, "agent"),
+    OPENCLAW_LOG_LEVEL: "", // Do not let an inherited override re-enable file logging.
   };
   const oldEnv = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
@@ -96,7 +97,9 @@ test("native progress dispatch keeps cards separate from source reply delivery",
         ...(scenario === "denied" && { session: { sendPolicy: { default: "deny" } } }),
         agents: { defaults: { silentReply: { group: "allow" } }, list: [{ id: "fixture", default: true, workspace: stateDir }] },
         bindings: [{ agentId: "fixture", match: { channel, accountId: "fixture" } }],
-        logging: { file: join(stateDir, "fixture.log") },
+        // Core's asynchronous file logger can recreate fixture.log during rm.
+        // Keep console diagnostics, but never queue writes to the disposable state.
+        logging: { level: "silent", file: join(stateDir, "fixture.log") },
       };
       await writeFile(env.OPENCLAW_CONFIG_PATH, JSON.stringify(cfg));
       setRuntimeConfigSnapshot(cfg);
