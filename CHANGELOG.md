@@ -8,15 +8,15 @@ A DM can now reach OpenClaw while a community channel on the same bot account is
 
 - **Ordered within a conversation.** During normal operation, messages in the same chat or sharing an agent session run in the order they were accepted. If a queued message’s destination changes, resend it after updating the binding.
 - **Stop only the active turn.** An authorized `/stop` targets the turn active in that chat when the command arrived. Other conversations keep running.
-- **Opt in to [restart recovery](docs/accounts.md#recover-waiting-text-after-a-restart).** Set `inboundRecovery.enabled` to `true` on a named account and restart it to recover eligible waiting text in channels and DMs. The age and count limits apply only at startup (defaults: 15 minutes and 32 entries). Set either value to zero to disable that limit. This requires persistent OpenClaw state and message history access. The queue stores references and hashes, not message bodies. It does not replay started turns, replies, commands or media (#328).
-- **Follow each queued reply.** [Trace delivery](docs/diagnostics.md#trace-a-missing-reply) back to the source message and distinguish visible output from a confirmed final post. On supported hosts, queued answers link to the triggering message rather than the previous turn (#321, #325, #326).
 
 ### Added
 
+- Optional [restart recovery](docs/accounts.md#recover-waiting-text-after-a-restart) can restore waiting text messages in channels and DMs. It does not replay work that already started (#328, #339).
 - Decide eligible [plugin and OpenClaw change requests](docs/approvals.md) with reactions in the original conversation. System changes support one-time approval or denial only. An expired request can trigger one notice in the original DM. A timeout does not tell you whether the change took effect (#316).
 
 ### Changed
 
+- **Follow each queued reply.** [Trace delivery](docs/diagnostics.md#trace-a-missing-reply) back to the source message and distinguish visible output from a confirmed final post. On supported hosts, queued answers link to the triggering message rather than the previous turn (#321, #325, #326).
 - Native human posts in communities and DMs now carry [sender evidence](docs/commands.md#sender-verification-and-gateway-permissions) on single-origin setups. OpenClaw still controls plugin trust and operator permissions. Review owner grants before upgrading a trusted installation (#338).
 - [Incoming files](docs/media.md#send-and-receive-files) have individual deadlines, not a shared batch timeout. Voice notes from other chats wait for the current transcription, not the agent’s reply (#120, #312).
 - Automatic chat replies now participate in OpenClaw’s standard sent hooks, which can include message content. Review installed listeners and log filters: settled terminal posts can emit `final_post_confirmed` instead of `delivery_confirmed`; deferred or externally observed replies can emit `delivery_deferred` or `reply_delivery_observed` instead of `delivery_not_visible` (#325, #326).
