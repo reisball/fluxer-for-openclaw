@@ -480,6 +480,7 @@
                 "enabled": { "type": "boolean" },
                 "origin": { "type": "string", "pattern": "^https://[^/?#@]+/?$" },
                 "agentId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
+                "inboundRecovery": { "type": "boolean" },
                 "token": {
                   "anyOf": [{"type":"string","pattern":"\\S"},{"type":"object","additionalProperties":false,"required":["source","provider","id"],"properties":{"source":{"type":"string","enum":["env","file","exec","store"]},"provider":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"},"id":{"type":"string","pattern":"\\S"}}}]
                 },
@@ -2607,6 +2608,7 @@
         "accounts": { "label": "Named Fluxer accounts", "help": "Configure each bot here. Only behavior settings can be inherited. No accounts means no bot." },
         "accounts.*.origin": { "label": "Fluxer origin", "placeholder": "https://fluxer.example" },
         "accounts.*.agentId": { "label": "Expected OpenClaw agent ID" },
+        "accounts.*.inboundRecovery": { "label": "Recover waiting text after restart", "help": "Use the OpenClaw ingress queue for eligible human text. Off by default. Requires message history access for recovery." },
         "accounts.*.token": { "label": "Fluxer bot token", "help": "Use a native SecretRef or a plaintext token for this named account.", "sensitive": true },
         "accounts.*.logLevel": { "label": "Log level" },
         "accounts.*.presence.status": { "label": "Default bot status" },

@@ -1792,3 +1792,28 @@ test("only verified community member adds identify a new human; never initial sy
   assert.deepEqual(joins, [{ guildId: "30", userId: "40", username: "alice", globalName: "Alice",
     nickname: "A", joinedAt: Date.parse(data.joined_at) }]);
 });
+
+test("recovery verifies REST destination, DM participant and native message author", async t => {
+  let target: any = { id: "20", guild_id: "30", type: 0 };
+  let body: any = { ...message, guild_id: undefined };
+  const { promise, controller } = setup(t, {
+    onPrivacyRead: url => Response.json(url.endsWith("/messages/10") ? body : target),
+  });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const run = await promise;
+  const read = (guildId?: string) => run.readIngressMessage("20", "10", guildId, "40", controller.signal);
+  assert.equal((await read("30"))?.guildId, "30");
+  assert.equal(await read("31"), undefined);
+  assert.equal(await read(), undefined);
+  target = { id: "20", type: 1, recipients: [{ id: "40" }] };
+  assert.equal((await read())?.scope, "direct");
+  target.recipients = [{ id: "41" }];
+  assert.equal(await read(), undefined);
+  target.recipients = [{ id: "40" }];
+  for (const patch of [{ channel_id: "21" }, { id: "11" }, { author: { id: "41" } },
+    { author: { id: "40", bot: true } }, { guild_id: "30" }, { channel_type: 3 }]) {
+    body = { ...message, guild_id: undefined, ...patch };
+    assert.equal(await read(), undefined);
+  }
+});
