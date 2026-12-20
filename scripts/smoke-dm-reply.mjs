@@ -19,6 +19,9 @@ const sdk = name => hostModule("plugin-sdk/" + name + ".js");
 const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8"));
 const bind = await nativeFixture(sdkPath);
 const finalRouting = !["2026.11.12", "2026.12.1", "2026.12.2"].includes(version);
+// Extended Stable 2026.11.33 routes finals but does not consume implicitReply.
+// Keep testing the actual send, source options and explicit references there.
+const routesQueuedOrigin = version !== "2026.11.33";
 const setActivePluginRegistry = await bind("runtime", "setActivePluginRegistry");
 const createEmptyPluginRegistry = await bind("registry-empty", "createEmptyPluginRegistry");
 const runMessageAction = await bind("message-action-runner", "runMessageAction");
@@ -264,11 +267,11 @@ function start(accountId, accountConfig = cfg, check = checkDm, expectedId = "10
         buildContext: buildChannelInboundEventContext,
         async dispatch(input) {
           try {
-            assert.equal(input.ctxPayload.MessageSid, expectedId, "only the admitted direct event may dispatch");
+            assert.equal(input.ctxPayload.MessageSid, expectedId, "only the admitted event may dispatch");
             return await dispatchChannelInboundTurn({
               ...input,
-              dispatchReplyFromConfig: async ({ dispatcher }) => {
-                await check(input);
+              dispatchReplyFromConfig: async ({ dispatcher, replyOptions }) => {
+                await check(input, replyOptions);
                 const queuedFinal = dispatcher.sendFinalReply({ text: "Automatic DM reply" });
                 return { queuedFinal, counts: dispatcher.getQueuedCounts() };
               },
@@ -290,7 +293,8 @@ function start(accountId, accountConfig = cfg, check = checkDm, expectedId = "10
 function postsSince(count) {
   return posts.slice(count).map(p => [p.accountId, p.target, p.fields.content, p.fields.message_reference?.message_id]);
 }
-async function checkDm(input) {
+async function checkDm(input, options) {
+  assert.equal(options?.queuedOriginReply, undefined, "DM off has no queued target");
   const p = input.ctxPayload;
   assert.equal(p.ChatType, "direct");
   assert.equal(p.NativeChannelId, "22");
@@ -794,7 +798,8 @@ setActivePluginRegistry(registry, "fluxer-bot-dm-fixture");
 done = false;
 const botTarget = { cfg: botCfg, accountId: "beta", to: channel + ":22" };
 let botProof;
-const botRun = start("beta", botCfg, async ({ ctxPayload: p }) => {
+const botRun = start("beta", botCfg, async ({ ctxPayload: p }, options) => {
+  assert.deepEqual(options.queuedOriginReply, { source: "implicit", replyToId: "101", mode: "all" });
   assert.equal(p.CommandInterpretationSuppressed, true);
   assert.equal(p.ReplyToMode, "all", "account DM override wins over shared off");
   const toolContext = { ...buildThreadingToolContext({ config: botCfg, sessionCtx: p }), currentChatType: p.ChatType };
@@ -914,3 +919,125 @@ try {
   setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-dm-reset");
 }
 console.log("OpenClaw " + version + " native DM initiation, receiver first reply, scoped transcript routing, and queue/adapter authorization smoke passed (mock Fluxer)");
+
+// Use the real inbound context and native message tool, including Core's fallback
+// when the plugin omits ReplyToMode. Only the Fluxer network is simulated.
+for (const [index, [base, override]] of [
+  ["off"], ["all", "off"], ["off", "first"], ["off", "all"], ["first"], [undefined],
+].entries()) {
+  const config = structuredClone(cfg);
+  const account = config.channels[channel].accounts.alpha;
+  account.behavior.messages = base ? { replyToMode: base } : {};
+  if (override) account.communities = { "30": { channels: {
+    "20": { behavior: { messages: { replyToMode: override } } },
+  } } };
+  setActivePluginRegistry(registry, "fluxer-community-fixture");
+  setRuntimeConfigSnapshot(config);
+  done = false;
+  const id = String(301 + index);
+  const expected = override ?? base;
+  const run = start("alpha", config, async ({ ctxPayload: p }, options) => {
+    assert.equal(p.ChatType, "channel");
+    // Use the source-owned target that reached Core, not a prefilled payload.
+    assert.deepEqual(options?.queuedOriginReply, expected === "off" ? undefined :
+      { source: "implicit", replyToId: id, mode: expected ?? "all" });
+    if (finalRouting) {
+      const routeReply = await bind("route-reply", "routeReply");
+      const count = posts.length;
+      const routed = await routeReply({
+        cfg: config, channel, accountId: p.AccountId, agentId: "fixture", sessionKey: p.SessionKey,
+        to: channel + ":20", currentMessageId: id, replyKind: "final", mirror: false,
+        payload: { text: "Queued answer" }, implicitReply: options?.queuedOriginReply,
+      });
+      assert.equal(routed.delivered, true, routed.error);
+      const reference = routesQueuedOrigin && expected !== "off" ? id : undefined;
+      assert.deepEqual(postsSince(count), [["alpha", "20", "Queued answer", reference]]);
+    }
+    // A continuation can lack the turn's resolved scope. Core's account
+    // resolver gets a chat type but no guild/channel metadata.
+    assert.equal(resolveReplyToMode(config, channel, p.AccountId, "channel"), base ?? "all");
+    assert.equal(resolveReplyToMode(config, channel, p.AccountId, "direct"), "off");
+    const eventId = "b5052375-705e-4e31-b18a-922f0d555211";
+    const transport = (replyToId, replyToIsExplicit) =>
+      plugin.threading.resolveReplyTransport({ cfg: config, accountId: p.AccountId, replyToId, replyToIsExplicit });
+    assert.deepEqual(transport(eventId, false), { replyToId: null });
+    assert.equal(transport(eventId, true), null);
+    assert.equal(transport(id, false), null);
+    assert.equal(transport(id, true), null);
+    if (finalRouting && base === "first") {
+      const routeReply = await bind("route-reply", "routeReply");
+      for (const [currentMessageId, deferred] of [[eventId, false], [eventId, true], [id, false], [id, true]]) {
+        const count = posts.length;
+        const routed = await routeReply({
+          cfg: config, channel, accountId: p.AccountId, agentId: "fixture", sessionKey: p.SessionKey,
+          to: channel + ":20", currentMessageId, replyKind: "final", mirror: false,
+          payload: { text: "Routed", ...(!deferred && { replyToId: currentMessageId }) },
+          ...(deferred && { implicitReply: { mode: "all", replyToId: currentMessageId } }),
+        });
+        assert.equal(routed.delivered, true, routed.error);
+        const reference = currentMessageId === id && (!deferred || routesQueuedOrigin) ? id : undefined;
+        assert.deepEqual(postsSince(count), [["alpha", "20", "Routed", reference]]);
+      }
+    }
+    for (const anchor of [id, eventId, eventId + ":readmission-1", undefined]) {
+      // A fresh internal event lacks the original inbound override.
+      const turnMode = anchor === id ? p.ReplyToMode : undefined;
+      const ReplyToMode = turnMode ?? resolveReplyToMode(config, channel, p.AccountId, p.ChatType);
+      const sessionCtx = { ...p, ReplyToMode, MessageSid: anchor, MessageSidFull: anchor,
+        ...(anchor !== id && { InternalTurnSource: "event", InputProvenance: { kind: "internal_system", sourceTool: "plugin" } }),
+      };
+      const context = buildThreadingToolContext({ config, sessionCtx, hasRepliedRef: { value: false } });
+      assert.equal(context.currentMessageId, anchor === id ? id : undefined);
+      assert.equal(context.currentChannelId, p.OriginatingTo);
+      assert.equal(context.replyToMode, ReplyToMode);
+      const runId = "community-" + id + "-" + anchor;
+      const sessionId = "session-" + runId;
+      // Internal session events have no inbound message-action capability.
+      const token = anchor === id ? mint({ agentId: "fixture", sessionId, sessionKey: p.SessionKey, runId,
+        requesterAccountId: p.AccountId, requesterSenderId: p.SenderId,
+        toolContext: { ...context, currentChatType: p.ChatType } }) : undefined;
+      try {
+        const tool = createOpenClawTools({
+          config, disablePluginTools: true, workspaceDir: stateDir, runId, sessionId,
+          agentSessionKey: p.SessionKey, runSessionKey: p.SessionKey, requesterAgentIdOverride: "fixture",
+          agentChannel: channel, agentAccountId: p.AccountId, agentTo: p.OriginatingTo,
+          currentChannelId: context.currentChannelId, currentMessageId: context.currentMessageId,
+          replyToMode: context.replyToMode, hasRepliedRef: context.hasRepliedRef,
+          currentChatType: p.ChatType, requesterSenderId: p.SenderId, messageActionTurnCapability: token,
+        }).find(tool => tool.name === "message");
+        const send = (message, replyTo) => tool.execute(runId + message, {
+          action: "send", message, ...(replyTo && { replyTo }),
+        });
+        const count = posts.length;
+        await send("Implicit");
+        assert.deepEqual(postsSince(count), [["alpha", "20", "Implicit", anchor === id && expected !== "off" ? id : undefined]]);
+        assert.equal(p.ReplyToMode, expected);
+        if (anchor === id && (expected === "first" || expected === "all")) {
+          await send("Second");
+          assert.deepEqual(postsSince(count + 1), [["alpha", "20", "Second", expected === "first" ? undefined : id]]);
+        }
+        if (expected === "off" && (anchor === id || anchor === eventId)) {
+          await send("Explicit", "123");
+          assert.deepEqual(postsSince(count + 1), [["alpha", "20", "Explicit", "123"]]);
+          await assert.rejects(send("Invalid", "invalid-id"), /Invalid Fluxer reply ID/);
+          assert.equal(posts.length, count + 2);
+        }
+      } finally { if (token) revoke(token); }
+    }
+  }, id);
+  try {
+    await waitFor(run.connected);
+    sockets.get("alpha").frame({ op: 0, t: "MESSAGE_CREATE", s: Number(id), d: {
+      id, guild_id: "30", channel_id: "20", channel_type: 0, type: 0,
+      author: { id: "40" }, content: "Hello in channel", mentions: [],
+    } });
+    await waitFor(() => done);
+    assert.deepEqual(unexpected, []);
+  } finally {
+    run.abort.abort();
+    await run.task;
+    clearRuntimeConfigSnapshot();
+    setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-community-reset");
+  }
+}
+console.log("Native community message-tool reply modes and account fallback passed (mock Fluxer)");

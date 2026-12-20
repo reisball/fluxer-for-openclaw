@@ -28,6 +28,7 @@ import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-ru
 import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.ts";
 import { createBotLoopGuard } from "./bot-loop.ts";
 import { assertNoDmReplyMarker, createDmReplyAuthority, dmSendDenied, type PrepareSend } from "./dm-reply-authority.ts";
+import { behaviorOverrides } from "./behavior.ts";
 import { establishedDms } from "./established-dms.ts";
 import { createApprovalReactions, supportsApprovalReactions } from "./approval-reactions.ts";
 import { fluxerApprovals } from "./approvals.ts";
@@ -322,6 +323,30 @@ export const plugin = {
     describeAccount,
   },
   threading: {
+    // When there is no inbound ReplyToMode, Core only knows the account and
+    // chat type. Preserve its default for accounts without an explicit mode.
+    resolveReplyToMode({ cfg, accountId, chatType }) {
+      const account = resolveChannelAccount(cfg, accountId);
+      const mode = chatType === "direct"
+        ? behaviorOverrides(account.behaviorConfig, { direct: true, channelId: "" }).replyToMode
+        : account.replyToMode;
+      return mode ?? "all";
+    },
+    buildToolContext({ context, hasRepliedRef }) {
+      // Session events carry an occurrence ID, not a Fluxer message. An
+      // explicit undefined prevents Core from falling back to MessageSid.
+      return {
+        currentChannelId: context.To?.trim() || undefined,
+        currentMessageId: isId(context.CurrentMessageId) ? context.CurrentMessageId : undefined,
+        hasRepliedRef,
+      };
+    },
+    resolveReplyTransport({ replyToId, replyToIsExplicit, currentMessageId }) {
+      // Leave explicit targets to the normal validation path.
+      // Core applies deferred implicit targets after this hook.
+      const anchor = replyToId ?? currentMessageId;
+      return replyToIsExplicit === false && anchor != null && !isId(anchor) ? { replyToId: null } : null;
+    },
     matchesToolContextTarget({ target, toolContext }) {
       if (toolContext.currentChannelProvider !== channel || toolContext.currentChatType !== "channel") return false;
       const id = normalizeTarget(target);

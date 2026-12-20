@@ -189,6 +189,10 @@ If a final text reply stops between chunks, Fluxer reports the confirmed message
 
 In DMs and community channels, `replyToMode` also controls [immediate `/stop` acknowledgements and menu replies](commands.md#command-reply-links). Each menu shares one reply setting across all its pages and the selection result.
 
+The same mode applies when the agent uses the message tool to send to the current DM or community channel without specifying a reply target. With `off`, the message stands alone. An explicit `replyTo` still needs a valid Fluxer message ID. Internal session events do not supply a Fluxer message to link to. Their implicit replies are standalone even with `first` or `all`. If a continuation has lost its inbound mode, OpenClaw can request the account default (including DM settings for direct chats), but cannot reconstruct a channel override from the account and chat type alone.
+
+On hosts supporting `queuedOriginReply`, Fluxer passes the triggering message and effective mode to OpenClaw for queued answers. This keeps the link on the queued message, not the earlier turn. With `off`, Fluxer supplies no implicit target. OpenClaw 2026.11.33 (Extended Stable) does not apply the queued origin when routing a final answer. On that host, a queued answer without an explicit reference is sent as a standalone message even for `first` or `all`.
+
 Cards, summaries, transcripts, error notices and explicit sends do not consume the first automatic reply slot. For an explicit `message` send, pass the original message ID as `replyTo`, [including for voice](https://github.com/reisball/fluxer-for-openclaw/issues/67).
 
 Sender filters check the triggering sender. Quoted humans may therefore be outside the sender list. Quotes from unlisted bots are omitted except for the connected bot itself. Quote inclusion has no effect on mention detection.
