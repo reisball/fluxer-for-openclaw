@@ -1217,6 +1217,9 @@ test("trace collected, observed and failed deliveries without granting another s
 test("final post confirmation requires this turn's complete, settled terminal receipt", async t => {
   mockDeliverySdk(t);
   const hooks = registerHooks({ resolve(specifier, context, next) {
+    if (specifier === "openclaw/plugin-sdk/reply-chunking") return {
+      url: new URL("./fixtures/reply-chunking.mjs", import.meta.url).href, shortCircuit: true,
+    };
     if (specifier === "openclaw/plugin-sdk/reply-payload") return { shortCircuit: true,
       url: "data:text/javascript,export function isReplyPayloadTerminalContent(p){return !p.isStatusNotice}" };
     return next(specifier, context);

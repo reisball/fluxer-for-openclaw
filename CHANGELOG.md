@@ -4,7 +4,7 @@
 
 ### Added
 
-- [Trace queued replies](docs/diagnostics.md#trace-a-missing-reply) by source and distinguish observed output from a confirmed final post. Automatic chat replies now participate in OpenClaw’s standard sent hooks, which can include message content (#325, #326).
+- [Trace queued replies](docs/diagnostics.md#trace-a-missing-reply) by source and distinguish observed output from a confirmed final post. Automatic chat replies now participate in OpenClaw’s standard sent hooks, which can include message content (#325, #326). For log filters, settled terminal posts can now emit `final_post_confirmed` instead of `delivery_confirmed`; deferred or externally observed replies can emit `delivery_deferred` or `reply_delivery_observed` instead of `delivery_not_visible`.
 
 - Decide eligible [plugin and OpenClaw change requests](docs/approvals.md) with reactions in the originating conversation. System changes support one-time approval or denial only (#316).
 

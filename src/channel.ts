@@ -1706,8 +1706,8 @@ async function dispatchInboundTurn(
       // The observer qualifies the content; the SDK's completed dispatch result
       // also rejects a later failed, partial, or transport-pending final.
       const receipt = turn?.dispatchResult?.settledReceipt;
-      if (turn?.dispatchResult?.observedReplyDelivery) observations?.observe();
       if (trace || reactions) {
+        if (turn?.dispatchResult?.observedReplyDelivery) observations?.observe();
         const counts = Object.values(receipt?.counts ?? {}) as {
           delivered: number; failedAfterSend: number; failedBeforeSend: number;
         }[];
