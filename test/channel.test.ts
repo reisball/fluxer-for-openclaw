@@ -1356,7 +1356,7 @@ test("only a confirmed failed original run with no visible delivery keeps its pr
 }, async () => {
   for (const scenario of ["failed", "callback only", "result only", "no progress", "preview", "aborted", "completed",
     "queued", "replaced", "restart", "visible final", "visible error", "pending", "partial", "missing receipt",
-    "message tool", "deferred", "queued final", "silent", "unknown"]) {
+    "message tool", "fallback delivered", "policy denied", "deferred", "queued final", "silent", "unknown"]) {
     const events: string[] = [];
     const transport = {
       signal: new AbortController().signal, botId: "44", async typing() {},
@@ -1399,6 +1399,7 @@ test("only a confirmed failed original run with no visible delivery keeps its pr
                 ? undefined : scenario === "completed" ? "completed" : "failed",
               [Symbol.for("openclaw.agentRunTerminalError")]: "private provider detail",
               queuedFinal: scenario === "queued final", observedReplyDelivery: scenario === "message tool",
+              noVisibleReplyFallbackDelivered: scenario === "fallback delivered", sendPolicyDenied: scenario === "policy denied",
               deferredToActiveRun: scenario === "deferred", deliberateSilentTerminalReply: scenario === "silent",
               settledReceipt: scenario === "missing receipt" ? undefined : {
                 counts: { final }, anyVisibleDelivered: scenario === "partial", hasPendingDelivery: scenario === "pending",

@@ -20,6 +20,7 @@ function fixture(opts: {
   behavior?: Parameters<typeof createStatusCard>[0]["behavior"];
   deferCreate?: Promise<void>; deferEdit?: Promise<void>;
 } = {}) {
+  let nextId = 99;
   const operations: { target: string; id: string; text?: string; method: string }[] = [];
   const controller = new AbortController();
   const errors: string[] = [];
@@ -37,7 +38,7 @@ function fixture(opts: {
         operations.push({ target, text, id: replyTo!, method: recap ? "RECAP" : "POST" });
         if (!recap) await opts.deferCreate;
         if (opts.fail === (recap ? "recap" : "create")) throw new Error("unconfirmed message");
-        return recap ? "100" : "99";
+        return String(nextId++);
       },
       async editText(target, id, text) {
         operations.push({ target, id, text, method: "PATCH" });
@@ -119,6 +120,28 @@ test("failure edits serialize with progress, keep only confirmed edits and rejec
     assert.equal(card.operations[fail ? 1 : 2].text, "❌ Run failed.");
     assert.deepEqual(card.errors, fail ? ["status_card_delivery_failed"] : []);
   }
+});
+
+test("a confirmed failure notice retries a stale card deletion without deleting the notice", async () => {
+  const opts: Parameters<typeof fixture>[0] = { fail: "delete" };
+  const card = fixture(opts);
+  card.start();
+  card.tool("read", "running");
+  await setImmediate();
+  card.tool("read", "running", { hideFromChannelProgress: true });
+  await setImmediate();
+  assert.deepEqual(card.errors, ["status_card_delete_failed"]);
+
+  delete opts.fail;
+  card.tool("write", "running");
+  await setImmediate();
+  card.end("failed");
+  await card.close(undefined, true);
+  assert.deepEqual(card.operations.map(o => [o.method, o.id]), [
+    ["POST", "10"], ["DELETE", "99"], ["POST", "10"], ["PATCH", "100"], ["DELETE", "99"],
+  ]);
+  assert.equal(card.operations[3].text, "❌ Run failed.");
+  assert.deepEqual(card.errors, ["status_card_delete_failed"]);
 });
 
 test("a saved continuation freezes one visible card even when the run never resumes", async t => {

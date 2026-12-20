@@ -174,10 +174,10 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     transport.signal.removeEventListener("abort", stop);
   }
   function clear() {
-    if (finalized) return Promise.resolve();
     if (!clearing) {
       stop();
-      clearing = events.then(() => finalized ? undefined : draft.clear()).catch(failed);
+      // Retry stale deletes from clearActivity without retiring a confirmed final message.
+      clearing = events.then(() => finalized ? draft.cleanupPending() : draft.clear()).catch(failed);
     }
     return clearing;
   }
