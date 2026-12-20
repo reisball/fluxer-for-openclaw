@@ -19,7 +19,7 @@ async function chat(env, key, activity = key) {
   const prompt = tools ? 'Nutze dreimal nur session_status ohne Details wiederzugeben.' : 'Keine Tools.';
   const turn = await c.send(prompt + ' Antworte nur mit ' + nonce, {
     done: s => tools ? s === nonce || (s.startsWith(nonce) && /^\n\n[ \t]+\d{2}:[0-5]\d · \d+ calls?$/.test(s.slice(nonce.length))) : isDM(s, nonce),
-    reload: true
+    toolStatus: activity === "cards", reload: true
   });
   if (tools)
     checkCard(activity, turn, env.bot.id, nonce);
