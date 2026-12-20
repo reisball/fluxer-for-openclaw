@@ -1376,6 +1376,8 @@ async function dispatchInboundTurn(
     // mention gates. A DM pairing grant must never admit a community post.
     if (peer.kind === "channel" && hasNativeHumanAuthor(message) && sender.id === message.senderId &&
         runtime.inbound.ingress?.resolveStable) {
+      // Mirror acceptsCommunitySender (missing = open, empty = deny). The local
+      // gate runs before media work; bind fresh SDK evidence only at handoff.
       const allowed = account.channelAllowFrom?.[message.channelId];
       channelIngress = await runtime.inbound.ingress.resolveStable({
         cfg, channelId: channel, accountId,

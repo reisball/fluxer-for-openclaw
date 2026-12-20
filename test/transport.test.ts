@@ -11,7 +11,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { after, before, test, type TestContext } from "node:test";
 import type { MediaStreamWriter } from "../src/inbound-attachments.ts";
 import { SendRejectedError, createTransport, hasNativeHumanAuthor, explicitMentionUsers, type CommunityJoin, type FluxerMessage, type FluxerReaction } from "../src/transport.ts";
-import { dispatchInbound, inboundTrigger, resolveAccount } from "../src/channel.ts";
+import { dispatchInbound, inboundTrigger, prepareApprovalActor, recheckFluxerMenu, resolveAccount } from "../src/channel.ts";
 import { createReactionEngine } from "../src/reaction-engine.ts";
 import { createQuestionReactions } from "../src/question-reactions.ts";
 import { nativeWav } from "./fixtures/voice.ts";
@@ -295,6 +295,41 @@ test("native author evidence stays with the transport post and respects current 
   assert.equal(turns[1].channelIngress, undefined);
   post.senderId = "41";
   assert.equal(hasNativeHumanAuthor(post), false);
+});
+
+test("only original single-origin DMs attest the author, never menu or approval reactions", async t => {
+  const { messages, promise } = setup(t);
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  const transport = await promise;
+  t.after(() => transport.stop());
+  socket.dispatch("MESSAGE_CREATE", {
+    id: "11", channel_id: "21", channel_type: 1, author: { id: "50" },
+    type: 0, content: "Hello", mentions: [],
+  });
+  const lab = { enabled: true, origin, token, agentId: "example", dm: { policy: "allowlist", allowFrom: ["50"] } };
+  const observations: unknown[] = [];
+  function context(accounts: object) {
+    const cfg = { channels: { "fluxer-for-openclaw": { accounts } } };
+    return { cfg, account: resolveAccount(cfg, {}, "lab"), channelRuntime: {
+      routing: { resolveAgentRoute: () => ({ agentId: "example", matchedBy: "binding.peer" }) },
+      inbound: { ingress: { resolveStable(input: { identity?: unknown }) {
+        observations.push(input.identity);
+        return { ingress: { admission: "drop" } };
+      } } },
+    } };
+  }
+  const ctx = context({ lab });
+  const multi = context({ lab, other: { ...lab, enabled: false, origin: "https://second.invalid" } });
+  await dispatchInbound(ctx, transport, messages[0], () => {});
+  await dispatchInbound(multi, transport, messages[0], () => {});
+  const reaction = { channelId: "21", userId: "50", messageId: "11", emoji: "1️⃣" };
+  await recheckFluxerMenu(ctx, transport, reaction, {
+    channelId: "21", userId: "50", scope: "direct", sessionKey: "dm", sessionId: "current",
+  }, "model");
+  await prepareApprovalActor(ctx, ctx.cfg, transport, { ...reaction, emoji: "👍" }, "dm", "/approve example allow-once");
+  assert.deepEqual(observations, [{ authentication: "verified" }, undefined, undefined, undefined]);
 });
 
 test("admits only explicitly typed one-to-one DMs among guild-less gateway messages", async (t) => {
@@ -1855,11 +1890,17 @@ test("recovery verifies REST destination, DM participant and native message auth
   Socket.sockets[0].ready();
   const run = await promise;
   const read = (guildId?: string) => run.readIngressMessage("20", "10", guildId, "40", controller.signal);
-  assert.equal((await read("30"))?.guildId, "30");
+  const recoveredPost = await read("30");
+  assert.ok(recoveredPost);
+  assert.equal(recoveredPost.guildId, "30");
+  assert.equal(hasNativeHumanAuthor(recoveredPost), true);
   assert.equal(await read("31"), undefined);
   assert.equal(await read(), undefined);
   target = { id: "20", type: 1, recipients: [{ id: "40" }] };
-  assert.equal((await read())?.scope, "direct");
+  const recoveredDm = await read();
+  assert.ok(recoveredDm);
+  assert.equal(recoveredDm.scope, "direct");
+  assert.equal(hasNativeHumanAuthor(recoveredDm), true);
   target.recipients = [{ id: "41" }];
   assert.equal(await read(), undefined);
   target.recipients = [{ id: "40" }];
