@@ -1,3 +1,4 @@
+import { bindingDigest, plainText, type IngressRecovery } from "./ingress-recovery.ts";
 import type { VoiceCallConfig } from "./share-tool.ts";
 import { interruptionSettings, SpeechDecision } from "./live-floor.ts";
 import { liveWav } from "./live-output.ts";
@@ -353,6 +354,7 @@ export function resolveAccount(cfg: any, _env = process.env, id = defaultAccount
     dmPolicy: dm?.policy === undefined ? "disabled" : dm.policy,
     allowFrom: dm?.allowFrom === undefined ? [] : dm.allowFrom,
     outboundDmRecipients: (dm?.outboundRecipients === undefined ? [] : dm.outboundRecipients) as string[],
+    inboundRecovery: raw?.inboundRecovery === undefined ? false : raw.inboundRecovery as boolean,
     presence: raw?.presence as FluxerPresence | undefined,
     voiceCall: raw?.voiceCall as VoiceCallConfig | undefined,
     directory: { channels: raw?.directory?.channels === true, dms: raw?.directory?.dms === true },
@@ -419,6 +421,7 @@ export function configurationError(account: Account) {
       (typeof account.agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account.agentId))) {
     return errors.agentId.message;
   }
+  if (typeof account.inboundRecovery !== "boolean") return errors.inboundRecovery.message;
   if (account.presence !== undefined && !validPresence(account.presence)) return errors.presence.message;
   if (typeof account.linkPreview !== "boolean") return errors.linkPreview.message;
   if (account.replyToMode !== undefined && !["off", "first", "all"].includes(account.replyToMode)) {
@@ -523,7 +526,7 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
   signal: AbortSignal,
   consume: (message: T, diagnostic: InboundDiagnostic) => Promise<void | "retry">,
   report: (level: "warn" | "error", event: string, details?: FailureFields) => void,
-  { rememberDropped = false } = {},
+  { rememberDropped = false, onQueued }: { rememberDropped?: boolean; onQueued?: (message: T) => void } = {},
 ) {
   const waiting: T[] = [];
   const seen = new Set<string>();
@@ -561,6 +564,7 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
       report("warn", "inbound_queue_full");
       return "full";
     }
+    onQueued?.(message);
     remember(message.id);
     waiting.push(message);
     void drain();
@@ -761,6 +765,7 @@ export function createInboundQueue(
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
   commands?: FluxerCommandIngress,
   transcriber?: VoiceTranscriber,
+  recovery?: IngressRecovery,
 ) {
   // Only an active turn from this bot and native conversation is a stop target.
   // Explicit DM scopes or identity links can still share a session key.
@@ -773,15 +778,16 @@ export function createInboundQueue(
     reading.add(read);
     void read.then(() => reading.delete(read));
   };
-  async function consume(message: FluxerMessage, diagnostic: InboundDiagnostic, approval = false) {
+  async function consume(message: FluxerMessage, diagnostic: InboundDiagnostic, approval = false, binding?: string) {
     diagnostic.begin(message, "admission");
     if (message.voiceMessage && !message.voiceMessage.live && reading.size) {
       await untilAborted(transport.signal, () => Promise.all(reading));
     }
     // Pairing approval may have been revoked while this DM waited to run.
     // Recheck with the SDK before media or dispatch; only admission can issue a challenge.
-    const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg, approval);
+    const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg, approval || binding !== undefined);
     if (!current || (approval && current.cfg.commands?.text === false)) return;
+    if (binding !== undefined && !current.account.inboundRecovery) return;
     const direct = message.scope === "direct"
       ? await prepareDirectIngress(current, transport, message, log, { issuePairingChallenge: false })
       : undefined;
@@ -795,16 +801,65 @@ export function createInboundQueue(
         const current = { message, route, stop };
         active = current;
         return () => { if (active === current) active = undefined; };
-      }, isStop, ctx.cfg, diagnostic);
+      }, isStop, ctx.cfg, diagnostic, binding === undefined ? undefined : async (body, route) =>
+        bindingDigest(route) === binding && await ordinary(message, current.cfg, body, route));
   }
-  const dispatch = createQueue<FluxerMessage>(transport.signal, async (message, diagnostic) => {
-    try { await consume(message, diagnostic); }
-    finally {
+  async function ordinary(message: FluxerMessage, cfg: RoutingConfig, body: string, route: CommandRoute) {
+    return plainText(message) && !body.includes("/") && !body.startsWith("!") &&
+      !isStop(body, cfg, route, message.scope !== "direct") &&
+      (!cfg.session?.resetTriggers?.length || !await couldBeNativeCommand(body, cfg));
+  }
+  async function mayRead(message: FluxerMessage, binding: string, abortSignal: AbortSignal) {
+    const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg, true);
+    if (!current?.account.inboundRecovery || abortSignal.aborted) return false;
+    const { account } = current;
+    if (message.scope === "direct" ? account.dmPolicy === "disabled" :
+      !acceptsCommunity(account, message.guildId) || !acceptsChannel(account, message.channelId) ||
+      !acceptsCommunitySender(account, message.channelId, message.senderId)) return false;
+    const route = message.scope === "direct"
+      ? (await prepareDirectIngress(current, transport, message, log, { issuePairingChallenge: false, abortSignal }))?.route
+      : await resolveInboundRoute(current, resolveInboundPeer(message), message, log);
+    return !!route && bindingDigest(route) === binding && (commands?.readConfig?.() ?? ctx.cfg) === current.cfg;
+  }
+  type Slot = { id: string; message?: FluxerMessage; cfg?: RoutingConfig; body?: string;
+    admission?: Promise<"volatile" | "persistent" | "skip"> };
+  let admissions = Promise.resolve();
+  async function admit(slot: Slot, store: IngressRecovery) {
+    const { message, cfg, body } = slot;
+    if (!message || !cfg || !body || !plainText(message)) return "volatile";
+    const current = inboundSnapshotContext(ctx, cfg, true);
+    if (!current?.account.inboundRecovery || transport.signal.aborted) return "skip";
+    const route = await resolveInboundRoute(current, resolveInboundPeer(message), message, log);
+    if (!route) return "skip";
+    if (!await ordinary(message, cfg, body, route)) return "volatile";
+    const accepted = await store.persist(message, bindingDigest(route), () => {
+      if ((commands?.readConfig?.() ?? ctx.cfg) !== cfg) throw new InboundConfigChangedError();
+    });
+    return accepted ? "persistent" : "skip";
+  }
+  const dispatch = createQueue<Slot>(transport.signal, async (slot, diagnostic) => {
+    try {
+      const mode = slot.admission && await slot.admission;
+      if (mode === "skip" || transport.signal.aborted) return;
+      if (recovery && (!slot.message || mode === "persistent")) {
+        const ready = await recovery.take(slot.id, mayRead, slot.message);
+        if (ready && !transport.signal.aborted) await consume(ready.message, diagnostic, false, ready.binding);
+      } else if (slot.message) await consume(slot.message, diagnostic);
+    } finally {
       // A rejected route or sender may bypass take(). Never let such an
       // admitted clip influence later playbacks on this connection.
-      message.voiceMessage?.live?.discard?.();
+      slot.message?.voiceMessage?.live?.discard?.();
     }
-  }, log);
+  }, log, { onQueued(slot) {
+    if (!recovery || !slot.message) return;
+    // Serialize writes in admission order but never wait for an agent turn.
+    slot.admission = admissions.then(() => admit(slot, recovery)).catch(() => {
+      if (!transport.signal.aborted) log("warn", "ingress_admission_failed");
+      return "skip" as const;
+    });
+    admissions = slot.admission.then(() => {});
+  } });
+  for (const id of recovery?.pending ?? []) dispatch({ id });
   // Cancel this dispatch through its own SDK signal, never through a host-wide session stop.
   const stop = createQueue(transport.signal, async ({ message, target }: {
     id: string; message: FluxerMessage; target?: ActiveTurn;
@@ -864,7 +919,7 @@ export function createInboundQueue(
         return "queued";
       }
     }
-    const result = dispatch(message);
+    const result = dispatch({ id: message.id, message, ...(recovery ? { cfg, body } : {}) });
     if (result === "queued") message.voiceMessage?.live?.admitted?.(trackRead);
     return result;
   }
@@ -890,7 +945,9 @@ export function createInboundQueue(
   }, (level, event, details) => log(level, event === "inbound_queue_full"
     ? "private_channel_admission_queue_full" : "private_channel_admission_failed", details));
   return (message: FluxerMessage) => {
-    if (transport.signal.aborted) return;
+    // A redelivery of a restored row must not prompt for pairing or
+    // become a control action before reaching the ordinary queue's dedupe.
+    if (transport.signal.aborted || recovery?.pending.includes(message.id)) return;
     const community = message.scope !== "direct";
     const inbound = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
     if (!inbound) return;
@@ -939,6 +996,7 @@ async function dispatchPreparedInbound(
   registerStop?: (route: CommandRoute, stop: () => boolean) => () => void,
   isStop?: StopDetector, launchCfg: RoutingConfig = ctx.cfg,
   diagnostic = new InboundDiagnostic().begin(message, "routing"),
+  verifyRecovery?: (body: string, route: ResolvedAgentRoute) => Promise<boolean>,
 ) {
   diagnostic.stage = "routing";
   const { account, cfg } = ctx;
@@ -949,6 +1007,7 @@ async function dispatchPreparedInbound(
   if (peer.kind === "direct" && !direct) return;
   const route = direct?.route ?? await resolveInboundRoute(ctx, peer, message, log);
   if (!route || abortSignal.aborted) return;
+  if (verifyRecovery && (!await verifyRecovery(trigger.body, route) || abortSignal.aborted)) return;
   if (message.senderIsBot && !allowBot?.(message.channelId, message.senderId)) {
     log("debug", "bot_loop_guard_blocked");
     return;
