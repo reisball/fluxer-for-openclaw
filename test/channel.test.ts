@@ -1506,7 +1506,7 @@ for (const scenario of ["routing", "preparation", "moved", "reload", "mentioned"
       () => false, undefined, undefined, { readConfig: () => live });
     enqueue(mentioned ? message : { ...message, text: "private text", mentionedIds: [] });
     await setImmediate();
-    assert.equal(lookups, scenario === "routing" || mentioned ? 2 : 3);
+    assert.equal(lookups, mentioned ? 1 : scenario === "routing" ? 2 : 3);
     assert.deepEqual(f.dispatched, mentioned || scenario === "unchanged" ? [message.id] : []);
     assert.deepEqual(reports, scenario === "routing" || scenario === "preparation" ? [{
       level: "warn", event: "inbound_channel_metadata_unavailable",

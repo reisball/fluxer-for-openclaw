@@ -503,14 +503,17 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
 // Cheap filtering can run before enqueue. Admission and dispatch each check
 // visibility, so queued messages cannot rely on stale permissions.
 export async function resolveInboundTrigger(message: FluxerMessage, account: Account, transport: Transport,
-  recheck?: { log: ReturnType<typeof createLogger>; diagnostic: InboundDiagnostic },
+  recheck?: { log: ReturnType<typeof createLogger>; diagnostic: InboundDiagnostic; handoff?: boolean },
 ) {
   const candidate = inboundTrigger(message, account, transport.botId, "pending");
   if (!candidate || !message.guildId || message.scope === "direct") return candidate;
   const community = behaviorCommunity(account.behaviorConfig, message.guildId);
   const classifyText = !!(account.behaviorConfig.channelTypes?.privateText ||
     community?.channelTypes?.text || community?.channelTypes?.privateText);
-  if (!classifyText && !community?.channelTypes?.voice && !community?.categories) return candidate;
+  // Keep the text visibility recheck. An explicit mention does not need
+  // a category or voice exemption to qualify at final handoff.
+  if (!classifyText && (recheck?.handoff && candidate.mention ||
+      (!community?.channelTypes?.voice && !community?.categories))) return candidate;
   if (transport.signal.aborted) return;
   const metadata = await transport.resolveCommunityChannelMetadata?.(message.channelId, message.guildId, classifyText);
   if (transport.signal.aborted) return;
@@ -1408,7 +1411,7 @@ async function dispatchInboundTurn(
     if (lifecycle?.reserved && peer.kind === "channel") {
       // Dequeue checked the reserved route against this snapshot; assertCommandCurrent
       // below rejects reloads. Category and visibility can change independently.
-      if (!await resolveInboundTrigger(message, lifecycle.baseAccount, transport, { log, diagnostic })) return;
+      if (!await resolveInboundTrigger(message, lifecycle.baseAccount, transport, { log, diagnostic, handoff: true })) return;
     }
     if (lifecycle?.reserved && ctxPayload.SessionKey && ctxPayload.SessionKey !== route.sessionKey) return;
     if (abortSignal.aborted) return;
