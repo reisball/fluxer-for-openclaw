@@ -8,7 +8,7 @@ A DM can now reach OpenClaw while a community channel on the same bot account is
 
 - **Ordered within a conversation.** During normal operation, messages in the same chat or sharing an agent session run in the order they were accepted. If a queued message’s destination changes, resend it after updating the binding.
 - **Stop only the active turn.** An authorized `/stop` targets the turn active in that chat when the command arrived. Other conversations keep running.
-- **Opt in to [restart recovery](docs/accounts.md#recover-waiting-text-after-a-restart).** Set `inboundRecovery: true` on a named account and restart it to recover eligible waiting text in channels and DMs. This requires persistent OpenClaw state and message history access. The queue stores references and hashes, not message bodies. It does not replay started turns, replies, commands or media (#328).
+- **Opt in to [restart recovery](docs/accounts.md#recover-waiting-text-after-a-restart).** Set `inboundRecovery.enabled` to `true` on a named account and restart it to recover eligible waiting text in channels and DMs. The age and count limits apply only at startup (defaults: 15 minutes and 32 entries). Set either value to zero to disable that limit. This requires persistent OpenClaw state and message history access. The queue stores references and hashes, not message bodies. It does not replay started turns, replies, commands or media (#328).
 - **Follow each queued reply.** [Trace delivery](docs/diagnostics.md#trace-a-missing-reply) back to the source message and distinguish visible output from a confirmed final post. On supported hosts, queued answers link to the triggering message rather than the previous turn (#321, #325, #326).
 
 ### Added

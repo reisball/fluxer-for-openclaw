@@ -9,7 +9,7 @@ import type { FluxerMessage } from "../src/transport.ts";
 
 const config = (settings: object = {}) => ({ channels: { [channel]: { accounts: { lab: {
   enabled: true, origin: "https://example.org", token: "fixture.token", dm: { policy: "pairing" },
-  inboundRecovery: true, ...settings,
+  inboundRecovery: { enabled: true }, ...settings,
 } } } } });
 const text = (id: string, extra: Partial<FluxerMessage> = {}): FluxerMessage => ({
   id, guildId: "11", channelId: "22", senderId: "33", senderIsBot: false,
@@ -45,11 +45,12 @@ function fixture() {
       return { kind: "accepted" };
     },
     async listPending() { return [...pending.values()]; },
-    async prune({ pendingMaxEntries, protectIds }: any) {
-      // The SDK excludes protected IDs from overflow deletion.
-      const keep = new Set(protectIds);
+    async prune({ pendingMaxEntries, pendingTtlMs }: any) {
+      // The SDK treats omitted limits as unlimited, but zero as delete-all.
+      events.push(`prune:${pendingMaxEntries}:${pendingTtlMs}`);
+      if (pendingMaxEntries === undefined) return 0;
       const overflow = [...pending.keys()].slice(0, Math.max(0, pending.size - pendingMaxEntries));
-      return overflow.filter(id => !keep.has(id) && pending.delete(id)).length;
+      return overflow.filter(id => pending.delete(id)).length;
     },
     async complete(row: any) {
       assert.equal(row.claim.token, "current");
@@ -127,15 +128,23 @@ function fixture() {
 }
 
 test("recovery requires explicit account opt-in and excludes volatile inputs", () => {
-  assert.equal(resolveAccount(config({ inboundRecovery: undefined })).inboundRecovery, false);
-  assert.match(configurationError(resolveAccount(config({ inboundRecovery: "true" })))!, /inboundRecovery/);
+  const defaults = { enabled: false, maxAgeMinutes: 15, maxEntries: 32 };
+  for (const inboundRecovery of [undefined, {}, { enabled: false }]) {
+    assert.deepEqual(resolveAccount(config({ inboundRecovery })).inboundRecovery, defaults);
+  }
+  assert.deepEqual(resolveAccount(config()).inboundRecovery, { ...defaults, enabled: true });
+  for (const inboundRecovery of [true, false, "true", null, [], { enabled: 1 }, { unknown: 0 },
+    { maxEntries: -1 }, { maxEntries: 1.5 }, { maxAgeMinutes: null }, { maxAgeMinutes: 0.1 },
+    { maxAgeMinutes: Number.MAX_SAFE_INTEGER }, { maxEntries: "0" }]) {
+    assert.match(configurationError(resolveAccount(config({ inboundRecovery })))!, /inboundRecovery/);
+  }
   for (const extra of [{ senderIsBot: true }, { referenceId: "11" }, { inboundAttachments: {} },
     { stickers: [{}] }, { voiceMessage: {} }, { voiceMessage: { live: {} } }]) {
     assert.equal(plainText(text("7", extra as any)), false);
   }
 });
 
-test("another chat can start without pruning 40 waiting texts from the live queue", async t => {
+test("40 live texts survive the age and count thresholds while another chat starts", async t => {
   const f = fixture();
   const blocker = Promise.withResolvers<void>();
   f.control.dispatch = async id => { if (id === "101") await blocker.promise; };
@@ -150,10 +159,43 @@ test("another chat can start without pruning 40 waiting texts from the live queu
   await until(() => f.dispatched.includes(dm.id));
   assert.deepEqual(f.dispatched, ["101", dm.id]);
   assert.deepEqual([...f.pending.keys()], backlog);
+  for (const row of f.pending.values()) row.receivedAt -= 16 * 60_000;
   blocker.resolve();
   await until(() => f.dispatched.length === 42);
   assert.deepEqual(f.dispatched, ["101", dm.id, ...backlog]);
+  assert.deepEqual(f.events.filter(e => e.startsWith("prune:") && e !== "prune:undefined:undefined"),
+    ["prune:32:900000"]);
   assert.equal(f.pending.size, 0);
+});
+
+for (const [maxAgeMinutes, maxEntries, expected] of [
+  [5, 0, ["103", "104"]], [0, 1, ["104"]], [0, 0, ["102", "103", "104"]], [30, 2, ["103", "104"]],
+] as const) {
+  test(`restart applies independent limits: age ${maxAgeMinutes}, count ${maxEntries}`, async t => {
+    const f = fixture();
+    await f.interrupt();
+    f.control.cfg = config({ inboundRecovery: { enabled: true, maxAgeMinutes, maxEntries } });
+    f.pending.get("102").receivedAt -= 20 * 60_000;
+    f.pending.get("103").receivedAt -= 2 * 60_000;
+    const run = await f.start();
+    t.after(run.stop);
+    await until(() => f.pending.size === 0 && f.dispatched.length === 3 + expected.length);
+    assert.deepEqual(f.reads, expected);
+    assert.deepEqual(f.dispatched.slice(3), expected);
+    assert.ok(f.events.includes(`prune:${maxEntries || undefined}:${maxAgeMinutes ? maxAgeMinutes * 60_000 : undefined}`));
+  });
+}
+
+test("recovered messages do not expire while waiting after a restart", async t => {
+  const f = fixture();
+  await f.interrupt();
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  f.control.dispatch = async () => { t.mock.timers.tick(20 * 60_000); };
+  const run = await f.start();
+  t.after(run.stop);
+  await until(() => f.dispatched.length === 6);
+  assert.deepEqual(f.reads, ["102", "103", "104"]);
 });
 
 test("restart consumes waiting text in order, not a dispatched turn or gateway duplicates", async () => {
