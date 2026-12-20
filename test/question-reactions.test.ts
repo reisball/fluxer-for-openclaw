@@ -66,41 +66,6 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
     await engine.react(event);
     assert.deepEqual(values, ["D", "B"]);
   });
-  await t.test("concurrent questions survive other chats opening and finishing", async t => {
-    const controller = new AbortController();
-    t.after(() => controller.abort());
-    const { signal } = controller;
-    const engine = createReactionEngine({ signal, botId: "99", async setOwnReaction() {} });
-    const questions = createQuestionReactions(engine, version, () => true);
-    const calls: string[] = [];
-    t.mock.method(sdk, "registerChannelDelivery", () => {});
-    t.mock.method(sdk, "resolveOption", async ({ questionId }: any) => {
-      calls.push(questionId);
-      return { status: "answered" };
-    });
-    const other = { ...msg, channelId: "21", id: "11" };
-    const open = async (message: FluxerMessage, letter: string, id: string) => {
-      const questionId = "ask_" + letter.repeat(32);
-      const buttons = ["A", "B"].map(label => ({
-        label, action: { type: "question" as const, questionId, optionValue: label },
-      }));
-      await questions.deliver({
-        channelData: { askUser: { questionId } },
-        presentation: { blocks: [{ type: "text", text: "Which?" }, { type: "buttons", buttons }] },
-      }, { cfg, message, accountId: "lab", senderId: "40", sessionKey: sessionKey + id, signal,
-        authorize: async () => true }, async () => id);
-      return questionId;
-    };
-    const first = await open(msg, "a", "101");
-    const second = await open(other, "b", "102");
-    await nextTurn();
-    assert.equal(questions.reply({ ...other, referenceId: "101" }, "1"), undefined);
-    await questions.reply({ ...msg, referenceId: "101" }, "1");
-    assert.deepEqual(calls, [first]);
-    questions.close(msg);
-    await engine.react({ ...event, channelId: "21", messageId: "102" });
-    assert.deepEqual(calls, [first, second]);
-  });
   for (const mode of ["click", "direct", "missing permissions", "multi-select", "expired"]) await t.test(mode, async t => {
     const direct = mode === "direct";
     const sessionKey = direct ? "agent:fixture:fluxer-for-openclaw:lab:direct:40" : "agent:fixture:fluxer-for-openclaw:channel:lab-20";

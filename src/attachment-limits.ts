@@ -57,15 +57,6 @@ export function mediaTransferTimeoutMs(bytes: number) {
   return 10_000 + Math.ceil(bytes * 8_000 / DEFAULT_TRANSFER_BITS_PER_SECOND);
 }
 
-// Allow one full-size transfer even with raised file limits, but don't
-// multiply its allowance by the number of files or charge for unused capacity.
-export const INBOUND_ATTACHMENT_BATCH_TIMEOUT_MS = 300_000;
-export function inboundAttachmentBatchTimeoutMs(files: readonly { size: number }[], limits: AttachmentLimits) {
-  const largest = files.reduce((max, { size }) =>
-    Number.isSafeInteger(size) && size <= limits.maxFileBytes ? Math.max(max, size) : max, 0);
-  return Math.max(INBOUND_ATTACHMENT_BATCH_TIMEOUT_MS, mediaTransferTimeoutMs(largest) + 30_000);
-}
-
 // Start the idle budget before headers. Readers pause it only on real bytes
 // (or EOF), so empty chunks cannot keep a stalled transfer alive.
 export function inboundTransferDeadline(bytes: number, lifetime: AbortSignal) {
