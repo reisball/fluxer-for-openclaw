@@ -41,13 +41,11 @@ jobs:
       typecheck: true
 
   extended-stable:
-    if: github.event_name == 'push'
     uses: ./.github/workflows/sdk.yml
     with:
       sdk: "2026.11.33"
 
   stable-node26:
-    if: github.event_name == 'push'
     uses: ./.github/workflows/sdk.yml
     with:
       node: 26

@@ -46,10 +46,20 @@ An `inbound_config_changed` error means Fluxer stopped a prepared message becaus
 
 | Event | Meaning |
 | --- | --- |
-| `delivery_confirmed` | Fluxer confirmed a post and OpenClaw settled delivery. |
+| `final_post_confirmed` | A non-error terminal reply matched its original Fluxer IDs for every part and the final lane settled without a reported failure or pending delivery. This is not a read receipt. |
+| `delivery_confirmed` | A post was confirmed, but not identified as a complete final answer. It could be a tool result or a notice. |
+| `delivery_deferred` | OpenClaw handed work to the active run. Look for later events with the same correlation. |
+| `queued_delivery_started`, `queued_reply_observed` | Core began tracking this source, or reported visible output for it. A collected answer can notify multiple sources. Even progress or part of a reply can trigger this. |
+| `queued_delivery_visible`, `queued_delivery_pending` | Core reported visibility or retained delivery. Neither proves all parts arrived. |
+| `queued_delivery_failed`, `queued_delivery_unknown` | The queued attempt failed or was cancelled, or there was no conclusive delivery signal. |
+| `reply_delivery_observed` | OpenClaw observed output through another path. This event carries no message ID and does not override a failure. |
 | `delivery_partial` | A post succeeded but part of the turn failed. Check the conversation before resending. |
 | `delivery_pending`, `delivery_receipt_missing` | Delivery is pending or could not be verified. |
 | `delivery_not_visible` | No visible delivery was recorded. |
 | `delivery_failed`, `dispatch_failed`, `dispatch_cancelled` | Delivery failed, dispatch failed or the turn was cancelled. |
+
+For example, after a collected response, each participating source may show `queued_delivery_started`, `queued_reply_observed` and `queued_delivery_visible`. Follow each original correlation separately. Do not count those lines as three posts or assume that every question was answered. A later source may have a different outcome.
+
+**OpenClaw hooks are separate from tracing.** For automatic chat replies, OpenClaw can notify registered `message_sent` and internal `message:sent` listeners at settlement. These standard events can include content, the requested destination, an ID or an error. Check which listeners are installed before enabling them. Disabling diagnostic logs does not disable hooks. Explicit and routed sends use Core's own path; all live call turns (including their voice and text outputs) are excluded from the new observer. Do not count hooks as additional messages or infer a complete multipart receipt from a single ID.
 
 **Retry only when safe.** A community destination lookup or DM participant check can fail before sending due to a timeout, network failure, HTTP 429 or 5xx. OpenClaw can retry a reported transient pre-send failure, respecting a valid `Retry-After` delay. The plugin rechecks access. A denial or cancellation is not a retry signal. If a post or upload might already have reached Fluxer, check the destination before retrying.
