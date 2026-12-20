@@ -1,3 +1,4 @@
+import { openIngressRecovery, type IngressState } from "./ingress-recovery.ts";
 import { callSettings } from "./share-call.ts";
 import { createCommunityGreetings } from "./community-greetings.ts";
 import type { CommunityJoin } from "./transport.ts";
@@ -66,6 +67,7 @@ function parseMessageMutation({ action, params, toolContext }: ChannelMessageAct
 
 type CommunityTurn = Parameters<NonNullable<FluxerCommandIngress["onAdmittedCommunityDispatch"]>>[0];
 let runtimeVersion = "";
+let ingressState: (() => IngressState) | undefined;
 let greetingCompletion: Parameters<typeof createCommunityGreetings>[0]["complete"];
 type AccountRun = {
   share?: ActiveShare;
@@ -499,6 +501,9 @@ export const plugin = {
           resolveStable, establishedDms(ctx.account, run.botId, () => log("warn", "established_dm_migration_skipped")),
           () => log("warn", "established_dm_state_write_failed"));
         state.dmReplies = dmReplies;
+        const recovery = ctx.account.inboundRecovery
+          ? await openIngressRecovery(ingressState?.(), ctx.account, run, event => log("warn", event)) : undefined;
+        if (ctx.abortSignal.aborted) return;
         enqueue = createInboundQueue({ ...ctx, isDiagnosticFlagEnabled }, run, log, isStop, allowBot, statusToolPresentation, {
           ...menus, questions: createQuestionReactions(engine, runtimeVersion, current),
           onAdmittedDmDispatch: dmReplies.beginTurn, readConfig: getRuntimeConfigSnapshot,
@@ -508,7 +513,7 @@ export const plugin = {
               if (state.communityTurns.get(turn.target) === turn) state.communityTurns.delete(turn.target);
             };
           },
-        });
+        }, undefined, recovery);
         state.transport = run;
         receive = liveIngress(run, ctx.account, () => {
           const cfg = getRuntimeConfigSnapshot() ?? ctx.cfg;
@@ -890,6 +895,7 @@ export default defineChannelPluginEntry({
   id: channel, name: displayName, description: "Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.", plugin,
   setRuntime(runtime) {
     runtimeVersion = runtime?.version ?? "";
+    ingressState = () => runtime.state;
     greetingCompletion = request => runtime.llm.complete(request);
   },
   registerFull(api) {

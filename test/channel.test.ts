@@ -1148,6 +1148,114 @@ test("an admitted DM rejected by a full dispatch queue can replay once capacity 
   }
 });
 
+test("trace collected, observed and failed deliveries without granting another sender", async t => {
+  mockDeliverySdk(t);
+  const lines: string[] = [];
+  let sends = 0;
+  const secret = "PRIVATE-CONTENT-DO-NOT-LOG";
+  const transport = { signal: new AbortController().signal, botId: "44", typing: async () => {},
+    send: async () => { sends++; return "987654321"; } };
+  const dispatch = async (id: string, mode: string) => {
+    let opts: any;
+    const ctx = {
+      account: { ...account, logLevel: "info" }, cfg: config,
+      isDiagnosticFlagEnabled: (flag: string) => mode !== "disabled" && flag === "fluxer.delivery",
+      log: Object.fromEntries(["debug", "info", "warn", "error"].map(l => [l, (line: string) => lines.push(line)])),
+      channelRuntime: {
+        routing: { resolveAgentRoute: () => ({ agentId: account.agentId, sessionKey: secret, matchedBy: "binding.peer" }) },
+        inbound: { buildContext: (facts: unknown) => facts, dispatch: async ({ delivery, replyOptions }: any) => {
+          opts = replyOptions;
+          assert.equal(delivery.observeMessageSent, true);
+          const final = { delivered: 0, failedBeforeSend: 0, failedAfterSend: 0 };
+          if (mode === "observed" || mode === "failed") {
+            await opts.onObservedReplyDelivery();
+            await opts.onObservedReplyDelivery();
+          }
+          if (mode === "failed") final.failedBeforeSend++;
+          return { dispatchResult: { deferredToActiveRun: mode === "queued",
+            settledReceipt: { counts: { final }, hasPendingDelivery: false } } };
+        } },
+      },
+    };
+    const start = lines.length;
+    await dispatchInbound(ctx, transport as any, { ...message, id, text: "<@44> " + secret }, createLogger(ctx));
+    if (mode === "disabled") {
+      assert.equal(lines.length, start);
+      return { opts, events: () => [] };
+    }
+    const correlation = JSON.parse(lines[start]).correlation;
+    return { opts, events: () => lines.map(line => JSON.parse(line))
+      .filter(row => row.correlation === correlation).map(row => row.event) };
+  };
+  const a = await dispatch("100000001", "queued");
+  const b = await dispatch("100000002", "queued");
+  const c = await dispatch("100000003", "queued");
+  const [qa, qb, qc] = [a, b, c].map(x => x.opts.queuedDeliveryCorrelations[0]);
+  const endA = qa.begin(), endB = qb.begin();
+  qc.begin()({ visibleReplySent: false, failed: true });
+  const payload = { text: secret };
+  qa.onReplyDelivered(payload);
+  qb.onReplyDelivered(payload);
+  endB({ completed: true, visibleReplySent: true, failed: false });
+  endA({ completed: true, visibleReplySent: true, failed: false });
+  endA({ failed: true });
+  assert.deepEqual(a.events(), ["dispatch_started", "delivery_deferred", "queued_delivery_started",
+    "queued_reply_observed", "queued_delivery_visible"]);
+  assert.deepEqual(b.events(), a.events());
+  assert.deepEqual(c.events(), ["dispatch_started", "delivery_deferred", "queued_delivery_started", "queued_delivery_failed"]);
+  const observed = await dispatch("100000004", "observed");
+  assert.deepEqual(observed.events(), ["dispatch_started", "reply_delivery_observed"]);
+  const failed = await dispatch("100000005", "failed");
+  assert.deepEqual(failed.events(), ["dispatch_started", "reply_delivery_observed", "delivery_failed"]);
+  const disabled = await dispatch("100000006", "disabled");
+  assert.equal(disabled.opts.queuedDeliveryCorrelations, undefined);
+  assert.equal(disabled.opts.onObservedReplyDelivery, undefined);
+  assert.equal(sends, 0);
+  assert.ok(lines.every(line => !line.includes(secret) && !line.includes("10000000") && !line.includes("987654321")));
+});
+
+test("final post confirmation requires this turn's complete, settled terminal receipt", async t => {
+  mockDeliverySdk(t);
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    if (specifier === "openclaw/plugin-sdk/reply-chunking") return {
+      url: new URL("./fixtures/reply-chunking.mjs", import.meta.url).href, shortCircuit: true,
+    };
+    if (specifier === "openclaw/plugin-sdk/reply-payload") return { shortCircuit: true,
+      url: "data:text/javascript,export function isReplyPayloadTerminalContent(p){return !p.isStatusNotice}" };
+    return next(specifier, context);
+  } });
+  t.after(() => hooks.deregister());
+  for (const mode of ["success", "notice", "error", "pending", "wrong part", "wrong receipt", "later failure"]) {
+    const lines: string[] = [];
+    let posts = 0;
+    const transport = { signal: new AbortController().signal, botId: "44", typing: async () => {},
+      send: async () => String(987654321 + posts++) };
+    const ctx = {
+      account: { ...account, logLevel: "info" }, cfg: config, isDiagnosticFlagEnabled: () => true,
+      log: Object.fromEntries(["debug", "info", "warn", "error"].map(l => [l, (line: string) => lines.push(line)])),
+      channelRuntime: {
+        routing: { resolveAgentRoute: () => ({ agentId: account.agentId, sessionKey: "fixture", matchedBy: "binding.peer" }) },
+        inbound: { buildContext: (facts: unknown) => facts, dispatch: async ({ delivery }: any) => {
+          const info = { kind: "final" };
+          const payload = { text: "z".repeat(3910), isError: mode === "error", isStatusNotice: mode === "notice" };
+          const result = await delivery.deliver(payload, info);
+          assert.equal(result.messageIds.length, 2);
+          if (mode === "wrong part") result.messageIds[0] = "123";
+          await delivery.onDelivered(payload, info, mode === "wrong receipt" ? { ...result } : result);
+          const final = { delivered: 1, failedBeforeSend: 0, failedAfterSend: Number(mode === "later failure") };
+          return { dispatchResult: { settledReceipt: { counts: { final }, hasPendingDelivery: mode === "pending" } } };
+        } },
+      },
+    };
+    await dispatchInbound(ctx, transport as any, message, createLogger(ctx));
+    assert.equal(posts, 2);
+    const events = lines.map(line => JSON.parse(line).event);
+    assert.deepEqual(events, ["dispatch_started", mode === "success" ? "final_post_confirmed" :
+      mode === "pending" ? "delivery_pending" : mode === "later failure" ? "delivery_partial" : "delivery_confirmed"], mode);
+    assert.ok(lines.every(line => !line.includes("98765432") && !line.includes("zzzz")));
+  }
+});
+
 test("community delivery traces require opt-in and confirmed posts, and respect account filtering", async t => {
   mockDeliverySdk(t);
   // Use the real gate when the peer SDK is installed; ordinary unit CI omits it.

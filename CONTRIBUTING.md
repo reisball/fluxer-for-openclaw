@@ -64,8 +64,7 @@ It checks repository links, heading anchors, JSON examples and configuration fie
 
 | When | Checks |
 | --- | --- |
-| Pull request | Lint, tests and package checks without a peer, minimum and stable SDKs, type and documentation checks on stable |
-| Push to `main` | All PR checks plus pinned Extended Stable and an additional Node.js run on stable |
+| Pull request or push to `main` | Lint, tests and package checks without a peer; pinned minimum, stable and Extended Stable SDKs on Node.js 24; stable on Node.js 26; type and documentation checks on stable with Node.js 24 |
 | Audio-related changes | Separate conversion tests and packaged Opus DM delivery on pinned stable |
 | Daily at 04:23 UTC | Current npm tags `latest`, `extended-stable` and `beta`, plus type and documentation checks and audio conversion on `latest` |
 
