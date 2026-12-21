@@ -63,15 +63,14 @@ the bot uses the normal command response. The bot still joins muted.
 
 ## Reaction menus
 
-**Menus are off by default** in community channels and one-to-one DMs. OpenClaw handles commands as text when menus are off or when you supply an argument such as `/verbose on`.
+**Menus are on by default** in community channels and one-to-one DMs for users with command permission. OpenClaw handles commands as text when menus are off or when you supply an argument such as `/verbose on`.
 
-Set `behavior.reactionMenus.enabled` to `true` on the Fluxer account to enable all four menus. To keep `/verbose` text-only and allow 60 seconds per page, merge this fragment into the account settings.
+Set `behavior.reactionMenus.enabled` to `false` on the Fluxer account to turn off all four menus. To keep `/verbose` text-only and allow 60 seconds per page, merge this fragment into the account settings.
 
 ```json
 {
   "behavior": {
     "reactionMenus": {
-      "enabled": true,
       "commands": { "verbose": false },
       "timeoutSeconds": 60
     }
@@ -79,7 +78,7 @@ Set `behavior.reactionMenus.enabled` to `true` on the Fluxer account to enable a
 }
 ```
 
-Each field inherits independently across [behavior scopes](behavior.md#behavior-precedence). The `model`, `think`, `reasoning` and `verbose` switches under `reactionMenus.commands` default to `true` and take effect only when `enabled` is `true`. For menus only in DMs, leave the account default off and enable `dm.behavior.reactionMenus.enabled`.
+Each field inherits independently across [behavior scopes](behavior.md#behavior-precedence). The `model`, `think`, `reasoning` and `verbose` switches under `reactionMenus.commands` default to `true` and take effect only when `enabled` is `true`. For menus only in DMs, set `behavior.reactionMenus.enabled` to `false` on the account and `dm.behavior.reactionMenus.enabled` to `true`.
 
 1. Send `/model`, `/think`, `/reasoning` or `/verbose` without arguments.
 2. Click or tap a number reaction under the menu to choose an item. The bot adds the numbers shown on each page, including the model list after you choose a provider. Use 1️⃣–8️⃣ for choices, 9️⃣ for the previous page and 🔟 for the next when shown.

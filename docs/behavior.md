@@ -30,7 +30,7 @@ Only `privateText` is available at account level. A community can set [all three
 | `reactions.acknowledgement.emoji`, `reactions.acknowledgement.scope`, `reactions.status.enabled` | OpenClaw message settings | [Automatic reactions](reactions.md#automatic-reactions) |
 | `streaming.mode`, `streaming.toolProgressMessages` | `off`, automatic | [Live previews and progress](live-status-cards.md) |
 | `statusCard` | Plan and appended summary on when applicable; other details opt-in | [Card layout](live-status-cards.md#fluxer-options) |
-| `reactionMenus.enabled`, `reactionMenus.timeoutSeconds` | `false`, `120` | [Command choices](commands.md#reaction-menus) |
+| `reactionMenus.enabled`, `reactionMenus.timeoutSeconds` | `true`, `120` | [Command choices](commands.md#reaction-menus) |
 | `voiceNote` | Transcript, reply link and additional final text off; style `quote` | [Voice notes](media.md#use-voice-notes-and-transcripts) |
 | `voiceCall` | Stop sharing after 10 seconds alone; stay connected | **Experimental.** [Empty calls](media.md#when-the-last-person-leaves) |
 | `voiceCall.input` | 1500 ms end silence; transcript off; style `quote` | **Experimental.** [Microphone transcripts](media.md#live-transcripts) |
