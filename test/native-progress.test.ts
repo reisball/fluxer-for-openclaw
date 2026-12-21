@@ -73,7 +73,7 @@ test("native progress dispatch keeps cards separate from source reply delivery",
     setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-progress-reset");
   });
 
-  for (const [index, [scope, delivery, scenario]] of ([
+  for (const [index, [scope, delivery, scenario, placement]] of ([
     ["DM", "automatic", "progress"],
     ["DM", "message_tool_only", "progress"],
     ["community", "automatic", "progress"],
@@ -90,8 +90,15 @@ test("native progress dispatch keeps cards separate from source reply delivery",
     ["DM", "message_tool_only", "yield"],
     ["community", "automatic", "final-after-yield"],
     ["community", "message_tool_only", "yield"],
+    ...(["DM", "community"] as const).flatMap(scope =>
+      (["append", "reply"] as const).flatMap(placement =>
+        ([
+          [scope, "automatic", "confirmed", placement],
+          [scope, "automatic", "empty", placement],
+          [scope, "message_tool_only", "unbound", placement],
+        ] as const))),
   ] as const).entries()) {
-    await t.test([scope, delivery, scenario].join(" "), async () => {
+    await t.test([scope, delivery, scenario, placement].filter(Boolean).join(" "), async () => {
       const id = String(101 + index);
       const direct = scope === "DM";
       const explicit = delivery === "message_tool_only";
@@ -104,7 +111,7 @@ test("native progress dispatch keeps cards separate from source reply delivery",
           behavior: {
             requireMention: false,
             streaming: { mode: "progress", progress: { toolProgress: true, commentary: true } },
-            statusCard: { summary: { enabled: false } },
+            statusCard: { summary: placement ? { enabled: true, placement } : { enabled: false } },
           },
           dm: { behavior: { messages: { replyToMode: "off" } } },
           accounts: { fixture: {
@@ -127,6 +134,7 @@ test("native progress dispatch keeps cards separate from source reply delivery",
       const posts: Array<{ target: string; text: string; silent: boolean }> = [];
       const deletes: string[][] = [];
       const edits: string[] = [];
+      const summaries: { method: string; target: string; id?: string; text: string }[] = [];
       let sessionKey: string | undefined;
       const emit = (runId: string, data: object, source?: string) => {
         const event = { stream: "lifecycle", runId, data, sessionKey };
@@ -135,12 +143,19 @@ test("native progress dispatch keeps cards separate from source reply delivery",
       };
       const transport = {
         async editText(target: string, receipt: string, text: string) {
+          if (placement && receipt !== "201") {
+            summaries.push({ method: "append", target, id: receipt, text });
+            return;
+          }
           assert.deepEqual([target, receipt], [channelId, "201"]);
           edits.push(text);
         },
         botId: "90", signal: new AbortController().signal,
         async typing() {},
         async send(target: string, text: string, _reply?: string, options?: { silent?: boolean }) {
+          if (placement && options?.silent && posts.length) {
+            summaries.push({ method: "reply", target, id: _reply, text });
+          }
           posts.push({ target, text, silent: !!options?.silent });
           return String(200 + posts.length);
         },
@@ -172,11 +187,11 @@ test("native progress dispatch keeps cards separate from source reply delivery",
                 live = posts.length;
                 // Stand in for a send by the message tool. The resolver's
                 // return value must not also be delivered to this chat.
-                if (scenario === "yield" || scenario === "final-after-yield") {
+                if (scenario === "yield" || scenario === "final-after-yield" || placement) {
                   sessionKey = _ctx.SessionKey;
                   emit(id, { phase: "end", executionSettled: true, yielded: true,
                     stopReason: "end_turn", livenessState: "paused" });
-                  if (scenario === "yield") return;
+                  if (scenario === "yield" || scenario === "unbound" || scenario === "empty") return;
                 }
                 if (silent) return;
                 if (explicit) await transport.send(channelId, "Answer");
@@ -192,6 +207,53 @@ test("native progress dispatch keeps cards separate from source reply delivery",
           : { guildId: "30", text: "<@90> Please reply", mentionedIds: ["90"] }),
       }, () => {}, undefined, undefined, name => ({ label: name }), { waiting: support });
       assert.deepEqual(modes, [delivery]);
+      if (placement) {
+        if (scenario === "confirmed") {
+          // A pause signal does not override an actual final in this dispatch.
+          assert.equal(posts[1].text, "Answer");
+          assert.equal(summaries.length, 1);
+          const [summary] = summaries;
+          assert.deepEqual([summary.method, summary.target, summary.id], [placement, channelId, "202"]);
+          assert.match(summary.text, placement === "append" ? /^Answer\n\n⏱️ .* · 1 call$/ : /^⏱️ .* · 1 call$/);
+        } else {
+          // Automatic mode may produce a host fallback for an empty resolver.
+          // It is not a confirmed assistant answer. Message-tool mode below
+          // deliberately keeps the original dispatch free of visible answers.
+          const fallback = scenario === "empty" && posts.length > 1;
+          if (fallback) {
+            assert.equal(posts.length, 2);
+            assert.equal(posts[1].silent, false);
+            assert.equal(handlers.size, 0);
+          }
+          // A different dispatch can post in the same chat. Its message ID
+          // is not a receipt for the retained card, even across two waits.
+          if (support && !fallback) {
+            assert.equal(posts.length, 1);
+            assert.match(edits.at(-1)!, /Waiting for background work/);
+            emit("first", { phase: "start" }, id);
+            await setImmediate();
+            emit("first", { phase: "end", executionSettled: true, yielded: true,
+              stopReason: "end_turn", livenessState: "paused" });
+            await setImmediate();
+            assert.match(edits.at(-1)!, /Waiting for background work/);
+            assert.deepEqual(deletes, []);
+            emit("last", { phase: "start" }, "first");
+            await setImmediate();
+            assert.match(edits.at(-1)!, /Continuing background work/);
+            await transport.send(channelId, "Other answer");
+            assert.deepEqual(deletes, []);
+            emit("last", { phase: "end", executionSettled: true });
+            emit("last", { phase: "end", executionSettled: true });
+            await setImmediate();
+          }
+          assert.deepEqual(summaries, []);
+          assert.ok(posts.every(post => !post.text.includes("⏱️")));
+          assert.ok(edits.every(text => !text.includes("⏱️")));
+        }
+        assert.equal(handlers.size, 0);
+        assert.deepEqual(deletes, [[channelId, "201"]]);
+        return;
+      }
       if (scenario === "yield") {
         assert.equal(live, 1);
         assert.equal(posts.length, 1);
