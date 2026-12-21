@@ -1185,6 +1185,22 @@ function createTurnTrace(log: ReturnType<typeof createLogger>) {
     log(level, event, { ...failure, correlation, elapsedMs: Math.floor(performance.now() - start) });
 }
 
+// The SDK does not expose a notice phase. Match only marked, text-only
+// defaults: warnings, custom hook messages and ordinary answers must pass.
+async function routineCompactionNotice(payload: ReplyPayload) {
+  if (!payload.text || payload.isError || payload.interactive || payload.presentation ||
+      payload.channelData?.askUser || attachmentSources(payload).length) return false;
+  const sdk = await import("openclaw/plugin-sdk/reply-payload");
+  const text = "stripReplyPayloadResponsePrefix" in sdk && typeof sdk.stripReplyPayloadResponsePrefix === "function"
+    ? sdk.stripReplyPayloadResponsePrefix(payload, payload.text).trim() : payload.text.trim();
+  if ("isCompactionNotice" in payload && payload.isCompactionNotice === true) {
+    return text === "🧹 Compacting context..." || text === "🧹 Compaction complete" || text === "🧹 Compaction not needed";
+  }
+  // Verbose mode sends this additional line with host metadata instead.
+  return "isHostNoticePayload" in sdk && typeof sdk.isHostNoticePayload === "function" &&
+    sdk.isHostNoticePayload(payload) && /^🧹 Auto-compaction complete(?: \(count \d+\))?\.$/u.test(text);
+}
+
 async function dispatchInboundTurn(
   ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
   route: CommandRoute, trigger: NonNullable<ReturnType<typeof inboundTrigger>>, transcriber: VoiceTranscriber | undefined,
@@ -1577,6 +1593,7 @@ async function dispatchInboundTurn(
           ...(!live && { observeMessageSent: true }),
           deliver: async (payload: ReplyPayload, info?: { kind: string; adoptProgressDraft?: AdoptDraft }) => {
             if (abortSignal.aborted) return { visibleReplySent: false };
+            if (payload.text?.includes("🧹") && await routineCompactionNotice(payload)) return { visibleReplySent: false };
             if (info?.kind === "final") finalStarted = true;
             // Intercept only normal terminal speech turns, not explicit media,
             // tools, errors, reasoning, status notices or independent sends.

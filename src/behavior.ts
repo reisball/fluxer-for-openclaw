@@ -51,7 +51,7 @@ export type Behavior = InterruptionSettings & {
       icon?: string | false;
       timestamp?: "off" | "elapsed" | "time";
     };
-    summary?: { enabled?: boolean; placement?: "append" | "reply" };
+    summary?: { enabled?: boolean; showTools?: boolean; showCompaction?: boolean; placement?: "append" | "reply" };
     reactionMenus?: {
       enabled?: boolean;
       model?: boolean;

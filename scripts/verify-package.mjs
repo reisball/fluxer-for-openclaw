@@ -162,6 +162,7 @@ try {
       showModel: { type: "boolean" }, replyToMessage: { type: "boolean" }, showRecap: { type: "boolean" },
       summary: { type: "object", additionalProperties: false, properties: {
         enabled: { type: "boolean" }, placement: { type: "string", enum: ["append", "reply"] },
+        showTools: { type: "boolean" }, showCompaction: { type: "boolean" },
       } },
     },
   });
@@ -191,7 +192,8 @@ try {
     "statusCard.showToolStatusIcons", "statusCard.status.mode", "statusCard.status.maxLines", "statusCard.status.icon",
     "statusCard.status.timestamp", "reactionMenus.enabled", "reactionMenus.commands.model", "reactionMenus.commands.think",
     "reactionMenus.commands.reasoning", "reactionMenus.commands.verbose", "reactionMenus.timeoutSeconds",
-    "streaming.toolProgressMessages", "statusCard.summary.enabled", "statusCard.summary.placement"]) {
+    "streaming.toolProgressMessages", "statusCard.summary.enabled", "statusCard.summary.placement",
+    "statusCard.summary.showTools", "statusCard.summary.showCompaction"]) {
     assert.ok(cfg.uiHints["behavior." + key]?.help, key);
   }
   assert.deepEqual(attachments.inbound, {

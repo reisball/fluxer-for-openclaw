@@ -81,9 +81,9 @@ export async function prepareMessageReactions(params: {
         if (!detached && !outcome) controller.setCompacting();
         return card?.onCompactionStart() ?? false;
       },
-      onCompactionEnd() {
+      onCompactionEnd(result?: { completed?: boolean }) {
         if (!detached && !outcome) controller.setThinking();
-        return card?.onCompactionEnd() ?? false;
+        return card?.onCompactionEnd(result) ?? false;
       },
       onAgentRunTerminalOutcome(value) {
         card?.onAgentRunTerminalOutcome(value);

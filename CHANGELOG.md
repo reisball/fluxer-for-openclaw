@@ -2,9 +2,8 @@
 
 ## Unreleased
 
-### Fixed
-
 - [Queued DM answers](docs/direct-messages.md) can now use automatic reply links on supported OpenClaw hosts without being rejected at delivery (#174).
+- Show context compaction progress and completion on the [working card](docs/live-status-cards.md) instead of separate routine messages. Summaries can independently show tool counts and completed compactions with total duration. The default activity limit is now five rows; explicit limits are unchanged (#332).
 
 ## 0.5.2 — 2026-12-20
 
