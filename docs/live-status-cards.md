@@ -142,7 +142,11 @@ In the default `headline` layout, `narration: true` does not always mean “only
 
 With the example above, the heading reads `02:14 · 🌌 Checking` after two minutes and fourteen seconds. Set `streaming.progress.label` to replace `Working`, including any emoji you want. Without a custom label the clock adds an hourglass, for example `⏳ 00:04 · Working`. With `label: false`, only the time remains above the activity. Tool icons are independent of this heading. A handoff keeps the elapsed time; a new queued turn starts its own clock. The final summary is independent of the live clock.
 
-If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the confirmed card until OpenClaw retires it. If the handoff is unavailable or declined, Fluxer delivers the waiting message normally. An admitted follow-up gets a fresh card without the original message link.
+If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the confirmed card until OpenClaw retires it. If the handoff is unavailable or declined, Fluxer delivers the waiting message normally. An admitted follow-up gets a fresh card without the original message link. If the host offers a handoff while that card is still open, it can adopt that card, never the original request's card.
+
+In `progress` mode, when OpenClaw confirms a paused wait without a final post, an existing activity card can show **⏳ Waiting for background work…** even without a waiting reply. A matching execution continuation changes the same post to **▶️ Continuing background work…**. If it pauses again, the card returns to waiting. Completion or cancellation retires the card. A lifecycle event alone is not proof of answer delivery and does not trigger a recap.
+
+This needs the host's lifecycle helper and in-process events. The session alone is not enough: only a trusted execution source run ID can resume the card. Other background callbacks without that reference cannot claim it. Retention is in memory for up to 15 minutes from the original pause, including any continuations. Cleanup is best effort; after a disconnect or restart the bot may no longer be able to remove the post. Older hosts without the required signals keep their normal cleanup. No extra card is posted.
 
 ## Fluxer options
 

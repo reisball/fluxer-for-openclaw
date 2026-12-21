@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Keep an existing [progress card](docs/live-status-cards.md) visible during a confirmed background wait and reuse it for matching execution continuations on supported hosts (#345).
+
 ## 0.5.2 — 2026-12-20
 
 ### 🚀 Highlight: Independent Conversation Queues

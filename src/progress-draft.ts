@@ -35,6 +35,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   let delegation = "";
   let latest = "";
   let answering = false;
+  let backgroundBody: string | undefined;
   let unconfirmedAnswer: string | undefined;
   let finalized = false;
   let events = Promise.resolve();
@@ -196,6 +197,24 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   transport.signal.addEventListener("abort", stop, { once: true });
   return {
     enqueue,
+    async showBackgroundStatus(label: string) {
+      // Freeze progress before editing the same confirmed post. A late draft
+      // write must not overwrite the notice or race with retirement.
+      ended = true;
+      clearTimeout(clockTimer);
+      let shown = false;
+      events = events.then(async () => {
+        await draft.stopForClear();
+        if (!messageId || retained || answering || finalized || unavailable()) return;
+        backgroundBody ??= lastSent;
+        const text = clipLiteral(label + "\n\n" + backgroundBody, messageTextLimit);
+        if (text !== lastSent) await transport.editText(target, messageId, text, transport.signal);
+        lastSent = text;
+        shown = true;
+      }).catch(failed);
+      await events;
+      return shown;
+    },
     showTerminalNotice(text: string, signal: AbortSignal) {
       stop();
       if (!messageId || broken) return Promise.resolve();

@@ -19,6 +19,7 @@ function fixture(opts: {
   summary?: boolean; recap?: boolean; fail?: "create" | "edit" | "delete" | "recap";
   behavior?: Parameters<typeof createStatusCard>[0]["behavior"];
   deferCreate?: Promise<void>; deferEdit?: Promise<void>;
+  waiting?: Parameters<typeof createStatusCard>[0]["waiting"];
 } = {}) {
   let nextId = 99;
   const operations: { target: string; id: string; text?: string; method: string }[] = [];
@@ -27,7 +28,7 @@ function fixture(opts: {
   const card = createStatusCard({
     sdk: sdk!, signal: controller.signal, behavior: opts.behavior ?? { streaming: { mode: "progress", progress: { toolProgress: true } } },
     summary: opts.summary ?? false, recap: opts.recap ?? false,
-    target: "22", replyTo: "10",
+    target: "22", replyTo: "10", waiting: opts.waiting,
     toolPresentation: name => ({ label: `Label ${name}`, icon: name === "read" ? "📖" : undefined }),
     onError: event => errors.push(event),
     transport: {
@@ -1414,3 +1415,154 @@ for (const toolStatusIcons of [false, true]) {
     await card.close();
   });
 }
+
+function watchFixture(opts: Parameters<typeof fixture>[0] = {}) {
+  const handlers = new Set<(event: any) => void>();
+  const card = fixture({ ...opts, waiting: {
+    agentId: "nova", sessionKey: "agent:nova:channel:22",
+    subscribe(handler) { handlers.add(handler); return () => { handlers.delete(handler); }; },
+    isWaiting: data => data.phase === "end" && data.yielded === true && !data.aborted,
+  } });
+  function emit(runId: string, data: object, fields: object = {}) {
+    for (const handle of handlers) handle({
+      stream: "lifecycle", sessionKey: "agent:nova:channel:22", agentId: "nova", runId, data, ...fields,
+    });
+  }
+  return { ...card, emit, handlers };
+}
+const waiting = { phase: "end", executionSettled: true, yielded: true, stopReason: "end_turn", livenessState: "paused" };
+const finished = { phase: "end", executionSettled: true };
+const started = { phase: "start" };
+
+test("yield: retain only the original card, resume by trusted exec ID and clean up once", async () => {
+  const c = watchFixture({ summary: true });
+  c.start();
+  c.tool("read", "running");
+  await setImmediate();
+  c.emit("run-1", waiting);
+  c.end("completed");
+  await c.close();
+  assert.deepEqual(c.operations.map(x => x.method), ["POST", "PATCH"]);
+  assert.match(c.operations.at(-1)!.text!, /Waiting for background work/);
+  assert.match(c.operations.at(-1)!.text!, /read/i);
+  for (const patch of [{}, { execSourceRunId: "other" }, { execSourceRunId: "run-1", sessionKey: "other" },
+    { execSourceRunId: "run-1", agentId: "other" }, { execSourceRunId: "run-1", stream: "tool" }]) {
+    c.emit("wrong", started, patch);
+    c.emit("wrong", finished);
+  }
+  c.emit("other", { ...started, execSourceRunId: "run-1" });
+  c.emit("other", finished);
+  await setImmediate();
+  assert.equal(c.operations.length, 2);
+  c.emit("next", started, { execSourceRunId: "run-1" });
+  c.emit("next", started, { execSourceRunId: "run-1" });
+  c.emit("next", { phase: "error", executionSettled: false });
+  await setImmediate();
+  assert.match(c.operations.at(-1)!.text!, /Continuing background work/);
+  c.emit("next", waiting);
+  await setImmediate();
+  assert.match(c.operations.at(-1)!.text!, /Waiting for background work/);
+  c.emit("last", started, { execSourceRunId: "next" });
+  await setImmediate();
+  c.emit("last", finished);
+  c.emit("last", finished);
+  await setImmediate();
+  assert.deepEqual(c.operations.slice(1).map(x => [x.method,x.id]),
+    ["PATCH","PATCH","PATCH","PATCH","DELETE"].map(m => [m,"99"]));
+  assert.equal(c.handlers.size, 0);
+});
+
+test("yield: no wait on silent completion, failure, cancellation, confirmation or wrong source", async () => {
+  for (const which of ["normal", "failed", "aborted", "confirmed", "session", "run", "unsettled", "disabled"]) {
+    const c = watchFixture();
+    c.start();
+    c.tool("read", "running");
+    await setImmediate();
+    c.emit(which === "run" ? "wrong" : "run-1", which === "normal" ? finished :
+      { ...waiting, executionSettled: which !== "unsettled" }, which === "session" ? { sessionKey: "other" } : {});
+    c.end(which === "aborted" ? "aborted" : which === "failed" ? "failed" : "completed");
+    await c.close(which === "confirmed" ? { id: "300" } : undefined, which === "failed", which !== "disabled");
+    assert.equal(c.handlers.size, 0, which);
+    assert.deepEqual(c.operations.map(e => e.method), ["POST", which === "failed" ? "PATCH" : "DELETE"], which);
+  }
+});
+
+test("yield: repeat starts are ignored and a sibling can resume the same origin after a second wait", async () => {
+  const c = watchFixture();
+  c.start();
+  c.tool("read", "running");
+  await setImmediate();
+  c.emit("run-1", waiting);
+  await c.close();
+  c.emit("one", started, { execSourceRunId: "run-1" });
+  c.emit("one", waiting);
+  await setImmediate();
+  c.emit("one", started, { execSourceRunId: "run-1" });
+  c.emit("one", waiting);
+  await setImmediate();
+  assert.equal(c.operations.length, 4);
+  c.emit("two", started, { execSourceRunId: "run-1" });
+  c.emit("two", finished);
+  await setImmediate();
+  assert.equal(c.handlers.size, 0);
+  assert.equal(c.operations.at(-1)?.method, "DELETE");
+});
+
+test("yield: explicit cancellation ends a paused wait; a duplicate ordinary end does not", async () => {
+  const c = watchFixture();
+  c.start();
+  c.tool("read", "running");
+  await setImmediate();
+  c.emit("run-1", waiting);
+  await c.close();
+  c.emit("run-1", finished);
+  assert.equal(c.handlers.size, 1);
+  c.emit("run-1", { ...finished, aborted: true, status: "cancelled" });
+  await setImmediate();
+  assert.equal(c.handlers.size, 0);
+  assert.equal(c.operations.at(-1)?.method, "DELETE");
+});
+
+test("yield: timeout, transport shutdown and edit errors release the subscription", async t => {
+  const tick = mockClock(t);
+  for (const which of ["lost", "abort", "edit", "early"]) {
+    const c = watchFixture(which === "edit" ? { fail: "edit" } : {});
+    c.start();
+    c.tool("read", "running");
+    await setImmediate();
+    c.emit("run-1", waiting);
+    if (which === "early") {
+      c.emit("next", started, { execSourceRunId: "run-1" });
+      c.emit("next", finished);
+    }
+    await c.close();
+    if (which === "abort") c.controller.abort();
+    if (which === "lost") tick(15 * 60_000);
+    await setImmediate();
+    assert.equal(c.handlers.size, 0, which);
+    if (which !== "abort") assert.equal(c.operations.at(-1)?.method, "DELETE", which);
+  }
+});
+
+test("only an open queued follow-up can transfer its own confirmed draft", async () => {
+  const c = watchFixture();
+  const take = c.options.adoptQueuedFollowupProgressDraft;
+  const never = () => assert.fail("not transferable");
+  c.start();
+  assert.equal(await take({ text: "waiting" }, never), false);
+  await c.options.onQueuedFollowupAdmitted();
+  c.tool("read", "running");
+  await setImmediate();
+  assert.equal(await take({ isError: true, text: "error" }, never), false);
+  assert.equal(await take({ mediaUrl: "https://example.invalid/a" }, never), false);
+  let retire!: () => void;
+  assert.equal(await take({ text: "waiting" }, draft => { retire = draft.retire; return true; }), true);
+  await c.options.onQueuedFollowupSettled();
+  await c.close();
+  assert.equal(await take({ text: "late" }, never), false);
+  assert.deepEqual(c.operations.map(x => x.method), ["POST"]);
+  retire();
+  await setImmediate();
+  assert.deepEqual(c.operations.map(x => x.method), ["POST","DELETE"]);
+  assert.equal(c.handlers.size, 0);
+});

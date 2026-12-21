@@ -44,6 +44,12 @@ test("native progress dispatch keeps cards separate from source reply delivery",
   const { resolveAgentRoute } = await import("openclaw/plugin-sdk/routing");
   const { chunkText } = await import("openclaw/plugin-sdk/reply-runtime");
   const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
+  const { waitingSupport } = await import("../src/waiting-progress.ts");
+  const handlers = new Set<(event: any) => void>();
+  const support = await waitingSupport({ onAgentEvent(fn) {
+    handlers.add(fn);
+    return () => { handlers.delete(fn); };
+  } });
   const { plugin } = await import("../src/index.ts");
   const { dispatchInbound, resolveAccount } = await import("../src/channel.ts");
   const channel = plugin.id;
@@ -69,6 +75,9 @@ test("native progress dispatch keeps cards separate from source reply delivery",
     ["DM", "message_tool_only", "denied"],
     ["community", "message_tool_only", "optional"],
     ["community", "message_tool_only", "ambient"],
+    ["DM", "message_tool_only", "yield"],
+    ["community", "automatic", "final-after-yield"],
+    ["community", "message_tool_only", "yield"],
   ] as const).entries()) {
     await t.test([scope, delivery, scenario].join(" "), async () => {
       const id = String(101 + index);
@@ -105,7 +114,18 @@ test("native progress dispatch keeps cards separate from source reply delivery",
       setRuntimeConfigSnapshot(cfg);
       const posts: Array<{ target: string; text: string; silent: boolean }> = [];
       const deletes: string[][] = [];
+      const edits: string[] = [];
+      let sessionKey: string | undefined;
+      const emit = (runId: string, data: object, source?: string) => {
+        const event = { stream: "lifecycle", runId, data, sessionKey };
+        if (source) Object.defineProperty(event, "execSourceRunId", { value: source });
+        for (const fn of handlers) fn(event);
+      };
       const transport = {
+        async editText(target: string, receipt: string, text: string) {
+          assert.deepEqual([target, receipt], [channelId, "201"]);
+          edits.push(text);
+        },
         botId: "90", signal: new AbortController().signal,
         async typing() {},
         async send(target: string, text: string, _reply?: string, options?: { silent?: boolean }) {
@@ -140,6 +160,12 @@ test("native progress dispatch keeps cards separate from source reply delivery",
                 live = posts.length;
                 // Stand in for a send by the message tool. The resolver's
                 // return value must not also be delivered to this chat.
+                if (scenario === "yield" || scenario === "final-after-yield") {
+                  sessionKey = _ctx.SessionKey;
+                  emit(id, { phase: "end", executionSettled: true, yielded: true,
+                    stopReason: "end_turn", livenessState: "paused" });
+                  if (scenario === "yield") return;
+                }
                 if (silent) return;
                 if (explicit) await transport.send(channelId, "Answer");
                 return { text: explicit ? "Private return" : "Answer" };
@@ -152,10 +178,31 @@ test("native progress dispatch keeps cards separate from source reply delivery",
         ...(direct ? { scope: "direct" as const, text: "Please reply", mentionedIds: [] }
           : unmentioned ? { guildId: "30", text: "Background", mentionedIds: [] }
           : { guildId: "30", text: "<@90> Please reply", mentionedIds: ["90"] }),
-      }, () => {}, undefined, undefined, name => ({ label: name }));
+      }, () => {}, undefined, undefined, name => ({ label: name }), { waiting: support });
       assert.deepEqual(modes, [delivery]);
+      if (scenario === "yield") {
+        assert.equal(live, 1);
+        assert.equal(posts.length, 1);
+        assert.equal(posts[0].silent, true);
+        if (support) {
+          assert.deepEqual(deletes, []);
+          assert.match(edits[0], /Waiting for background work/);
+          emit("resume", { phase: "start" }, id);
+          await setImmediate();
+          assert.match(edits[1], /Continuing background work/);
+          emit("resume", { phase: "end", executionSettled: true });
+          await setImmediate();
+        } else assert.deepEqual(edits, []);
+        assert.equal(handlers.size, 0);
+        assert.deepEqual(deletes, [[channelId, "201"]]);
+        return;
+      }
       assert.deepEqual(posts.filter(p => !p.silent), silent ? [] : [{ target: channelId, text: "Answer", silent: false }]);
-      if (scenario !== "progress") {
+      if (scenario === "final-after-yield") {
+        assert.deepEqual(edits, []);
+        assert.equal(handlers.size, 0);
+      }
+      if (scenario !== "progress" && scenario !== "final-after-yield") {
         assert.equal(live, 0);
         assert.deepEqual(posts.filter(p => p.silent), []);
         assert.deepEqual(deletes, []);

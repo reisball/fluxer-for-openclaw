@@ -2,6 +2,7 @@ import { openIngressRecovery, type IngressState } from "./ingress-recovery.ts";
 import { callSettings } from "./share-call.ts";
 import { createCommunityGreetings } from "./community-greetings.ts";
 import type { CommunityJoin } from "./transport.ts";
+import { waitingSupport, type ProgressEvents } from "./waiting-progress.ts";
 import { liveIngress } from "./live-ingress.ts";
 import { registerBrowserShare, type ActiveShare } from "./share-tool.ts";
 import { createReactionEngine, type ReactionEngine } from "./reaction-engine.ts";
@@ -67,6 +68,7 @@ function parseMessageMutation({ action, params, toolContext }: ChannelMessageAct
 
 type CommunityTurn = Parameters<NonNullable<FluxerCommandIngress["onAdmittedCommunityDispatch"]>>[0];
 let runtimeVersion = "";
+let progressEvents: ProgressEvents | undefined;
 let ingressState: (() => IngressState) | undefined;
 let greetingCompletion: Parameters<typeof createCommunityGreetings>[0]["complete"];
 type AccountRun = {
@@ -505,6 +507,7 @@ export const plugin = {
           ? await openIngressRecovery(ingressState?.(), ctx.account, run, event => log("warn", event)) : undefined;
         if (ctx.abortSignal.aborted) return;
         enqueue = createInboundQueue({ ...ctx, isDiagnosticFlagEnabled }, run, log, isStop, allowBot, statusToolPresentation, {
+          waiting: await waitingSupport(progressEvents),
           ...menus, questions: createQuestionReactions(engine, runtimeVersion, current),
           onAdmittedDmDispatch: dmReplies.beginTurn, readConfig: getRuntimeConfigSnapshot,
           onAdmittedCommunityDispatch(turn) {
@@ -895,6 +898,7 @@ export default defineChannelPluginEntry({
   id: channel, name: displayName, description: "Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.", plugin,
   setRuntime(runtime) {
     runtimeVersion = runtime?.version ?? "";
+    progressEvents = runtime?.events;
     ingressState = () => runtime.state;
     greetingCompletion = request => runtime.llm.complete(request);
   },
