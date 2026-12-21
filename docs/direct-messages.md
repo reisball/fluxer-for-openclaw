@@ -42,6 +42,7 @@ Before approving a DM-only user, set [`commands.ownerAllowFrom`](commands.md) to
 | --- | --- |
 | Reply during an admitted turn | Automatic replies stay in the DM. The `message` tool can send text or attachments through the same bot. Only the triggering message ID is valid as an explicit `replyTo`. Omit it to use [automatic reply links](behavior.md#customize-one-to-one-dms). |
 | Send later to an established human DM | Use `fluxer-for-openclaw:<dm-channel-id>` on the same account. An admitted inbound human DM must have established the conversation first. A session, pairing approval or allowlist entry alone is insufficient. |
+| Answer a queued DM | On hosts supporting queued origin preparation, automatic links use the incoming DM that was queued. With `first`, only the first part links back; with `all`, every part does. Do not supply an explicit reply ID. |
 | Return a deferred final answer | The producing session must identify the same bot and participant. Omit the reply reference. A destination session alone, shared identity alias or cross-channel peer key cannot authorize it. |
 
 The plugin remembers established human conversations across restarts. If the plugin has no record of an existing conversation, the user must send an admitted DM first. Bot DMs permit replies during the turn only. Channel-ID sends never create DMs.

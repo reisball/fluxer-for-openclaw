@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- [Queued DM answers](docs/direct-messages.md) can now use automatic reply links on supported OpenClaw hosts without being rejected at delivery (#174).
+
 ## 0.5.2 — 2026-12-20
 
 ### 🚀 Highlight: Independent Conversation Queues
