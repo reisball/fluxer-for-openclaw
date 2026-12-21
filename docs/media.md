@@ -35,11 +35,13 @@ Incoming files do not share a time limit. If files fail, the bot sends one notic
 
 Both source audio and final WAV must fit 10 MiB, and the final WAV must fit 1,200 seconds. Instance limits can lower these caps. A native upload gets 10 seconds plus the final WAV size at 2 Mbit/s (at most 51.944 seconds). Fluxer may display [0:00 until playback](https://github.com/reisball/fluxer-for-openclaw/issues/62).
 
+**Transcript visibility on upgrade.** If OpenClaw has `tools.media.audio.echoTranscript: true`, voice notes now appear as text in the same conversation unless a Fluxer setting says otherwise. Set `behavior.voiceNote.showTranscript: false` to keep transcripts out of chat. An explicit `true` also works when global echo is off. More specific Fluxer settings still win. This changes neither transcription nor live call transcripts.
+
 The first four settings are [behavior fields](behavior.md) and can vary by scope. `attachments.voice.loadTimeoutSeconds` is a bot setting only.
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
-| `behavior.voiceNote.showTranscript` | `false` | After access and mention checks, post the transcript with 🎙️ and no ping. Everyone in the conversation can read it. Posting failure on an active channel still allows delivery to the agent. |
+| `behavior.voiceNote.showTranscript` | OpenClaw `tools.media.audio.echoTranscript` (otherwise `false`) | After access and mention checks, post the transcript with 🎙️ and no ping. Everyone in the conversation can read it. Posting failure on an active channel still allows delivery to the agent. |
 | `behavior.voiceNote.transcriptStyle` | `quote` | Format voice note transcripts as a block quote (`quote`), a teal card (`embed`) or a regular chat message (`text`). All use 🎙️. Independent of `behavior.voiceCall.input.transcriptStyle`. |
 | `behavior.voiceNote.transcriptReply` | `false` | Link a visible transcript to the recording. Otherwise it appears as a standalone post. |
 | `behavior.voiceNote.includeFinalText` | `false` | Post final text separately after an automatic spoken reply. Native voice cannot carry a caption. Send text alone if no voice is produced or preparation fails. Excludes explicit sends, transcripts and ACP streaming/order. |
