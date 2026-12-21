@@ -18,7 +18,7 @@ Check the final reply or task result rather than relying on the card. Fluxer tra
 
 ## Missing DM replies after a plugin reload
 
-**Observed with Fluxer for OpenClaw 0.5.2 and OpenClaw 2026.12.16.** After a settings change reloaded the plugin, a bot reconnected but stopped answering direct messages. Another account still answered in a community channel. The timing does not establish the cause. Version 0.5.3 improves diagnostics, not the underlying behavior.
+**Observed with Fluxer for OpenClaw 0.5.2 and OpenClaw 2026.12.16.** After a settings change reloaded the plugin, a bot reconnected but stopped answering direct messages. Another account still answered in a community channel. Version 0.5.3 [fixes a reproduced cause](https://github.com/reisball/fluxer-for-openclaw/issues/359): a reused connection could deliver events in the context of a previous plugin instance or another bot. This could also affect community messages. The original incident remains under investigation.
 
 Check the [Gateway log](diagnostics.md#trace-a-missing-reply) for `inbound_dispatch_failed` or `dispatch_failed`. A connected status alone does not confirm that messages reach the agent. Check whether the original action ran before repeating it. To test recovery, send a new, harmless message and confirm a reply. Do not rely on automatic replay.
 

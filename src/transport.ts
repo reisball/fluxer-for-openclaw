@@ -2,6 +2,7 @@ import { failureReason, rejectionReason, tagFailure } from "./failure.ts";
 import { gatewayPresence, type FluxerPresence } from "./presence.ts";
 import type { ChannelMetadata } from "./behavior.ts";
 import { inboundStickers } from "./stickers.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import {
   ChannelType,
@@ -561,7 +562,9 @@ export async function createTransport({
       try { onReady(); } catch { report("fluxer_ready_handler_failed"); }
     }
 
-    gateway.on("ready", ({ shardId, data }: { shardId: number; data: unknown }) => {
+    // A pooled socket can emit in another account's or a retired instance's
+    // async context. Capture this account at registration, including on RESUME.
+    gateway.on("ready", AsyncLocalStorage.bind(({ shardId, data }: { shardId: number; data: unknown }) => {
       if (lifetime.signal.aborted) return;
       const payload = record(data);
       const user = wireUser(payload?.user);
@@ -573,11 +576,11 @@ export async function createTransport({
       botId = user.id;
       identified.add(shardId);
       markOnline(shardId);
-    });
-    gateway.on("resumed", (shardId: number) => {
+    }));
+    gateway.on("resumed", AsyncLocalStorage.bind((shardId: number) => {
       if (!lifetime.signal.aborted && identified.has(shardId)) markOnline(shardId);
-    });
-    gateway.on("close", ({ shardId, code }: { shardId: number; code: number }) => {
+    }));
+    gateway.on("close", AsyncLocalStorage.bind(({ shardId, code }: { shardId: number; code: number }) => {
       if (lifetime.signal.aborted) return;
       online.delete(shardId);
       if (!shouldReconnectOnClose(code)) {
@@ -586,11 +589,11 @@ export async function createTransport({
       } else if (startupComplete) {
         report("fluxer_gateway_disconnected");
       }
-    });
-    gateway.on("error", () => {
+    }));
+    gateway.on("error", AsyncLocalStorage.bind(() => {
       if (!lifetime.signal.aborted && startupComplete) report("fluxer_gateway_error");
-    });
-    gateway.on("dispatch", ({ shardId, payload }: { shardId: number; payload: unknown }) => {
+    }));
+    gateway.on("dispatch", AsyncLocalStorage.bind(({ shardId, payload }: { shardId: number; payload: unknown }) => {
       if (lifetime.signal.aborted || !identified.has(shardId)) return;
       const frame = record(payload);
       if (frame?.op !== GatewayOpcodes.Dispatch) return;
@@ -624,7 +627,7 @@ export async function createTransport({
           if (result) void result.catch(reactionFailed);
         } catch { reactionFailed(); }
       }
-    });
+    }));
 
     const [, id] = await Promise.all([gateway.connect(), ready]);
     if (startup.aborted) throw new TransportError("fluxer_startup_aborted");

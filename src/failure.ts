@@ -72,8 +72,10 @@ export function failureReason(error: unknown): Reason {
         case "AbortError": return "aborted";
       }
       // These OpenClaw errors have no structured code. Only accept exact invariants.
-      if (own(error, "message") === 'Plugin "fluxer-for-openclaw" runtime is no longer active.') return "runtime_inactive";
-      if (own(error, "message") === "Agent database execution reference is released") return "database_reference_released";
+      const message = own(error, "message");
+      if (message === 'Plugin "fluxer-for-openclaw" runtime is no longer active.' ||
+          message === "Plugin fluxer-for-openclaw is retiring") return "runtime_inactive";
+      if (message === "Agent database execution reference is released") return "database_reference_released";
       if (error instanceof DOMException) {
         const name = Object.getOwnPropertyDescriptor(DOMException.prototype, "name")?.get?.call(error);
         if (name === "TimeoutError") return "timeout";

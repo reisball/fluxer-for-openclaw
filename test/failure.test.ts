@@ -46,3 +46,13 @@ test("inactive Fluxer runtime is recognized exactly, including nested errors", (
     assert.equal(failureReason(new Error(other)), "unknown");
   }
 });
+
+test("retiring Fluxer instance is recognized without exposing variable error text", () => {
+  const message = "Plugin fluxer-for-openclaw is retiring";
+  const reason = failureReason(new Error("outer", { cause: new Error(message) }));
+  assert.equal(reason, "runtime_inactive");
+  assert.equal(failureSource(reason), "openclaw");
+  for (const other of [message + " PRIVATE", "Plugin another is retiring"]) {
+    assert.equal(failureReason(new Error(other)), "unknown");
+  }
+});
