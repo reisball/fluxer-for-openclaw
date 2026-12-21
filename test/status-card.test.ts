@@ -1506,3 +1506,30 @@ test("queued work does not inherit an open compaction or attach a summary to the
   await c.close({ id: "77" });
   assert.equal(c.operations.filter(op => op.method === "RECAP").length, 0);
 });
+test("tracked approvals show countdown then a single result without extra calls", async t => {
+  const tick = mockClock(t);
+  for (const [outcome, label] of [["approved", "✅ Approved"], ["denied", "❌ Denied"], ["expired", "⌛ Expired"]] as const) {
+    const card = native({ toolProgress: true });
+    card.start();
+    card.options.onApprovalEvent({ phase: "requested", approvalId: "id", command: "secret" });
+    card.approval("id", 102000);
+    await setImmediate();
+    const text = card.operations.at(-1)!.text!;
+    assert.match(text, /🔐 ⏳ Waiting for approval · 01:42/);
+    assert.doesNotMatch(text, /secret|Approval:/);
+    tick(5000);
+    card.approval("id", 97000);
+    await setImmediate();
+    assert.match(card.operations.at(-1)!.text!, /01:37/);
+    tick(7000);
+    card.approval("id", 0, outcome, 12000);
+    card.options.onApprovalEvent({ phase: "resolved", approvalId: "id" });
+    await setImmediate();
+    const result = card.operations.at(-1)!.text!;
+    assert.ok(result.includes("🔐 " + label + " (00:12)"), result);
+    assert.doesNotMatch(result, /Waiting|Approval:/);
+    card.end("completed");
+    await card.close({ id: "77" });
+    assert.match(card.operations.at(-1)!.text!, /0 calls/);
+  }
+});

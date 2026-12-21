@@ -14,6 +14,12 @@ When a native system change expires, Fluxer can send one timeout notice in the o
 
 Adapter tests use simulated Fluxer delivery. The native system route and plugin reaction flow still need live-client confirmation.
 
+## Pending requests and cleanup
+
+In the originating conversation a tracked request shows a relative deadline. Keep using the actual prompt for reactions or commands. An active working card shows **🔐 ⏳ Waiting for approval · 01:42** with remaining time refreshed about every five seconds. The row changes to the decision and elapsed wait, for example **🔐 ✅ Approved (00:18)**, while the card remains active. When the host cannot distinguish a cancellation from an anonymous denial, the row says **Not approved**. A decision does not imply that a command succeeded or a change was applied.
+
+On resolution, cancellation or expiry the connected account attempts to delete only its confirmed prompt messages, including all confirmed parts of a long request. This does not remove independent results, warnings, or unrelated messages. The deadline is not extended. Cleanup is best effort: a disconnect, restart, missing permission or missing delivery receipt can leave a stale message. Copies at additional forwarding destinations and standalone tool output without a tracked origin are not managed by this lifecycle.
+
 ## Exec approvals
 
 OpenClaw sends the command and available decisions as a text message. If a progress card is active, it also shows that the turn is waiting. To forward exec requests to their originating session, merge these **top-level** settings into your OpenClaw configuration. Replace the example user ID with the intended command owner. For multiple Fluxer origins, use the qualified IDs in the [command grants table](commands.md).

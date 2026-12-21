@@ -507,7 +507,10 @@ export const plugin = {
         const recovery = ctx.account.inboundRecovery?.enabled
           ? await openIngressRecovery(ingressState?.(), ctx.account, run, event => log("warn", event)) : undefined;
         if (ctx.abortSignal.aborted) return;
+        const interactive = supportsApprovalReactions(runtimeVersion);
+        state.reactions = createApprovalReactions(ctx, run, engine, current, () => log("warn", "approval_cleanup_failed"), interactive);
         enqueue = createInboundQueue({ ...ctx, isDiagnosticFlagEnabled }, run, log, isStop, allowBot, statusToolPresentation, {
+          watchApprovals: state.reactions.watch,
           ...menus, questions: createQuestionReactions(engine, runtimeVersion, current),
           onAdmittedDmDispatch: dmReplies.beginTurn,
           prepareQueuedDm(source, payload) {
@@ -531,8 +534,7 @@ export const plugin = {
           if (!state.ready || cfg.tools?.media?.audio?.enabled === false) return;
           return resolveChannelAccount(cfg, accountId);
         }, () => state.share?.call, enqueue, () => log("warn", "live_voice_notice_failed"));
-        if (supportsApprovalReactions(runtimeVersion)) {
-          state.reactions = createApprovalReactions(ctx, run, engine, current);
+        if (interactive) {
           if (sdk.runtimeContexts?.register) {
             const { registerChannelRuntimeContext } = await import("openclaw/plugin-sdk/channel-runtime-context");
             const { CHANNEL_APPROVAL_NATIVE_RUNTIME_CONTEXT_CAPABILITY } = await import("openclaw/plugin-sdk/approval-handler-runtime");
@@ -655,12 +657,12 @@ export const plugin = {
       const sources = voice ? [] : attachmentSources(payload);
       const outbound = await resolveOutboundTarget(ctx);
       if (!voice && !sources.length) {
-        const sent = await sendOutboundText({ ...ctx, text: payload.text ?? "" }, outbound);
         const live = accountRuns.get(ctx.accountId ?? defaultAccountId(ctx.cfg));
-        if (live && live.transport === outbound.transport) {
-          void live.reactions?.delivered(payload, outbound.target, outbound.verifiedGuildId, sent.messageId)
-            .catch(() => { /* Never replay a delivered prompt because adding controls failed. */ });
-        }
+        const prompt = live && live.transport === outbound.transport
+          ? live.reactions?.claim(payload, outbound.target, outbound.verifiedGuildId) : undefined;
+        const sent = await sendOutboundText({ ...ctx, text: payload.text ?? "" }, outbound, prompt?.receipt)
+          .catch(error => { prompt?.failed(); throw error; });
+        void prompt?.bind(sent.messageId).catch(() => { /* Never replay a delivered prompt. */ });
         return sent;
       }
       const { transport, target, outboundAttachmentSettings, voiceMediaLoadTimeoutSeconds, assertConnected, beforeSend } = outbound;
@@ -683,7 +685,8 @@ export const plugin = {
   },
 };
 
-async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof resolveOutboundTarget>>) {
+async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof resolveOutboundTarget>>,
+  onPromptPart?: (id: string) => void) {
   const { transport, target, assertConnected, beforeSend } = outbound;
   const replyToId = ctx.replyToId ?? undefined;
   const key = ctx.payload?.channelData?.[mentionIntent];
@@ -702,6 +705,7 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
     ctx.signal?.throwIfAborted();
     assertConnected();
     const messageId = await transport.send(target, text, replyId, { signal: ctx.signal, silent: ctx.silent, mentionUsers: proof?.users });
+    onPromptPart?.(messageId);
     return { channel, messageId, chatId: target };
   };
   if (ctx.text.length <= textChunkLimit) return send(ctx.text, replyToId);
