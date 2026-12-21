@@ -680,10 +680,21 @@ export async function createTransport({
       return async (path: string) => {
         let response = await request(api + path, active, token);
         if (response.status === 429 || (response.status >= 500 && response.status < 600)) {
-          const { parseRetryAfterHeaderSeconds } = await import("openclaw/plugin-sdk/retry-runtime");
           const { setTimeout: sleep } = await import("node:timers/promises");
-          const seconds = parseRetryAfterHeaderSeconds(response.retryAfter);
-          await sleep(seconds === undefined ? 500 : Math.min(seconds * 1000, 5_000), undefined, { signal: active });
+          const header = response.retryAfter?.trim();
+          let seconds: number | undefined;
+          if (header) {
+            try {
+              const { parseRetryAfterHeaderSeconds } = await import("openclaw/plugin-sdk/retry-runtime");
+              seconds = parseRetryAfterHeaderSeconds(header);
+            } catch (error) {
+              // Standalone transport without the optional peer: only honor delay-seconds.
+              if ((error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND" || !/^\d+$/.test(header)) throw error;
+              seconds = Number(header);
+            }
+          }
+          if (seconds !== undefined && seconds >= 5) return;
+          await sleep(seconds === undefined ? 500 : seconds * 1000, undefined, { signal: active });
           response = await request(api + path, active, token);
         }
         if (!active.aborted && response.status === 200) return response.data;
