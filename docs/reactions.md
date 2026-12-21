@@ -10,6 +10,8 @@ When an agent uses OpenClaw’s `ask_user` for one single-choice question with u
 
 Only the person who started the turn can answer in that conversation. A selection applies once to the open question. Clicks after expiry, cancellation or a session reset are ignored.
 
+After OpenClaw accepts a numbered selection or a reply to the question through this bot, the bot tries to delete its question, including all confirmed parts of a long prompt. Your reply, other messages and the agent’s answer stay in the chat. Expiry, cancellation or an answer outside this interaction does not trigger deletion. If deletion fails, the question can remain visible but the answer is not submitted again.
+
 If a number is missing, use Fluxer’s **Reply** on the question and type the option number. For multiple questions, multiple selections or a custom answer, reply to the prompt following its text instructions. In communities, check **Read Message History** and **Add Reactions** if the bot cannot attach the numbers.
 
 Ordinary numbered lists stay plain text. [Command menus](commands.md#reaction-menus) and [approval requests](approvals.md#respond-to-a-request) have separate permission checks. Numbered reactions cannot approve a request.

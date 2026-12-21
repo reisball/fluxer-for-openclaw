@@ -13,6 +13,7 @@ type Turn = {
   sessionKey: string;
   signal: AbortSignal;
   authorize(): Promise<boolean>;
+  onAnswered?(): void;
 };
 
 // The native caller contract first shipped in 2026.12.6-beta.3.
@@ -57,6 +58,12 @@ export function createQuestionReactions(engine: ReactionEngine, version: string,
     signal.addEventListener("abort", close, { once: true });
     const active = () => slot.active() && current() && !signal.aborted;
     const authorize = async () => active() && await turn.authorize() && active();
+    // The SDK finalizer also runs on expiry and may precede the answer
+    // receipt. Only a successful local resolution owns prompt cleanup.
+    function answered() {
+      close();
+      if (current() && !signal.aborted) turn.onAnswered?.();
+    }
     let resolving = false;
     async function answer(choice: { optionValue: string } | { text: string }) {
       if (resolving || !active()) return;
@@ -71,7 +78,7 @@ export function createQuestionReactions(engine: ReactionEngine, version: string,
               if (!active()) throw new Error("Fluxer question is no longer active");
             } },
           });
-          if (claimed) close();
+          if (claimed) answered();
           return;
         }
         if (!await authorize()) return;
@@ -80,7 +87,8 @@ export function createQuestionReactions(engine: ReactionEngine, version: string,
         const result = await (legacyResolver(version)
           ? sdk.resolveOption({ ...params, senderId })
           : sdk.resolveOption(native));
-        if (result.status === "answered" || result.status === "already-terminal") close();
+        if (result.status === "answered") answered();
+        else if (result.status === "already-terminal") close();
       } finally { resolving = false; }
     }
 
