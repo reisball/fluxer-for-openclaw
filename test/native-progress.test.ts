@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -46,10 +46,22 @@ test("native progress dispatch keeps cards separate from source reply delivery",
   const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
   const { waitingSupport } = await import("../src/waiting-progress.ts");
   const handlers = new Set<(event: any) => void>();
-  const support = await waitingSupport({ onAgentEvent(fn) {
+  const events: import("../src/waiting-progress.ts").ProgressEvents = { onAgentEvent(fn) {
     handlers.add(fn);
     return () => { handlers.delete(fn); };
-  } });
+  } };
+  await t.test("a pause helper alone cannot enable waits without execution source IDs", async () => {
+    for (const version of [undefined, "unknown", "2026.11.33", "2026.12.6", "2026.12.11"]) {
+      assert.equal(await waitingSupport(events, version), undefined, String(version));
+    }
+  });
+  const { version } = JSON.parse(await readFile(new URL("../../package.json", sdkEntry), "utf8"));
+  const support = await waitingSupport(events, version);
+  if (/^2026\.12\.(?:1[2-9]|[23]\d)\b/.test(version)) {
+    assert.ok(support);
+    assert.ok(await waitingSupport(events, "2026.12.12-beta.1"));
+    assert.ok(await waitingSupport(events, "2026.12.12"));
+  }
   const { plugin } = await import("../src/index.ts");
   const { dispatchInbound, resolveAccount } = await import("../src/channel.ts");
   const channel = plugin.id;

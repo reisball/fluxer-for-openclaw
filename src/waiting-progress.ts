@@ -13,8 +13,12 @@ export type ProgressWait = {
   agentId: string;
 };
 
-export async function waitingSupport(events?: ProgressEvents) {
+export async function waitingSupport(events: ProgressEvents | undefined, version: string | undefined) {
   if (!events?.onAgentEvent) return;
+  // The pause helper predates the trusted execSourceRunId on lifecycle
+  // starts (OpenClaw #215089, first shipped in 2026.12.12-beta.1).
+  const match = /^(\d{4})\.(\d{1,2})\.(\d{1,2})(?:[-+].+)?$/.exec(version ?? "");
+  if (!match || Number(match[1]) * 10000 + Number(match[2]) * 100 + Number(match[3]) < 20261212) return;
   // Optional SDK entry point. Do not infer yields from tool names, missing
   // replies, or an older host's unclassified end event.
   const path = "openclaw/plugin-sdk/agent-lifecycle";

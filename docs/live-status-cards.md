@@ -146,7 +146,7 @@ If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the conf
 
 In `progress` mode, when OpenClaw confirms a paused wait without a final post, an existing activity card can show **⏳ Waiting for background work…** even without a waiting reply. A matching execution continuation changes the same post to **▶️ Continuing background work…**. If it pauses again, the card returns to waiting. Completion or cancellation retires the card. A lifecycle event alone is not proof of answer delivery and does not trigger a recap.
 
-This needs the host's lifecycle helper and in-process events. The session alone is not enough: only a trusted execution source run ID can resume the card. Other background callbacks without that reference cannot claim it. Retention is in memory for up to 15 minutes from the original pause, including any continuations. Cleanup is best effort; after a disconnect or restart the bot may no longer be able to remove the post. Older hosts without the required signals keep their normal cleanup. No extra card is posted.
+Waiting without a final post requires OpenClaw 2026.12.12 (starting with beta.1) or newer, its lifecycle helper and in-process events. The session alone is not enough: only a trusted execution source run ID can resume the card. Other background callbacks without that reference cannot claim it. Retention is in memory for up to 15 minutes from the original pause, including any continuations. Cleanup is best effort; after a disconnect or restart the bot may no longer be able to remove the post. Older hosts without the required signals keep their normal cleanup. No extra card is posted.
 
 ## Fluxer options
 

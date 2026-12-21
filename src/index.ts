@@ -506,8 +506,10 @@ export const plugin = {
         const recovery = ctx.account.inboundRecovery?.enabled
           ? await openIngressRecovery(ingressState?.(), ctx.account, run, event => log("warn", event)) : undefined;
         if (ctx.abortSignal.aborted) return;
+        const waiting = await waitingSupport(progressEvents, runtimeVersion);
+        if (ctx.abortSignal.aborted) return;
         enqueue = createInboundQueue({ ...ctx, isDiagnosticFlagEnabled }, run, log, isStop, allowBot, statusToolPresentation, {
-          waiting: await waitingSupport(progressEvents),
+          waiting,
           ...menus, questions: createQuestionReactions(engine, runtimeVersion, current),
           onAdmittedDmDispatch: dmReplies.beginTurn, readConfig: getRuntimeConfigSnapshot,
           onAdmittedCommunityDispatch(turn) {
