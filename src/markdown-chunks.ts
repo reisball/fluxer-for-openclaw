@@ -1,3 +1,4 @@
+import { channel } from "./identity.ts";
 import { createRequire } from "node:module";
 import { messageTextLimit } from "./transport.ts";
 
@@ -115,4 +116,16 @@ export function chunkFluxerMarkdown(text: string, requestedLimit = messageTextLi
   }
   append(text.slice(cursor));
   return chunks;
+}
+
+// Match the host's default text-mode chunker when a presentation marker
+// delegates the whole community text to sendPayload instead of sendText.
+type Chunking = typeof import("openclaw/plugin-sdk/reply-chunking");
+export function routedTextChunks(text: string, cfg: Parameters<Chunking["resolveTextChunkLimit"]>[0],
+  accountId?: string, formatting?: { chunkMode?: string; textLimit?: number }) {
+  const { resolveTextChunkLimit, resolveChunkMode, chunkByParagraph } = requireSdk("openclaw/plugin-sdk/reply-chunking") as Chunking;
+  const limit = formatting?.textLimit ?? resolveTextChunkLimit(cfg, channel, accountId, { fallbackLimit: messageTextLimit });
+  const mode = formatting?.chunkMode ?? resolveChunkMode(cfg, channel, accountId);
+  const paragraphs = mode === "newline" ? chunkByParagraph(text, limit, { splitLongParagraphs: false }) : [text];
+  return (paragraphs.length ? paragraphs : [text]).flatMap(part => chunkFluxerMarkdown(part, limit));
 }

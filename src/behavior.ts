@@ -276,3 +276,14 @@ export function behaviorOverrides(config: BehaviorConfig | undefined, target: {
     community?.channels?.[target.channelId]?.behavior,
   );
 }
+
+// Before delivery the hook knows the channel ID, but not its verified community.
+// Avoid opting ordinary replies into whole-payload transport by default.
+export function maySuppressCommunityPreview(config: BehaviorConfig, channelId: string) {
+  const disabled = (scope?: Scope) => scope?.behavior?.messages?.linkPreview === false;
+  return config.defaults?.messages?.linkPreview === false || config.account?.messages?.linkPreview === false ||
+    disabled(config.channelTypes?.privateText) || Object.values(config.communities ?? {}).some(community =>
+      disabled(community) || disabled(community.channels?.[channelId]) ||
+      Object.values(community.channelTypes ?? {}).some(disabled) ||
+      Object.values(community.categories ?? {}).some(disabled));
+}

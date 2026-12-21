@@ -1188,10 +1188,17 @@ for (const [index, [base, override]] of [
       author: { id: "40" }, content: "Hello in channel", mentions: [],
     } });
     await waitFor(() => done);
-    if (finalRouting && index <= 1) {
+    if (finalRouting && index <= 2) {
       const routePreparedReply = await bind("route-reply", "routePreparedReply");
       const { createStructuredOutboundPayloadPlan } = await sdk("channel-outbound");
       const text = "Background https://example.org/";
+      const hook = registry.typedHooks.find(h => h.hookName === "reply_payload_sending").handler;
+      const prepare = payload => hook({ kind: "final", channel, sessionKey: communityKey, payload },
+        { channelId: channel, accountId: "alpha", sessionKey: communityKey, conversationId: channel + ":20" });
+      for (const payload of [{}, { text: " " }, { text, mediaUrls: ["a", "b"] }, { text, mediaUrl: "a", audioAsVoice: true }]) {
+        assert.equal(await prepare(payload), undefined, "leave empty and media delivery to the host");
+      }
+      if (index === 2) assert.equal(await prepare({ text }), undefined, "default previews preserve native splitting");
       const [plan] = createStructuredOutboundPayloadPlan([{ text }]);
       const reply = await routePreparedReply({ cfg: config, channel, accountId: "alpha", agentId: "fixture",
         sessionKey: communityKey, replyKind: "final", plan, to: channel + ":20", mirror: false,
@@ -1199,6 +1206,24 @@ for (const [index, [base, override]] of [
       assert.equal(reply.delivered, true, reply.error);
       assert.equal(posts.at(-1).fields.content, text);
       assert.equal(posts.at(-1).fields.flags & 4, index === 0 ? 4 : 0, "background final respects community and channel previews");
+      const count = posts.length;
+      const [longPlan] = createStructuredOutboundPayloadPlan([{ text: "https://example.org/" + "x".repeat(4200), replyToId: id }]);
+      const split = await routePreparedReply({ cfg: config, channel, accountId: "alpha", agentId: "fixture",
+        sessionKey: communityKey, replyKind: "final", plan: longPlan, to: channel + ":20", mirror: false,
+        assertCurrent() {}, beforeDeliver: async () => {} });
+      assert.equal(split.delivered, true, split.error);
+      assert.deepEqual(postsSince(count).map(p => p[3]), [id, id], "explicit reply links survive splitting");
+      assert.deepEqual(posts.slice(count).map(p => p.fields.flags & 4), index === 0 ? [4, 4] : [0, 0]);
+      if (index === 0) {
+        for (const replyToMode of ["first", "all"]) {
+          const start = posts.length;
+          const { payload } = await prepare({ text: "abcde".repeat(12) });
+          await plugin.outbound.sendPayload({ cfg: config, accountId: "alpha", to: channel + ":20", payload,
+            replyToId: id, replyToIdSource: "implicit", replyToMode, formatting: { textLimit: 30 } });
+          assert.deepEqual(postsSince(start).map(p => p[3]), [id, replyToMode === "all" ? id : undefined]);
+          assert.deepEqual(posts.slice(start).map(p => p.fields.flags & 4), [4, 4]);
+        }
+      }
     }
     if (index === 0) {
       await assert.rejects(searchAfterTurn(), /requires an authorized community text channel/);

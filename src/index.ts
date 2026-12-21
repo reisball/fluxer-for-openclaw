@@ -19,7 +19,7 @@ import { copyReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { requireStickerIds } from "./stickers.ts";
-import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
+import { chunkFluxerMarkdown, routedTextChunks } from "./markdown-chunks.ts";
 import { jsonResult, readPositiveIntegerParam, readReactionParams, readStringArrayParam, readStringParam, resolvePollMaxSelections } from "openclaw/plugin-sdk/channel-actions";
 import { readBooleanParam } from "openclaw/plugin-sdk/boolean-param";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-plugin-common";
@@ -31,7 +31,7 @@ import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-ru
 import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.ts";
 import { createBotLoopGuard } from "./bot-loop.ts";
 import { assertNoDmReplyMarker, createDmReplyAuthority, dmSendDenied, type PrepareSend } from "./dm-reply-authority.ts";
-import { behaviorCommunity, behaviorOverrides } from "./behavior.ts";
+import { behaviorCommunity, behaviorOverrides, maySuppressCommunityPreview } from "./behavior.ts";
 import { establishedDms } from "./established-dms.ts";
 import { createApprovalReactions, supportsApprovalReactions } from "./approval-reactions.ts";
 import { fluxerApprovals } from "./approvals.ts";
@@ -796,20 +796,25 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
     ctx.assertDirectAdapterHandoff?.();
     ctx.signal?.throwIfAborted();
     assertConnected();
-    const messageId = await transport.send(target, text, replyId, { signal: ctx.signal, silent: ctx.silent, mentionUsers: proof?.users });
+    const messageId = await transport.send(target, text, replyId, { signal: ctx.signal, silent: ctx.silent, mentionUsers: proof?.users,
+      ...(outbound.suppressPreview ? { linkPreview: false } : {}) });
     onPromptPart?.(messageId);
     return { channel, messageId, chatId: target };
   };
-  if (ctx.text.length <= textChunkLimit) return send(ctx.text, replyToId);
+  const routed = outbound.verifiedGuildId && ctx.payload?.channelData?.[routedFinal] === target;
+  if (!routed && ctx.text.length <= textChunkLimit) return send(ctx.text, replyToId);
 
-  // The host delegates the whole payload when channelData carries DM authority.
+  // The host delegates the whole payload when channelData is present.
   // Keep the native text budget and receipt semantics when splitting it here.
   const delivery = createChannelDeliveryAccumulator({ kind: "text" });
-  const chunks = chunkFluxerMarkdown(ctx.text);
+  const chunks = routed ? routedTextChunks(ctx.text, ctx.cfg, ctx.accountId, ctx.formatting) : chunkFluxerMarkdown(ctx.text);
+  if (chunks.length === 1) return send(chunks[0], replyToId);
+  // Only implicit single-use targets are consumed by the first part.
+  const repeatTarget = routed && (ctx.replyToIdSource !== "implicit" || ctx.replyToMode === "all");
   let last: Awaited<ReturnType<typeof send>> | undefined;
   try {
     for (const [index, chunk] of chunks.entries()) {
-      const reference = index === 0 ? replyToId : outbound.continuationReplyToId?.();
+      const reference = index === 0 || repeatTarget ? replyToId : outbound.continuationReplyToId?.();
       const result = await send(chunk, reference);
       last = result;
       const receipt = createMessageReceiptFromOutboundResults({ results: [result], kind: "text", replyToId: reference });
@@ -928,7 +933,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
     const singleAttempt: Transport = { ...transport!, send: (id, text, replyTo, options) =>
       transport!.send(id, text, replyTo, { ...options, singleAttempt: true }) };
     return {
-      continuationReplyToId: undefined,
+      continuationReplyToId: undefined, suppressPreview: false,
       transport: singleAttempt, target: channelId, verifiedGuildId: undefined, outboundAttachmentSettings: account.outboundAttachmentSettings,
       voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds, assertConnected,
       beforeSend: async () => {
@@ -981,15 +986,15 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
       const classify = config.channelTypes?.privateText?.behavior?.messages?.linkPreview !== undefined ||
         community?.channelTypes?.privateText?.behavior?.messages?.linkPreview !== undefined ||
         community?.channelTypes?.text?.behavior?.messages?.linkPreview !== undefined;
-      const metadata = classify || community?.channelTypes?.voice || community?.categories
+      const metadata = classify || community?.channelTypes?.voice?.behavior?.messages?.linkPreview !== undefined ||
+        Object.values(community?.categories ?? {}).some(scope => scope.behavior?.messages?.linkPreview !== undefined)
         ? await transport!.resolveCommunityChannelMetadata?.(target, verifiedGuildId, classify) : undefined;
       suppressPreview = behaviorOverrides(config, { guildId: verifiedGuildId, channelId: target, metadata }).linkPreview === false;
     }
   }
   assertConnected();
   return {
-    transport: suppressPreview ? { ...transport!, send: (id, text, replyTo, options) =>
-      transport!.send(id, text, replyTo, { ...options, linkPreview: false }) } satisfies Transport : transport!,
+    transport: transport!, suppressPreview,
     target, dm, verifiedGuildId, outboundAttachmentSettings: account.outboundAttachmentSettings,
     voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds,
     continuationReplyToId: dm?.continuationReplyToId,
@@ -1032,7 +1037,9 @@ export default defineChannelPluginEntry({
       const payload = await run?.dmReplies?.prepareFinal(
         getRuntimeConfigSnapshot() ?? api.config, target, event.sessionKey, event.payload);
       if (payload) return { payload };
-      if (!run?.account.linkPreview || !isId(target) || run.dmReplies?.participant(target)) return;
+      if (!run?.account.linkPreview || !isId(target) || run.dmReplies?.participant(target) ||
+          !event.payload.text?.trim() || event.payload.audioAsVoice || attachmentSources(event.payload).length ||
+          !maySuppressCommunityPreview(run.account.behaviorConfig, target)) return;
       return { payload: copyReplyPayloadMetadata(event.payload, {
         ...event.payload, channelData: { ...event.payload.channelData, [routedFinal]: target },
       }) };
