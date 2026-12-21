@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- After a reload, a reused connection could cause a connected bot to stop answering DMs or community messages. Gateway events now run in the context of the account that registered them (#359).
 - Background replies routed through OpenClaw’s final reply hook now respect disabled [link previews](docs/behavior.md#what-behavior-settings-do-not-change) in the destination community or channel. Links remain clickable (#357).
 - [Queued DM answers](docs/direct-messages.md) can link back to the message that was queued without being rejected at delivery on hosts that support queued reply preparation. With `replyToMode: "first"`, only the first part links back; with `"all"`, every part does (#174).
 
@@ -27,7 +28,7 @@ No configuration migration is required from 0.5.2. Existing OpenClaw sessions ma
 
 ### Known Issues
 
-- **Missing DM replies after reload:** A bot may appear connected but not answer DMs after a plugin reload. Observed with 0.5.2 on OpenClaw 2026.12.16; the cause remains under investigation. [#355](https://github.com/reisball/fluxer-for-openclaw/issues/355)
+- **Missing DM replies after reload:** A bot may appear connected but not answer DMs after a plugin reload. Observed with 0.5.2 on OpenClaw 2026.12.16; 0.5.3 addresses connection reuse, but recovery for the original incident is not yet confirmed. [#355](https://github.com/reisball/fluxer-for-openclaw/issues/355)
 - **Approval notifications:** On OpenClaw 2026.12.17, an expired exec approval can also appear as denied. This does not mean someone rejected it. [#335](https://github.com/reisball/fluxer-for-openclaw/issues/335)
 - **Background progress:** If OpenClaw does not identify the original run when a plugin returns a result, the progress card can still show “Waiting”. Check the final reply instead. [#347](https://github.com/reisball/fluxer-for-openclaw/issues/347)
 
