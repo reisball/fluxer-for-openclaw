@@ -1,3 +1,4 @@
+import { acceptsThreadParent, threadDelivery } from "./threads.ts";
 import { createDispatchBudget, type DispatchLease } from "./dispatch-budget.ts";
 import { failureReason, failureSource, type FailureReason } from "./failure.ts";
 import { bindingDigest, plainText, resolveRecovery, type IngressRecovery } from "./ingress-recovery.ts";
@@ -471,12 +472,12 @@ export function acceptsCommunitySender(account: Account, channelId: string, send
   return allowedSenders === undefined || allowedSenders.includes(senderId);
 }
 
-type BehaviorTarget = Pick<FluxerMessage, "scope" | "guildId" | "channelId">;
+type BehaviorTarget = Pick<FluxerMessage, "scope" | "guildId" | "channelId" | "thread">;
 
 export function inboundBehavior(account: Account, message: BehaviorTarget, metadata?: ChannelMetadata) {
   const direct = message.scope === "direct";
   return behaviorOverrides(account.behaviorConfig, {
-    direct, guildId: direct ? undefined : message.guildId, channelId: message.channelId, metadata,
+    direct, guildId: direct ? undefined : message.guildId, channelId: message.channelId, parentId: message.thread?.parentId, metadata,
   });
 }
 
@@ -484,13 +485,23 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
   privateVisibility: "pending" | "private" | "unknown" = "unknown",
   metadata?: ChannelMetadata,
 ) {
+  if (message.publicThread && !acceptsThreadParent(account, message)) return;
+  return triggerCandidate(message, account, botId, privateVisibility, metadata);
+}
+
+// For pre-admission only: a thread's parent may still be unknown. Never
+// dispatch on this result without verifying the parent and its permissions.
+function triggerCandidate(message: FluxerMessage, account: Account, botId: string,
+  privateVisibility: "pending" | "private" | "unknown", metadata?: ChannelMetadata,
+) {
   const direct = message.scope === "direct";
   if (!isId(botId) || !isId(message.id) || !isId(message.senderId) ||
       !isId(message.channelId) || typeof message.senderIsBot !== "boolean" || message.senderId === botId) return;
   if (message.senderIsBot && !account.botAllowFrom.includes(message.senderId)) return;
   if (direct) {
     if (message.guildId !== undefined || account.dmPolicy === "disabled") return;
-  } else if (!acceptsCommunity(account, message.guildId) || !acceptsChannel(account, message.channelId)) return;
+  } else if (!acceptsCommunity(account, message.guildId) ||
+      (!message.publicThread && !acceptsChannel(account, message.channelId))) return;
   if (!direct && !acceptsCommunitySender(account, message.channelId, message.senderId)) return;
   const mention = message.mentionedIds.includes(botId);
   const reply = isId(message.referenceId) && message.referencedAuthorId === botId;
@@ -499,7 +510,9 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
   const pendingBehavior = privateVisibility === "pending" && !direct &&
     (account.behaviorConfig.channelTypes?.privateText?.behavior?.requireMention === false ||
       Object.values(community?.channelTypes ?? {}).some(value => value?.behavior?.requireMention === false) ||
-      Object.values(community?.categories ?? {}).some(value => value?.behavior?.requireMention === false));
+      Object.values(community?.categories ?? {}).some(value => value?.behavior?.requireMention === false) ||
+      (message.publicThread && !message.thread &&
+        Object.values(community?.channels ?? {}).some(value => value?.behavior?.requireMention === false)));
   const requireMention = !direct && (message.senderIsBot ? account.botRequireMention :
     behavior.requireMention ?? account.requireMention);
   const needsPrivateVisibility = requireMention && !mention && !reply && !message.senderIsBot &&
@@ -516,6 +529,15 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
 export async function resolveInboundTrigger(message: FluxerMessage, account: Account, transport: Transport,
   recheck?: { log: ReturnType<typeof createLogger>; diagnostic: InboundDiagnostic; handoff?: boolean },
 ) {
+  if (message.publicThread) {
+    if (message.scope || !acceptsCommunity(account, message.guildId) || message.senderId === transport.botId ||
+        (message.senderIsBot && !account.botAllowFrom.includes(message.senderId)) ||
+        !acceptsCommunitySender(account, message.channelId, message.senderId)) return;
+    const thread = await transport.inspectThread?.(message);
+    if (!thread || transport.signal.aborted) return;
+    message.thread ??= thread;
+    if (!acceptsThreadParent(account, message)) return;
+  }
   const candidate = inboundTrigger(message, account, transport.botId, "pending");
   if (!candidate || !message.guildId || message.scope === "direct") return candidate;
   const community = behaviorCommunity(account.behaviorConfig, message.guildId);
@@ -523,10 +545,11 @@ export async function resolveInboundTrigger(message: FluxerMessage, account: Acc
     community?.channelTypes?.text || community?.channelTypes?.privateText);
   // Keep the text visibility recheck. An explicit mention does not need
   // a category or voice exemption to qualify at final handoff.
-  if (!classifyText && (recheck?.handoff && candidate.mention ||
+  if (!message.thread && !classifyText && (recheck?.handoff && candidate.mention ||
       (!community?.channelTypes?.voice && !community?.categories))) return candidate;
   if (transport.signal.aborted) return;
-  const metadata = await transport.resolveCommunityChannelMetadata?.(message.channelId, message.guildId, classifyText);
+  const metadata = await transport.resolveCommunityChannelMetadata?.(message.thread?.parentId ?? message.channelId, message.guildId, classifyText);
+  if (message.thread && (metadata?.kind !== "text" || (classifyText && !metadata.textVisibility))) return;
   if (transport.signal.aborted) return;
   const trigger = inboundTrigger(message, account, transport.botId, "unknown", metadata);
   // Only warn for an admitted turn that lost its mention exemption without
@@ -652,6 +675,7 @@ function resolveInboundPeer(message: FluxerMessage): RoutePeer & { kind: "channe
 function resolveBaseInboundRoute(ctx: any, peer: RoutePeer, message: FluxerMessage): ResolvedAgentRoute {
   const { cfg, account, channelRuntime: runtime } = ctx;
   return runtime.routing.resolveAgentRoute({
+    ...(message.thread ? { parentPeer: { kind: "channel", id: message.thread.parentId } } : {}),
     cfg, channel, accountId: account.accountId, peer, ...(peer.kind === "direct" ? {} : { guildId: message.guildId }),
   });
 }
@@ -667,7 +691,9 @@ async function resolveInboundRoute(
     return;
   }
   if (peer.kind !== "direct") return { ...route,
-    sessionKey: await accountConversationSessionKey(cfg, account, route.agentId, peer.id),
+    sessionKey: await accountConversationSessionKey(cfg, account, route.agentId,
+      message.thread ? `${peer.id}-created-${message.thread.created}` +
+        (message.thread.cutoff !== undefined ? "-cutoff-" + message.thread.cutoff : "") : peer.id),
   };
   return scopeDirectRoute(cfg, account, route, peer);
 }
@@ -870,7 +896,7 @@ export function createInboundQueue(
   let admissions = Promise.resolve();
   async function admit(slot: Slot, store: IngressRecovery) {
     const { message, cfg, body } = slot;
-    if (!message || !cfg || !body || !plainText(message)) return "volatile";
+    if (!message || message.publicThread || !cfg || !body || !plainText(message)) return "volatile";
     const current = inboundSnapshotContext(ctx, cfg, true);
     if (!current?.account.inboundRecovery?.enabled || transport.signal.aborted) return "skip";
     const route = await resolveInboundRoute(current, resolveInboundPeer(message), message, log);
@@ -979,7 +1005,7 @@ export function createInboundQueue(
     try {
       // A stop has one acknowledgement, so first and all both link it.
       const mode = trigger.behavior?.replyToMode ?? current.account.replyToMode;
-      await transport.send(message.channelId, "Stop requested.", mode === "off" ? undefined : message.id,
+      await (message.thread ? threadDelivery(transport, message) : transport).send(message.channelId, "Stop requested.", mode === "off" ? undefined : message.id,
         { signal: transport.signal });
     } catch (error) {
       if (!transport.signal.aborted) log("warn", "stop_acknowledgment_failed", { reason: failureReason(error) });
@@ -1042,6 +1068,11 @@ export function createInboundQueue(
     const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
     if (!current) return;
     const trigger = await resolveInboundTrigger(message, current.account, transport);
+    if (trigger && message.thread && !message.senderIsBot && !message.voiceMessage && !message.inboundAttachments &&
+        isStop(trigger.body, current.cfg, resolveBaseInboundRoute(current, resolveInboundPeer(message), message), true)) {
+      stop({ id: message.id, message, target: active.get(conversationKey(message)) });
+      return;
+    }
     if (trigger && enqueueAdmitted(message, current.cfg, trigger.body) === "full") return "retry";
   }, (level, event, details) => log(level, event === "inbound_queue_full"
     ? "private_channel_admission_queue_full" : "private_channel_admission_failed", details));
@@ -1052,6 +1083,10 @@ export function createInboundQueue(
     const community = message.scope !== "direct";
     const inbound = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
     if (!inbound) return;
+    if (message.publicThread) {
+      if (triggerCandidate(message, inbound.account, transport.botId, "pending")) admitPrivate(message);
+      return;
+    }
     const trigger = inboundTrigger(message, inbound.account, transport.botId, "pending");
     if (!trigger) return;
     if (!message.senderIsBot && !message.voiceMessage && !message.inboundAttachments) {
@@ -1083,7 +1118,7 @@ export async function dispatchInbound(
     commands = { ...commands, readConfig: getRuntimeConfigSnapshot };
   }
   const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
-  if (!current || transport.signal.aborted || !inboundTrigger(message, current.account, transport.botId, "pending")) return;
+  if (!current || transport.signal.aborted || (!message.publicThread && !inboundTrigger(message, current.account, transport.botId, "pending"))) return;
   const direct = message.scope === "direct" ? await prepareDirectIngress(current, transport, message, log) : undefined;
   return dispatchPreparedInbound(current, transport, message, log, allowBot, transcriber, toolPresentation, direct, commands, undefined, undefined, ctx.cfg);
 }
@@ -1147,7 +1182,7 @@ async function dispatchPreparedInbound(
       // DM text fallback keeps the original native command handling.
       if (peer.kind === "channel" || candidate.name === "approve") command = { candidate, assertAuthorizedCurrent };
       const menus = trigger.behavior?.fluxer?.reactionMenus ?? {};
-      if (menus.enabled !== false && candidate.name !== "status" && candidate.name !== "approve" &&
+      if (!message.thread && menus.enabled !== false && candidate.name !== "status" && candidate.name !== "approve" &&
           !candidate.hasArgs && menus[candidate.name] !== false && await commands?.onMenu?.({
             name: candidate.name, message, route, assertAuthorizedCurrent, timeoutSeconds: menus.timeoutSeconds ?? 120,
             replyToMode: trigger.behavior?.replyToMode ?? account.replyToMode,
@@ -1168,7 +1203,7 @@ async function dispatchPreparedInbound(
         transport.send(id, text, replyTo, { ...options, linkPreview: behavior?.linkPreview ?? true }),
     };
     await dispatchInboundTurn(behavior ? { ...ctx, account: { ...account, ...behavior } } : ctx,
-      turnTransport, message, log, route, trigger, transcriber, toolPresentation, {
+      message.thread ? threadDelivery(turnTransport, message) : turnTransport, message, log, route, trigger, transcriber, toolPresentation, {
       sender, command, suppress: !mayInterpretCommand, isStop,
     }, undefined, commands, direct?.channelIngress, {
       turnStop, diagnostic, reserved, baseAccount: account,
@@ -1422,7 +1457,7 @@ async function dispatchInboundTurn(
         runtime.inbound.ingress?.resolveStable) {
       // Mirror acceptsCommunitySender (missing = open, empty = deny). The local
       // gate runs before media work; bind fresh SDK evidence only at handoff.
-      const allowed = account.channelAllowFrom?.[message.channelId];
+      const allowed = account.channelAllowFrom?.[message.channelId] ?? (message.thread && account.channelAllowFrom?.[message.thread.parentId]);
       channelIngress = await runtime.inbound.ingress.resolveStable({
         cfg, channelId: channel, accountId,
         identity: { authentication: "verified" },
@@ -1438,12 +1473,29 @@ async function dispatchInboundTurn(
       if (abortSignal.aborted || channelIngress?.ingress.admission !== "dispatch") return;
       assertCommandCurrent();
     }
+    // Only offer the native fork on initialization. Core may leave a
+    // missing parent unmarked; never replace an established child later.
+    let parentSessionKey: string | undefined;
+    let starterBody: string | undefined;
+    if (message.thread && message.thread.cutoff === undefined && (await readFluxerCommandSession(ctx, route, deps?.readSession)) === undefined) {
+      const parentId = message.thread.parentId;
+      const parent = runtime.routing.resolveAgentRoute({
+        // An explicit thread binding can exist without any parent binding.
+        // A default result is not eligible for a fork (acceptsAgentBinding).
+        cfg, channel, accountId, defaultAgentId: route.agentId, guildId: message.guildId, peer: { kind: "channel", id: parentId },
+      });
+      if (acceptsAgentBinding(account, parent) && parent.agentId === route.agentId) {
+        parentSessionKey = await accountConversationSessionKey(cfg, account, route.agentId, parentId);
+      }
+      starterBody = await transport.threadStarter?.(message, account);
+    }
     const ctxPayload = await runtime.inbound.buildContext({
       channel, accountId, messageId: message.id, from: address,
       sender: { id: message.senderId, name: message.senderName, isBot: message.senderIsBot, isSelf: false },
-      conversation: { ...peer, id: message.channelId, nativeChannelId: message.channelId, spaceId: message.guildId, routePeer: peer },
+      conversation: { ...peer, id: message.channelId, nativeChannelId: message.channelId, spaceId: message.guildId, routePeer: peer,
+        ...(message.thread ? { threadId: message.channelId, parentId: message.thread.parentId } : {}) },
       ...(channelIngress ? { channelIngress } : {}),
-      route: { agentId: route.agentId, accountId, routeSessionKey: route.sessionKey },
+      route: { agentId: route.agentId, accountId, routeSessionKey: route.sessionKey, ...(parentSessionKey ? { parentSessionKey } : {}) },
       // OpenClaw matches channelId-only retrievals against a typed current target.
       // Commands (notably /approve), DMs and ordinary reply addresses keep their existing identity.
       reply: { to: address, originatingTo: !command && peer.kind === "channel" ? targetPrefix + "channel:" + message.channelId : address,
@@ -1467,7 +1519,8 @@ async function dispatchInboundTurn(
         } : {}),
         ...(suppress ? { CommandInterpretationSuppressed: true } : {}),
       },
-      ...(quote || message.stickers?.length ? { supplemental: {
+      ...(quote || starterBody || message.stickers?.length ? { supplemental: {
+        ...(starterBody ? { thread: { starterBody, senderAllowed: true } } : {}),
         ...(quote ? { quote } : {}),
         ...(message.stickers?.length ? { channelStructuredContext: [{
           label: "Fluxer stickers (untrusted metadata)", source: channel, type: "stickers", payload: message.stickers,
@@ -1552,10 +1605,10 @@ async function dispatchInboundTurn(
     // A media notice, transcript send, or SDK context build may have yielded
     // since the proof used to build ctxPayload. Check before granting reply authority.
     if (peer.kind === "direct" && (lifecycle?.reserved || message.voiceMessage || inbound) && !await admissionCurrent()) return;
-    if (lifecycle?.reserved && peer.kind === "channel") {
+    if ((lifecycle?.reserved || message.thread) && peer.kind === "channel") {
       // Dequeue checked the reserved route against this snapshot; assertCommandCurrent
       // below rejects reloads. Category and visibility can change independently.
-      if (!await resolveInboundTrigger(message, lifecycle.baseAccount, transport, { log, diagnostic, handoff: true })) return;
+      if (!await resolveInboundTrigger(message, lifecycle?.baseAccount ?? account, transport, { log, diagnostic, handoff: true })) return;
     }
     if (lifecycle?.reserved && ctxPayload.SessionKey && ctxPayload.SessionKey !== route.sessionKey) return;
     if (abortSignal.aborted) return;

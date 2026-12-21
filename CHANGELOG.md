@@ -5,6 +5,11 @@
 ### Added
 
 - [Read recent messages or one message by ID](docs/messaging.md#read-messages) in the current community text channel or one-to-one DM. The existing poll lookup remains the default (#295).
+- [Public threads](docs/accounts.md#public-threads) under text channels get separate conversations and in-thread replies. OpenClaw can start each conversation from the parent session at first use (#157).
+
+### Changed
+
+- Threads previously treated as ordinary channels now use new session keys without migrating old thread histories. Private and announcement threads are ignored. Explicit sends to thread channels are rejected; use automatic replies in eligible public threads. In-thread approvals are unsupported (#157).
 
 ## 0.5.4 — 2026-12-21
 

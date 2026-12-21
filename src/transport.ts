@@ -29,6 +29,8 @@ import { OutboundAttachmentError } from "./outbound-attachment-error.ts";
 import type { OutboundAttachment } from "./outbound-attachments.ts";
 
 export interface FluxerMessage {
+  publicThread?: true;
+  thread?: import("./threads.ts").ThreadIdentity;
   id: string;
   scope?: "direct";
   guildId?: string;
@@ -78,6 +80,8 @@ export type CommunityJoin = {
 };
 
 export interface Transport {
+  inspectThread?(message: FluxerMessage): Promise<import("./threads.ts").ThreadIdentity | undefined>;
+  threadStarter?(message: FluxerMessage, account: import("./channel.ts").Account): Promise<string | undefined>;
   greetingRead?(guildId: string, resource: "guild" | "member" | "channels", signal: AbortSignal): Promise<unknown>;
   voiceHuman?(guildId: string, userId: string, signal: AbortSignal): Promise<boolean | undefined>;
   setPresence(value: FluxerPresence | undefined): void;
@@ -246,7 +250,8 @@ function normalizeMessage(
   if (guildId !== undefined && !snowflake(guildId)) return;
   // A missing guild does not distinguish a one-to-one DM from a group DM
   // or an incomplete event. Use the channel type from the raw dispatch.
-  if (data.channel_type === ChannelType.GroupDM) return;
+  if (data.channel_type === ChannelType.GroupDM || data.channel_type === ChannelType.PrivateThread ||
+      data.channel_type === ChannelType.AnnouncementThread) return;
   const direct = data.channel_type === ChannelType.DM;
   if (direct ? guildId !== undefined : guildId === undefined) return;
   const author = wireUser(data.author);
@@ -299,6 +304,7 @@ function normalizeMessage(
     data.attachments, voiceEndpoints.mediaOrigins, data.channel_id, inboundAttachmentLimits,
   );
   const message: FluxerMessage = {
+    ...(data.channel_type === ChannelType.PublicThread ? { publicThread: true } : {}),
     id: data.id, ...(direct ? { scope: "direct" } : { guildId }), channelId: data.channel_id,
     senderId: author.id, ...(senderName ? { senderName } : {}), senderIsBot: author.bot,
     ...(stickers.length ? { stickers } : {}),
@@ -667,6 +673,33 @@ export async function createTransport({
         throw new TransportError("fluxer_message_text_invalid");
       }
     }
+    // Retry a transient thread GET once inside the original deadline. Never
+    // replay a provider write or rely on stale permissions after a failure.
+    function threadReader() {
+      const active = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]);
+      return async (path: string) => {
+        let response = await request(api + path, active, token);
+        if (response.status === 429 || (response.status >= 500 && response.status < 600)) {
+          const { setTimeout: sleep } = await import("node:timers/promises");
+          const header = response.retryAfter?.trim();
+          let seconds: number | undefined;
+          if (header) {
+            try {
+              const { parseRetryAfterHeaderSeconds } = await import("openclaw/plugin-sdk/retry-runtime");
+              seconds = parseRetryAfterHeaderSeconds(header);
+            } catch (error) {
+              // Standalone transport without the optional peer: only honor delay-seconds.
+              if ((error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND" || !/^\d+$/.test(header)) throw error;
+              seconds = Number(header);
+            }
+          }
+          if (seconds !== undefined && seconds >= 5) return;
+          await sleep(seconds === undefined ? 500 : seconds * 1000, undefined, { signal: active });
+          response = await request(api + path, active, token);
+        }
+        if (!active.aborted && response.status === 200) return response.data;
+      };
+    }
     // Classify only the channel GET, never a provider write.
     async function lookupChannel(channelId: string, signal: AbortSignal | undefined, label: string) {
       const cancelled = () => lifetime.signal.aborted || signal?.aborted === true;
@@ -776,10 +809,20 @@ export async function createTransport({
         const channel = record(result.data);
         if (result.status !== 200 || channel?.id !== channelId) return;
         if (channel.type === ChannelType.DM && channel.guild_id == null) return { kind: "direct" };
+        if (channel.type === ChannelType.PublicThread || channel.type === ChannelType.PrivateThread ||
+            channel.type === ChannelType.AnnouncementThread) return;
         if (textOnly && channel.type !== ChannelType.GuildText) return;
         if (channel.type !== ChannelType.DM && channel.type !== ChannelType.GroupDM && snowflake(channel.guild_id)) {
           return { kind: "community", guildId: channel.guild_id };
         }
+      },
+      async inspectThread(message) {
+        const { inspectThread } = await import("./threads.ts");
+        return inspectThread(message, id, threadReader()).catch(() => undefined);
+      },
+      async threadStarter(message, account) {
+        const { readThreadStarter } = await import("./threads.ts");
+        return readThreadStarter(message, account, id, threadReader()).catch(() => undefined);
       },
       async resolveCommunityChannelMetadata(channelId, guildId, classifyText) {
         if (lifetime.signal.aborted || !snowflake(channelId) || !snowflake(guildId)) return;

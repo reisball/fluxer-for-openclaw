@@ -71,7 +71,7 @@ The [live limits](#when-the-inbound-queue-fills) also bound how many startup rec
 
 Leave it off for the normal memory-only queue. Use one running gateway per account, persistent OpenClaw state and a bot that can read message history. No extra service or plugin database is needed.
 
-- **What can return?** Admitted, bound human text in community channels and one-to-one DMs. Replies (including question answers), bot messages, stops, approvals, commands, stickers, attachments and voice stay outside recovery. To avoid interpreting replayed text as a command, text containing a slash or starting with `!` also stays in memory.
+- **What can return?** Admitted, bound human text in community channels and one-to-one DMs. Thread messages, replies (including question answers), bot messages, stops, approvals, commands, stickers, attachments and voice stay outside recovery. To avoid interpreting replayed text as a command, text containing a slash or starting with `!` also stays in memory.
 - **When is it protected?** Only after OpenClaw commits the guarded enqueue. Missed events, startup buffering, admission, queue overflow and interrupted writes are not guaranteed. On startup the SDK drain recovers eligible abandoned claims. The plugin reads waiting messages again from Fluxer, checks the bot, origin, sender, destination, text and mention, and uses current access, pairing and binding checks. It does not issue a pairing challenge during replay. Changed agent or session, revoked access, edits, missing history or a failed lookup can drop the message.
 - **When does protection end?** The plugin confirms completion of the exact claim **before** starting the turn, not after sending a reply. This deliberately favors losing a turn over repeating its effects. A crash in that gap, an ambiguous completion, or a later dispatch error can lose work. No automatic replay of a started turn, no guarantee of exactly-once processing and no outbound recovery. A failed reservation does not stall later messages. An earlier pending message may be recovered on a later restart, out of order. If SDK storage is unavailable there is no fallback dispatch for a failed durable admission.
 - **What remains on disk?** Account-scoped message, channel, community and sender IDs, timestamps, queue bookkeeping and hashes for identity, binding and message verification. No message bodies, names, credentials or media URLs in these records. Hashes are not encryption. Only startup pruning applies the configured pending limits. At startup and after drain passes the SDK also prunes failed records (15 minutes or 32 entries) and completed markers for duplicate detection (24 hours or 2,048 entries). Claims have their own SDK lifecycle. This is not secure erasure or background cleanup while disabled. Re-enabling can recover still-eligible records. After marker removal or state loss a repeated gateway event can run again.
@@ -106,7 +106,19 @@ The plugin counts configured account IDs, not connected bots. With exactly one I
 
 For explicit and scheduled sends, set `accountId` to the intended bot, especially with several accounts. OpenClaw can choose an account **before** calling the plugin: after an explicit selection it can use the session’s account, then the agent’s first bound account. Do not rely on binding order. Old sessions with account ID `default` can fail with `channel=last`; [update deliveries](migration.md) explicitly.
 
-**Session history.** Community histories stay separate by account and channel even with the same agent or `session.groupScope: "main"`.
+**Session history.** Community histories stay separate by account and channel even with the same agent or `session.groupScope: "main"`. A [public thread](#public-threads) can start with a snapshot of its parent session.
+
+## Public threads
+
+In an active public thread under a community text channel, the bot replies in the thread. Ordinary replies in the parent stay in the parent. OpenClaw checks an explicit thread channel binding before the parent binding. Use the actual Fluxer IDs for bindings. The parent must be an allowed channel. Sender restrictions on both parent and thread apply. Channel behavior inherits from the parent, with a more specific thread override if configured.
+
+On the first turn, if the same agent and bot account handle both conversations, the plugin asks OpenClaw to fork the parent session. This is a snapshot **when the thread is first processed**, not a cut at the selected message. The bot may therefore know about later parent messages. A readable starter message can also be supplied as context. OpenClaw may skip copying a missing or oversized parent. With a guild history cutoff, the thread starts without parent context. The plugin does not fetch a replacement history. Later turns use the separate thread session. Recreating a thread with a different creation timestamp starts a new session.
+
+Both the sender and bot need parent visibility, history access and permission to send in threads. Private, announcement, archived and locked threads, unsupported parent types and threads without a verifiable creation time are excluded. The bot does not create or reopen threads. Use normal replies: explicit message-tool actions, reaction command menus and restart replay are not supported in threads.
+
+**Approvals:** In-thread approval prompts and decisions (including `/approve`) are not supported. Requests may time out. Start work that requires approval in a regular channel or DM instead. The plugin does not redirect approval prompts to the parent.
+
+If a thread previously behaved like an ordinary channel, its old channel session is not imported into the new thread session.
 
 ## Binding precedence
 

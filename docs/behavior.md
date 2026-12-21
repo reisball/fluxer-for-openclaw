@@ -20,6 +20,8 @@ For community messages, apply the following scopes in order. **The last explicit
 | 6 | Category | `accounts.<id>.communities.<community>.categories.<category>.behavior` |
 | 7 | Individual channel | `accounts.<id>.communities.<community>.channels.<channel>.behavior` |
 
+For [public threads](accounts.md#public-threads), the parent channel settings apply first, then any overrides for the thread ID.
+
 Only `privateText` is available at account level. A community can set [all three types](#how-channels-are-classified). Its `channelTypes`, `categories` and `channels` are siblings. Each `communities`, `categories` and `channels` map accepts up to 256 IDs. Incoming bot messages follow `access.bots.requireMention`, not the human mention rule.
 
 | Under `behavior` | Built-in default | Details |
@@ -208,7 +210,7 @@ Channel types and categories depend on channel data. The plugin looks it up when
 | `voice` | Messages in the text chat of a community voice channel. This class does not make the bot join calls. |
 
 - `text` and `privateText` are mutually exclusive. If visibility cannot be confirmed, for example because of unexpected overrides or a slow or failed permission lookup, neither class applies. A known category still applies.
-- A category applies to text and voice channels whose parent is that category. Threads and other channel types get no class or category. They inherit the community settings, and a `channels` entry for one uses its own channel ID.
+- A category applies to text and voice channels whose parent is that category. Supported public threads use the parent text channel’s class and category. Other channel types get no class or category and use their own ID for `channels` settings.
 - If the channel lookup fails, neither class nor category applies. Community, bot and `channels` settings still apply.
 
 **Make mention rules fail safe.** A failed lookup skips classes and categories. Set the stricter mention rule at bot or community level and relax it in a class or category, as the example does. A category that adds `requireMention: true` below a mention-free community does nothing when the lookup fails. Use `channels` for channels that must always require a mention.
@@ -276,7 +278,7 @@ This example runs one named bot, `project`, in an open-source community. Set `FL
 Read it as three separate layers.
 
 - **Routing.** The community binding sends the community to `project-agent`. The more specific channel binding sends the triage channel `234567890123456783` to `triage-agent`. The account omits `agentId`, so both agents can be bound. DMs stay disabled, so no account-wide binding is needed.
-- **Access.** `access.communityIds` limits the bot to this community. `access.channelAllowFrom` limits the triage channel to two listed maintainers. Any other channel the bot can read is open to every human who can post there, so restrict the bot with Fluxer permissions or add an [`access.channelIds` list](access-control.md).
+- **Access.** `access.communityIds` limits the bot to this community. `access.channelAllowFrom` limits the triage channel and its public threads to two listed maintainers. Any other channel the bot can read is open to every human who can post there, so restrict the bot with Fluxer permissions or add an [`access.channelIds` list](access-control.md).
 - **Behavior.** Shared defaults turn on progress cards and a link on the first reply. The bot requires mentions. The community adds quoted context. Private text channels drop the mention and show a rolling list of tool calls. Voice channel chat shows no cards. The release category `456789012345678901` turns off cards and link previews. The triage channel drops the mention and adds a recap.
 
 Every community channel in the example also gets `replyToMode: "first"` from the shared defaults and `includeReplyContext: true` from the community.

@@ -4,7 +4,7 @@ Start with [one bot in one channel](setup.md). Upgrading from any version before
 
 ## Connection and access
 
-- [Accounts and bindings](accounts.md) — Tokens, multiple instances and agent selection.
+- [Accounts and bindings](accounts.md) — Tokens, multiple instances, agent selection and [public threads](accounts.md#public-threads).
 - [Community access](access-control.md) — Channel filters, sender lists, mentions and bot loops.
 - [Direct messages](direct-messages.md) — Pairing, existing conversations and starting a DM.
 - [Diagnostics](diagnostics.md) — Status checks, permissions, missing replies and delivery logs.
@@ -20,6 +20,7 @@ Start with [one bot in one channel](setup.md). Upgrading from any version before
 
 ## Messages and media
 
+- [Read messages](messaging.md#read-messages) — Recent history and individual messages in the current text channel or one-to-one DM.
 - [Community messages](messaging.md) — Destination lookup, mentions, stickers, pins and polls.
 - [Files and voice notes](media.md) — Transfer limits, transcription and replies as voice notes.
 - **Experimental:** [Screen sharing](media.md#share-a-new-browser-tab-in-a-voice-channel), [live microphone input](media.md#experimental-live-microphone-input-one-speaker) and [spoken replies in voice calls](media.md#replies-to-live-speech).
