@@ -70,6 +70,7 @@ type AdmittedFluxerTurn = {
   agentId: string; sessionKey: string;
 };
 export type FluxerCommandIngress = CommandDeps & {
+  waiting?: Omit<import("./waiting-progress.ts").ProgressWait, "agentId" | "sessionKey">;
   questions?: ReturnType<typeof createQuestionReactions>;
   onMenu?: (request: FluxerMenuRequest) => Promise<boolean>;
   prepareQueuedDm?: (source: Pick<AdmittedFluxerTurn, "target" | "senderId" | "sessionKey" | "anchor" | "agentId"> & { linkAll: boolean }, payload: ReplyPayload) => ReplyPayload;
@@ -1535,6 +1536,7 @@ async function dispatchInboundTurn(
       : { onModelSelected: undefined, responsePrefix: undefined };
     const card = sdk && toolPresentation ? createStatusCard({
       sdk, behavior, signal: abortSignal,
+      waiting: !live && !expected && deps?.waiting ? { ...deps.waiting, agentId: route.agentId, sessionKey: route.sessionKey } : undefined,
       summary, summaryPlacement, recap, transport,
       target: message.channelId, toolPresentation,
       // Fluxer cannot change the reply reference on a later edit.
@@ -1555,6 +1557,7 @@ async function dispatchInboundTurn(
     let confirmedAnswer = false;
     let finalStarted = false;
     let failedWithoutReply = false;
+    let allowWait = false;
     let deliveryError: FailureFields | undefined;
     let reactions: ReturnType<NonNullable<typeof startReactions>>;
     let reactionResult: "failed" | "delivered" | "unknown" = "failed";
@@ -1913,6 +1916,9 @@ async function dispatchInboundTurn(
       // also rejects a later failed, partial, or transport-pending final.
       const result = turn?.dispatchResult;
       const receipt = result?.settledReceipt;
+      allowWait = !!result && !result.sendPolicyDenied && !result.deferredToActiveRun &&
+        !result.noVisibleReplyFallbackDelivered && !finalStarted && !hasConfirmedPost && !deliveryError &&
+        !receipt?.hasPendingDelivery && !receipt?.counts?.final?.delivered;
       // A failure callback can precede a visible error reply. Wait for settlement
       // and account for replies sent outside the dispatcher (e.g. the message tool).
       if (card && !answerPreview && !finalStarted && !hasConfirmedPost && !deliveryError &&
@@ -1969,7 +1975,7 @@ async function dispatchInboundTurn(
       stopTyping();
       const previousStage = diagnostic.stage;
       diagnostic.stage = "cleanup";
-      await card?.close(confirmedFinalReply, failedWithoutReply);
+      await card?.close(confirmedFinalReply, failedWithoutReply, allowWait);
       diagnostic.stage = previousStage;
     }
     return true;

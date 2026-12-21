@@ -2,6 +2,7 @@ import { openIngressRecovery, type IngressState } from "./ingress-recovery.ts";
 import { callSettings } from "./share-call.ts";
 import { createCommunityGreetings } from "./community-greetings.ts";
 import type { CommunityJoin } from "./transport.ts";
+import { waitingSupport, type ProgressEvents } from "./waiting-progress.ts";
 import { liveIngress } from "./live-ingress.ts";
 import { registerBrowserShare, type ActiveShare } from "./share-tool.ts";
 import { createReactionEngine, type ReactionEngine } from "./reaction-engine.ts";
@@ -68,6 +69,7 @@ function parseMessageMutation({ action, params, toolContext }: ChannelMessageAct
 
 type CommunityTurn = Parameters<NonNullable<FluxerCommandIngress["onAdmittedCommunityDispatch"]>>[0];
 let runtimeVersion = "";
+let progressEvents: ProgressEvents | undefined;
 let ingressState: (() => IngressState) | undefined;
 let greetingCompletion: Parameters<typeof createCommunityGreetings>[0]["complete"];
 type AccountRun = {
@@ -566,10 +568,13 @@ export const plugin = {
         const recovery = ctx.account.inboundRecovery?.enabled
           ? await openIngressRecovery(ingressState?.(), ctx.account, run, event => log("warn", event)) : undefined;
         if (ctx.abortSignal.aborted) return;
+        const waiting = await waitingSupport(progressEvents, runtimeVersion);
+        if (ctx.abortSignal.aborted) return;
         const interactive = supportsApprovalReactions(runtimeVersion);
         state.reactions = createApprovalReactions(ctx, run, engine, current, () => log("warn", "approval_cleanup_failed"), interactive);
         enqueue = createInboundQueue({ ...ctx, isDiagnosticFlagEnabled }, run, log, isStop, allowBot, statusToolPresentation, {
           watchApprovals: state.reactions.watch,
+          waiting,
           ...menus, questions: createQuestionReactions(engine, runtimeVersion, current),
           onAdmittedDmDispatch: dmReplies.beginTurn,
           prepareQueuedDm(source, payload) {
@@ -974,6 +979,7 @@ export default defineChannelPluginEntry({
   id: channel, name: displayName, description: "Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.", plugin,
   setRuntime(runtime) {
     runtimeVersion = runtime?.version ?? "";
+    progressEvents = runtime?.events;
     ingressState = () => runtime.state;
     greetingCompletion = request => runtime.llm.complete(request);
   },

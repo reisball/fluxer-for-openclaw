@@ -1,3 +1,5 @@
+import { observeWait, type ProgressWait } from "./waiting-progress.ts";
+import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { channel } from "./identity.ts";
 import { messageTextLimit } from "./transport.ts";
@@ -53,6 +55,7 @@ function trackPatches(draft: ReturnType<typeof createProgressDraft>) {
 
 export function createStatusCard(params: SummaryOptions & {
   sdk: ProgressSdk;
+  waiting?: ProgressWait;
   behavior?: Behavior;
   signal: AbortSignal;
 }) {
@@ -89,6 +92,7 @@ export function createStatusCard(params: SummaryOptions & {
   const track = showDetails && progress.toolProgress === true && behavior?.fluxer?.patchSummary === true;
   let patches = track ? trackPatches(current) : undefined;
   let runId: string | undefined;
+  let observer: ReturnType<typeof observeWait>;
   let endedAt: number | undefined;
   let terminalOutcome: Parameters<NonNullable<GetReplyOptions["onAgentRunTerminalOutcome"]>>[0] | undefined;
   let detached = false;
@@ -156,6 +160,9 @@ export function createStatusCard(params: SummaryOptions & {
         detached = true;
         end();
       }
+      if (!runId && !detached && mode === "progress" && !minimal && params.waiting) {
+        observer = observeWait(params.waiting, start.runId, signal);
+      }
       runId ??= start.runId;
     },
     onAgentRunTerminalOutcome(outcome) {
@@ -182,6 +189,16 @@ export function createStatusCard(params: SummaryOptions & {
       visibleChildren.clear();
       narrator?.beginTurn();
     },
+    // Optional on newer hosts. Never hand a queued reply the source draft.
+    ...(mode === "progress" && !minimal && {
+      async adoptQueuedFollowupProgressDraft(payload: ReplyPayload, adopt: AdoptDraft) {
+        if (!queued || closed || signal.aborted || payload.isError || payload.audioAsVoice ||
+            payload.mediaUrl || payload.mediaUrls?.length || payload.interactive || payload.presentation ||
+            payload.channelData?.askUser) return false;
+        try { return await current.adopt(adopt); }
+        catch { params.onError("status_card_delivery_failed"); return false; }
+      },
+    }),
     async onQueuedFollowupSettled() {
       if (!queued || closed) return;
       queued = false;
@@ -316,12 +333,15 @@ export function createStatusCard(params: SummaryOptions & {
         return false;
       }
     },
-    close(confirmedFinal?: ConfirmedFinalReply, failedWithoutReply = false) {
+    close(confirmedFinal?: ConfirmedFinalReply, failedWithoutReply = false, allowWait = true) {
       if (closing) return closing;
       closed = true;
       signal.removeEventListener("abort", end);
       if (endedAt === undefined) narrator?.stopTurn();
       closing = (async () => {
+        if (allowWait && observer && !current.retained && !detached && !confirmedFinal &&
+            !failedWithoutReply && terminalOutcome !== "failed" && await observer.keep(current)) return;
+        observer?.dispose();
         if (current.retained) return;
         if (failedWithoutReply && !confirmedFinal && !preview && !detached && runId && !signal.aborted && current.visible) {
           await current.showTerminalNotice("❌ Run failed.", signal);
