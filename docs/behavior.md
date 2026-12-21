@@ -185,7 +185,7 @@ If a final text reply stops between chunks, Fluxer reports the confirmed message
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
-| `linkPreview` | `true` | Allow Fluxer to preview links in ordinary outgoing text. Set to `false` to suppress previews while keeping links. [Explicit sends](#what-behavior-settings-do-not-change) use only the account’s `outbound.linkPreview`. |
+| `linkPreview` | `true` | Allow Fluxer to preview links in ordinary outgoing text. Set to `false` to suppress previews while keeping links. This includes [explicit text sends](#what-behavior-settings-do-not-change) to this destination. |
 | `replyToMode` | Unset | Link automatic text chunks and initial file or voice posts, leaving media caption continuations unlinked. Choose `off` for no links, `first` for the first successful automatic post per turn, or `all` for every automatic post including continuations. A narrower scope can change an explicit mode, but cannot restore the unset default. |
 | `includeReplyContext` | `false` | Give the agent up to 2,000 characters of validated same-channel quoted text as untrusted context. Only text already supplied by Fluxer is eligible. The plugin never fetches the original or includes quoted attachments. |
 
@@ -219,7 +219,8 @@ Channel types and categories depend on channel data. The plugin looks it up when
 
 - **Access.** Keys under `communities`, `categories` and `channels` never admit a community, channel or sender. `requireMention: false` only removes the human mention requirement after [account access checks](access-control.md). For example, a channel override cannot bypass `access.channelIds`.
 - **Routing.** [Bindings](accounts.md#binding-precedence) select the agent. Behavior has no agent setting.
-- **Explicit sends.** Aside from join greetings, behavior applies to an incoming turn: its mention check and its automatic replies, status cards and transcripts. `message` tool sends and polls use the bot’s `outbound.linkPreview` setting (default `true`), even during a turn. Ordinary scheduled deliveries do the same. When OpenClaw routes a background completion through the final reply hook with a matching session and account, community text also respects `behavior.messages.linkPreview: false` for the verified destination. A channel override can opt back in, but cannot lift an account-wide outbound suppression on this path. This depends on the delivery path, not the task that triggered it.
+- **Outbound controls.** Text sent with `message`, scheduled text and background text sent through the outbound adapter use the sending bot’s settings for the verified **destination**, not the calling conversation. DMs use the DM hierarchy. If optional channel metadata is unavailable, skip unknown types and categories, but keep known bot, community and channel settings. A failed authorization check still blocks delivery.
+- **Account-wide opt-out.** `accounts.<bot>.outbound.linkPreview: false` disables previews on that outbound path even when a channel opts in. Leave it unset (default `true`) for destination rules alone. A value of `true` does not force previews. Ordinary automatic replies use behavior alone. Polls still use only the outbound switch. Media handling is unchanged.
 
 ## Example project community
 

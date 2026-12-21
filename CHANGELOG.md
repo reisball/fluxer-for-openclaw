@@ -9,6 +9,7 @@
 
 ### Changed
 
+- Explicit and scheduled text now follow the destination’s [link preview settings](docs/behavior.md#what-behavior-settings-do-not-change). An account-wide outbound opt-out still wins (#375).
 - [OpenClaw change results](docs/approvals.md) now show one line in DMs and community channels. The pending request still shows the full description (#361).
 - After accepting a reaction or reply, the bot now tries to remove its [question prompt](docs/reactions.md#agent-questions) from the community channel or one-to-one DM (#372).
 - Threads previously treated as ordinary channels now use new session keys without migrating old thread histories. Private and announcement threads are ignored. Explicit sends to thread channels are rejected; use automatic replies in eligible public threads. In-thread approvals are unsupported (#157).

@@ -150,7 +150,7 @@ For a flat setting, put the translated value in that account’s `behavior` unle
 | `ackReaction`, `ackReactionScope`, `statusReactions` | `reactions.acknowledgement.emoji`, `reactions.acknowledgement.scope`, `reactions.status` (keep `enabled`, `emojis`, `timing`) |
 | `streaming` | Keep all mode, preview and progress settings under `streaming`. |
 
-Leave an unset reply mode unset: it differs from `off`, `first` and `all`. Only the old flat `linkPreview` controls explicit sends, polls and scheduled delivery; retain its default `true` if absent. For example, flat `false` with bot behavior `true` becomes `outbound.linkPreview: false` and `behavior.messages.linkPreview: true`. Do not change top-level OpenClaw `messages`. In nested objects keep explicit `false`, `0` and `off` values; arrays replace inherited lists. Experimental calls and sharing are separate opt-ins, not v0.4.0 settings to migrate.
+Leave an unset reply mode unset: it differs from `off`, `first` and `all`. Keep the old flat `linkPreview` as the outbound switch (default `true`). Explicit and scheduled text now also inherit [destination settings](behavior.md#what-behavior-settings-do-not-change); polls still use the switch alone. For example, flat `false` with bot behavior `true` becomes `outbound.linkPreview: false` and `behavior.messages.linkPreview: true`. Do not change top-level OpenClaw `messages`. In nested objects keep explicit `false`, `0` and `off` values; arrays replace inherited lists. Experimental calls and sharing are separate opt-ins, not v0.4.0 settings to migrate.
 
 <a name="migrate-status-cards-from-03x"></a>
 
