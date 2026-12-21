@@ -29,7 +29,7 @@ export async function waitingSupport(events: ProgressEvents | undefined, version
 }
 
 type Draft = {
-  showBackgroundStatus: (text: string) => Promise<boolean>;
+  showBackgroundStatus: (icon: string, text: string) => Promise<boolean>;
   clear: () => Promise<void>;
 };
 
@@ -57,8 +57,10 @@ export function observeWait(binding: ProgressWait, initialId: string, signal: Ab
 
   async function render() {
     if (!draft) return;
-    const label = state === "waiting" ? "⏳ Waiting for background work…" : "▶️ Continuing background work…";
-    if (!await draft.showBackgroundStatus(label)) dispose();
+    const shown = state === "waiting"
+      ? await draft.showBackgroundStatus("⏳", "Waiting for background work…")
+      : await draft.showBackgroundStatus("▶️", "Continuing background work…");
+    if (!shown) dispose();
   }
 
   function handle(event: Lifecycle) {

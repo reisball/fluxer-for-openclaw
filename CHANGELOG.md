@@ -11,6 +11,10 @@
 
 - Threads previously treated as ordinary channels now use new session keys without migrating old thread histories. Private and announcement threads are ignored. Explicit sends to thread channels are rejected; use automatic replies in eligible public threads. In-thread approvals are unsupported (#157).
 
+### Fixed
+
+- [Working cards](docs/live-status-cards.md) now show waiting and continuation in the existing heading instead of adding a second status above it. The elapsed time stays visible when enabled (#363).
+
 ## 0.5.4 — 2026-12-21
 
 ### Security
