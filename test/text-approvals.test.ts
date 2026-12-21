@@ -283,6 +283,49 @@ test("native Fluxer text approvals", {
         });
       });
     }
+    await t.test("system change results omit even long descriptions and keep recovery advice", async t => {
+      const description = "Change a setting\n\n" + "Delegation guidance. ".repeat(80) + "approved and applied";
+      const sent: string[] = [];
+      const native = fluxerApprovals(() => replies, () => ({ communityTurns, reactions }), async ({ payload, to }) => {
+        assert.equal(to, target);
+        if (dm) {
+          const proof = replies.resolveSend(cfg, to, undefined, payload)!;
+          await proof.checkPolicy();
+          proof.assertCurrent();
+        }
+        sent.push(payload.text!);
+      }).nativeRuntimeAsync!;
+      for (const [status, expected] of [
+        [{ decision: "allow-once", applicationStatus: "applied" }, "✅ OpenClaw change approved and applied."],
+        [{ decision: "allow-once" }, "⏳ OpenClaw change approved. Applying…"],
+        [{ decision: "allow-once", applicationStatus: "not-applied" },
+          "⚠️ OpenClaw change approved, but completion could not be confirmed. Check settings before retrying."],
+        [{ decision: "deny" }, "❌ OpenClaw change denied."],
+        [{ decision: "deny", terminalStatus: "cancelled" }, "⚠️ OpenClaw change cancelled. Retry if needed."],
+        [{ decision: "deny", terminalStatus: "expired" }, "⏱️ OpenClaw change expired. Check OpenClaw before retrying."],
+      ] as const) {
+        await t.test(expected, async () => {
+          const req = { ...request, id: "system-agent:" + id + "-" + sent.length, request: {
+            sessionKey: key, turnSourceChannel: channel, turnSourceAccountId: "lab", turnSourceTo: origin.turnSourceTo,
+            allowedDecisions: ["allow-once", "deny"] as const, description, proposalHash: "fixture", command: "config.set",
+          } };
+          const context = { cfg, accountId: "lab", approvalKind: "system-agent" as const, request: req, nowMs: Date.now() };
+          const plannedTarget = { surface: "origin" as const, target: { to: target }, reason: "preferred" };
+          const args = { ...context, plannedTarget, pendingPayload: await native.presentation.buildPendingPayload(context) };
+          const prepared = await native.transport.prepareTarget(args);
+          assert.ok(prepared);
+          const before = sent.length;
+          const entry = await native.transport.deliverPending({ ...args, preparedTarget: prepared.target });
+          assert.ok(entry);
+          assert.ok(sent[before].includes("> " + description.replaceAll("\n", "\n> ")));
+          await native.presentation.buildResolvedResult({ ...context, entry,
+            resolved: { ts: Date.now(), ...status },
+            view: { approvalKind: "system-agent", operationSummary: description, ...status } });
+          await native.presentation.buildExpiredResult({ ...context, entry });
+          assert.deepEqual(sent.slice(before + 1), [expected]);
+        });
+      }
+    });
     await t.test("system changes reject stale, cancelled and expired selections", async t => {
       const sent: string[] = [];
       let failSend = false;
@@ -346,7 +389,7 @@ test("native Fluxer text approvals", {
         await native.presentation.buildResolvedResult({ ...context, entry: applied,
           resolved: { ts: Date.now(), decision: "allow-once", applicationStatus: "applied" },
           view: { approvalKind: "system-agent", decision: "allow-once", applicationStatus: "applied", operationSummary: "Test" } });
-        assert.match(sent.at(-1)!, /applied.*Test/);
+        assert.equal(sent.at(-1), "✅ OpenClaw change approved and applied.");
         await native.presentation.buildExpiredResult({ ...context, entry: applied });
         assert.equal(sent.length, 5);
       } finally { after.mock.restore(); }

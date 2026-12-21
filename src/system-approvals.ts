@@ -1,6 +1,5 @@
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
-import { buildSystemAgentApprovalResolvedText } from "openclaw/plugin-sdk/approval-runtime";
 import { isId, normalizeTarget } from "./channel.ts";
 import { matchesOrigin, type ApprovalRun } from "./approvals.ts";
 import { type createDmReplyAuthority, systemExpiryNotice } from "./dm-reply-authority.ts";
@@ -17,6 +16,18 @@ type Entry = { accountId: string; to: string; sessionKey: string; id: string; di
 export type ApprovalSend = (input: Pick<Context, "cfg"> & {
   accountId: string; to: string; payload: ReplyPayload;
 }) => Promise<void>;
+
+// The SDK's operation summary belongs only in the pending prompt.
+function resultText(outcome: ApprovalState, applicationStatus?: string) {
+  if (outcome === "denied") return "❌ OpenClaw change denied.";
+  if (outcome === "expired") return systemExpiryNotice;
+  if (outcome !== "approved") return "⚠️ OpenClaw change cancelled. Retry if needed.";
+  if (applicationStatus === "applied") return "✅ OpenClaw change approved and applied.";
+  if (applicationStatus === "not-applied") {
+    return "⚠️ OpenClaw change approved, but completion could not be confirmed. Check settings before retrying.";
+  }
+  return "⏳ OpenClaw change approved. Applying…";
+}
 
 // Unlike exec and plugin forwarding, Core does not call a channel renderer
 // for system changes. Claim only the live origin through its native adapter.
@@ -86,9 +97,9 @@ export function systemApprovals(
           if (view.terminalStatus === "expired" || (!applicationResult && resolved.ts >= request.expiresAtMs)) {
             return finish(cfg, entry as Entry);
           }
+          const outcome = approvalOutcome(view.decision, view.terminalStatus);
           return finish(cfg, entry as Entry, {
-            outcome: approvalOutcome(view.decision, view.terminalStatus),
-            text: buildSystemAgentApprovalResolvedText(view), ts: resolved.ts, applicationResult,
+            outcome, text: resultText(outcome, view.applicationStatus), ts: resolved.ts, applicationResult,
           });
         },
         async buildExpiredResult({ cfg, entry }) {
