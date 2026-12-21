@@ -3,7 +3,7 @@ import { channel } from "./identity.ts";
 import { messageTextLimit } from "./transport.ts";
 import type { Behavior } from "./behavior.ts";
 import { createProgressDraft, type AdoptDraft, type ProgressSdk } from "./progress-draft.ts";
-import { createStatusSummary, type ConfirmedFinalReply, type SummaryOptions } from "./status-summary.ts";
+import { createStatusSummary, formatElapsed, type ConfirmedFinalReply, type SummaryOptions } from "./status-summary.ts";
 
 type Patch = Parameters<NonNullable<GetReplyOptions["onPatchSummary"]>>[0];
 type Item = Parameters<NonNullable<GetReplyOptions["onItemEvent"]>>[0];
@@ -66,6 +66,7 @@ export function createStatusCard(params: SummaryOptions & {
     channel, undefined, { fallbackLimit: messageTextLimit },
   ) : undefined;
   const progress = {
+    maxLines: 5,
     ...behavior?.streaming?.progress,
     ...(preview && {
       toolProgress: showActivity,
@@ -77,7 +78,11 @@ export function createStatusCard(params: SummaryOptions & {
   const commentary = sdk.resolveChannelStreamingProgressCommentary(entry);
   const narration = showDetails && sdk.resolveChannelStreamingProgressNarration(entry, false);
   const rawCommands = sdk.resolveChannelStreamingPreviewCommandText(entry) === "raw";
-  const summary = createStatusSummary(params);
+  const summary = createStatusSummary({ ...params,
+    showTools: behavior?.fluxer?.summary?.showTools, showCompaction: behavior?.fluxer?.summary?.showCompaction,
+  });
+  let compaction: { id: string; startedAt: number } | undefined;
+  let sequence = 0;
   const draftOptions = { ...params, minimal, toolStatusIcons: showDetails && behavior?.fluxer?.toolStatusIcons === true, status: showDetails ? behavior?.fluxer?.status : undefined, clock: !minimal && behavior?.fluxer?.clock === true };
   let current = createProgressDraft(sdk, draftOptions, progress);
   const track = showDetails && progress.toolProgress === true && behavior?.fluxer?.patchSummary === true;
@@ -152,6 +157,7 @@ export function createStatusCard(params: SummaryOptions & {
       if (closed || signal.aborted) return;
       current = createProgressDraft(sdk, { ...draftOptions, replyTo: undefined }, progress);
       patches = track ? trackPatches(current) : undefined;
+      compaction = undefined;
       queued = true;
       runId = undefined;
       endedAt = undefined;
@@ -241,15 +247,27 @@ export function createStatusCard(params: SummaryOptions & {
         { phase: payload.phase, approvalId: payload.approvalId }));
     },
     onCompactionStart() {
-      return showDetails && active() && current.enqueue(c => c.pushToolProgress({
-        id: "fluxer:compaction", kind: "operation-status", label: "Compacting context",
-        text: "Compacting context", icon: "🧹", prefix: false,
+      if (!active() || compaction) return false;
+      const id = "fluxer:compaction:" + ++sequence;
+      compaction = { id, startedAt: performance.now() };
+      const label = "⏳ Compacting context…";
+      return showDetails && current.enqueue(c => c.pushToolProgress({
+        id, kind: "operation-status", label, text: label, icon: "🧹", prefix: false,
       }, { startImmediately: true }));
     },
-    onCompactionEnd() {
-      return showDetails && active() && current.enqueue(c => c.pushItemEvent({
-        itemId: "fluxer:compaction", hideFromChannelProgress: true,
-      }));
+    onCompactionEnd(result?: { completed?: boolean }) {
+      if (!active() || !compaction) return false;
+      const { id, startedAt } = compaction;
+      compaction = undefined;
+      if (!result?.completed) {
+        return showDetails && current.enqueue(c => c.pushItemEvent({ itemId: id, hideFromChannelProgress: true }));
+      }
+      const elapsed = performance.now() - startedAt;
+      if (!queued) summary.recordCompaction(elapsed);
+      const label = "✅ Compaction complete (" + formatElapsed(elapsed) + ")";
+      return showDetails && current.enqueue(c => c.pushToolProgress({
+        id, kind: "operation-status", label, text: label, icon: "🧹", prefix: false,
+      }, { startImmediately: true }));
     },
   } satisfies Partial<GetReplyOptions>;
 

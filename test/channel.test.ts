@@ -2040,3 +2040,50 @@ test("queued follow-up keeps its own delivery, references and card after late se
     } finally { f.waitingTurn.resolve(); f.controller.abort(); }
   }
 });
+
+test("compaction notices stay out of chat without hiding warnings or unmarked text", { skip: !hasProgressSdk }, async t => {
+  mockDeliverySdk(t);
+  const start = "🧹 Compacting context...";
+  const end = "🧹 Compaction complete";
+  for (const mode of ["progress", "off"]) {
+    const cfg = labConfig({ behavior: { streaming: { mode }, statusCard: { summary: { enabled: false } } } });
+    const chat: string[] = [];
+    const cards: string[] = [];
+    const transport = {
+      signal: new AbortController().signal, botId: "44", async typing() {},
+      async send(_target: string, text: string, _replyTo: string, options?: { silent?: boolean }) {
+        (options?.silent ? cards : chat).push(text);
+        return String(200 + chat.length + cards.length);
+      },
+      async editText(_target: string, _id: string, text: string) { cards.push(text); },
+      async deleteMessage() {},
+    } as any;
+    const ctx = {
+      cfg, account: resolveAccount(cfg), channelRuntime: {
+        routing: { resolveAgentRoute: () => ({ agentId: account.agentId, sessionKey: "fixture", matchedBy: "binding.peer" }) },
+        inbound: {
+          buildContext: (facts: unknown) => facts,
+          async dispatch({ replyOptions: o, delivery }: any) {
+            o.onPreparedAgentRunStart?.({ runId: "fixture" });
+            const notice = (text: string, fields = {}) => delivery.deliver({ text, isCompactionNotice: true, ...fields }, { kind: "block" });
+            o.onCompactionStart?.();
+            await setImmediate();
+            assert.equal((await notice(start)).visibleReplySent, false);
+            o.onCompactionEnd?.({ completed: true });
+            assert.equal((await notice(end)).visibleReplySent, false);
+            await notice("🧹 Compaction incomplete");
+            await notice("⚠️ Compaction completed with a degraded summary.");
+            await notice("Custom hook message");
+            await notice(start, { isCompactionNotice: false });
+            await notice(end, { isError: true });
+            o.onAgentRunTerminalOutcome?.("completed");
+          },
+        },
+      },
+    };
+    await dispatchInbound(ctx, transport, message, () => {}, undefined, undefined, name => ({ label: name }));
+    assert.deepEqual(chat, ["🧹 Compaction incomplete", "⚠️ Compaction completed with a degraded summary.",
+      "Custom hook message", start, end]);
+    assert.equal(cards.length, mode === "off" ? 0 : 1);
+  }
+});

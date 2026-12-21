@@ -132,7 +132,7 @@ The card shows a checklist only when OpenClaw supplies structured steps through 
 | `commentary` | `false` | A complete assistant preamble can become the current headline. Set to `true` to interleave notes with progress rows. |
 | `narration` | `false` | Request generated progress updates for visible cards. OpenClaw can make additional model calls and incur usage costs. |
 | `label`, `labels` | SDK defaults | Set a fixed label, use `false` to hide the label or supply a list of alternative labels. |
-| `maxLines`, `maxLineChars` | `8`, `120` | Set the SDK's row and line length limits with positive integers. The complete message still has a 3,900-character limit. |
+| `maxLines`, `maxLineChars` | `5`, `120` | Set the SDK's row and line length limits with positive integers. The complete message still has a 3,900-character limit. |
 
 In the default `headline` layout, `narration: true` does not always mean “only when the assistant is silent”:
 
@@ -157,9 +157,15 @@ If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the conf
 | `showClock` | `false` | Show elapsed time on the visible card. During quiet periods the same message refreshes every ten seconds. |
 | `showModel` | `false` | Show the selected model on the card unless the response prefix already contains `{model}` or `{modelFull}`. Set this in a behavior scope. |
 | `replyToMessage` | `false` | Link the temporary `progress` card to the triggering message without pinging the author. |
-| `summary.enabled` | `true` | After a confirmed final reply, show elapsed time since dispatch and the number of distinct observed tool calls, including calls beyond the row limit. |
+| `summary.enabled` | `true` | After a confirmed final reply, show the elapsed time since dispatch and the optional fields below. Turn it off to omit the entire summary. |
+| `summary.showTools` | `true` | Include the number of distinct observed tool calls, including calls beyond the row limit. |
+| `summary.showCompaction` | `true` | Include the number and total elapsed time of completed compactions in this turn, if any. |
 | `summary.placement` | `append` | Edit the last confirmed plain-text chunk if the summary fits. Otherwise send a separate reply, as for voice or files. Choose `reply` to always use a separate reply. A failed edit is never retried as a separate post. |
 | `showRecap` | `false` | Include a separate breakdown of calls grouped by tool and outcome. This works even if the summary is off. |
+
+During context compaction the activity row changes from **🧹 ⏳ Compacting context…** to **🧹 ✅ Compaction complete (00:18)**. It stays in the activity history subject to the row limit and never counts as a tool. Routine start and completion notices are not posted separately, even with cards off. Warnings and incomplete outcomes still pass through. The card uses the runtime's progress events independently of the summary. Only matched start and successful end events contribute to the measured time.
+
+With both optional fields enabled, a summary might read **⏱️ 06:20 · 42 calls · 🧹 2 compactions (00:18)**. For elapsed time alone, use `"statusCard": { "summary": { "enabled": true, "showTools": false, "showCompaction": false } }` under `behavior`.
 
 For a quiet setup use `"behavior": { "streaming": { "mode": "progress" }, "statusCard": { "minimal": true, "summary": { "enabled": false } } }`. Minimal mode takes precedence over other activity details. In either answer preview mode, `preview.toolProgress: false` disables all activity, including minimal notes and the delegation count.
 

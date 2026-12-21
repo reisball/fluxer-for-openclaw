@@ -186,7 +186,7 @@
                   "summary": {
                     "type": "object",
                     "additionalProperties": false,
-                    "properties": { "enabled": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
+                    "properties": { "enabled": {"type":"boolean"}, "showTools": {"type":"boolean"}, "showCompaction": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
                   }
                 }
               },
@@ -383,7 +383,7 @@
                       "summary": {
                         "type": "object",
                         "additionalProperties": false,
-                        "properties": { "enabled": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
+                        "properties": { "enabled": {"type":"boolean"}, "showTools": {"type":"boolean"}, "showCompaction": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
                       }
                     }
                   },
@@ -669,7 +669,7 @@
                             "summary": {
                               "type": "object",
                               "additionalProperties": false,
-                              "properties": { "enabled": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
+                              "properties": { "enabled": {"type":"boolean"}, "showTools": {"type":"boolean"}, "showCompaction": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
                             }
                           }
                         },
@@ -975,7 +975,7 @@
                         "summary": {
                           "type": "object",
                           "additionalProperties": false,
-                          "properties": { "enabled": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
+                          "properties": { "enabled": {"type":"boolean"}, "showTools": {"type":"boolean"}, "showCompaction": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
                         }
                       }
                     },
@@ -1177,7 +1177,7 @@
                                 "summary": {
                                   "type": "object",
                                   "additionalProperties": false,
-                                  "properties": { "enabled": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
+                                  "properties": { "enabled": {"type":"boolean"}, "showTools": {"type":"boolean"}, "showCompaction": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
                                 }
                               }
                             },
@@ -1469,7 +1469,7 @@
                               "summary": {
                                 "type": "object",
                                 "additionalProperties": false,
-                                "properties": { "enabled": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
+                                "properties": { "enabled": {"type":"boolean"}, "showTools": {"type":"boolean"}, "showCompaction": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
                               }
                             }
                           },
@@ -1671,7 +1671,7 @@
                                       "summary": {
                                         "type": "object",
                                         "additionalProperties": false,
-                                        "properties": { "enabled": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
+                                        "properties": { "enabled": {"type":"boolean"}, "showTools": {"type":"boolean"}, "showCompaction": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
                                       }
                                     }
                                   },
@@ -1871,7 +1871,7 @@
                                       "summary": {
                                         "type": "object",
                                         "additionalProperties": false,
-                                        "properties": { "enabled": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
+                                        "properties": { "enabled": {"type":"boolean"}, "showTools": {"type":"boolean"}, "showCompaction": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
                                       }
                                     }
                                   },
@@ -2071,7 +2071,7 @@
                                       "summary": {
                                         "type": "object",
                                         "additionalProperties": false,
-                                        "properties": { "enabled": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
+                                        "properties": { "enabled": {"type":"boolean"}, "showTools": {"type":"boolean"}, "showCompaction": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
                                       }
                                     }
                                   },
@@ -2277,7 +2277,7 @@
                                     "summary": {
                                       "type": "object",
                                       "additionalProperties": false,
-                                      "properties": { "enabled": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
+                                      "properties": { "enabled": {"type":"boolean"}, "showTools": {"type":"boolean"}, "showCompaction": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
                                     }
                                   }
                                 },
@@ -2482,7 +2482,7 @@
                                     "summary": {
                                       "type": "object",
                                       "additionalProperties": false,
-                                      "properties": { "enabled": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
+                                      "properties": { "enabled": {"type":"boolean"}, "showTools": {"type":"boolean"}, "showCompaction": {"type":"boolean"}, "placement": {"type":"string","enum":["append","reply"]} }
                                     }
                                   }
                                 },
@@ -2690,7 +2690,9 @@
         "behavior.statusCard.showClock": { "label": "Live elapsed time", "help": "Refresh the elapsed time on visible cards every ten seconds. Off by default." },
         "behavior.streaming.progress.commandText": { "label": "Command display", "help": "Use status for command activity or raw for command text." },
         "behavior.statusCard.replyToMessage": { "label": "Post live status cards as replies", "help": "In progress mode, link the temporary card to the original message without notifying its author (off by default). Does not affect the final reply or summary." },
-        "behavior.statusCard.summary.enabled": { "label": "Elapsed time and observed tool count", "help": "With live cards enabled, show elapsed time and observed tool count after the confirmed final reply (on by default)." },
+        "behavior.statusCard.summary.enabled": { "label": "Turn summary", "help": "Show elapsed time after the confirmed final reply (on by default)." },
+        "behavior.statusCard.summary.showTools": { "label": "Tool count in summary", "help": "Include the observed tool count (on by default)." },
+        "behavior.statusCard.summary.showCompaction": { "label": "Compaction in summary", "help": "Include completed compactions and total time when present (on by default)." },
         "behavior.statusCard.summary.placement": { "label": "Status card summary placement", "help": "Append the compact summary to the last confirmed text chunk when it fits (default), or reply separately. Voice replies and oversized text use a separate reply." },
         "behavior.statusCard.showRecap": { "label": "Status card tool recap", "help": "Include grouped observed tool outcomes in the message after the confirmed final reply (off by default)." }
       }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Show context compaction progress and completion on the [working card](docs/live-status-cards.md) instead of separate routine messages. Summaries can independently show tool counts and completed compactions with total duration. The default activity limit is now five rows; explicit limits are unchanged (#332).
+
 ## 0.5.2 — 2026-12-20
 
 ### 🚀 Highlight: Independent Conversation Queues

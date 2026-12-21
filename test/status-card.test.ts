@@ -1414,3 +1414,71 @@ for (const toolStatusIcons of [false, true]) {
     await card.close();
   });
 }
+
+test("compaction replaces its own row and the summary counts completed pairs only", async t => {
+  const tick = mockClock(t);
+  const c = fixture({ summary: true, behavior: {
+    streaming: { mode: "progress" }, fluxer: { status: { mode: "list" }, toolStatusIcons: true },
+  } });
+  c.start();
+  const o = c.options;
+  o.onCompactionStart();
+  await setImmediate();
+  assert.match(c.operations[0]?.text ?? "", /🧹 ⏳ Compacting context/);
+  tick(2000);
+  o.onCompactionStart();
+  tick(16000);
+  o.onCompactionEnd({ completed: true });
+  o.onCompactionEnd({ completed: true });
+  await setImmediate();
+  const updated = c.operations.at(-1)!;
+  assert.equal(updated.method, "PATCH");
+  assert.equal(updated.id, "99");
+  assert.doesNotMatch(updated.text!, /Compacting context/);
+  assert.match(updated.text!, /🧹 ✅ Compaction complete \(00:18\)/);
+  tick(2000);
+  o.onCompactionStart();
+  tick(3000);
+  o.onCompactionEnd({ completed: true });
+  await setImmediate();
+  assert.equal(c.operations.at(-1)!.text!.match(/Compaction complete/g)?.length, 2);
+  o.onCompactionStart();
+  tick(2000);
+  o.onCompactionEnd({ completed: false });
+  await setImmediate();
+  assert.doesNotMatch(c.operations.at(-1)!.text!, /Compacting context/);
+  c.end("completed");
+  await c.close({ id: "77" });
+  assert.equal(c.operations.at(-1)?.text, "⏱️ 00:25 · 0 calls · 🧹 2 compactions (00:21)");
+});
+
+test("elapsed time, calls and compaction summary switches are independent of card updates", async t => {
+  const tick = mockClock(t);
+  for (const enabled of [false, true]) for (const showTools of [false, true]) for (const showCompaction of [false, true]) {
+    const c = fixture({ summary: enabled, behavior: { streaming: { mode: "progress", progress: { toolProgress: true } },
+      fluxer: { summary: { enabled, showTools, showCompaction } } } });
+    c.start();
+    c.tool("read", "completed");
+    c.options.onCompactionStart();
+    await setImmediate();
+    tick(2000);
+    c.options.onCompactionEnd({ completed: true });
+    await setImmediate();
+    assert.match(c.operations.at(-1)!.text!, /Compaction complete/);
+    c.end("completed");
+    await c.close({ id: "77" });
+    const text = "⏱️ 00:02" + (showTools ? " · 1 call" : "") + (showCompaction ? " · 🧹 1 compaction (00:02)" : "");
+    assert.deepEqual(c.operations.filter(o => o.method === "RECAP").map(o => o.text), enabled ? [text] : []);
+  }
+});
+
+test("working cards default to five activity rows and respect explicit limits", async () => {
+  for (const maxLines of [undefined, 2, 7]) {
+    const c = native({ toolProgress: true, ...(maxLines && { maxLines }) });
+    c.start();
+    for (let i = 0; i < 9; i++) c.tool("activity" + i, "running");
+    await setImmediate();
+    assert.equal(c.operations[0].text!.split("\n").filter(line => /activity/i.test(line)).length, maxLines ?? 5);
+    await c.close();
+  }
+});
