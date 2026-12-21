@@ -108,6 +108,18 @@ For explicit and scheduled sends, set `accountId` to the intended bot, especiall
 
 **Session history.** Community histories stay separate by account and channel even with the same agent or `session.groupScope: "main"`.
 
+## Public threads
+
+In an active public thread under a community text channel, the bot replies in the thread. Ordinary replies in the parent stay in the parent. OpenClaw checks an explicit thread channel binding before the parent binding. Use the actual Fluxer IDs for bindings. The parent must be an allowed channel. Sender restrictions on both parent and thread apply. Channel behavior inherits from the parent, with a more specific thread override if configured.
+
+On the first turn, if the same agent and bot account handle both conversations, the plugin asks OpenClaw to fork the parent session. This is a snapshot **when the thread is first processed**, not a cut at the selected message. The bot may therefore know about later parent messages. A readable starter message can also be supplied as context. OpenClaw may skip copying a missing or oversized parent. With a guild history cutoff, the thread starts without parent context. The plugin does not fetch a replacement history. Later turns use the separate thread session. Recreating a thread with a different creation timestamp starts a new session.
+
+Both the sender and bot need parent visibility, history access and permission to send in threads. Private, announcement, archived and locked threads, unsupported parent types and threads without a verifiable creation time are excluded. The bot does not create or reopen threads. Use normal replies: explicit message-tool actions, reaction command menus and restart replay are not supported in threads.
+
+**Approvals:** In-thread approval prompts and decisions (including `/approve`) are not supported. Requests may time out. Start work that requires approval in a regular channel or DM instead. The plugin does not redirect approval prompts to the parent.
+
+If a thread previously behaved like an ordinary channel, its old channel session is not imported into the new thread session.
+
 ## Binding precedence
 
 Use `"channel": "fluxer-for-openclaw"` and the bot’s `accountId` in each `match`. Use raw numeric Fluxer IDs as strings. Among these bindings, OpenClaw selects the most specific match.

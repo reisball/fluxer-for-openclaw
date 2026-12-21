@@ -235,7 +235,7 @@ globalThis.fetch = async (url, init) => {
     acknowledgements.push([accountId, ack[1], ack[2], init.method, decodeURIComponent(ack[3])]);
     return new Response(null, { status: 204 });
   }
-  const match = /^\/api\/v1\/channels\/(20|22|23|24|25)(?:\/(messages|typing))?$/.exec(pathname);
+  const match = /^\/api\/v1\/channels\/(20|22|23|24|25|70)(?:\/(messages|typing))?$/.exec(pathname);
   if (!match) {
     unexpected.push(pathname);
     assert.fail("Unexpected fixture API request");
@@ -1238,3 +1238,53 @@ for (const [index, [base, override]] of [
   }
 }
 console.log("Native community message-tool reply modes and account fallback passed (mock Fluxer)");
+
+// Real SDK binding, account-qualified parent key, context and reply delivery.
+// The thread is not on the channel allowlist: only its verified parent is.
+{
+  const config = structuredClone(cfg);
+  config.bindings = [{ agentId: "fixture", match: { channel, accountId: "alpha", peer: { kind: "channel", id: "20" } } }];
+  setActivePluginRegistry(registry, "fluxer-thread-fixture");
+  setRuntimeConfigSnapshot(config);
+  const prior = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const { pathname } = new URL(url);
+    const rows = {
+      "/api/v1/channels/70": { id: "70", guild_id: "30", type: 11, parent_id: "20",
+        thread_metadata: { archived: false, locked: false, create_timestamp: "2026-10-10T12:00:00Z" } },
+      "/api/v1/channels/20": { id: "20", guild_id: "30", type: 0, permission_overwrites: [] },
+      "/api/v1/channels/20/messages/70": { id: "70", channel_id: "20", type: 0, content: "Topic", author: { id: "40" } },
+      "/api/v1/guilds/30": { id: "30", owner_id: "88", roles: [{ id: "30", permissions: String(66560n | (1n << 38n)) }] },
+      "/api/v1/guilds/30/members/@me": { user: { id: "90" }, roles: [] },
+      "/api/v1/guilds/30/members/40": { user: { id: "40" }, roles: [] },
+    };
+    if (init.method === "GET" && Object.hasOwn(rows, pathname)) return Response.json(rows[pathname]);
+    return prior(url, init);
+  };
+  done = false;
+  const count = posts.length;
+  const run = start("alpha", config, async ({ ctxPayload: p }) => {
+    assert.equal(p.ParentSessionKey, "agent:fixture:fluxer-for-openclaw:channel:alpha-20");
+    assert.equal(p.SessionKey, "agent:fixture:fluxer-for-openclaw:channel:alpha-70-created-" + Date.parse("2026-10-10T12:00:00Z"));
+    assert.equal(p.MessageThreadId, "70");
+    assert.equal(p.ThreadParentId, "20");
+    assert.equal(p.ThreadStarterBody, "Topic");
+  }, "501");
+  try {
+    await waitFor(run.connected);
+    sockets.get("alpha").frame({ op: 0, t: "MESSAGE_CREATE", s: 501, d: {
+      id: "501", guild_id: "30", channel_id: "70", channel_type: 11, type: 0,
+      author: { id: "40" }, content: "Discuss", mentions: [],
+    } });
+    await waitFor(() => done);
+    assert.deepEqual(postsSince(count), [["alpha", "70", "Automatic DM reply", "501"]]);
+    assert.deepEqual(unexpected, []);
+  } finally {
+    run.abort.abort();
+    await run.task;
+    globalThis.fetch = prior;
+    clearRuntimeConfigSnapshot();
+    setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-thread-reset");
+  }
+  console.log("Native thread binding, parent fork inputs and thread-only delivery passed (mock Fluxer)");
+}
