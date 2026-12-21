@@ -3,7 +3,8 @@ import { channel } from "./identity.ts";
 import { messageTextLimit } from "./transport.ts";
 import type { Behavior } from "./behavior.ts";
 import { createProgressDraft, type AdoptDraft, type ProgressSdk } from "./progress-draft.ts";
-import { createStatusSummary, type ConfirmedFinalReply, type SummaryOptions } from "./status-summary.ts";
+import type { ApprovalActivity } from "./approval-activity.ts";
+import { formatElapsed, createStatusSummary, type ConfirmedFinalReply, type SummaryOptions } from "./status-summary.ts";
 
 type Patch = Parameters<NonNullable<GetReplyOptions["onPatchSummary"]>>[0];
 type Item = Parameters<NonNullable<GetReplyOptions["onItemEvent"]>>[0];
@@ -102,6 +103,21 @@ export function createStatusCard(params: SummaryOptions & {
     current.end();
   }
   signal.addEventListener("abort", end, { once: true });
+
+  const tracked = new Set<string>();
+  const approval: ApprovalActivity = (id, remaining, outcome, elapsed = 0) => {
+    if (!active() || !showActivity || queued) return;
+    const label = outcome ? ({
+      approved: "✅ Approved", denied: "❌ Denied", expired: "⌛ Expired", cancelled: "Cancelled",
+    })[outcome] + " (" + formatElapsed(elapsed) + ")" : "⏳ Waiting for approval · " + formatElapsed(Math.ceil(remaining / 1000) * 1000);
+    if (!tracked.has(id)) {
+      tracked.add(id);
+      current.enqueue(c => c.pushApprovalEvent({ phase: "resolved", approvalId: id }));
+    }
+    current.enqueue(c => c.pushToolProgress({
+      id: "fluxer:approval:" + id, kind: "operation-status", label, text: label, icon: "🔐", prefix: false,
+    }, { startImmediately: true }));
+  };
 
   const options = {
     suppressDefaultToolProgressMessages: sdk.resolveChannelStreamingSuppressDefaultToolProgressMessages(entry),
@@ -236,7 +252,7 @@ export function createStatusCard(params: SummaryOptions & {
       return current.enqueue(c => c.pushPlanProgress(steps, { explanation, explanationFormat }));
     },
     onApprovalEvent(payload) {
-      if (!active()) return false;
+      if (!active() || (payload.approvalId && tracked.has(payload.approvalId))) return false;
       return showActivity && current.enqueue(c => c.pushApprovalEvent(rawCommands ? payload :
         { phase: payload.phase, approvalId: payload.approvalId }));
     },
@@ -254,7 +270,7 @@ export function createStatusCard(params: SummaryOptions & {
   } satisfies Partial<GetReplyOptions>;
 
   return {
-    options,
+    options, approval,
     get terminalOutcome() { return terminalOutcome; },
     restartSaved(noticeSignal: AbortSignal) {
       if (preview || detached || noticeSignal.aborted || !active()) return;

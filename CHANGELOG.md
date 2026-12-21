@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Show a relative deadline on [approval requests](docs/approvals.md#pending-requests-and-cleanup), display remaining time and decisions on the working card, and remove confirmed origin prompts after resolution or expiry (#335).
+
 ## 0.5.2 — 2026-12-20
 
 ### 🚀 Highlight: Independent Conversation Queues

@@ -4,12 +4,13 @@ import { buildSystemAgentApprovalResolvedText } from "openclaw/plugin-sdk/approv
 import { isId, normalizeTarget } from "./channel.ts";
 import { matchesOrigin, type ApprovalRun } from "./approvals.ts";
 import { type createDmReplyAuthority, systemExpiryNotice } from "./dm-reply-authority.ts";
+import { approvalOutcome, type ApprovalState } from "./approval-activity.ts";
 import { channel } from "./identity.ts";
 
 type Capability = NonNullable<ChannelPlugin["approvalCapability"]>;
 type Runtime = NonNullable<Capability["nativeRuntimeAsync"]>;
 type Context = Parameters<Runtime["availability"]["shouldHandle"]>[0];
-type Resolution = { text: string; ts: number; applicationResult: boolean };
+type Resolution = { outcome: ApprovalState; text: string; ts: number; applicationResult: boolean };
 type Entry = { accountId: string; to: string; sessionKey: string; id: string; direct: boolean;
   settle?: (resolution?: Resolution) => ReplyPayload | null; closed?: boolean;
 };
@@ -30,7 +31,7 @@ export function systemApprovals(
     if (approvalKind !== "system-agent" || !accountId || !isId(to) || !source.sessionKey ||
         !matchesOrigin(source, accountId, to) || !("proposalHash" in source)) return;
     const run = lookup(accountId);
-    if (!run?.reactions) return;
+    if (!run?.reactions?.interactive) return;
     const turn = run.communityTurns.get(to);
     if (turn && (turn.senderIsBot || turn.sessionKey !== source.sessionKey)) return;
     if (!turn && !dmReplies(accountId)?.hasApprovalTurn(to, source.sessionKey)) return;
@@ -40,7 +41,7 @@ export function systemApprovals(
     if (entry.closed) return { kind: "leave" as const };
     entry.closed = true;
     const { accountId, to, id, direct } = entry;
-    lookup(accountId)?.reactions?.clear("system-agent", id);
+    lookup(accountId)?.reactions?.clear("system-agent", id, resolution?.outcome ?? "expired", to, entry.sessionKey, resolution?.ts);
     const payload = direct ? entry.settle?.(resolution) : { text: resolution?.text ?? systemExpiryNotice };
     if (payload) await send({ cfg, accountId, to, payload });
     return { kind: "leave" as const };
@@ -65,7 +66,7 @@ export function systemApprovals(
     nativeRuntimeAsync: {
       eventKinds: ["system-agent"],
       availability: {
-        isConfigured: ({ accountId }) => !!accountId && !!lookup(accountId)?.reactions,
+        isConfigured: ({ accountId }) => !!accountId && !!lookup(accountId)?.reactions?.interactive,
         shouldHandle: ctx => !!origin(ctx),
       },
       presentation: {
@@ -89,6 +90,7 @@ export function systemApprovals(
             return finish(cfg, entry as Entry);
           }
           return finish(cfg, entry as Entry, {
+            outcome: approvalOutcome(view.decision, view.terminalStatus),
             text: buildSystemAgentApprovalResolvedText(view), ts: resolved.ts, applicationResult,
           });
         },
@@ -112,7 +114,7 @@ export function systemApprovals(
           const { choices, text } = ctx.pendingPayload as { choices: ("allow-once" | "deny")[]; text: string };
           const render = () => reactions.prepare({ text }, {
             kind: "system-agent", approvalId: id, allowedDecisions: choices, target: to,
-            direct, sessionKey, expiresAtMs: ctx.request.expiresAtMs,
+            direct, sessionKey, createdAtMs: ctx.request.createdAtMs, expiresAtMs: ctx.request.expiresAtMs,
           });
           const dm = direct ? dmReplies(accountId)?.prepareSystemApproval(to, sessionKey, ctx.request.expiresAtMs, render) : null;
           const payload = direct ? dm?.payload : render();

@@ -10,6 +10,7 @@ import { accountCommandScope, isId, normalizeTarget, resolveChannelAccount } fro
 import type { createDmReplyAuthority } from "./dm-reply-authority.ts";
 import { channel, targetPrefix } from "./identity.ts";
 
+import { approvalOutcome } from "./approval-activity.ts";
 import type { createApprovalReactions } from "./approval-reactions.ts";
 
 type Capability = NonNullable<ChannelPlugin["approvalCapability"]>;
@@ -63,7 +64,8 @@ export function fluxerApprovals(dmReplies: (id: string) => DmReplies | undefined
         const id = target.accountId;
         if (target.channel !== channel || target.source !== "session" || !id || !isId(to) || target.threadId != null ||
             (resolved.request && !matchesOrigin(resolved.request, id, to))) return null;
-        lookup?.(id)?.reactions?.clear("exec", resolved.id);
+        lookup?.(id)?.reactions?.clear("exec", resolved.id, approvalOutcome(resolved.decision,
+          "terminalStatus" in resolved ? String(resolved.terminalStatus) : undefined), to, resolved.request?.sessionKey, resolved.ts);
         const label = formatApprovalDecisionLabel(resolved.decision);
         return dmReplies(id)?.prepareApprovalResult(resolved.id, to, resolved.request?.sessionKey,
           buildApprovalResolvedReplyPayload({
@@ -100,7 +102,7 @@ export function fluxerApprovals(dmReplies: (id: string) => DmReplies | undefined
           const plain = { ...payload, presentation: undefined };
           return run?.reactions?.prepare(plain, {
             kind: "exec", approvalId: request.id, target: to, sessionKey, direct: !community,
-            allowedDecisions, expiresAtMs: request.expiresAtMs,
+            allowedDecisions, createdAtMs: request.createdAtMs, expiresAtMs: request.expiresAtMs,
           }) ?? plain;
         };
         return community ? render() : replies.prepareApproval(request.id, to, sessionKey, request.expiresAtMs, render);
@@ -122,7 +124,7 @@ export function fluxerApprovals(dmReplies: (id: string) => DmReplies | undefined
           if (!allowedDecisions?.length) return plain;
           return run?.reactions?.prepare(plain, {
             kind: "plugin", approvalId: request.id, target: to, sessionKey, direct: !community,
-            allowedDecisions, expiresAtMs: request.expiresAtMs,
+            allowedDecisions, createdAtMs: request.createdAtMs, expiresAtMs: request.expiresAtMs,
           }) ?? plain;
         };
         return community ? render() : dmReplies(id)?.prepareApproval("plugin:" + request.id, to,
@@ -133,7 +135,8 @@ export function fluxerApprovals(dmReplies: (id: string) => DmReplies | undefined
         const id = target.accountId;
         if (target.channel !== channel || target.source !== "session" || !id || !isId(to) || target.threadId != null ||
             (resolved.request && !matchesOrigin(resolved.request, id, to))) return null;
-        lookup?.(id)?.reactions?.clear("plugin", resolved.id);
+        lookup?.(id)?.reactions?.clear("plugin", resolved.id, approvalOutcome(resolved.decision,
+          "terminalStatus" in resolved ? String(resolved.terminalStatus) : undefined), to, resolved.request?.sessionKey, resolved.ts);
         return dmReplies(id)?.prepareApprovalResult("plugin:" + resolved.id, to, resolved.request?.sessionKey,
           buildApprovalResolvedReplyPayload({
             approvalId: resolved.id, approvalSlug: resolved.id.slice(0, 8),

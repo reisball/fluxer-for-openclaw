@@ -72,6 +72,7 @@ type AdmittedFluxerTurn = {
 export type FluxerCommandIngress = CommandDeps & {
   questions?: ReturnType<typeof createQuestionReactions>;
   onMenu?: (request: FluxerMenuRequest) => Promise<boolean>;
+  watchApprovals?: ReturnType<typeof import("./approval-reactions.ts").createApprovalReactions>["watch"];
   onAdmittedDmDispatch?: (turn: AdmittedFluxerTurn) => (() => void) | undefined;
   onAdmittedCommunityDispatch?: (turn: AdmittedFluxerTurn) => (() => void) | undefined;
 };
@@ -1554,6 +1555,7 @@ async function dispatchInboundTurn(
         if (!abortSignal.aborted) log("warn", "followup_notice_failed");
       }
     }
+    let unwatch: (() => void) | undefined;
     let endDispatch: (() => void) | undefined;
     try {
       abortSignal.addEventListener("abort", stopTyping, { once: true });
@@ -1561,6 +1563,9 @@ async function dispatchInboundTurn(
       else log("debug", "inbound_dispatched");
       if (abortSignal.aborted) return;
       endDispatch = lifecycle?.onDispatch?.();
+      if (card && !expected && !live && !message.senderIsBot && !isApprovalDecision(message, cfg, trigger.body)) {
+        unwatch = deps?.watchApprovals?.(message.channelId, route.sessionKey, card.approval);
+      }
       reactions = startReactions?.(card?.options);
       diagnostic.stage = "dispatch";
       const dispatch = () => runtime.inbound.dispatch({
@@ -1934,6 +1939,7 @@ async function dispatchInboundTurn(
     } finally {
       deps?.questions?.close(message);
       reactions?.finish(abortSignal.aborted ? "aborted" : reactionResult);
+      unwatch?.();
       endDispatch?.();
       abortSignal.removeEventListener("abort", stopTyping);
       stopTyping();
