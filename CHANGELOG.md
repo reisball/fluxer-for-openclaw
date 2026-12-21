@@ -9,7 +9,7 @@
 
 ### Changed
 
-- [Failure diagnostics](docs/diagnostics.md#trace-a-missing-reply) distinguish more OpenClaw, Fluxer and plugin errors, including nested causes. If an early handoff fails, the bot can notify you in the original conversation without repeating the request. Check the result before repeating any action (#354).
+- [Failure diagnostics](docs/diagnostics.md#trace-a-missing-reply) distinguish more OpenClaw, Fluxer and plugin errors, including nested causes and an inactive Fluxer runtime. If an early handoff fails, the bot can notify you in the original conversation without repeating the request. Check the result before repeating any action (#354).
 - [Reaction menus](docs/commands.md#reaction-menus) now open by default for authorized users who send `/model`, `/think`, `/reasoning` or `/verbose` without arguments in community channels and one-to-one DMs. Explicit settings still apply. Set `behavior.reactionMenus.enabled` to `false` to keep text-only commands (#352).
 - [OpenClaw change requests](docs/approvals.md#which-requests-support-reactions) show the agent and deadline together, quote the full description and list reaction choices side by side. Reply with the command **or** react, not both (#350).
 - [Working cards](docs/live-status-cards.md) show context compaction progress and completion instead of separate routine notices. With cards off, routine notices stay hidden; warnings still come through. The default activity limit is now five rows. Explicit limits are unchanged (#332).
@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- Background replies routed through OpenClaw’s final reply hook now respect disabled [link previews](docs/behavior.md#what-behavior-settings-do-not-change) in the destination community or channel. Links remain clickable (#357).
 - [Queued DM answers](docs/direct-messages.md) can link back to the message that was queued without being rejected at delivery on hosts that support queued reply preparation. With `replyToMode: "first"`, only the first part links back; with `"all"`, every part does (#174).
 
 ### Upgrading

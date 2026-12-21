@@ -31,7 +31,7 @@ import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-ru
 import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.ts";
 import { createBotLoopGuard } from "./bot-loop.ts";
 import { assertNoDmReplyMarker, createDmReplyAuthority, dmSendDenied, type PrepareSend } from "./dm-reply-authority.ts";
-import { behaviorOverrides } from "./behavior.ts";
+import { behaviorCommunity, behaviorOverrides } from "./behavior.ts";
 import { establishedDms } from "./established-dms.ts";
 import { createApprovalReactions, supportsApprovalReactions } from "./approval-reactions.ts";
 import { fluxerApprovals } from "./approvals.ts";
@@ -84,6 +84,8 @@ type AccountRun = {
   dmReplies?: ReturnType<typeof createDmReplyAuthority>;
   communityTurns: Map<string, CommunityTurn>;
 };
+// Presentation only. Never use this marker as destination or reply authority.
+const routedFinal = "fluxerRoutedFinal";
 const mentionIntent = "fluxerMentionIntent";
 const mentionProofs = new Map<string, { users: string[]; text: string; to: string; account: string }>();
 const searchSchema = {
@@ -960,6 +962,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
     }
   };
   let verifiedGuildId: string | undefined;
+  let suppressPreview = false;
   if (dm) {
     await dm.checkPolicy();
     await checkDirectParticipant();
@@ -972,10 +975,22 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
       throw new Error("Fluxer target is not an accessible allowed community channel");
     }
     verifiedGuildId = destination.guildId;
+    if (ctx.payload?.channelData?.[routedFinal] === target && account.linkPreview) {
+      const config = account.behaviorConfig;
+      const community = behaviorCommunity(config, verifiedGuildId);
+      const classify = config.channelTypes?.privateText?.behavior?.messages?.linkPreview !== undefined ||
+        community?.channelTypes?.privateText?.behavior?.messages?.linkPreview !== undefined ||
+        community?.channelTypes?.text?.behavior?.messages?.linkPreview !== undefined;
+      const metadata = classify || community?.channelTypes?.voice || community?.categories
+        ? await transport!.resolveCommunityChannelMetadata?.(target, verifiedGuildId, classify) : undefined;
+      suppressPreview = behaviorOverrides(config, { guildId: verifiedGuildId, channelId: target, metadata }).linkPreview === false;
+    }
   }
   assertConnected();
   return {
-    transport: transport!, target, dm, verifiedGuildId, outboundAttachmentSettings: account.outboundAttachmentSettings,
+    transport: suppressPreview ? { ...transport!, send: (id, text, replyTo, options) =>
+      transport!.send(id, text, replyTo, { ...options, linkPreview: false }) } satisfies Transport : transport!,
+    target, dm, verifiedGuildId, outboundAttachmentSettings: account.outboundAttachmentSettings,
     voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds,
     continuationReplyToId: dm?.continuationReplyToId,
     beforeSend: dm ? async () => {
@@ -1013,9 +1028,14 @@ export default defineChannelPluginEntry({
           !ctx.accountId || !event.sessionKey || event.sessionKey !== ctx.sessionKey) return;
       const target = normalizeTarget(ctx.conversationId);
       if (!target) return;
-      const payload = await accountRuns.get(ctx.accountId)?.dmReplies?.prepareFinal(
+      const run = accountRuns.get(ctx.accountId);
+      const payload = await run?.dmReplies?.prepareFinal(
         getRuntimeConfigSnapshot() ?? api.config, target, event.sessionKey, event.payload);
       if (payload) return { payload };
+      if (!run?.account.linkPreview || !isId(target) || run.dmReplies?.participant(target)) return;
+      return { payload: copyReplyPayloadMetadata(event.payload, {
+        ...event.payload, channelData: { ...event.payload.channelData, [routedFinal]: target },
+      }) };
     });
   },
 });
