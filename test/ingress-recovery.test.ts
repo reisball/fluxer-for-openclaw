@@ -103,7 +103,7 @@ function fixture() {
     const send = createInboundQueue({ cfg: control.cfg, account, channelRuntime }, transport,
       (_level, event) => { events.push(event); }, body => body === "stop", undefined, undefined,
       { readConfig: () => control.cfg }, undefined, recovery);
-    return { send, stop: () => controller.abort() };
+    return { send, recovery, stop: () => controller.abort() };
   }
   async function interrupt() {
     const blocker = Promise.withResolvers<void>();
@@ -306,3 +306,57 @@ for (const stage of ["completion", "dispatch"]) {
     next.stop();
   });
 }
+
+test("overflow is not persisted; an older oversized snapshot drains in order without blocking other DMs", async t => {
+  const f = fixture();
+  f.control.cfg = config({ inboundRecovery: { enabled: true, maxEntries: 0 } });
+  const blocker = Promise.withResolvers<void>();
+  f.control.dispatch = async id => { if (id === "101") await blocker.promise; };
+  const run = await f.start();
+  t.after(() => { run.stop(); blocker.resolve(); });
+  run.send(text("101"));
+  await until(() => f.dispatched.includes("101"));
+  for (let i = 0; i < 65; i++) run.send(text(String(500 + i)));
+  await until(() => f.pending.size === 64);
+  assert.ok(f.events.includes("inbound_dispatch_full"));
+  assert.ok(!f.pending.has("564"));
+  run.stop();
+  blocker.resolve();
+
+  // Populate a legacy snapshot via guarded persistence without passing
+  // through the current live limits. Use a genuine DM binding from admission.
+  const hold = Promise.withResolvers<void>();
+  f.control.dispatch = async () => hold.promise;
+  const seed = await f.start();
+  t.after(() => { seed.stop(); hold.resolve(); });
+  seed.send(dm);
+  await until(() => f.dispatched.includes(dm.id));
+  const backlog = Array.from({ length: 70 }, (_, i) => ({ ...dm, id: String(800 + i) }));
+  seed.send(backlog[0]);
+  await until(() => f.pending.has("800"));
+  const binding = f.pending.get("800").payload.binding;
+  for (const msg of backlog) {
+    f.messages.set(msg.id, msg);
+    if (msg.id !== "800") assert.ok(await seed.recovery.persist(msg, binding, () => {}));
+  }
+  seed.stop();
+  hold.resolve();
+  const wait = Promise.withResolvers<void>();
+  f.control.dispatch = async id => { if (id === "800") await wait.promise; };
+  const restart = await f.start();
+  t.after(() => { restart.stop(); wait.resolve(); });
+  await until(() => f.dispatched.includes("800"));
+  const linked = { ...dm, id: "998", channelId: "79" };
+  restart.send(linked);
+  restart.send({ ...dm, id: "999", channelId: "78", senderId: "34" });
+  await setImmediate();
+  assert.ok(f.dispatched.includes("999"));
+  assert.ok(!f.pending.has(linked.id), "an earlier unregistered session row must not be overtaken");
+  wait.resolve();
+  await until(() => f.dispatched.includes("869"));
+  assert.deepEqual(f.dispatched.filter(id => id.startsWith("8")), backlog.map(m => m.id));
+  restart.send(linked);
+  restart.send(linked);
+  await until(() => f.dispatched.includes(linked.id));
+  assert.deepEqual(f.dispatched.filter(id => id === linked.id), [linked.id]);
+});
