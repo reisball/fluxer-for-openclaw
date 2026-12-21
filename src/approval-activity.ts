@@ -1,12 +1,20 @@
 import type { Transport } from "./transport.ts";
 
-export type ApprovalState = "approved" | "denied" | "expired" | "cancelled";
+export type ApprovalState = "approved" | "denied" | "expired" | "cancelled" | "not-approved";
 export type ApprovalActivity = (id: string, remainingMs: number, outcome?: ApprovalState, elapsedMs?: number) => void;
 
 export function approvalOutcome(decision: string | null | undefined, terminal?: string | null): ApprovalState {
   if (terminal === "expired" || terminal === "cancelled") return terminal;
   if (decision === "allow-once" || decision === "allow-always") return "approved";
   return decision === "deny" ? "denied" : "cancelled";
+}
+
+// Some hosts report cancellations as unattributed denials. Don't imply
+// someone explicitly rejected the request when the reason is unknown.
+export function forwardedOutcome(event: { decision?: string | null }): ApprovalState {
+  const terminal = "terminalStatus" in event && typeof event.terminalStatus === "string" ? event.terminalStatus : undefined;
+  if (event.decision === "deny" && !terminal && !("resolvedBy" in event && event.resolvedBy)) return "not-approved";
+  return approvalOutcome(event.decision, terminal);
 }
 
 // A competing decision can win while a reaction is in flight. A successful
@@ -19,7 +27,8 @@ export function gatewayOutcome(result: unknown, choice: string): ApprovalState |
   if (entry?.reason === "expired" || entry?.status === "expired") return "expired";
   if (entry?.reason === "cancelled" || entry?.status === "cancelled") return "cancelled";
   if (entry?.decision) return approvalOutcome(entry.decision);
-  if (entry?.status === "approved" || entry?.status === "denied") return entry.status;
+  if (entry?.status === "allowed") return "approved";
+  if (entry?.status === "denied") return "denied";
   if (reply.applied === true) return approvalOutcome(choice);
 }
 

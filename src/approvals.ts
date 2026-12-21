@@ -10,7 +10,7 @@ import { accountCommandScope, isId, normalizeTarget, resolveChannelAccount } fro
 import type { createDmReplyAuthority } from "./dm-reply-authority.ts";
 import { channel, targetPrefix } from "./identity.ts";
 
-import { approvalOutcome } from "./approval-activity.ts";
+import { forwardedOutcome } from "./approval-activity.ts";
 import type { createApprovalReactions } from "./approval-reactions.ts";
 
 type Capability = NonNullable<ChannelPlugin["approvalCapability"]>;
@@ -64,8 +64,7 @@ export function fluxerApprovals(dmReplies: (id: string) => DmReplies | undefined
         const id = target.accountId;
         if (target.channel !== channel || target.source !== "session" || !id || !isId(to) || target.threadId != null ||
             (resolved.request && !matchesOrigin(resolved.request, id, to))) return null;
-        lookup?.(id)?.reactions?.clear("exec", resolved.id, approvalOutcome(resolved.decision,
-          "terminalStatus" in resolved ? String(resolved.terminalStatus) : undefined), to, resolved.request?.sessionKey, resolved.ts);
+        lookup?.(id)?.reactions?.clear("exec", resolved.id, forwardedOutcome(resolved), to, resolved.request?.sessionKey, resolved.ts);
         const label = formatApprovalDecisionLabel(resolved.decision);
         return dmReplies(id)?.prepareApprovalResult(resolved.id, to, resolved.request?.sessionKey,
           buildApprovalResolvedReplyPayload({
@@ -135,8 +134,7 @@ export function fluxerApprovals(dmReplies: (id: string) => DmReplies | undefined
         const id = target.accountId;
         if (target.channel !== channel || target.source !== "session" || !id || !isId(to) || target.threadId != null ||
             (resolved.request && !matchesOrigin(resolved.request, id, to))) return null;
-        lookup?.(id)?.reactions?.clear("plugin", resolved.id, approvalOutcome(resolved.decision,
-          "terminalStatus" in resolved ? String(resolved.terminalStatus) : undefined), to, resolved.request?.sessionKey, resolved.ts);
+        lookup?.(id)?.reactions?.clear("plugin", resolved.id, forwardedOutcome(resolved), to, resolved.request?.sessionKey, resolved.ts);
         return dmReplies(id)?.prepareApprovalResult("plugin:" + resolved.id, to, resolved.request?.sessionKey,
           buildApprovalResolvedReplyPayload({
             approvalId: resolved.id, approvalSlug: resolved.id.slice(0, 8),

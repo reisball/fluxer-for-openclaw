@@ -108,7 +108,8 @@ export function createStatusCard(params: SummaryOptions & {
   const approval: ApprovalActivity = (id, remaining, outcome, elapsed = 0) => {
     if (!active() || !showActivity || queued) return;
     const label = outcome ? ({
-      approved: "✅ Approved", denied: "❌ Denied", expired: "⌛ Expired", cancelled: "Cancelled",
+      approved: "✅ Approved", denied: "❌ Denied", expired: "⌛ Expired", cancelled: "🚫 Cancelled",
+      "not-approved": "🚫 Not approved",
     })[outcome] + " (" + formatElapsed(elapsed) + ")" : "⏳ Waiting for approval · " + formatElapsed(Math.ceil(remaining / 1000) * 1000);
     if (!tracked.has(id)) {
       tracked.add(id);

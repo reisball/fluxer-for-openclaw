@@ -649,7 +649,8 @@ export const plugin = {
         const live = accountRuns.get(ctx.accountId ?? defaultAccountId(ctx.cfg));
         const prompt = live && live.transport === outbound.transport
           ? live.reactions?.claim(payload, outbound.target, outbound.verifiedGuildId) : undefined;
-        const sent = await sendOutboundText({ ...ctx, text: payload.text ?? "" }, outbound, prompt?.receipt);
+        const sent = await sendOutboundText({ ...ctx, text: payload.text ?? "" }, outbound, prompt?.receipt)
+          .catch(error => { prompt?.failed(); throw error; });
         void prompt?.bind(sent.messageId).catch(() => { /* Never replay a delivered prompt. */ });
         return sent;
       }

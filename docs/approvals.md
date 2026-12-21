@@ -16,7 +16,7 @@ Adapter tests use simulated Fluxer delivery. The native system route and plugin 
 
 ## Pending requests and cleanup
 
-In the originating conversation a tracked request shows a relative deadline. Keep using the actual prompt for reactions or commands. An active working card shows **🔐 ⏳ Waiting for approval · 01:42** with remaining time refreshed about every five seconds. The row changes to the decision and elapsed wait, for example **🔐 ✅ Approved (00:18)**, while the card remains active. A decision does not imply that a command succeeded or a change was applied.
+In the originating conversation a tracked request shows a relative deadline. Keep using the actual prompt for reactions or commands. An active working card shows **🔐 ⏳ Waiting for approval · 01:42** with remaining time refreshed about every five seconds. The row changes to the decision and elapsed wait, for example **🔐 ✅ Approved (00:18)**, while the card remains active. When the host cannot distinguish a cancellation from an anonymous denial, the row says **Not approved**. A decision does not imply that a command succeeded or a change was applied.
 
 On resolution, cancellation or expiry the connected account attempts to delete only its confirmed prompt messages, including all confirmed parts of a long request. This does not remove independent results, warnings, or unrelated messages. The deadline is not extended. Cleanup is best effort: a disconnect, restart, missing permission or missing delivery receipt can leave a stale message. Copies at additional forwarding destinations and standalone tool output without a tracked origin are not managed by this lifecycle.
 

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
-import { createApprovalActivity, gatewayOutcome } from "../src/approval-activity.ts";
+import { createApprovalActivity, forwardedOutcome, gatewayOutcome } from "../src/approval-activity.ts";
 import type { Transport } from "../src/transport.ts";
 
 function fixture() {
@@ -65,6 +65,15 @@ test("the confirmed gateway decision wins over the requested emoji", () => {
   assert.equal(gatewayOutcome({ ok: true }, "deny"), undefined);
 });
 
+test("unattributed forwarded cancellations do not claim a human denied the request", () => {
+  const denial = { decision: "deny", resolvedBy: "reviewer" };
+  const cancel = { decision: "deny", terminalStatus: "cancelled" };
+  assert.equal(forwardedOutcome({ decision: "deny" }), "not-approved");
+  assert.equal(forwardedOutcome(denial), "denied");
+  assert.equal(forwardedOutcome(cancel), "cancelled");
+  assert.equal(gatewayOutcome({ approval: { status: "allowed" } }, "deny"), "approved");
+});
+
 let hasSdk = true;
 try { import.meta.resolve("openclaw/plugin-sdk/approval-runtime"); }
 catch { hasSdk = false; }
@@ -108,4 +117,45 @@ test("only origin receipts are cleaned, including a late chunk, for all approval
     stop();
     controller.abort();
   }
+});
+
+test("an unconfirmed send can be retried, but a partial delivery or a settled prompt cannot", { skip: !hasSdk }, async () => {
+  const { createApprovalReactions } = await import("../src/approval-reactions.ts");
+  const { createReactionEngine } = await import("../src/reaction-engine.ts");
+  const deleted: string[] = [];
+  const controller = new AbortController();
+  const transport = {
+    signal: controller.signal, botId: "44", async setOwnReaction() { assert.fail("legacy host"); },
+    async deleteMessage(_target: string, id: string) { deleted.push(id); },
+  } as unknown as Transport;
+  const prompts = createApprovalReactions({}, transport, createReactionEngine(transport), () => true, undefined, false);
+  const events: unknown[][] = [];
+  prompts.watch("22", "session", (...args) => events.push(args));
+  const now = Date.now();
+  const request = { kind: "exec" as const, target: "22", sessionKey: "session", approvalId: "first", direct: false,
+    createdAtMs: now, expiresAtMs: now + 60000, allowedDecisions: ["deny"] as const };
+  const payload = prompts.prepare({ text: "Confirm?" }, request);
+  assert.match(payload.text!, /Deadline:/);
+  assert.doesNotMatch(payload.text!, /👎/);
+  const send = () => prompts.claim(payload, "22", "11");
+  const first = send()!;
+  assert.equal(send(), undefined);
+  first.failed();
+  const retry = send()!;
+  assert.ok(retry);
+  first.failed();
+  assert.equal(send(), undefined);
+  retry.receipt("30");
+  retry.failed();
+  assert.equal(send(), undefined);
+  await retry.bind("30");
+  prompts.clear("exec", "first", "denied", "22", "session", request.expiresAtMs);
+  assert.deepEqual(events[1], ["first", 0, "expired", 60000]);
+  assert.deepEqual(deleted, ["30"]);
+  const second = prompts.prepare({ text: "Next?" }, { ...request, approvalId: "second" });
+  const late = prompts.claim(second, "22", "11")!;
+  prompts.clear("exec", "second", "cancelled");
+  late.failed();
+  assert.equal(prompts.claim(second, "22", "11"), undefined);
+  controller.abort();
 });

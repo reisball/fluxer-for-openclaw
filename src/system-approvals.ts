@@ -70,16 +70,15 @@ export function systemApprovals(
         shouldHandle: ctx => !!origin(ctx),
       },
       presentation: {
-        buildPendingPayload({ request, nowMs }) {
+        buildPendingPayload({ request }) {
           const source = request.request;
           if (!("proposalHash" in source)) return null;
           const choices = source.allowedDecisions.filter(d => d === "allow-once" || d === "deny");
           if (!choices.length) return null;
-          const seconds = Math.max(0, Math.round((request.expiresAtMs - nowMs) / 1000));
           return { choices, text: [
             "🛠️ OpenClaw change requires approval", "Change: " + source.description,
             ...(source.agentId ? ["Agent: " + source.agentId] : []),
-            "ID: " + request.id, "Expires in: " + seconds + "s",
+            "ID: " + request.id,
             "Reply with: /approve " + request.id + " " + choices.join("|"),
           ].join("\n") };
         },

@@ -44,7 +44,7 @@ export function createApprovalReactions(ctx: any, transport: Transport, engine: 
     target?: string, sessionKey?: string | null, at?: number) {
     const p = byId.get(kind + ":" + approvalId);
     if (!p || (target && p.target !== target) || (sessionKey && p.sessionKey !== sessionKey)) return;
-    const expired = outcome === "denied" && at !== undefined && at >= p.expiresAtMs;
+    const expired = (outcome === "denied" || outcome === "not-approved") && at !== undefined && at >= p.expiresAtMs;
     p.activity.finish(expired ? "expired" : outcome, at);
     p.slot.release();
   }
@@ -60,14 +60,15 @@ export function createApprovalReactions(ctx: any, transport: Transport, engine: 
       onRelease() {
         pending.delete(key);
         const prompt = byId.get(binding);
-        if (prompt?.slot === slot) {
+        if (prompt && prompt.slot === slot) {
           prompt.activity.finish(Date.now() >= expiresAtMs ? "expired" : undefined);
           byId.delete(binding);
         }
       },
     });
-    if (!slot) return payload;
-    const text = payload.text + "\n\n⌛ Deadline: <t:" + Math.ceil(expiresAtMs / 1000) + ":R>" + (hint ? "\n" + hint : "");
+    const timed = payload.text + "\n\n⌛ Deadline: <t:" + Math.ceil(expiresAtMs / 1000) + ":R>";
+    if (!slot) return copyReplyPayloadMetadata(payload, { ...payload, text: timed });
+    const text = timed + (hint ? "\n" + hint : "");
     const prompt = { ...request, slot, text, activity: activity.track(request, () => {
       if (byId.get(binding)?.slot === slot) clear(request.kind, approvalId, "expired");
     }) };
@@ -82,9 +83,19 @@ export function createApprovalReactions(ctx: any, transport: Transport, engine: 
     if (!p || !p.slot.active() || p.text !== payload.text || p.target !== target ||
         p.direct !== (guildId === undefined) || !current()) return;
     pending.delete(key);
-    delete p.text;
+    let retryable = true;
     return {
-      receipt(id: string) { if (isId(id)) p.activity.receipt(id); },
+      failed() {
+        // Only the host may retry. Never reuse a marker after partial delivery.
+        if (!retryable) return;
+        retryable = false;
+        if (p.slot.active() && current()) pending.set(key, p);
+      },
+      receipt(id: string) {
+        retryable = false;
+        delete p.text;
+        if (isId(id)) p.activity.receipt(id);
+      },
       async bind(messageId: string) {
         if (!interactive || !isId(messageId) || !p.slot.active() || !current()) return;
         await p.slot.bind({
