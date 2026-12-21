@@ -1448,3 +1448,30 @@ test("queued dispatch failures log safe details with or without delivery tracing
     assert.doesNotMatch(JSON.stringify({ posts, lines }), /PRIVATE/);
   }
 });
+
+test("ordinary saturation does not consume stop or approval capacity", async t => {
+  const { ctx, transport, deps } = harness();
+  const controller = new AbortController();
+  const wait = Promise.withResolvers<void>();
+  t.after(() => { controller.abort(); wait.resolve(); });
+  const events: string[] = [];
+  const calls = new Map<string, AbortSignal>();
+  ctx.channelRuntime.inbound.dispatch = async input => {
+    input.assertAuthority();
+    const id = input.ctxPayload.messageId;
+    calls.set(id, input.replyOptions.abortSignal);
+    if (id === "101") await wait.promise;
+  };
+  const enqueue = createInboundQueue(ctx, { ...transport, signal: controller.signal, send: async () => "900" },
+    (_level, event) => { events.push(event); }, text => text === "/stop", undefined, undefined, deps);
+  const send = (id: string, text = "work") => enqueue({ ...message, id, text });
+  send("101");
+  await new Promise(resolve => setImmediate(resolve));
+  for (let i = 0; i < 65; i++) send(String(200 + i));
+  assert.ok(events.includes("inbound_dispatch_full"));
+  send("102", "/approve abc123 deny");
+  send("103", "/stop");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([...calls.keys()], ["101", "102"]);
+  assert.equal(calls.get("101")!.aborted, true);
+});
