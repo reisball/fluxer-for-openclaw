@@ -2675,7 +2675,7 @@
         "behavior.reactions.status.enabled": { "label": "Status reactions", "help": "Enable or disable status reactions. Leave unset to inherit." },
         "behavior.reactions.status.emojis": { "label": "Status reaction emojis", "help": "Override individual reaction emojis without changing whether reactions are enabled." },
         "behavior.reactions.status.timing": { "label": "Status reaction timing", "help": "Override debounce, stall and terminal hold times in milliseconds. Leave other values unset to inherit." },
-        "behavior.reactionMenus.enabled": { "label": "Reaction menus", "help": "Enable reaction menus for commands without arguments. Off by default. Leave unset to inherit." },
+        "behavior.reactionMenus.enabled": { "label": "Reaction menus", "help": "Show reaction menus for commands without arguments. On by default. Leave unset to inherit." },
         "behavior.reactionMenus.commands.model": { "label": "/model reaction menu", "help": "Offer a menu for /model when reaction menus are enabled (on by default)." },
         "behavior.reactionMenus.commands.think": { "label": "/think reaction menu", "help": "Offer a menu for /think when reaction menus are enabled (on by default)." },
         "behavior.reactionMenus.commands.reasoning": { "label": "/reasoning reaction menu", "help": "Offer a menu for /reasoning when reaction menus are enabled (on by default)." },

@@ -17,7 +17,7 @@
 ### Which version are you coming from?
 
 - **v0.4.0:** Use the field mappings below directly.
-- **v0.3.x:** First translate any old `statusCard*` or `behavior.toolProgressMessages` settings using the [v0.4.0 mapping](https://github.com/reisball/fluxer-for-openclaw/blob/v0.4.0/docs/migration.md#migrate-status-cards). Then apply the [V2 card mappings](#migrate-status-cards). If you relied on reaction menus, [enable them explicitly](#reaction-menus) in the intended conversations.
+- **v0.3.x:** First translate any old `statusCard*` or `behavior.toolProgressMessages` settings using the [v0.4.0 mapping](https://github.com/reisball/fluxer-for-openclaw/blob/v0.4.0/docs/migration.md#migrate-status-cards). Then apply the [V2 card mappings](#migrate-status-cards). Check the [reaction menu defaults](#reaction-menus) for your target version.
 - **v0.1.0 or v0.2.0:** Move your single root bot to a named account as shown below. Keep its community restriction even though later versions make it optional. Follow the same card mapping if you used status cards. Review [reply links](behavior.md#reply-links-and-quoted-text) and keep DMs disabled unless you intend to allow them.
 
 These are configuration steps, not instructions to install intermediate releases. The detailed tables below use v0.4.0 field names.
@@ -170,7 +170,9 @@ Review [preview visibility](live-status-cards.md): native activity rows may incl
 
 ## Reaction menus
 
-Move `behavior.fluxer.reactionMenus` to `behavior.reactionMenus`. Keep `enabled` and `timeoutSeconds` there, but move `model`, `think`, `reasoning` and `verbose` under `reactionMenus.commands`. Menus default to off. For community menus only, enable them on the account and set `dm.behavior.reactionMenus.enabled` to `false`.
+Move `behavior.fluxer.reactionMenus` to `behavior.reactionMenus`. Keep `enabled` and `timeoutSeconds` there, but move `model`, `think`, `reasoning` and `verbose` under `reactionMenus.commands`.
+
+In v0.5.0–v0.5.2, menus were off by default. Starting with v0.5.3, [menus](commands.md#reaction-menus) are on by default in community channels and one-to-one DMs. Explicit settings still apply. To keep text commands without menus, set `behavior.reactionMenus.enabled` to `false`. To disable menus only in DMs, set `dm.behavior.reactionMenus.enabled` to `false`.
 
 ## Per-channel mention settings
 

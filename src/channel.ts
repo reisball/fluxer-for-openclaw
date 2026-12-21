@@ -1115,8 +1115,8 @@ async function dispatchPreparedInbound(
       assertAuthorizedCurrent();
       // DM text fallback keeps the original native command handling.
       if (peer.kind === "channel" || candidate.name === "approve") command = { candidate, assertAuthorizedCurrent };
-      const menus = trigger.behavior?.fluxer?.reactionMenus;
-      if (menus?.enabled === true && candidate.name !== "status" && candidate.name !== "approve" &&
+      const menus = trigger.behavior?.fluxer?.reactionMenus ?? {};
+      if (menus.enabled !== false && candidate.name !== "status" && candidate.name !== "approve" &&
           !candidate.hasArgs && menus[candidate.name] !== false && await commands?.onMenu?.({
             name: candidate.name, message, route, assertAuthorizedCurrent, timeoutSeconds: menus.timeoutSeconds ?? 120,
             replyToMode: trigger.behavior?.replyToMode ?? account.replyToMode,

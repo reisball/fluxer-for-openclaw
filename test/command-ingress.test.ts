@@ -58,9 +58,7 @@ function harness(config: any = cfg) {
 const log = () => {};
 
 test("only authorized, scoped, text-only bare commands can open menus", async () => {
-  const { ctx, transport, deps, state, dispatched, authorization } = harness({
-    channels: channelsFor({ ...lab, behavior: { reactionMenus: { enabled: true } } }),
-  });
+  const { ctx, transport, deps, state, dispatched, authorization } = harness();
   const open: string[] = [];
   deps.onMenu = async ({ name, message: inbound, route: selected }) => {
     assert.equal(inbound.senderId, "33");
@@ -1275,7 +1273,7 @@ test("a voice note after /stop gets linked busy feedback until the stopped provi
 
 test("DM menus require direct admission and command rights on opening and selection", async () => {
   const { ctx, transport, deps, state, dispatched, authorization } = harness({
-    channels: channelsFor({ ...lab, dm: { policy: "pairing", behavior: { reactionMenus: { enabled: true } } } }),
+    channels: channelsFor({ ...lab, dm: { policy: "pairing" } }),
   });
   const direct = { ...message, scope: "direct" as const, guildId: undefined, channelId: "66", mentionedIds: [] };
   state.route = { ...route, sessionKey: "agent:example:fluxer-for-openclaw:lab:direct:33" };
@@ -1326,11 +1324,14 @@ test("DM menus require direct admission and command rights on opening and select
   assert.equal(turn.command.body, "/verbose on");
 });
 
-test("DM commands stay on native text by default and respect a DM-specific opt-out", async () => {
-  for (const behavior of [undefined, { reactionMenus: { enabled: true } }]) {
+test("DM commands stay on native text with an account, DM or per-command opt-out", async () => {
+  for (const [behavior, dmBehavior] of [
+    [{ reactionMenus: { enabled: false } }, undefined],
+    [{ reactionMenus: { enabled: true } }, { reactionMenus: { enabled: false } }],
+    [undefined, { reactionMenus: { commands: { model: false } } }],
+  ]) {
     const { ctx, transport, deps, dispatched } = harness({
-      channels: channelsFor({ ...lab, behavior, dm: { policy: "allowlist", allowFrom: ["33"],
-        behavior: behavior && { reactionMenus: { commands: { model: false } } } } }),
+      channels: channelsFor({ ...lab, behavior, dm: { policy: "allowlist", allowFrom: ["33"], behavior: dmBehavior } }),
     });
     Object.assign(ctx.channelRuntime.inbound, { ingress: {
       resolveStable: async () => ({ ingress: { admission: "dispatch" } }),
@@ -1344,10 +1345,18 @@ test("DM commands stay on native text by default and respect a DM-specific opt-o
   }
 });
 
-test("menus are opt-in and disabled commands use native text even with a command grant", async () => {
+test("channel menus default on and respect explicit opt-outs and timeouts", async () => {
   for (const name of ["model", "think", "reasoning", "verbose"]) {
-    for (const reactionMenus of [undefined, { commands: { [name]: true } }, { enabled: false }, { enabled: true, commands: { [name]: false } },
-      { enabled: true }, { enabled: true, commands: { [name]: true }, timeoutSeconds: 37 }]) {
+    for (const [reactionMenus, expectedTimeout] of [
+      [undefined, 120],
+      [{ commands: { [name]: true } }, 120],
+      [{ enabled: false }, null],
+      [{ commands: { [name]: false } }, null],
+      [{ enabled: true, commands: { [name]: false } }, null],
+      [{ enabled: true }, 120],
+      [{ timeoutSeconds: 37 }, 37],
+      [{ enabled: true, commands: { [name]: true }, timeoutSeconds: 37 }, 37],
+    ] as const) {
       const { ctx, transport, deps, dispatched } = harness({
         channels: channelsFor({ ...lab, behavior: { reactionMenus } }),
       });
@@ -1355,8 +1364,8 @@ test("menus are opt-in and disabled commands use native text even with a command
       deps.onMenu = async request => { opened.push(request.timeoutSeconds); return true; };
       await dispatchInbound(ctx, transport, { ...message, text: "<@44> /" + name }, log,
         undefined, undefined, undefined, deps);
-      if (reactionMenus?.enabled && reactionMenus.commands?.[name] !== false) {
-        assert.deepEqual(opened, [reactionMenus.timeoutSeconds ?? 120]);
+      if (expectedTimeout !== null) {
+        assert.deepEqual(opened, [expectedTimeout]);
         assert.equal(dispatched.length, 0);
       } else {
         assert.deepEqual(opened, []);
