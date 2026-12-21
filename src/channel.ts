@@ -72,6 +72,7 @@ type AdmittedFluxerTurn = {
 export type FluxerCommandIngress = CommandDeps & {
   questions?: ReturnType<typeof createQuestionReactions>;
   onMenu?: (request: FluxerMenuRequest) => Promise<boolean>;
+  prepareQueuedDm?: (source: Pick<AdmittedFluxerTurn, "target" | "senderId" | "sessionKey" | "anchor" | "agentId"> & { linkAll: boolean }, payload: ReplyPayload) => ReplyPayload;
   onAdmittedDmDispatch?: (turn: AdmittedFluxerTurn) => (() => void) | undefined;
   onAdmittedCommunityDispatch?: (turn: AdmittedFluxerTurn) => (() => void) | undefined;
 };
@@ -1830,6 +1831,12 @@ async function dispatchInboundTurn(
           // Let Core match the source, exclude notices and consume the first link.
           ...(!live && !expected && account.replyToMode !== "off" && {
             queuedOriginReply: { source: "implicit", replyToId: message.id, mode: account.replyToMode ?? "all" },
+            ...(peer.kind === "direct" && !message.senderIsBot && deps?.prepareQueuedDm && {
+              prepareQueuedOriginReply: (payload: ReplyPayload) => deps.prepareQueuedDm!({
+                target: message.channelId, anchor: message.id, senderId: message.senderId,
+                sessionKey: route.sessionKey, agentId: route.agentId, linkAll: account.replyToMode !== "first",
+              }, payload),
+            }),
           }),
           ...(card && !answerPreview && {
             async onRestartResumeSaved(signal: AbortSignal) {

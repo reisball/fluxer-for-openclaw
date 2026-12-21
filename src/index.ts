@@ -501,12 +501,23 @@ export const plugin = {
           resolveStable, establishedDms(ctx.account, run.botId, () => log("warn", "established_dm_migration_skipped")),
           () => log("warn", "established_dm_state_write_failed"));
         state.dmReplies = dmReplies;
+        // Older SDKs have no queued-origin preparation or reply-reference module.
+        const refs = await import("openclaw/plugin-sdk/reply-reference" as string).catch(() => undefined);
+        const replies = await import("openclaw/plugin-sdk/reply-payload");
         const recovery = ctx.account.inboundRecovery?.enabled
           ? await openIngressRecovery(ingressState?.(), ctx.account, run, event => log("warn", event)) : undefined;
         if (ctx.abortSignal.aborted) return;
         enqueue = createInboundQueue({ ...ctx, isDiagnosticFlagEnabled }, run, log, isStop, allowBot, statusToolPresentation, {
           ...menus, questions: createQuestionReactions(engine, runtimeVersion, current),
-          onAdmittedDmDispatch: dmReplies.beginTurn, readConfig: getRuntimeConfigSnapshot,
+          onAdmittedDmDispatch: dmReplies.beginTurn,
+          prepareQueuedDm(source, payload) {
+            if (refs?.hasExplicitReplyTarget?.(payload) || ("isHostNoticePayload" in replies &&
+                typeof replies.isHostNoticePayload === "function" && replies.isHostNoticePayload(payload))) return payload;
+            if (payload.replyToId && payload.replyToId !== source.anchor) return payload;
+            // Keep the host's late implicit target and first/all consumption.
+            return dmReplies.prepareQueued(source, refs?.stripImplicitReplyToId?.(payload) ?? payload);
+          },
+          readConfig: getRuntimeConfigSnapshot,
           onAdmittedCommunityDispatch(turn) {
             state.communityTurns.set(turn.target, turn);
             return () => {
@@ -657,7 +668,7 @@ export const plugin = {
       const result = (messageId: string) => ({ channel, messageId, chatId: target });
       const send = {
         transport, target, replyToId: ctx.replyToId ?? undefined, signal, silent: ctx.silent,
-        textChunks: chunkFluxerMarkdown,
+        textChunks: chunkFluxerMarkdown, continuationReplyToId: outbound.continuationReplyToId,
         beforeSend,
         assertSendAuthorized: () => { ctx.assertDirectAdapterHandoff?.(); assertConnected(); },
         afterSend: (id: string) => ctx.onDeliveryResult?.(result(id)),
@@ -702,7 +713,7 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
   let last: Awaited<ReturnType<typeof send>> | undefined;
   try {
     for (const [index, chunk] of chunks.entries()) {
-      const reference = index === 0 ? replyToId : undefined;
+      const reference = index === 0 ? replyToId : outbound.continuationReplyToId?.();
       const result = await send(chunk, reference);
       last = result;
       const receipt = createMessageReceiptFromOutboundResults({ results: [result], kind: "text", replyToId: reference });
@@ -821,6 +832,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
     const singleAttempt: Transport = { ...transport!, send: (id, text, replyTo, options) =>
       transport!.send(id, text, replyTo, { ...options, singleAttempt: true }) };
     return {
+      continuationReplyToId: undefined,
       transport: singleAttempt, target: channelId, verifiedGuildId: undefined, outboundAttachmentSettings: account.outboundAttachmentSettings,
       voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds, assertConnected,
       beforeSend: async () => {
@@ -830,7 +842,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
       },
     };
   }
-  const dm = live?.dmReplies?.resolveSend(ctx.cfg, target, ctx.replyToId, ctx.payload);
+  const dm = live?.dmReplies?.resolveSend(ctx.cfg, target, ctx.replyToId, ctx.payload, ctx.replyToIdSource === "implicit");
   if (dm && textOnly) throw dmSendDenied();
   if (dm && ctx.payload?.channelData?.[mentionIntent]) throw new Error("Fluxer mentions require a community channel");
   if (!dm) {
@@ -871,6 +883,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
   return {
     transport: transport!, target, dm, verifiedGuildId, outboundAttachmentSettings: account.outboundAttachmentSettings,
     voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds,
+    continuationReplyToId: dm?.continuationReplyToId,
     beforeSend: dm ? async () => {
       await ctx.onPlatformSendDispatch?.();
       if (dm.established) await checkDirectParticipant();

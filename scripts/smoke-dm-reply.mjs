@@ -736,8 +736,9 @@ for (const { session, binding, base, expected } of [
   done = false;
   setActivePluginRegistry(registry, "fluxer-solo-dm-fixture");
   setRuntimeConfigSnapshot(soloCfg);
-  let inboundKey;
-  const run = start("solo", soloCfg, async ({ ctxPayload: p, route }) => {
+  let inboundKey, queuedOptions;
+  const run = start("solo", soloCfg, async ({ ctxPayload: p, route }, options) => {
+    queuedOptions = options;
     const nativeRoute = resolveAgentRoute({
       cfg: soloCfg, channel, accountId: "solo", peer: { kind: "direct", id: "40" },
     });
@@ -799,6 +800,40 @@ for (const { session, binding, base, expected } of [
       const result = await final(inboundKey);
       assert.equal(result.delivered, true, result.error);
       assert.deepEqual(postsSince(count), [["solo", "22", "Deferred final", undefined]]);
+      if (routesQueuedOrigin) {
+        // After the turn has ended, Core supplies the implicit reference
+        // separately from the producer payload (including for split text).
+        const routeReply = await bind("route-reply", "routeReply");
+        const queued = (payload, implicitReply, sessionKey = inboundKey) => routeReply({
+          cfg: soloCfg, agentId: "fixture", sessionKey, replyKind: "final", channel,
+          to: channel + ":22", accountId: "solo", mirror: false, payload, implicitReply,
+        });
+        const origin = queuedOptions.queuedOriginReply;
+        assert.equal(origin.replyToId, "101");
+        const prepare = payload => queuedOptions.prepareQueuedOriginReply?.(payload) ?? payload;
+        const split = "x".repeat(3900) + "z";
+        const mark = await bind("reply-payload", "setReplyPayloadMetadata");
+        const prepared = prepare(mark({ text: split, replyToId: "101" }, { replyToIdExplicit: false }));
+        assert.equal(prepared.replyToId, undefined, "leave the implicit target to Core");
+        await assert.rejects(plugin.outbound.sendPayload({
+          cfg: soloCfg, accountId: "solo", to: channel + ":22", payload: prepared, replyToId: "101",
+          replyToIdSource: "implicit",
+        }), /authorized reply/);
+        const delivered = await queued(prepared, origin);
+        assert.equal(delivered.delivered, true, delivered.error);
+        assert.deepEqual(postsSince(count + 1), [
+          ["solo", "22", split.slice(0, -1), "101"], ["solo", "22", "z", "101"],
+        ]);
+        const before = posts.length;
+        assert.equal((await queued(prepared, origin)).delivered, false, "source proof is single-use");
+        const explicit = mark({ text: "Explicit", replyToId: "101" }, { replyToIdExplicit: true });
+        assert.equal(prepare(explicit), explicit);
+        assert.equal((await queued(explicit, origin)).delivered, false);
+        assert.equal((await queued(prepare({ text: "Wrong ID" }), { ...origin, replyToId: "102" })).delivered, false);
+        assert.equal((await queued(prepare({ text: "Wrong session" }), origin, "agent:fixture:main")).delivered, false);
+        assert.equal((await queued({ text: "No queue source" }, origin)).delivered, false);
+        assert.equal(posts.length, before);
+      }
     } else if (finalRouting && session.dmScope === "per-peer") {
       assert.equal((await routeFinal(soloCfg, base, "solo")).delivered, false);
       // An account-qualified peer is exact unless it names a shared identity alias.
