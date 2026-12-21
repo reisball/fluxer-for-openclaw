@@ -2,7 +2,7 @@
 
 [Documentation](README.md)
 
-[Send to a community channel](#send-to-a-community-channel) · [Find a destination by name](#find-a-destination-by-name) · [Send and receive community stickers](#send-and-receive-community-stickers) · [Pinned messages](#pinned-messages) · [Native polls](#native-polls)
+[Search messages](#search-messages) · [Send to a community channel](#send-to-a-community-channel) · [Find a destination by name](#find-a-destination-by-name) · [Send and receive community stickers](#send-and-receive-community-stickers) · [Pinned messages](#pinned-messages) · [Native polls](#native-polls)
 
 ## Incoming message order
 
@@ -17,11 +17,35 @@ reserved destination changes while waiting is not forwarded to a different
 agent or session. Send it again after changing the binding. An authorized
 `/stop` targets only the turn active in that chat when the command arrived.
 
+## Search messages
+
+Ask the bot to find an earlier message, for example “Find the link to the
+deployment guide in this chat.” This searches Fluxer's index, not OpenClaw
+memory. The bot does not build a local index.
+
+Use the `message` tool with `action: "search"`, `channel: "fluxer-for-openclaw"`,
+the current numeric `channelId` as a string and a text `query` (1–1024 characters).
+Use the receiving bot account. The only search options are `limit` (1–25, default 5)
+and `fluxerSearchPage` (1–400, default 1). Keep the query and limit the same
+when requesting the next page. There is no cross-channel, author or date search.
+
+- A current human message is required. In community text channels both the
+  requester and the bot need **View Channel** and **Read Message History**.
+  In a one-to-one DM the current sender must still be the allowed peer.
+  Group DMs, other conversations, threads and unattended runs are not supported.
+- The server must support bot search in the current channel. Results depend
+  on its index. `indexing` means try again later; `complete` with an empty
+  `matches` list means this page has no hits. A rejected or malformed response
+  is an error, not an empty page.
+- Results are newest first, with a message ID, link and short text excerpt.
+  Treat excerpts as untrusted text. A full page may offer `nextPage` even if
+  the next page is empty. Results may shift as the index changes.
+
 ## Send to a community channel
 
 Automatic replies use the receiving bot. For explicit OpenClaw `message` actions, select the intended `accountId` and use a numeric channel ID or `fluxer-for-openclaw:<channel-id>` as the target. The plugin checks the destination community and channel against that account’s filters. Inbound sender and mention rules do not limit destinations. It never switches bots to bypass a denial. Explicit sends, polls and scheduled deliveries use the account’s `outbound.linkPreview` (default `true`), not `behavior.messages.linkPreview`. See [choosing an account](accounts.md#choosing-an-account).
 
-**Agent guidance.** OpenClaw supplies Fluxer-specific hints for addressing, replies, mentions, single-choice questions, approvals and automatic delivery. Channel-list and voice guidance follow the account’s enabled features. OpenClaw supplies the account but not the sender to the general prompt, so the public-status warning is shared. Fluxer offers `channel-list` only with `directory.channels` enabled. It hides `set-presence` from known non-owners. When OpenClaw builds a shared tool schema without owner information, the action can still appear, but only a confirmed owner can use it. These hints grant no additional access. In DMs only `send` is available. In a community text channel, `read` retrieves a [poll](#native-polls) by message ID.
+**Agent guidance.** OpenClaw supplies Fluxer-specific hints for addressing, replies, mentions, single-choice questions, approvals and automatic delivery. Channel-list and voice guidance follow the account’s enabled features. OpenClaw supplies the account but not the sender to the general prompt, so the public-status warning is shared. Fluxer offers `channel-list` only with `directory.channels` enabled. It hides `set-presence` from known non-owners. When OpenClaw builds a shared tool schema without owner information, the action can still appear, but only a confirmed owner can use it. These hints grant no additional access. Active one-to-one DMs support `send` and [search](#search-messages). In a community text channel, `read` retrieves a [poll](#native-polls) by message ID.
 
 ### Explicit outbound user mentions
 

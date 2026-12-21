@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- [Search messages](docs/messaging.md#search-messages) in the current community text channel or one-to-one DM, with short excerpts and message links (#296).
+
 ## 0.5.2 — 2026-12-20
 
 ### 🚀 Highlight: Independent Conversation Queues

@@ -122,6 +122,47 @@ globalThis.WebSocket = class extends EventEmitter {
   close() { this.readyState = 3; }
 };
 
+// Exercise native search discovery and delegation inside an admitted turn.
+async function checkSearch(tool, target) {
+  const prior = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = async (url, init) => {
+    const { pathname, origin: host } = new URL(url);
+    assert.equal(host, origin);
+    if (pathname === "/api/v1/search/messages") {
+      const body = JSON.parse(init.body);
+      assert.equal(init.method, "POST");
+      assert.equal(body.context_channel_id, target);
+      assert.equal(body.scope, "current");
+      assert.equal(body.context_guild_id, undefined);
+      assert.equal(body.content, "needle");
+      requests++;
+      return Response.json({ page: 1, hits_per_page: 5, messages: [{ id: "101", channel_id: target, content: "needle" }] });
+    }
+    if (pathname === "/api/v1/users/@me") return Response.json({ id: "90", bot: true });
+    if (pathname === "/api/v1/guilds/30") return Response.json({
+      id: "30", owner_id: "88", roles: [{ id: "30", permissions: "68608" }],
+    });
+    if (pathname.startsWith("/api/v1/guilds/30/members/")) {
+      return Response.json({ user: { id: pathname.endsWith("@me") ? "90" : pathname.split("/").at(-1) }, roles: [] });
+    }
+    if (pathname === "/api/v1/channels/20") {
+      return Response.json({ id: "20", type: 0, guild_id: "30", permission_overwrites: [] });
+    }
+    return prior(url, init);
+  };
+  try {
+    const search = id => tool.execute("search-" + target + "-" + id, { action: "search", channel, channelId: id, query: "needle" });
+    const result = await search(target);
+    assert.equal(result.details.matches[0].excerpt, "needle");
+    await assert.rejects(search("23"));
+    await assert.rejects(tool.execute("search-wrong-account-" + target, {
+      action: "search", channel, channelId: target, accountId: "beta", query: "needle",
+    }));
+    assert.equal(requests, 1);
+  } finally { globalThis.fetch = prior; }
+}
+
 globalThis.fetch = async (url, init) => {
   const { pathname, origin: destination } = new URL(url);
   if (![origin, nextOrigin].includes(destination)) {
@@ -355,6 +396,7 @@ async function checkDm(input, options) {
   outsideTurn = nativeSend;
 
   try {
+    await checkSearch(message, "22");
     let count = posts.length;
     const nativeText = await message.execute("fixture-message-dm-text", { ...send, message: "Tool DM reply", replyTo: "101" });
     assert.deepEqual(postsSince(count), [["alpha", "22", "Tool DM reply", "101"]]);
@@ -1030,6 +1072,7 @@ for (const [index, [base, override]] of [
           replyToMode: context.replyToMode, hasRepliedRef: context.hasRepliedRef,
           currentChatType: p.ChatType, requesterSenderId: p.SenderId, messageActionTurnCapability: token,
         }).find(tool => tool.name === "message");
+        if (anchor === id && index === 0) await checkSearch(tool, "20");
         const send = (message, replyTo) => tool.execute(runId + message, {
           action: "send", message, ...(replyTo && { replyTo }),
         });

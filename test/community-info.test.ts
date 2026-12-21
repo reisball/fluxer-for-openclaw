@@ -266,3 +266,16 @@ test("same numeric IDs on another account do not reuse directory or permission r
     { guildId: "10", channel: { id: "20", name: "general", topic: "visible", type: 0 } });
   assert.ok(!calls.includes(viewer));
 });
+
+test("history needs both visibility and history grants for both participants", async t => {
+  const { run, responses } = fixture(t);
+  assert.deepEqual(await run("history-access"), { allowed: true });
+  await assert.rejects(run("history-access", {}, { senderId: undefined }), denied);
+  for (const id of ["50", "60"]) for (const bit of [P.ViewChannel, P.ReadMessageHistory]) {
+    responses[target] = room("20", { permission_overwrites: [rule(id, 0n, bit)] });
+    await assert.rejects(run("history-access"), denied);
+  }
+  responses[target] = room("20");
+  responses[viewer].roles = ["999"];
+  await assert.rejects(run("history-access"), denied);
+});
