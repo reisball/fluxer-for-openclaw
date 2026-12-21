@@ -10,6 +10,16 @@
 
 - Threads previously treated as ordinary channels now use new session keys without migrating old thread histories. Private and announcement threads are ignored. Explicit sends to thread channels are rejected; use automatic replies in eligible public threads. In-thread approvals are unsupported (#157).
 
+## 0.5.4 — 2026-12-21
+
+### Security
+
+- [Inbound message limits](docs/accounts.md#when-the-inbound-queue-fills) reduce the risk of resource exhaustion when messages arrive faster than OpenClaw can process them (#366). Each bot account now allows up to 64 pending messages per conversation and 256 in total. The last 32 pending places are reserved for conversations without a backlog. A separate limit of 512 includes turns still waiting for OpenClaw to finish. Stop and approval decisions keep their own queues.
+
+### Upgrading
+
+No configuration changes are required. At capacity, the bot rejects new messages without saving them for recovery or retrying them. If you see [`inbound_dispatch_full`](docs/diagnostics.md#inbound-overload), wait for the backlog to clear and check whether your request already ran before sending it again.
+
 ## 0.5.3 — 2026-12-21
 
 ### Added

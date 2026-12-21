@@ -1,4 +1,5 @@
 import { acceptsThreadParent, threadDelivery } from "./threads.ts";
+import { createDispatchBudget, type DispatchLease } from "./dispatch-budget.ts";
 import { failureReason, failureSource, type FailureReason } from "./failure.ts";
 import { bindingDigest, plainText, resolveRecovery, type IngressRecovery } from "./ingress-recovery.ts";
 import type { VoiceCallConfig } from "./share-tool.ts";
@@ -567,9 +568,10 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
   signal: AbortSignal,
   consume: (message: T, diagnostic: InboundDiagnostic) => Promise<void | "retry">,
   report: (level: "warn" | "error", event: string, details?: FailureFields) => void,
-  { rememberDropped = false, mode = "serial", onQueued }: {
-    rememberDropped?: boolean; onQueued?: (message: T) => void; mode?: "serial" | "control" | "dispatch";
-  } = {},
+  { rememberDropped = false, mode = "serial", onQueued }: { rememberDropped?: boolean } & (
+    { mode?: "serial" | "control"; onQueued?: never } |
+    { mode: "dispatch"; onQueued: (message: T) => boolean }
+  ) = {},
 ) {
   const waiting: T[] = [];
   const seen = new Set<string>();
@@ -598,14 +600,14 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
   return (message: T) => {
     if (signal.aborted) return "aborted";
     if (running.has(message.id) || seen.has(message.id)) return "duplicate";
-    // Bound local admission and control work only. An admitted turn can
-    // outlive its SDK handoff and must not cost another chat its place.
+    // Ordinary dispatch reserves its two-phase budget after dedupe, before
+    // remembering the ID or starting any asynchronous work.
     if (mode !== "dispatch" && running.size + waiting.length >= maxPending + 1) {
       if (rememberDropped) remember(message.id);
       report("warn", "inbound_queue_full");
       return "full";
     }
-    onQueued?.(message);
+    if (onQueued && !onQueued(message)) return "full";
     remember(message.id);
     if (mode !== "serial" || !running.size) void run(message);
     else waiting.push(message);
@@ -807,6 +809,7 @@ export async function prepareApprovalActor(ctx: any, cfg: RoutingConfig, transpo
 }
 
 type TurnReservation = {
+  handoff: () => void;
   route: CommandRoute;
   tails: Map<string, Promise<void>>;
 };
@@ -888,7 +891,7 @@ export function createInboundQueue(
       : await resolveInboundRoute(current, resolveInboundPeer(message), message, log);
     return !!route && bindingDigest(route) === binding && (commands?.readConfig?.() ?? ctx.cfg) === current.cfg;
   }
-  type Slot = { id: string; restored?: FluxerMessage; message?: FluxerMessage; cfg?: RoutingConfig; body?: string;
+  type Slot = { id: string; lease?: DispatchLease; directRoute?: CommandRoute; restored?: FluxerMessage; message?: FluxerMessage; cfg?: RoutingConfig; body?: string;
     admission?: Promise<"volatile" | "persistent" | "skip"> };
   let admissions = Promise.resolve();
   async function admit(slot: Slot, store: IngressRecovery) {
@@ -908,6 +911,8 @@ export function createInboundQueue(
   // a previous turn or storage write while registering an unrelated chat.
   let registering = Promise.resolve();
   let taking = Promise.resolve();
+  const reserve = createDispatchBudget();
+  let nextWarning = 0;
   const dispatch = createQueue<Slot>(transport.signal, async (slot, diagnostic) => {
     const registration = registering.then(async () => {
       const message = slot.message ?? slot.restored;
@@ -924,7 +929,7 @@ export function createInboundQueue(
         task: async () => {
           const mode = slot.admission && await slot.admission;
           if (mode === "skip" || transport.signal.aborted) return;
-          const reserved = { route, tails };
+          const reserved = { route, tails, handoff() { slot.lease!.handoff(); refill(); } };
           if (recovery && (!slot.message || mode === "persistent")) {
             // One shared SDK drain: never overlap its passes. Complete a
             // claim only when this conversation can actually start the turn.
@@ -939,20 +944,35 @@ export function createInboundQueue(
     registering = registration.then(() => {}, () => {});
     try { await (await registration)?.completion; }
     finally {
-      // A rejected route or sender may bypass take(). Never let such an
-      // admitted clip influence later playbacks on this connection.
+      // Early registration failure must not free a slot while its serialized
+      // recovery write still retains the message.
+      if (slot.admission) await slot.admission;
+      slot.lease!.finish();
+      refill();
       slot.message?.voiceMessage?.live?.discard?.();
     }
   }, log, { mode: "dispatch", onQueued(slot) {
-    if (!recovery || !slot.message) return;
-    // Serialize writes in admission order but never wait for an agent turn.
-    slot.admission = admissions.then(() => admit(slot, recovery)).catch(error => {
-      if (!transport.signal.aborted) log("warn", "ingress_admission_failed", { reason: failureReason(error) });
-      return "skip" as const;
-    });
-    admissions = slot.admission.then(() => {});
+    const message = (slot.message ?? slot.restored)!;
+    const key = conversationKey(message);
+    if (slot.message && recovery?.precedes(message.channelId, slot.directRoute && bindingDigest(slot.directRoute))) return false;
+    slot.lease = reserve(key);
+    if (!slot.lease) return false;
+    if (recovery && slot.message) {
+      // Serialize writes in admission order but never wait for an agent turn.
+      slot.admission = admissions.then(() => admit(slot, recovery)).catch(error => {
+        if (!transport.signal.aborted) log("warn", "ingress_admission_failed", { reason: failureReason(error) });
+        return "skip" as const;
+      });
+      admissions = slot.admission.then(() => {});
+    }
+    return true;
   } });
-  if (recovery) for (const id of recovery.pending) dispatch({ id, restored: recovery.routingHint(id) });
+
+  function refill() {
+    if (transport.signal.aborted) return;
+    recovery?.refill(reserve.full, restored => dispatch({ id: restored.id, restored }) === "queued");
+  }
+  refill();
   // Cancel this dispatch through its own SDK signal, never through a host-wide session stop.
   async function stopTurn(message: FluxerMessage, target: ActiveTurn) {
     const matches = () => active.get(conversationKey(message)) === target &&
@@ -1007,7 +1027,7 @@ export function createInboundQueue(
   const approvals = createQueue(transport.signal, (message, diagnostic) => consume(message, diagnostic, true),
     (level, event, details) => log(level, event === "inbound_queue_full" ? "approval_queue_full" :
       event === "inbound_dispatch_failed" ? "approval_dispatch_failed" : event, details));
-  function enqueueAdmitted(message: FluxerMessage, cfg: RoutingConfig, body: string) {
+  function enqueueAdmitted(message: FluxerMessage, cfg: RoutingConfig, body: string, directRoute?: CommandRoute) {
     if (isApprovalDecision(message, cfg, body)) {
       return approvals(message);
     }
@@ -1019,8 +1039,16 @@ export function createInboundQueue(
         return "queued";
       }
     }
-    const result = dispatch({ id: message.id, message, ...(recovery ? { cfg, body } : {}) });
+    const result = dispatch({ id: message.id, message, ...(recovery ? { cfg, body, directRoute } : {}) });
     if (result === "queued") message.voiceMessage?.live?.admitted?.(trackRead);
+    if (result === "full") {
+      message.voiceMessage?.live?.discard?.();
+      const now = performance.now();
+      if (now >= nextWarning) {
+        nextWarning = now + 30_000;
+        log("warn", "inbound_dispatch_full");
+      }
+    }
     return result;
   }
   // Keep unverified DM admission and pairing separate from admitted turns.
@@ -1029,14 +1057,9 @@ export function createInboundQueue(
     const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
     if (!current) return;
     const direct = await prepareDirectIngress(current, transport, message, log);
-    // Allow replay if a full approval queue did not take ownership.
+    // Allow replay if the downstream queue did not take ownership.
     const trigger = direct && inboundTrigger(message, current.account, transport.botId);
-    if (trigger && message.thread && !message.senderIsBot && !message.voiceMessage && !message.inboundAttachments &&
-        isStop(trigger.body, current.cfg, resolveBaseInboundRoute(current, resolveInboundPeer(message), message), true)) {
-      stop({ id: message.id, message, target: active.get(conversationKey(message)) });
-      return;
-    }
-    if (trigger && enqueueAdmitted(message, current.cfg, trigger.body) === "full") return "retry";
+    if (trigger && enqueueAdmitted(message, current.cfg, trigger.body, direct?.route) === "full") return "retry";
   }, (level, _event, details) => log(level, level === "warn" ? "dm_admission_queue_full" : "dm_admission_failed", details));
   // Unverified chatter must never consume the queue reserved for admitted
   // messages. Reuse the bounded admission pattern without caching permissions.
@@ -1056,7 +1079,7 @@ export function createInboundQueue(
   return (message: FluxerMessage) => {
     // A redelivery of a restored row must not prompt for pairing or
     // become a control action before reaching the ordinary queue's dedupe.
-    if (transport.signal.aborted || recovery?.pending.includes(message.id)) return;
+    if (transport.signal.aborted || recovery?.pending.has(message.id)) return;
     const community = message.scope !== "direct";
     const inbound = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
     if (!inbound) return;
@@ -1978,7 +2001,9 @@ async function dispatchInboundTurn(
       });
       const dispatch = () => {
         handoffPending = true;
-        return dispatchToHost();
+        const result = dispatchToHost();
+        lifecycle?.reserved?.handoff();
+        return result;
       };
       const turn = !suppress && /^\/leave$/i.test(trigger.body) ? await leaveNotice.run({
         accountId, sessionKey: route.sessionKey,

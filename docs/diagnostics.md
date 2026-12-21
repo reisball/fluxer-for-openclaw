@@ -14,6 +14,10 @@ In the status line, `works` refers to authentication. Only `audit ok` confirms t
 
 Run `openclaw doctor` to review inherited mention rules and `openclaw security audit` to identify broad sender access. Both work offline. See [access warnings and remedies](access-control.md#check-who-can-reach-the-bot).
 
+## Inbound overload
+
+`inbound_dispatch_full` means the bot rejected new ordinary work at the [admission limit](accounts.md#when-the-inbound-queue-fills). This warning appears at most once per 30 seconds per running account, without message text or sender details. It is not a count or a receipt for a specific message. Wait for the backlog to clear and check whether the action already happened before resending. Increasing recovery retention does not raise the live limits.
+
 ## Identify a failed message
 
 Look for `inbound_dispatch_failed` in the Gateway log. You do not need to turn on tracing first. For example, a voice message can be transcribed successfully but fail while OpenClaw builds the message context. The relevant JSON fields are:

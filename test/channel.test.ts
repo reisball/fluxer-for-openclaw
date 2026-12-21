@@ -2215,3 +2215,73 @@ test("thread chatter skips admission reads without hiding replies or mention exe
   await setImmediate();
   assert.equal(inspected.length, 7);
 });
+
+test("ordinary admission bounds each chat before registration, frees at handoff and allows redelivery", async t => {
+  const f = queuedDmFixture();
+  t.after(() => { f.controller.abort(); f.waitingTurn.resolve(); });
+  f.enqueue(message);
+  await setImmediate();
+  const ids = Array.from({ length: 64 }, (_, i) => String(600 + i));
+  const warnings = () => f.events.filter(e => e === "inbound_dispatch_full");
+  for (const id of ids.slice(0, -1)) f.enqueue({ ...message, id });
+  assert.equal(warnings().length, 0);
+  f.enqueue({ ...message, id: ids.at(-1)! });
+  f.enqueue({ ...message, id: ids[0] });
+  assert.equal(warnings().length, 0);
+  const overflow = { ...message, id: "700" };
+  f.enqueue(overflow);
+  assert.equal(warnings().length, 1);
+  for (let i = 0; i < 10; i++) f.enqueue(overflow);
+  assert.equal(warnings().length, 1);
+  f.enqueue(f.dm);
+  await setImmediate();
+  assert.deepEqual(f.dispatched, [message.id, f.dm.id]);
+  f.waitingTurn.resolve();
+  await setImmediate();
+  assert.deepEqual(f.dispatched, [message.id, f.dm.id, ...ids]);
+  f.enqueue(overflow);
+  f.enqueue(overflow);
+  await setImmediate();
+  assert.deepEqual(f.dispatched, [message.id, f.dm.id, ...ids, overflow.id]);
+});
+
+test("full ordinary queue discards new live audio without starting a read; abort frees admitted clips", async t => {
+  const f = queuedDmFixture();
+  t.after(() => { f.controller.abort(); f.waitingTurn.resolve(); });
+  const clips: string[] = [];
+  const clip = (id: string) => ({ ...message, id, voiceMessage: { live: {
+    admitted() { clips.push("admit:" + id); },
+    discard() { clips.push("discard:" + id); },
+  } } } as unknown as FluxerMessage);
+  for (let i = 0; i < 63; i++) f.enqueue({ ...message, id: String(800 + i) });
+  f.enqueue(clip("901"));
+  f.enqueue(clip("902"));
+  assert.deepEqual(clips, ["admit:901", "discard:902"]);
+  f.controller.abort();
+  await setImmediate();
+  assert.deepEqual(clips, ["admit:901", "discard:902", "discard:901"]);
+  assert.deepEqual(f.dispatched, []);
+});
+
+test("denied and failed route registrations return the whole conversation budget", async t => {
+  const f = queuedDmFixture();
+  t.after(() => f.controller.abort());
+  const routing = f.ctx.channelRuntime.routing;
+  const resolve = routing.resolveAgentRoute;
+  for (const fail of [false, true]) {
+    // Queue first so the fault hits asynchronous registration, not stop detection.
+    for (let i = 0; i < 64; i++) f.enqueue({ ...message, id: String((fail ? 2000 : 1000) + i) });
+    routing.resolveAgentRoute = (args: any) => {
+      if (fail) throw new Error("routing unavailable");
+      return { ...resolve(args), matchedBy: "default" };
+    };
+    await setImmediate();
+    routing.resolveAgentRoute = resolve;
+  }
+  assert.deepEqual(f.dispatched, []);
+  assert.equal(f.events.filter(e => e === "inbound_dispatch_failed").length, 64);
+  for (let i = 0; i < 64; i++) f.enqueue({ ...message, id: String(3000 + i) });
+  await setImmediate();
+  assert.equal(f.dispatched.length, 64);
+  assert.ok(!f.events.includes("inbound_dispatch_full"));
+});

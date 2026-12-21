@@ -39,6 +39,14 @@ Configure **every bot** under `channels.fluxer-for-openclaw.accounts.<id>`. Cred
 
 To extend the [setup example](setup.md), add IDs to `access.channelIds`. Review [community access](access-control.md) and [DM policy](direct-messages.md#incoming-dms) separately.
 
+## When the inbound queue fills
+
+Each running bot account accepts up to **64 pending messages per conversation** and **256 in total**. The last 32 pending places are for conversations with no pending message. This keeps a backlog in one channel from filling the account queue. These are counts, not byte limits or a guarantee of service if many chats fill the account at once.
+
+Pending work includes route registration, waiting on a shared session, recovery writes and reads, and media preparation. Once the plugin calls OpenClaw to dispatch a turn, the reply no longer uses a pending place. Ordering, duplicate protection and reply callbacks still need memory. The account therefore also limits **all outstanding ordinary messages to 512**, including pending work and turns still waiting for the host to finish. Stop and approval decisions keep their separate queues and access checks.
+
+At capacity, the plugin rejects the **new** message before registering it or writing it for recovery. It does not evict accepted messages, keep an overflow queue, send a chat notice or retry automatically. A later delivery of the rejected ID can be admitted; delivery is not guaranteed. Look for [the overload warning](diagnostics.md#inbound-overload).
+
 ## Recover waiting text after a restart
 
 Add this object to a named account and restart the account:
@@ -58,6 +66,8 @@ Add this object to a named account and restart the account:
 ```
 
 Only `enabled: true` opts in. At startup, `maxAgeMinutes` (default 15) excludes messages that have reached that age. `maxEntries` (default 32) keeps the most recently updated pending records per account. Both are non-negative integers. Set either to `0` to disable that limit, or both to `0` for unlimited pending recovery. This can increase storage and startup work. Neither limit applies while waiting during normal operation or after a message qualifies at startup.
+
+The [live limits](#when-the-inbound-queue-fills) also bound how many startup records can be scheduled at once. The recovery index still scales with the configured startup retention. Older eligible records enter the window as places open. New messages cannot jump ahead of unscheduled records for the same conversation or linked DM session; they are rejected until those records have been scheduled.
 
 Leave it off for the normal memory-only queue. Use one running gateway per account, persistent OpenClaw state and a bot that can read message history. No extra service or plugin database is needed.
 
