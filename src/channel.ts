@@ -70,8 +70,11 @@ type AdmittedFluxerTurn = {
   agentId: string; sessionKey: string;
 };
 export type FluxerCommandIngress = CommandDeps & {
+  waiting?: Omit<import("./waiting-progress.ts").ProgressWait, "agentId" | "sessionKey">;
   questions?: ReturnType<typeof createQuestionReactions>;
   onMenu?: (request: FluxerMenuRequest) => Promise<boolean>;
+  prepareQueuedDm?: (source: Pick<AdmittedFluxerTurn, "target" | "senderId" | "sessionKey" | "anchor" | "agentId"> & { linkAll: boolean }, payload: ReplyPayload) => ReplyPayload;
+  watchApprovals?: ReturnType<typeof import("./approval-reactions.ts").createApprovalReactions>["watch"];
   onAdmittedDmDispatch?: (turn: AdmittedFluxerTurn) => (() => void) | undefined;
   onAdmittedCommunityDispatch?: (turn: AdmittedFluxerTurn) => (() => void) | undefined;
 };
@@ -1184,6 +1187,22 @@ function createTurnTrace(log: ReturnType<typeof createLogger>) {
     log(level, event, { ...failure, correlation, elapsedMs: Math.floor(performance.now() - start) });
 }
 
+// The SDK does not expose a notice phase. Match only marked, text-only
+// defaults: warnings, custom hook messages and ordinary answers must pass.
+async function routineCompactionNotice(payload: ReplyPayload) {
+  if (!payload.text || payload.isError || payload.interactive || payload.presentation ||
+      payload.channelData?.askUser || attachmentSources(payload).length) return false;
+  const sdk = await import("openclaw/plugin-sdk/reply-payload");
+  const text = "stripReplyPayloadResponsePrefix" in sdk && typeof sdk.stripReplyPayloadResponsePrefix === "function"
+    ? sdk.stripReplyPayloadResponsePrefix(payload, payload.text).trim() : payload.text.trim();
+  if ("isCompactionNotice" in payload && payload.isCompactionNotice === true) {
+    return text === "🧹 Compacting context..." || text === "🧹 Compaction complete" || text === "🧹 Compaction not needed";
+  }
+  // Verbose mode sends this additional line with host metadata instead.
+  return "isHostNoticePayload" in sdk && typeof sdk.isHostNoticePayload === "function" &&
+    sdk.isHostNoticePayload(payload) && /^🧹 Auto-compaction complete(?: \(count \d+\))?\.$/u.test(text);
+}
+
 async function dispatchInboundTurn(
   ctx: any, transport: Transport, message: FluxerMessage, log: ReturnType<typeof createLogger>,
   route: CommandRoute, trigger: NonNullable<ReturnType<typeof inboundTrigger>>, transcriber: VoiceTranscriber | undefined,
@@ -1517,6 +1536,7 @@ async function dispatchInboundTurn(
       : { onModelSelected: undefined, responsePrefix: undefined };
     const card = sdk && toolPresentation ? createStatusCard({
       sdk, behavior, signal: abortSignal,
+      waiting: !live && !expected && deps?.waiting ? { ...deps.waiting, agentId: route.agentId, sessionKey: route.sessionKey } : undefined,
       summary, summaryPlacement, recap, transport,
       target: message.channelId, toolPresentation,
       // Fluxer cannot change the reply reference on a later edit.
@@ -1537,6 +1557,7 @@ async function dispatchInboundTurn(
     let confirmedAnswer = false;
     let finalStarted = false;
     let failedWithoutReply = false;
+    let allowWait = false;
     let deliveryError: FailureFields | undefined;
     let reactions: ReturnType<NonNullable<typeof startReactions>>;
     let reactionResult: "failed" | "delivered" | "unknown" = "failed";
@@ -1554,6 +1575,7 @@ async function dispatchInboundTurn(
         if (!abortSignal.aborted) log("warn", "followup_notice_failed");
       }
     }
+    let unwatch: (() => void) | undefined;
     let endDispatch: (() => void) | undefined;
     try {
       abortSignal.addEventListener("abort", stopTyping, { once: true });
@@ -1561,6 +1583,9 @@ async function dispatchInboundTurn(
       else log("debug", "inbound_dispatched");
       if (abortSignal.aborted) return;
       endDispatch = lifecycle?.onDispatch?.();
+      if (card && !expected && !live && !message.senderIsBot && !isApprovalDecision(message, cfg, trigger.body)) {
+        unwatch = deps?.watchApprovals?.(message.channelId, route.sessionKey, card.approval);
+      }
       reactions = startReactions?.(card?.options);
       diagnostic.stage = "dispatch";
       const dispatch = () => runtime.inbound.dispatch({
@@ -1576,6 +1601,7 @@ async function dispatchInboundTurn(
           ...(!live && { observeMessageSent: true }),
           deliver: async (payload: ReplyPayload, info?: { kind: string; adoptProgressDraft?: AdoptDraft }) => {
             if (abortSignal.aborted) return { visibleReplySent: false };
+            if (payload.text?.includes("🧹") && await routineCompactionNotice(payload)) return { visibleReplySent: false };
             if (info?.kind === "final") finalStarted = true;
             // Intercept only normal terminal speech turns, not explicit media,
             // tools, errors, reasoning, status notices or independent sends.
@@ -1830,6 +1856,12 @@ async function dispatchInboundTurn(
           // Let Core match the source, exclude notices and consume the first link.
           ...(!live && !expected && account.replyToMode !== "off" && {
             queuedOriginReply: { source: "implicit", replyToId: message.id, mode: account.replyToMode ?? "all" },
+            ...(peer.kind === "direct" && !message.senderIsBot && deps?.prepareQueuedDm && {
+              prepareQueuedOriginReply: (payload: ReplyPayload) => deps.prepareQueuedDm!({
+                target: message.channelId, anchor: message.id, senderId: message.senderId,
+                sessionKey: route.sessionKey, agentId: route.agentId, linkAll: account.replyToMode !== "first",
+              }, payload),
+            }),
           }),
           ...(card && !answerPreview && {
             async onRestartResumeSaved(signal: AbortSignal) {
@@ -1884,6 +1916,9 @@ async function dispatchInboundTurn(
       // also rejects a later failed, partial, or transport-pending final.
       const result = turn?.dispatchResult;
       const receipt = result?.settledReceipt;
+      allowWait = !!result && !result.sendPolicyDenied && !result.deferredToActiveRun &&
+        !result.noVisibleReplyFallbackDelivered && !finalStarted && !hasConfirmedPost && !deliveryError &&
+        !receipt?.hasPendingDelivery && !receipt?.counts?.final?.delivered;
       // A failure callback can precede a visible error reply. Wait for settlement
       // and account for replies sent outside the dispatcher (e.g. the message tool).
       if (card && !answerPreview && !finalStarted && !hasConfirmedPost && !deliveryError &&
@@ -1934,12 +1969,13 @@ async function dispatchInboundTurn(
     } finally {
       deps?.questions?.close(message);
       reactions?.finish(abortSignal.aborted ? "aborted" : reactionResult);
+      unwatch?.();
       endDispatch?.();
       abortSignal.removeEventListener("abort", stopTyping);
       stopTyping();
       const previousStage = diagnostic.stage;
       diagnostic.stage = "cleanup";
-      await card?.close(confirmedFinalReply, failedWithoutReply);
+      await card?.close(confirmedFinalReply, failedWithoutReply, allowWait);
       diagnostic.stage = previousStage;
     }
     return true;

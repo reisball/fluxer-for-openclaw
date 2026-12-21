@@ -122,6 +122,87 @@ globalThis.WebSocket = class extends EventEmitter {
   close() { this.readyState = 3; }
 };
 
+// Exercise native search discovery and delegation inside an admitted turn.
+let searchAfterTurn;
+let finishDelayedSearch;
+async function checkSearch(tool, target, config, p, context) {
+  const toolContext = { ...context, currentChatType: p.ChatType };
+  const action = (fields = {}) => plugin.actions.handleAction({
+    action: "search", channel, cfg: config, accountId: p.AccountId, agentId: "fixture",
+    requesterSenderId: p.SenderId, requesterAccountId: p.AccountId, toolContext,
+    params: { channelId: target, query: "needle" }, ...fields,
+  });
+  searchAfterTurn = action;
+  let beforeResult;
+  const prior = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = async (url, init) => {
+    const { pathname, origin: host } = new URL(url);
+    assert.equal(host, origin);
+    if (pathname === "/api/v1/search/messages") {
+      const body = JSON.parse(init.body);
+      assert.equal(init.method, "POST");
+      assert.equal(body.context_channel_id, target);
+      assert.equal(body.scope, "current");
+      assert.equal(body.context_guild_id, undefined);
+      assert.equal(body.content, "needle");
+      requests++;
+      await beforeResult?.();
+      return Response.json({ page: 1, hits_per_page: 5, messages: [{ id: "101", channel_id: target, content: "needle" }] });
+    }
+    if (pathname === "/api/v1/users/@me") return Response.json({ id: "90", bot: true });
+    if (pathname === "/api/v1/guilds/30") return Response.json({
+      id: "30", owner_id: "88", roles: [{ id: "30", permissions: "68608" }],
+    });
+    if (pathname.startsWith("/api/v1/guilds/30/members/")) {
+      return Response.json({ user: { id: pathname.endsWith("@me") ? "90" : pathname.split("/").at(-1) }, roles: [] });
+    }
+    if (pathname === "/api/v1/channels/20") {
+      return Response.json({ id: "20", type: 0, guild_id: "30", permission_overwrites: [] });
+    }
+    return prior(url, init);
+  };
+  try {
+    const search = id => tool.execute("search-" + target + "-" + id, { action: "search", channel, channelId: id, query: "needle" });
+    const result = await search(target);
+    assert.equal(result.details.matches[0].excerpt, "needle");
+    await assert.rejects(search("23"));
+    await assert.rejects(tool.execute("search-wrong-account-" + target, {
+      action: "search", channel, channelId: target, accountId: "beta", query: "needle",
+    }));
+    assert.deepEqual((await action({ dryRun: true })).details, { dryRun: true });
+    for (const change of [
+      { requesterSenderId: "41" }, { agentId: "other" }, { requesterAccountId: "beta" },
+      { toolContext: undefined },
+      ...[{ currentMessageId: "999" }, { currentMessageId: undefined }, { currentThreadTs: "10" },
+        { currentMessagingTarget: channel + ":23" }].map(patch => ({ toolContext: { ...toolContext, ...patch } })),
+    ]) await assert.rejects(action(change));
+    assert.equal(requests, 1, "denied and dry-run probes must never issue a search");
+    const revoked = structuredClone(config);
+    if (p.ChatType === "direct") revoked.channels[channel].accounts.alpha.dm.policy = "disabled";
+    else revoked.channels[channel].accounts.alpha.access.channelIds = ["23"];
+    beforeResult = () => setRuntimeConfigSnapshot(revoked);
+    try {
+      await assert.rejects(action(), undefined, "do not return hits after access is revoked");
+      assert.equal(requests, 2, "revocation must occur after the search started");
+      await assert.rejects(action());
+      assert.equal(requests, 2);
+    } finally { setRuntimeConfigSnapshot(config); }
+
+    // Hold a valid response until the original human turn no longer exists.
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    beforeResult = () => { started.resolve(); return release.promise; };
+    const delayed = action();
+    await Promise.race([started.promise, delayed.then(() => assert.fail("search must start"))]);
+    finishDelayedSearch = async () => {
+      release.resolve();
+      await assert.rejects(delayed);
+      assert.equal(requests, 3);
+    };
+  } finally { globalThis.fetch = prior; }
+}
+
 globalThis.fetch = async (url, init) => {
   const { pathname, origin: destination } = new URL(url);
   if (![origin, nextOrigin].includes(destination)) {
@@ -355,6 +436,7 @@ async function checkDm(input, options) {
   outsideTurn = nativeSend;
 
   try {
+    await checkSearch(message, "22", cfg, p, toolContext);
     let count = posts.length;
     const nativeText = await message.execute("fixture-message-dm-text", { ...send, message: "Tool DM reply", replyTo: "101" });
     assert.deepEqual(postsSince(count), [["alpha", "22", "Tool DM reply", "101"]]);
@@ -575,6 +657,8 @@ try {
       ["alpha", "22", "Explicit final", undefined]]);
   }
   let count = posts.length;
+  await assert.rejects(searchAfterTurn(), /requires an authorized current conversation/);
+  await finishDelayedSearch();
   await outsideTurn({ message: "Same-session follow-up" });
   assert.deepEqual(postsSince(count), [["alpha", "22", "Same-session follow-up", undefined]]);
   count = posts.length;
@@ -736,8 +820,9 @@ for (const { session, binding, base, expected } of [
   done = false;
   setActivePluginRegistry(registry, "fluxer-solo-dm-fixture");
   setRuntimeConfigSnapshot(soloCfg);
-  let inboundKey;
-  const run = start("solo", soloCfg, async ({ ctxPayload: p, route }) => {
+  let inboundKey, queuedOptions;
+  const run = start("solo", soloCfg, async ({ ctxPayload: p, route }, options) => {
+    queuedOptions = options;
     const nativeRoute = resolveAgentRoute({
       cfg: soloCfg, channel, accountId: "solo", peer: { kind: "direct", id: "40" },
     });
@@ -799,6 +884,40 @@ for (const { session, binding, base, expected } of [
       const result = await final(inboundKey);
       assert.equal(result.delivered, true, result.error);
       assert.deepEqual(postsSince(count), [["solo", "22", "Deferred final", undefined]]);
+      if (routesQueuedOrigin) {
+        // After the turn has ended, Core supplies the implicit reference
+        // separately from the producer payload (including for split text).
+        const routeReply = await bind("route-reply", "routeReply");
+        const queued = (payload, implicitReply, sessionKey = inboundKey) => routeReply({
+          cfg: soloCfg, agentId: "fixture", sessionKey, replyKind: "final", channel,
+          to: channel + ":22", accountId: "solo", mirror: false, payload, implicitReply,
+        });
+        const origin = queuedOptions.queuedOriginReply;
+        assert.equal(origin.replyToId, "101");
+        const prepare = payload => queuedOptions.prepareQueuedOriginReply?.(payload) ?? payload;
+        const split = "x".repeat(3900) + "z";
+        const mark = await bind("reply-payload", "setReplyPayloadMetadata");
+        const prepared = prepare(mark({ text: split, replyToId: "101" }, { replyToIdExplicit: false }));
+        assert.equal(prepared.replyToId, undefined, "leave the implicit target to Core");
+        await assert.rejects(plugin.outbound.sendPayload({
+          cfg: soloCfg, accountId: "solo", to: channel + ":22", payload: prepared, replyToId: "101",
+          replyToIdSource: "implicit",
+        }), /authorized reply/);
+        const delivered = await queued(prepared, origin);
+        assert.equal(delivered.delivered, true, delivered.error);
+        assert.deepEqual(postsSince(count + 1), [
+          ["solo", "22", split.slice(0, -1), "101"], ["solo", "22", "z", "101"],
+        ]);
+        const before = posts.length;
+        assert.equal((await queued(prepared, origin)).delivered, false, "source proof is single-use");
+        const explicit = mark({ text: "Explicit", replyToId: "101" }, { replyToIdExplicit: true });
+        assert.equal(prepare(explicit), explicit);
+        assert.equal((await queued(explicit, origin)).delivered, false);
+        assert.equal((await queued(prepare({ text: "Wrong ID" }), { ...origin, replyToId: "102" })).delivered, false);
+        assert.equal((await queued(prepare({ text: "Wrong session" }), origin, "agent:fixture:main")).delivered, false);
+        assert.equal((await queued({ text: "No queue source" }, origin)).delivered, false);
+        assert.equal(posts.length, before);
+      }
     } else if (finalRouting && session.dmScope === "per-peer") {
       assert.equal((await routeFinal(soloCfg, base, "solo")).delivered, false);
       // An account-qualified peer is exact unless it names a shared identity alias.
@@ -828,6 +947,9 @@ const botRun = start("beta", botCfg, async ({ ctxPayload: p }, options) => {
   assert.equal(p.CommandInterpretationSuppressed, true);
   assert.equal(p.ReplyToMode, "all", "account DM override wins over shared off");
   const toolContext = { ...buildThreadingToolContext({ config: botCfg, sessionCtx: p }), currentChatType: p.ChatType };
+  await assert.rejects(plugin.actions.handleAction({ action: "search", channel, cfg: botCfg, accountId: "beta",
+    agentId: "fixture", requesterAccountId: "beta", requesterSenderId: p.SenderId, toolContext,
+    params: { channelId: "22", query: "needle" } }), /requires an authorized current conversation/);
   botProof = await plugin.actions.prepareSendPayload({ ctx: { cfg: botCfg, channel, accountId: "beta",
     agentId: "fixture", requesterAccountId: "beta", requesterSenderId: p.SenderId, sessionKey: p.SessionKey,
     toolContext }, to: botTarget.to, payload: { text: "Scoped bot reply" } });
@@ -1030,6 +1152,7 @@ for (const [index, [base, override]] of [
           replyToMode: context.replyToMode, hasRepliedRef: context.hasRepliedRef,
           currentChatType: p.ChatType, requesterSenderId: p.SenderId, messageActionTurnCapability: token,
         }).find(tool => tool.name === "message");
+        if (anchor === id && index === 0) await checkSearch(tool, "20", config, p, context);
         const send = (message, replyTo) => tool.execute(runId + message, {
           action: "send", message, ...(replyTo && { replyTo }),
         });
@@ -1057,6 +1180,10 @@ for (const [index, [base, override]] of [
       author: { id: "40" }, content: "Hello in channel", mentions: [],
     } });
     await waitFor(() => done);
+    if (index === 0) {
+      await assert.rejects(searchAfterTurn(), /requires an authorized community text channel/);
+      await finishDelayedSearch();
+    }
     assert.deepEqual(unexpected, []);
   } finally {
     run.abort.abort();

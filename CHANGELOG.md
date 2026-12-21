@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- [Queued DM answers](docs/direct-messages.md) can now use automatic reply links on supported OpenClaw hosts without being rejected at delivery (#174).
+- Show context compaction progress and completion on the [working card](docs/live-status-cards.md) instead of separate routine messages. Summaries can independently show tool counts and completed compactions with total duration. The default activity limit is now five rows; explicit limits are unchanged (#332).
+- Show a relative deadline on [approval requests](docs/approvals.md#pending-requests-and-cleanup), display remaining time and decisions on the working card, and remove confirmed origin prompts after resolution or expiry (#335).
+- [Search messages](docs/messaging.md#search-messages) in the current community text channel or one-to-one DM, with short excerpts and message links (#296).
+- Keep an existing [progress card](docs/live-status-cards.md) visible during a confirmed background wait and reuse it for matching execution continuations on supported hosts (#345).
+
 ## 0.5.2 — 2026-12-20
 
 ### 🚀 Highlight: Independent Conversation Queues

@@ -573,3 +573,16 @@ test("live interruption settings inherit independently down to a room, including
   assert.deepEqual(resolve("11", "34"), { liveVoiceInterruption: "cancel", liveVoiceSilenceMs: 2000, liveVoiceResumeTimeoutSeconds: 10 });
   assert.deepEqual(resolve("11", "33"), { liveVoiceInterruption: "pause", liveVoiceSilenceMs: 0, liveVoiceResumeTimeoutSeconds: 10 });
 });
+
+test("summary fields inherit independently across accounts, DMs and rooms", () => {
+  const account = resolveAccount({ channels: { "fluxer-for-openclaw": {
+    behavior: { statusCard: { summary: { showTools: false, showCompaction: true } } },
+    accounts: { alpha: {
+      dm: { policy: "pairing", behavior: { statusCard: { summary: { showCompaction: false } } } },
+      communities: { "11": { channels: { "33": { behavior: { statusCard: { summary: { showTools: true } } } } } } },
+    } },
+  } } }, {}, "alpha");
+  assert.deepEqual(inboundTrigger(dm, account, "55")?.behavior?.fluxer?.summary, { showTools: false, showCompaction: false });
+  assert.deepEqual(behaviorOverrides(account.behaviorConfig, { guildId: "11", channelId: "33",
+    metadata: { kind: "text", textVisibility: "visible" } }).fluxer?.summary, { showTools: true, showCompaction: true });
+});

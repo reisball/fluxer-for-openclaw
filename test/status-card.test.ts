@@ -19,6 +19,7 @@ function fixture(opts: {
   summary?: boolean; recap?: boolean; fail?: "create" | "edit" | "delete" | "recap";
   behavior?: Parameters<typeof createStatusCard>[0]["behavior"];
   deferCreate?: Promise<void>; deferEdit?: Promise<void>;
+  waiting?: Parameters<typeof createStatusCard>[0]["waiting"];
 } = {}) {
   let nextId = 99;
   const operations: { target: string; id: string; text?: string; method: string }[] = [];
@@ -27,7 +28,7 @@ function fixture(opts: {
   const card = createStatusCard({
     sdk: sdk!, signal: controller.signal, behavior: opts.behavior ?? { streaming: { mode: "progress", progress: { toolProgress: true } } },
     summary: opts.summary ?? false, recap: opts.recap ?? false,
-    target: "22", replyTo: "10",
+    target: "22", replyTo: "10", waiting: opts.waiting,
     toolPresentation: name => ({ label: `Label ${name}`, icon: name === "read" ? "📖" : undefined }),
     onError: event => errors.push(event),
     transport: {
@@ -1414,3 +1415,272 @@ for (const toolStatusIcons of [false, true]) {
     await card.close();
   });
 }
+
+test("compaction replaces its own row and the summary counts completed pairs only", async t => {
+  const tick = mockClock(t);
+  const c = fixture({ summary: true, behavior: {
+    streaming: { mode: "progress" }, fluxer: { status: { mode: "list" }, toolStatusIcons: true },
+  } });
+  c.start();
+  const o = c.options;
+  o.onCompactionStart();
+  await setImmediate();
+  assert.match(c.operations[0]?.text ?? "", /🧹 ⏳ Compacting context/);
+  tick(2000);
+  o.onCompactionStart();
+  tick(16000);
+  o.onCompactionEnd({ completed: true });
+  o.onCompactionEnd({ completed: true });
+  await setImmediate();
+  const updated = c.operations.at(-1)!;
+  assert.equal(updated.method, "PATCH");
+  assert.equal(updated.id, "99");
+  assert.doesNotMatch(updated.text!, /Compacting context/);
+  assert.match(updated.text!, /🧹 ✅ Compaction complete \(00:18\)/);
+  tick(2000);
+  o.onCompactionStart();
+  tick(3000);
+  o.onCompactionEnd({ completed: true });
+  await setImmediate();
+  assert.equal(c.operations.at(-1)!.text!.match(/Compaction complete/g)?.length, 2);
+  o.onCompactionStart();
+  tick(2000);
+  o.onCompactionEnd({ completed: false });
+  await setImmediate();
+  assert.doesNotMatch(c.operations.at(-1)!.text!, /Compacting context/);
+  c.end("completed");
+  await c.close({ id: "77" });
+  assert.equal(c.operations.at(-1)?.text, "⏱️ 00:25 · 0 calls · 🧹 2 compactions (00:21)");
+});
+
+test("elapsed time, calls and compaction summary switches are independent of card updates", async t => {
+  const tick = mockClock(t);
+  for (const enabled of [false, true]) for (const showTools of [false, true]) for (const showCompaction of [false, true]) {
+    const c = fixture({ summary: enabled, behavior: { streaming: { mode: "progress", progress: { toolProgress: true } },
+      fluxer: { summary: { enabled, showTools, showCompaction } } } });
+    c.start();
+    c.tool("read", "completed");
+    c.options.onCompactionStart();
+    await setImmediate();
+    tick(2000);
+    c.options.onCompactionEnd({ completed: true });
+    await setImmediate();
+    assert.match(c.operations.at(-1)!.text!, /Compaction complete/);
+    c.end("completed");
+    await c.close({ id: "77" });
+    const text = "⏱️ 00:02" + (showTools ? " · 1 call" : "") + (showCompaction ? " · 🧹 1 compaction (00:02)" : "");
+    assert.deepEqual(c.operations.filter(o => o.method === "RECAP").map(o => o.text), enabled ? [text] : []);
+  }
+});
+
+test("working cards default to five activity rows and respect explicit limits", async () => {
+  for (const maxLines of [undefined, 2, 7]) {
+    const c = native({ toolProgress: true, ...(maxLines && { maxLines }) });
+    c.start();
+    for (let i = 0; i < 9; i++) c.tool("activity" + i, "running");
+    await setImmediate();
+    assert.equal(c.operations[0].text!.split("\n").filter(line => /activity/i.test(line)).length, maxLines ?? 5);
+    await c.close();
+  }
+});
+
+test("queued work does not inherit an open compaction or attach a summary to the old answer", async t => {
+  const tick = mockClock(t);
+  const c = fixture({ summary: true });
+  const o = c.options;
+  c.start();
+  o.onCompactionStart();
+  await setImmediate();
+  tick(4000);
+  await o.onQueuedFollowupAdmitted();
+  const before = c.operations.length;
+  o.onCompactionEnd({ completed: true });
+  await setImmediate();
+  assert.equal(c.operations.length, before);
+  o.onCompactionStart();
+  await setImmediate();
+  tick(2000);
+  o.onCompactionEnd({ completed: true });
+  await setImmediate();
+  assert.match(c.operations.at(-1)!.text!, /Compaction complete \(00:02\)/);
+  await o.onQueuedFollowupSettled();
+  await c.close({ id: "77" });
+  assert.equal(c.operations.filter(op => op.method === "RECAP").length, 0);
+});
+test("tracked approvals show countdown then a single result without extra calls", async t => {
+  const tick = mockClock(t);
+  for (const [outcome, label] of [["approved", "✅ Approved"], ["denied", "❌ Denied"], ["expired", "⌛ Expired"]] as const) {
+    const card = native({ toolProgress: true });
+    card.start();
+    card.options.onApprovalEvent({ phase: "requested", approvalId: "id", command: "secret" });
+    card.approval("id", 102000);
+    await setImmediate();
+    const text = card.operations.at(-1)!.text!;
+    assert.match(text, /🔐 ⏳ Waiting for approval · 01:42/);
+    assert.doesNotMatch(text, /secret|Approval:/);
+    tick(5000);
+    card.approval("id", 97000);
+    await setImmediate();
+    assert.match(card.operations.at(-1)!.text!, /01:37/);
+    tick(7000);
+    card.approval("id", 0, outcome, 12000);
+    card.options.onApprovalEvent({ phase: "resolved", approvalId: "id" });
+    await setImmediate();
+    const result = card.operations.at(-1)!.text!;
+    assert.ok(result.includes("🔐 " + label + " (00:12)"), result);
+    assert.doesNotMatch(result, /Waiting|Approval:/);
+    card.end("completed");
+    await card.close({ id: "77" });
+    assert.match(card.operations.at(-1)!.text!, /0 calls/);
+  }
+});
+function watchFixture(opts: Parameters<typeof fixture>[0] = {}) {
+  const handlers = new Set<(event: any) => void>();
+  const card = fixture({ ...opts, waiting: {
+    agentId: "nova", sessionKey: "agent:nova:channel:22",
+    subscribe(handler) { handlers.add(handler); return () => { handlers.delete(handler); }; },
+    isWaiting: data => data.phase === "end" && data.yielded === true && !data.aborted,
+  } });
+  function emit(runId: string, data: object, fields: object = {}) {
+    for (const handle of handlers) handle({
+      stream: "lifecycle", sessionKey: "agent:nova:channel:22", agentId: "nova", runId, data, ...fields,
+    });
+  }
+  return { ...card, emit, handlers };
+}
+const waiting = { phase: "end", executionSettled: true, yielded: true, stopReason: "end_turn", livenessState: "paused" };
+const finished = { phase: "end", executionSettled: true };
+const started = { phase: "start" };
+
+test("yield: retain only the original card, resume by trusted exec ID and clean up once", async () => {
+  const c = watchFixture({ summary: true });
+  c.start();
+  c.tool("read", "running");
+  await setImmediate();
+  c.emit("run-1", waiting);
+  c.end("completed");
+  await c.close();
+  assert.deepEqual(c.operations.map(x => x.method), ["POST", "PATCH"]);
+  assert.match(c.operations.at(-1)!.text!, /Waiting for background work/);
+  assert.match(c.operations.at(-1)!.text!, /read/i);
+  for (const patch of [{}, { execSourceRunId: "other" }, { execSourceRunId: "run-1", sessionKey: "other" },
+    { execSourceRunId: "run-1", agentId: "other" }, { execSourceRunId: "run-1", stream: "tool" }]) {
+    c.emit("wrong", started, patch);
+    c.emit("wrong", finished);
+  }
+  c.emit("other", { ...started, execSourceRunId: "run-1" });
+  c.emit("other", finished);
+  await setImmediate();
+  assert.equal(c.operations.length, 2);
+  c.emit("next", started, { execSourceRunId: "run-1" });
+  c.emit("next", started, { execSourceRunId: "run-1" });
+  c.emit("next", { phase: "error", executionSettled: false });
+  await setImmediate();
+  assert.match(c.operations.at(-1)!.text!, /Continuing background work/);
+  c.emit("next", waiting);
+  await setImmediate();
+  assert.match(c.operations.at(-1)!.text!, /Waiting for background work/);
+  c.emit("last", started, { execSourceRunId: "next" });
+  await setImmediate();
+  c.emit("last", finished);
+  c.emit("last", finished);
+  await setImmediate();
+  assert.deepEqual(c.operations.slice(1).map(x => [x.method,x.id]),
+    ["PATCH","PATCH","PATCH","PATCH","DELETE"].map(m => [m,"99"]));
+  assert.equal(c.handlers.size, 0);
+});
+
+test("yield: no wait on silent completion, failure, cancellation, confirmation or wrong source", async () => {
+  for (const which of ["normal", "failed", "aborted", "confirmed", "session", "run", "unsettled", "disabled"]) {
+    const c = watchFixture();
+    c.start();
+    c.tool("read", "running");
+    await setImmediate();
+    c.emit(which === "run" ? "wrong" : "run-1", which === "normal" ? finished :
+      { ...waiting, executionSettled: which !== "unsettled" }, which === "session" ? { sessionKey: "other" } : {});
+    c.end(which === "aborted" ? "aborted" : which === "failed" ? "failed" : "completed");
+    await c.close(which === "confirmed" ? { id: "300" } : undefined, which === "failed", which !== "disabled");
+    assert.equal(c.handlers.size, 0, which);
+    assert.deepEqual(c.operations.map(e => e.method), ["POST", which === "failed" ? "PATCH" : "DELETE"], which);
+  }
+});
+
+test("yield: repeat starts are ignored and a sibling can resume the same origin after a second wait", async () => {
+  const c = watchFixture();
+  c.start();
+  c.tool("read", "running");
+  await setImmediate();
+  c.emit("run-1", waiting);
+  await c.close();
+  c.emit("one", started, { execSourceRunId: "run-1" });
+  c.emit("one", waiting);
+  await setImmediate();
+  c.emit("one", started, { execSourceRunId: "run-1" });
+  c.emit("one", waiting);
+  await setImmediate();
+  assert.equal(c.operations.length, 4);
+  c.emit("two", started, { execSourceRunId: "run-1" });
+  c.emit("two", finished);
+  await setImmediate();
+  assert.equal(c.handlers.size, 0);
+  assert.equal(c.operations.at(-1)?.method, "DELETE");
+});
+
+test("yield: explicit cancellation ends a paused wait; a duplicate ordinary end does not", async () => {
+  const c = watchFixture();
+  c.start();
+  c.tool("read", "running");
+  await setImmediate();
+  c.emit("run-1", waiting);
+  await c.close();
+  c.emit("run-1", finished);
+  assert.equal(c.handlers.size, 1);
+  c.emit("run-1", { ...finished, aborted: true, status: "cancelled" });
+  await setImmediate();
+  assert.equal(c.handlers.size, 0);
+  assert.equal(c.operations.at(-1)?.method, "DELETE");
+});
+
+test("yield: timeout, transport shutdown and edit errors release the subscription", async t => {
+  const tick = mockClock(t);
+  for (const which of ["lost", "abort", "edit", "early"]) {
+    const c = watchFixture(which === "edit" ? { fail: "edit" } : {});
+    c.start();
+    c.tool("read", "running");
+    await setImmediate();
+    c.emit("run-1", waiting);
+    if (which === "early") {
+      c.emit("next", started, { execSourceRunId: "run-1" });
+      c.emit("next", finished);
+    }
+    await c.close();
+    if (which === "abort") c.controller.abort();
+    if (which === "lost") tick(15 * 60_000);
+    await setImmediate();
+    assert.equal(c.handlers.size, 0, which);
+    if (which !== "abort") assert.equal(c.operations.at(-1)?.method, "DELETE", which);
+  }
+});
+
+test("only an open queued follow-up can transfer its own confirmed draft", async () => {
+  const c = watchFixture();
+  const take = c.options.adoptQueuedFollowupProgressDraft;
+  const never = () => assert.fail("not transferable");
+  c.start();
+  assert.equal(await take({ text: "waiting" }, never), false);
+  await c.options.onQueuedFollowupAdmitted();
+  c.tool("read", "running");
+  await setImmediate();
+  assert.equal(await take({ isError: true, text: "error" }, never), false);
+  assert.equal(await take({ mediaUrl: "https://example.invalid/a" }, never), false);
+  let retire!: () => void;
+  assert.equal(await take({ text: "waiting" }, draft => { retire = draft.retire; return true; }), true);
+  await c.options.onQueuedFollowupSettled();
+  await c.close();
+  assert.equal(await take({ text: "late" }, never), false);
+  assert.deepEqual(c.operations.map(x => x.method), ["POST"]);
+  retire();
+  await setImmediate();
+  assert.deepEqual(c.operations.map(x => x.method), ["POST","DELETE"]);
+  assert.equal(c.handlers.size, 0);
+});

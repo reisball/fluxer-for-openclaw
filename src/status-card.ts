@@ -1,9 +1,12 @@
+import { observeWait, type ProgressWait } from "./waiting-progress.ts";
+import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { channel } from "./identity.ts";
 import { messageTextLimit } from "./transport.ts";
 import type { Behavior } from "./behavior.ts";
 import { createProgressDraft, type AdoptDraft, type ProgressSdk } from "./progress-draft.ts";
-import { createStatusSummary, type ConfirmedFinalReply, type SummaryOptions } from "./status-summary.ts";
+import { createStatusSummary, formatElapsed, type ConfirmedFinalReply, type SummaryOptions } from "./status-summary.ts";
+import type { ApprovalActivity } from "./approval-activity.ts";
 
 type Patch = Parameters<NonNullable<GetReplyOptions["onPatchSummary"]>>[0];
 type Item = Parameters<NonNullable<GetReplyOptions["onItemEvent"]>>[0];
@@ -52,6 +55,7 @@ function trackPatches(draft: ReturnType<typeof createProgressDraft>) {
 
 export function createStatusCard(params: SummaryOptions & {
   sdk: ProgressSdk;
+  waiting?: ProgressWait;
   behavior?: Behavior;
   signal: AbortSignal;
 }) {
@@ -66,6 +70,7 @@ export function createStatusCard(params: SummaryOptions & {
     channel, undefined, { fallbackLimit: messageTextLimit },
   ) : undefined;
   const progress = {
+    maxLines: 5,
     ...behavior?.streaming?.progress,
     ...(preview && {
       toolProgress: showActivity,
@@ -77,12 +82,17 @@ export function createStatusCard(params: SummaryOptions & {
   const commentary = sdk.resolveChannelStreamingProgressCommentary(entry);
   const narration = showDetails && sdk.resolveChannelStreamingProgressNarration(entry, false);
   const rawCommands = sdk.resolveChannelStreamingPreviewCommandText(entry) === "raw";
-  const summary = createStatusSummary(params);
+  const summary = createStatusSummary({ ...params,
+    showTools: behavior?.fluxer?.summary?.showTools, showCompaction: behavior?.fluxer?.summary?.showCompaction,
+  });
+  let compaction: { id: string; startedAt: number } | undefined;
+  let sequence = 0;
   const draftOptions = { ...params, minimal, toolStatusIcons: showDetails && behavior?.fluxer?.toolStatusIcons === true, status: showDetails ? behavior?.fluxer?.status : undefined, clock: !minimal && behavior?.fluxer?.clock === true };
   let current = createProgressDraft(sdk, draftOptions, progress);
   const track = showDetails && progress.toolProgress === true && behavior?.fluxer?.patchSummary === true;
   let patches = track ? trackPatches(current) : undefined;
   let runId: string | undefined;
+  let observer: ReturnType<typeof observeWait>;
   let endedAt: number | undefined;
   let terminalOutcome: Parameters<NonNullable<GetReplyOptions["onAgentRunTerminalOutcome"]>>[0] | undefined;
   let detached = false;
@@ -102,6 +112,22 @@ export function createStatusCard(params: SummaryOptions & {
     current.end();
   }
   signal.addEventListener("abort", end, { once: true });
+
+  const tracked = new Set<string>();
+  const approval: ApprovalActivity = (id, remaining, outcome, elapsed = 0) => {
+    if (!active() || !showActivity || queued) return;
+    const label = outcome ? ({
+      approved: "✅ Approved", denied: "❌ Denied", expired: "⌛ Expired", cancelled: "🚫 Cancelled",
+      "not-approved": "🚫 Not approved",
+    })[outcome] + " (" + formatElapsed(elapsed) + ")" : "⏳ Waiting for approval · " + formatElapsed(Math.ceil(remaining / 1000) * 1000);
+    if (!tracked.has(id)) {
+      tracked.add(id);
+      current.enqueue(c => c.pushApprovalEvent({ phase: "resolved", approvalId: id }));
+    }
+    current.enqueue(c => c.pushToolProgress({
+      id: "fluxer:approval:" + id, kind: "operation-status", label, text: label, icon: "🔐", prefix: false,
+    }, { startImmediately: true }));
+  };
 
   const options = {
     suppressDefaultToolProgressMessages: sdk.resolveChannelStreamingSuppressDefaultToolProgressMessages(entry),
@@ -134,6 +160,9 @@ export function createStatusCard(params: SummaryOptions & {
         detached = true;
         end();
       }
+      if (!runId && !detached && mode === "progress" && !minimal && params.waiting) {
+        observer = observeWait(params.waiting, start.runId, signal);
+      }
       runId ??= start.runId;
     },
     onAgentRunTerminalOutcome(outcome) {
@@ -152,6 +181,7 @@ export function createStatusCard(params: SummaryOptions & {
       if (closed || signal.aborted) return;
       current = createProgressDraft(sdk, { ...draftOptions, replyTo: undefined }, progress);
       patches = track ? trackPatches(current) : undefined;
+      compaction = undefined;
       queued = true;
       runId = undefined;
       endedAt = undefined;
@@ -159,6 +189,16 @@ export function createStatusCard(params: SummaryOptions & {
       visibleChildren.clear();
       narrator?.beginTurn();
     },
+    // Optional on newer hosts. Never hand a queued reply the source draft.
+    ...(mode === "progress" && !minimal && {
+      async adoptQueuedFollowupProgressDraft(payload: ReplyPayload, adopt: AdoptDraft) {
+        if (!queued || closed || signal.aborted || payload.isError || payload.audioAsVoice ||
+            payload.mediaUrl || payload.mediaUrls?.length || payload.interactive || payload.presentation ||
+            payload.channelData?.askUser) return false;
+        try { return await current.adopt(adopt); }
+        catch { params.onError("status_card_delivery_failed"); return false; }
+      },
+    }),
     async onQueuedFollowupSettled() {
       if (!queued || closed) return;
       queued = false;
@@ -236,25 +276,37 @@ export function createStatusCard(params: SummaryOptions & {
       return current.enqueue(c => c.pushPlanProgress(steps, { explanation, explanationFormat }));
     },
     onApprovalEvent(payload) {
-      if (!active()) return false;
+      if (!active() || (payload.approvalId && tracked.has(payload.approvalId))) return false;
       return showActivity && current.enqueue(c => c.pushApprovalEvent(rawCommands ? payload :
         { phase: payload.phase, approvalId: payload.approvalId }));
     },
     onCompactionStart() {
-      return showDetails && active() && current.enqueue(c => c.pushToolProgress({
-        id: "fluxer:compaction", kind: "operation-status", label: "Compacting context",
-        text: "Compacting context", icon: "🧹", prefix: false,
+      if (!active() || compaction) return false;
+      const id = "fluxer:compaction:" + ++sequence;
+      compaction = { id, startedAt: performance.now() };
+      const label = "⏳ Compacting context…";
+      return showDetails && current.enqueue(c => c.pushToolProgress({
+        id, kind: "operation-status", label, text: label, icon: "🧹", prefix: false,
       }, { startImmediately: true }));
     },
-    onCompactionEnd() {
-      return showDetails && active() && current.enqueue(c => c.pushItemEvent({
-        itemId: "fluxer:compaction", hideFromChannelProgress: true,
-      }));
+    onCompactionEnd(result?: { completed?: boolean }) {
+      if (!active() || !compaction) return false;
+      const { id, startedAt } = compaction;
+      compaction = undefined;
+      if (!result?.completed) {
+        return showDetails && current.enqueue(c => c.pushItemEvent({ itemId: id, hideFromChannelProgress: true }));
+      }
+      const elapsed = performance.now() - startedAt;
+      if (!queued) summary.recordCompaction(elapsed);
+      const label = "✅ Compaction complete (" + formatElapsed(elapsed) + ")";
+      return showDetails && current.enqueue(c => c.pushToolProgress({
+        id, kind: "operation-status", label, text: label, icon: "🧹", prefix: false,
+      }, { startImmediately: true }));
     },
   } satisfies Partial<GetReplyOptions>;
 
   return {
-    options,
+    options, approval,
     get terminalOutcome() { return terminalOutcome; },
     restartSaved(noticeSignal: AbortSignal) {
       if (preview || detached || noticeSignal.aborted || !active()) return;
@@ -281,12 +333,15 @@ export function createStatusCard(params: SummaryOptions & {
         return false;
       }
     },
-    close(confirmedFinal?: ConfirmedFinalReply, failedWithoutReply = false) {
+    close(confirmedFinal?: ConfirmedFinalReply, failedWithoutReply = false, allowWait = true) {
       if (closing) return closing;
       closed = true;
       signal.removeEventListener("abort", end);
       if (endedAt === undefined) narrator?.stopTurn();
       closing = (async () => {
+        if (allowWait && observer && !current.retained && !detached && !confirmedFinal &&
+            !failedWithoutReply && terminalOutcome !== "failed" && await observer.keep(current)) return;
+        observer?.dispose();
         if (current.retained) return;
         if (failedWithoutReply && !confirmedFinal && !preview && !detached && runId && !signal.aborted && current.visible) {
           await current.showTerminalNotice("❌ Run failed.", signal);

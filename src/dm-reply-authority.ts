@@ -1,7 +1,7 @@
 import { buildAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { randomBytes } from "node:crypto";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { copyReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload";
+import { copyReplyPayloadMetadata, isReplyPayloadTerminalContent } from "openclaw/plugin-sdk/reply-payload";
 import type { ChannelMessageActionAdapter } from "openclaw/plugin-sdk/channel-contract";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { resolveStableChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
@@ -26,6 +26,9 @@ type Turn = {
 type Proof = Pick<Turn, "target" | "senderId" | "agentId" | "sessionKey"> & {
   turn?: Turn;
   final?: true;
+  queuedAnchor?: string;
+  sourceOnly?: true;
+  linkAll?: boolean;
   pendingApprovalId?: string;
   approvalExpiresAt?: number;
   approvalDeadline?: number;
@@ -51,6 +54,14 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
   established: ReturnType<typeof establishedDms>, onStoreFailure: () => void) {
   const active = new Map<string, Turn>();
   const proofs = new Map<string, Proof>();
+  // The host applies implicit links *after* the final producer hook. Carry
+  // source identity through that hook, never a caller-supplied reply ID.
+  function prepareQueued(source: Pick<Turn, "target" | "senderId" | "sessionKey" | "anchor" | "agentId"> & { linkAll: boolean }, payload: ReplyPayload) {
+    if (signal.aborted || payload.replyToId || !isReplyPayloadTerminalContent(payload) || !isId(source.anchor) ||
+        (payload.channelData && Object.hasOwn(payload.channelData, proofKey))) return payload;
+    const { anchor, ...binding } = source;
+    return attachProof(payload, { ...binding, sourceOnly: true, queuedAnchor: anchor });
+  }
 
   // The channel opens this scope only when handing an admitted wire DM to Core.
   function beginTurn(turn: Turn) {
@@ -190,14 +201,25 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
   // can instead describe the destination transcript and is never authority.
   async function prepareFinal(cfg: Config, target: string, sessionKey: string, payload: ReplyPayload) {
     const senderId = established.participant(target);
-    if (!resolveIngress || signal.aborted || !senderId || activeFor(target) || payload.replyToId ||
-        (payload.channelData && Object.hasOwn(payload.channelData, proofKey))) return;
+    if (!resolveIngress || signal.aborted || !senderId || activeFor(target) || payload.replyToId) return;
+    let queuedAnchor: string | undefined;
+    let linkAll = false;
+    if (payload.channelData && Object.hasOwn(payload.channelData, proofKey)) {
+      const marker = payload.channelData[proofKey];
+      if (typeof marker !== "string") return;
+      const source = proofs.get(marker);
+      if (!source?.sourceOnly || source.target !== target || source.sessionKey !== sessionKey ||
+          source.senderId !== senderId || performance.now() >= source.expiresAt) return;
+      proofs.delete(marker);
+      queuedAnchor = source.queuedAnchor;
+      linkAll = source.linkAll === true;
+    }
     const current = resolveChannelAccount(cfg, account.accountId);
     const route = await boundDirectRoute(cfg, current, senderId);
     if (!route || route.sessionKey !== sessionKey) return;
     // Shared or identity-linked keys do not uniquely identify this account and person.
     if (!isExactFinalSession(cfg, senderId, route.agentId, sessionKey)) return;
-    return attachProof(payload, { final: true, target, senderId, agentId: route.agentId, sessionKey });
+    return attachProof(payload, { final: true, target, senderId, agentId: route.agentId, sessionKey, queuedAnchor, linkAll });
   }
 
   function isExactFinalSession(cfg: Config, senderId: string, agentId: string, sessionKey: string) {
@@ -206,27 +228,47 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     return sessionKey === buildAgentSessionKey({ ...rawPeer, dmScope: "per-account-channel-peer" });
   }
 
-  function resolveSend(config: Config, target: string, replyToId: string | null | undefined, payload?: ReplyPayload) {
+  function resolveSend(config: Config, target: string, replyToId: string | null | undefined, payload?: ReplyPayload, implicit = false) {
     const key = payload?.channelData?.[proofKey];
     if (!resolveIngress) return;
     const resolve = resolveIngress;
     const marked = !!payload?.channelData && Object.hasOwn(payload.channelData, proofKey);
     const proof = typeof key === "string" ? proofs.get(key) : undefined;
-    if (marked && !proof) throw dmSendDenied();
+    if (marked && (!proof || proof.sourceOnly)) throw dmSendDenied();
     if (!proof) {
       // Core can skip action preparation for forced/persistent sends. This
       // adapter has no trusted origin in that case: never promote a bare call.
       if (activeFor(target) || established.participant(target)) throw dmSendDenied();
       return;
     }
-    const { turn, senderId } = proof;
+    const { turn } = proof;
     const assertProof = () => {
       if (signal.aborted || proofs.get(key as string) !== proof || performance.now() >= proof.expiresAt ||
-          target !== proof.target || (replyToId ?? undefined) !== proof.replyToId ||
+          target !== proof.target ||
+          // With "first", only the first part carries the source reference.
+          ((replyToId ?? undefined) !== proof.replyToId && !(implicit && replyToId && replyToId === proof.queuedAnchor)) ||
           (proof.approvalExpiresAt != null && Date.now() >= proof.approvalExpiresAt) ||
           (turn && (turn.senderIsBot || proof.approvalExpiresAt != null) && active.get(turn.anchor) !== turn) ||
           (!turn && activeFor(target))) throw dmSendDenied();
     };
+    return {
+      ...policyGuard(config, proof, assertProof, resolve),
+      continuationReplyToId: proof.linkAll && replyToId ? () => proof.queuedAnchor : undefined,
+    };
+  }
+
+  // A read needs an active human turn, never an established contact or send grant.
+  function searchGuard(config: Config, target: string, anchor: string, requesterId: string, agentId: string) {
+    const turn = active.get(anchor);
+    if (!resolveIngress || !turn || turn.senderIsBot || turn.target !== target || turn.agentId !== agentId ||
+        turn.requesterId !== requesterId) return;
+    return policyGuard(config, { ...turn, turn }, () => {
+      if (signal.aborted || active.get(anchor) !== turn) throw dmSendDenied();
+    }, resolveIngress);
+  }
+
+  function policyGuard(config: Config, proof: Omit<Proof, "expiresAt">, assertProof: () => void, resolve: ResolveIngress) {
+    const { turn, senderId, target } = proof;
     assertProof();
     const readConfig = () => getRuntimeConfigSnapshot() ?? config;
     let checked: Config | undefined;
@@ -272,6 +314,6 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     const turn = activeFor(target);
     return !!turn && !turn.senderIsBot && turn.sessionKey === sessionKey && !signal.aborted;
   }
-  return { beginTurn, hasApprovalTurn, participant: (target: string) => activeFor(target)?.senderId ?? established.participant(target),
-    prepareFinal, prepareSystemApproval, prepareApproval, prepareApprovalResult, prepareSendPayload, resolveSend };
+  return { beginTurn, searchGuard, hasApprovalTurn, participant: (target: string) => activeFor(target)?.senderId ?? established.participant(target),
+    prepareQueued, prepareFinal, prepareSystemApproval, prepareApproval, prepareApprovalResult, prepareSendPayload, resolveSend };
 }

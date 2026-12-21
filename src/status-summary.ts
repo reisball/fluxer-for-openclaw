@@ -50,6 +50,8 @@ function readToolStatus(item: Item): ToolStatus | undefined {
 
 export type SummaryOptions = {
   summary: boolean;
+  showTools?: boolean;
+  showCompaction?: boolean;
   summaryPlacement?: "append" | "reply";
   recap: boolean;
   transport: Pick<Transport, "send" | "editText" | "deleteMessage" | "signal">;
@@ -62,6 +64,8 @@ export type SummaryOptions = {
 export function createStatusSummary(params: SummaryOptions) {
   const { summary, recap, transport, target } = params;
   const startedAt = performance.now();
+  let compactions = 0;
+  let compactedMs = 0;
   const tools = new Map<string, ToolRow>();
   const renderTool = (row: ToolRow, status = row.status) =>
     `${row.icon ?? "🛠️"} ${toolIcons[status]} ${row.label}`;
@@ -69,7 +73,12 @@ export function createStatusSummary(params: SummaryOptions) {
   function renderSummary(endedAt: number) {
     if (!summary) return "";
     const elapsed = formatElapsed(endedAt - startedAt);
-    return `⏱️ ${elapsed} · ${tools.size} ${tools.size === 1 ? "call" : "calls"}`;
+    const parts = [`⏱️ ${elapsed}`];
+    if (params.showTools !== false) parts.push(`${tools.size} ${tools.size === 1 ? "call" : "calls"}`);
+    if (params.showCompaction !== false && compactions) {
+      parts.push(`🧹 ${compactions} ${compactions === 1 ? "compaction" : "compactions"} (${formatElapsed(compactedMs)})`);
+    }
+    return parts.join(" · ");
   }
 
   function renderRecap(summaryText: string) {
@@ -97,6 +106,10 @@ export function createStatusSummary(params: SummaryOptions) {
   }
 
   return {
+    recordCompaction(ms: number) {
+      compactions++;
+      compactedMs += ms;
+    },
     observe(id: string, item: Item) {
       if (item.hideFromChannelProgress) {
         tools.delete(id);
