@@ -484,6 +484,15 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
   privateVisibility: "pending" | "private" | "unknown" = "unknown",
   metadata?: ChannelMetadata,
 ) {
+  if (message.publicThread && !acceptsThreadParent(account, message)) return;
+  return triggerCandidate(message, account, botId, privateVisibility, metadata);
+}
+
+// For pre-admission only: a thread's parent may still be unknown. Never
+// dispatch on this result without verifying the parent and its permissions.
+function triggerCandidate(message: FluxerMessage, account: Account, botId: string,
+  privateVisibility: "pending" | "private" | "unknown", metadata?: ChannelMetadata,
+) {
   const direct = message.scope === "direct";
   if (!isId(botId) || !isId(message.id) || !isId(message.senderId) ||
       !isId(message.channelId) || typeof message.senderIsBot !== "boolean" || message.senderId === botId) return;
@@ -491,7 +500,7 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
   if (direct) {
     if (message.guildId !== undefined || account.dmPolicy === "disabled") return;
   } else if (!acceptsCommunity(account, message.guildId) ||
-      (message.publicThread ? !acceptsThreadParent(account, message) : !acceptsChannel(account, message.channelId))) return;
+      (!message.publicThread && !acceptsChannel(account, message.channelId))) return;
   if (!direct && !acceptsCommunitySender(account, message.channelId, message.senderId)) return;
   const mention = message.mentionedIds.includes(botId);
   const reply = isId(message.referenceId) && message.referencedAuthorId === botId;
@@ -500,11 +509,13 @@ export function inboundTrigger(message: FluxerMessage, account: Account, botId: 
   const pendingBehavior = privateVisibility === "pending" && !direct &&
     (account.behaviorConfig.channelTypes?.privateText?.behavior?.requireMention === false ||
       Object.values(community?.channelTypes ?? {}).some(value => value?.behavior?.requireMention === false) ||
-      Object.values(community?.categories ?? {}).some(value => value?.behavior?.requireMention === false));
+      Object.values(community?.categories ?? {}).some(value => value?.behavior?.requireMention === false) ||
+      (message.publicThread && !message.thread &&
+        Object.values(community?.channels ?? {}).some(value => value?.behavior?.requireMention === false)));
   const requireMention = !direct && (message.senderIsBot ? account.botRequireMention :
     behavior.requireMention ?? account.requireMention);
   const needsPrivateVisibility = requireMention && !mention && !reply && !message.senderIsBot &&
-    (pendingBehavior || !!message.publicThread);
+    pendingBehavior;
   if (requireMention && !mention && !reply && !(needsPrivateVisibility && privateVisibility === "pending")) return;
   const body = message.text.replaceAll(`<@${botId}>`, "").replaceAll(`<@!${botId}>`, "").trim();
   const inbound = message.inboundAttachments;
@@ -1050,7 +1061,7 @@ export function createInboundQueue(
     const inbound = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
     if (!inbound) return;
     if (message.publicThread) {
-      admitPrivate(message);
+      if (triggerCandidate(message, inbound.account, transport.botId, "pending")) admitPrivate(message);
       return;
     }
     const trigger = inboundTrigger(message, inbound.account, transport.botId, "pending");
@@ -1446,7 +1457,9 @@ async function dispatchInboundTurn(
     if (message.thread && message.thread.cutoff === undefined && (await readFluxerCommandSession(ctx, route, deps?.readSession)) === undefined) {
       const parentId = message.thread.parentId;
       const parent = runtime.routing.resolveAgentRoute({
-        cfg, channel, accountId, guildId: message.guildId, peer: { kind: "channel", id: parentId },
+        // An explicit thread binding can exist without any parent binding.
+        // A default result is not eligible for a fork (acceptsAgentBinding).
+        cfg, channel, accountId, defaultAgentId: route.agentId, guildId: message.guildId, peer: { kind: "channel", id: parentId },
       });
       if (acceptsAgentBinding(account, parent) && parent.agentId === route.agentId) {
         parentSessionKey = await accountConversationSessionKey(cfg, account, route.agentId, parentId);

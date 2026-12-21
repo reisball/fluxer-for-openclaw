@@ -2126,6 +2126,7 @@ test("public thread sessions inherit the parent binding once and reply only to t
   const facts: any[] = [];
   let existing = false;
   let sameAgent = true;
+  let unbound = false;
   let created = 100;
   const transport = {
     botId: "44", signal: new AbortController().signal, typing: async () => {},
@@ -2135,7 +2136,11 @@ test("public thread sessions inherit the parent binding once and reply only to t
     send: async (target: string) => { sent.push(target); return "99"; },
   };
   const ctx = { account, cfg: config, channelRuntime: {
-    routing: { resolveAgentRoute({ peer, parentPeer }: any) {
+    routing: { resolveAgentRoute({ peer, parentPeer, defaultAgentId }: any) {
+      if (peer.id === "22" && unbound) {
+        if (!defaultAgentId) throw new Error("Missing agent selection");
+        return { agentId: defaultAgentId, matchedBy: "default" };
+      }
       if (peer.id !== "22") assert.deepEqual(parentPeer, { kind: "channel", id: "22" });
       return { agentId: peer.id === "22" && !sameAgent ? "other" : "example-agent", matchedBy: "binding.peer" };
     } },
@@ -2177,4 +2182,36 @@ test("public thread sessions inherit the parent binding once and reply only to t
   transport.inspectThread = async () => ({ parentId: "80", created });
   await run("70");
   assert.equal(facts.length, 5);
+  unbound = true;
+  transport.inspectThread = async () => ({ parentId: "22", created });
+  await run("70");
+  assert.equal(facts.length, 6);
+  assert.equal(facts[5].route.parentSessionKey, undefined);
+  assert.equal(facts[5].supplemental.thread.starterBody, "Original question");
+});
+
+test("thread chatter skips admission reads without hiding replies or mention exemptions", async t => {
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const inspected: string[] = [];
+  const transport = {
+    botId: "44", signal: controller.signal,
+    inspectThread: async (event: FluxerMessage) => { inspected.push(event.id); return undefined; },
+  } as any;
+  const queue = (cfg: typeof config) => createInboundQueue({ cfg, account: resolveAccount(cfg) },
+    transport, () => {}, () => false);
+  const enqueue = queue(config);
+  const plain = { ...message, publicThread: true, channelId: "70", text: "Discussion", mentionedIds: [] };
+  for (let i = 0; i < 40; i++) enqueue({ ...plain, id: String(i + 100) });
+  enqueue({ ...plain, id: "200", mentionedIds: ["44"] });
+  enqueue({ ...plain, id: "201", referenceId: "99", referencedAuthorId: "44" });
+  await setImmediate();
+  assert.deepEqual(inspected, ["200", "201"]);
+  const exempt = { behavior: { requireMention: false } };
+  for (const scope of [{ channels: { "22": exempt } }, { channels: { "70": exempt } },
+    { categories: { "24": exempt } }, { channelTypes: { text: exempt } }, exempt]) {
+    queue(labConfig({ communities: { "11": scope } }))(plain);
+  }
+  await setImmediate();
+  assert.equal(inspected.length, 7);
 });

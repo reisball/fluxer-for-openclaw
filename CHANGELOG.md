@@ -6,6 +6,10 @@
 
 - [Public threads](docs/accounts.md#public-threads) under text channels get separate conversations and in-thread replies. OpenClaw can start each conversation from the parent session at first use (#157).
 
+### Changed
+
+- Threads previously treated as ordinary channels now use new session keys without migrating old thread histories. Private and announcement threads are ignored. Explicit sends to thread channels are rejected; use automatic replies in eligible public threads. In-thread approvals are unsupported (#157).
+
 ## 0.5.3 — 2026-12-21
 
 ### Added

@@ -1980,6 +1980,7 @@ test("only public thread events request a thread route, never a parent starter o
 });
 
 test("thread metadata pins the lifetime, parent and send-in-threads permission", async t => {
+  let failure = 0;
   const viewHistory = 1024n | 65536n;
   const post = 1n << 38n;
   let permissions = viewHistory | post;
@@ -1993,6 +1994,11 @@ test("thread metadata pins the lifetime, parent and send-in-threads permission",
       "/guilds/30/members/@me": { user: { id: "99" }, roles: [] },
       "/guilds/30/members/40": { user: { id: "40" }, roles: [] },
     };
+    if (failure && url.endsWith("/channels/20")) {
+      const status = failure;
+      failure = 0;
+      return new Response(null, { status, headers: { "Retry-After": "0" } });
+    }
     return Response.json(rows[url.split("/v1")[1]] ?? {});
   } });
   await nextTurn();
@@ -2004,6 +2010,8 @@ test("thread metadata pins the lifetime, parent and send-in-threads permission",
   const inspect = () => transport.inspectThread!(event);
   const identity = await inspect();
   assert.deepEqual(identity, { parentId: "21", created: Date.parse(meta.create_timestamp) }, calls.map(x => x.url).join(", "));
+  for (failure of [503, 429]) assert.deepEqual(await inspect(), identity);
+  for (failure of [403, 404]) assert.equal(await inspect(), undefined);
   event.thread = identity;
   assert.equal(await transport.resolveOutboundChannel("20"), undefined);
   for (const patch of [{ archived: true }, { locked: true }, { create_timestamp: "2026-10-11T12:00:00Z" }]) {

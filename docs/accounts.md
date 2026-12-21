@@ -106,6 +106,10 @@ On the first turn, if the same agent and bot account handle both conversations, 
 
 Both the sender and bot need parent visibility, history access and permission to send in threads. Private, announcement, archived and locked threads, unsupported parent types and threads without a verifiable creation time are excluded. The bot does not create or reopen threads. Use normal replies: explicit message-tool actions, reaction command menus and restart replay are not supported in threads.
 
+**Approvals:** In-thread approval prompts and decisions (including `/approve`) are not supported. Requests may time out. Start work that requires approval in a regular channel or DM instead. The plugin does not redirect approval prompts to the parent.
+
+If a thread previously behaved like an ordinary channel, its old channel session is not imported into the new thread session.
+
 ## Binding precedence
 
 Use `"channel": "fluxer-for-openclaw"` and the bot’s `accountId` in each `match`. Use raw numeric Fluxer IDs as strings. Among these bindings, OpenClaw selects the most specific match.

@@ -673,14 +673,23 @@ export async function createTransport({
         throw new TransportError("fluxer_message_text_invalid");
       }
     }
-    // Classify only the channel GET, never a provider write.
+    // Retry a transient thread GET once inside the original deadline. Never
+    // replay a provider write or rely on stale permissions after a failure.
     function threadReader() {
       const active = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]);
       return async (path: string) => {
-        const response = await request(api + path, active, token);
+        let response = await request(api + path, active, token);
+        if (response.status === 429 || (response.status >= 500 && response.status < 600)) {
+          const { parseRetryAfterHeaderSeconds } = await import("openclaw/plugin-sdk/retry-runtime");
+          const { setTimeout: sleep } = await import("node:timers/promises");
+          const seconds = parseRetryAfterHeaderSeconds(response.retryAfter);
+          await sleep(seconds === undefined ? 500 : Math.min(seconds * 1000, 5_000), undefined, { signal: active });
+          response = await request(api + path, active, token);
+        }
         if (!active.aborted && response.status === 200) return response.data;
       };
     }
+    // Classify only the channel GET, never a provider write.
     async function lookupChannel(channelId: string, signal: AbortSignal | undefined, label: string) {
       const cancelled = () => lifetime.signal.aborted || signal?.aborted === true;
       const unavailable = async (result?: { status: number; retryAfter?: string | null }): Promise<never> => {
