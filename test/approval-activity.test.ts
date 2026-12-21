@@ -143,6 +143,8 @@ test("an unconfirmed send can be retried, but a partial delivery or a settled pr
   prompts.prepare({ text: "System?" }, system);
   const duplicate = prompts.prepare({ text: "System?" }, system);
   assert.match(duplicate.text!, /Deadline:/);
+  assert.doesNotMatch(duplicate.text!, /react with|👎/i);
+  assert.match(duplicate.text!, /System\?/);
   assert.equal(prompts.claim(duplicate, "22", "11"), undefined);
   const send = () => prompts.claim(payload, "22", "11");
   const first = send()!;

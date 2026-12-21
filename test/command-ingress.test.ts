@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 import {
-  createInboundQueue, dispatchFluxerMenuSelection, dispatchInbound, loadFluxerStopDetector, normalizeStopCommandText,
+  createInboundQueue, createLogger, dispatchFluxerMenuSelection, dispatchInbound, loadFluxerStopDetector, normalizeStopCommandText,
   recheckFluxerMenu, resolveAccount,
 } from "../src/channel.ts";
 import type { FluxerCommandIngress } from "../src/channel.ts";
@@ -58,9 +58,7 @@ function harness(config: any = cfg) {
 const log = () => {};
 
 test("only authorized, scoped, text-only bare commands can open menus", async () => {
-  const { ctx, transport, deps, state, dispatched, authorization } = harness({
-    channels: channelsFor({ ...lab, behavior: { reactionMenus: { enabled: true } } }),
-  });
+  const { ctx, transport, deps, state, dispatched, authorization } = harness();
   const open: string[] = [];
   deps.onMenu = async ({ name, message: inbound, route: selected }) => {
     assert.equal(inbound.senderId, "33");
@@ -1275,7 +1273,7 @@ test("a voice note after /stop gets linked busy feedback until the stopped provi
 
 test("DM menus require direct admission and command rights on opening and selection", async () => {
   const { ctx, transport, deps, state, dispatched, authorization } = harness({
-    channels: channelsFor({ ...lab, dm: { policy: "pairing", behavior: { reactionMenus: { enabled: true } } } }),
+    channels: channelsFor({ ...lab, dm: { policy: "pairing" } }),
   });
   const direct = { ...message, scope: "direct" as const, guildId: undefined, channelId: "66", mentionedIds: [] };
   state.route = { ...route, sessionKey: "agent:example:fluxer-for-openclaw:lab:direct:33" };
@@ -1326,11 +1324,14 @@ test("DM menus require direct admission and command rights on opening and select
   assert.equal(turn.command.body, "/verbose on");
 });
 
-test("DM commands stay on native text by default and respect a DM-specific opt-out", async () => {
-  for (const behavior of [undefined, { reactionMenus: { enabled: true } }]) {
+test("DM commands stay on native text with an account, DM or per-command opt-out", async () => {
+  for (const [behavior, dmBehavior] of [
+    [{ reactionMenus: { enabled: false } }, undefined],
+    [{ reactionMenus: { enabled: true } }, { reactionMenus: { enabled: false } }],
+    [undefined, { reactionMenus: { commands: { model: false } } }],
+  ]) {
     const { ctx, transport, deps, dispatched } = harness({
-      channels: channelsFor({ ...lab, behavior, dm: { policy: "allowlist", allowFrom: ["33"],
-        behavior: behavior && { reactionMenus: { commands: { model: false } } } } }),
+      channels: channelsFor({ ...lab, behavior, dm: { policy: "allowlist", allowFrom: ["33"], behavior: dmBehavior } }),
     });
     Object.assign(ctx.channelRuntime.inbound, { ingress: {
       resolveStable: async () => ({ ingress: { admission: "dispatch" } }),
@@ -1344,10 +1345,18 @@ test("DM commands stay on native text by default and respect a DM-specific opt-o
   }
 });
 
-test("menus are opt-in and disabled commands use native text even with a command grant", async () => {
+test("channel menus default on and respect explicit opt-outs and timeouts", async () => {
   for (const name of ["model", "think", "reasoning", "verbose"]) {
-    for (const reactionMenus of [undefined, { commands: { [name]: true } }, { enabled: false }, { enabled: true, commands: { [name]: false } },
-      { enabled: true }, { enabled: true, commands: { [name]: true }, timeoutSeconds: 37 }]) {
+    for (const [reactionMenus, expectedTimeout] of [
+      [undefined, 120],
+      [{ commands: { [name]: true } }, 120],
+      [{ enabled: false }, null],
+      [{ commands: { [name]: false } }, null],
+      [{ enabled: true, commands: { [name]: false } }, null],
+      [{ enabled: true }, 120],
+      [{ timeoutSeconds: 37 }, 37],
+      [{ enabled: true, commands: { [name]: true }, timeoutSeconds: 37 }, 37],
+    ] as const) {
       const { ctx, transport, deps, dispatched } = harness({
         channels: channelsFor({ ...lab, behavior: { reactionMenus } }),
       });
@@ -1355,8 +1364,8 @@ test("menus are opt-in and disabled commands use native text even with a command
       deps.onMenu = async request => { opened.push(request.timeoutSeconds); return true; };
       await dispatchInbound(ctx, transport, { ...message, text: "<@44> /" + name }, log,
         undefined, undefined, undefined, deps);
-      if (reactionMenus?.enabled && reactionMenus.commands?.[name] !== false) {
-        assert.deepEqual(opened, [reactionMenus.timeoutSeconds ?? 120]);
+      if (expectedTimeout !== null) {
+        assert.deepEqual(opened, [expectedTimeout]);
         assert.equal(dispatched.length, 0);
       } else {
         assert.deepEqual(opened, []);
@@ -1364,5 +1373,78 @@ test("menus are opt-in and disabled commands use native text even with a command
         assert.equal(dispatched[0].ctxPayload.command.body, "/" + name);
       }
     }
+  }
+});
+
+test("failed handoff reports once to an authorized human, not after recording or revoked access", async () => {
+  for (const direct of [false, true]) {
+    for (const mode of ["early", "recorded", "revoked", "aborted", "delivery", "notice failed"]) {
+      const { ctx, transport, deps } = harness({
+        channels: channelsFor({ ...lab, dm: { policy: "allowlist", allowFrom: ["33"] } }),
+      });
+      const stop = new AbortController();
+      let admitted = true;
+      const posts: string[] = [], events: any[] = [];
+      Object.assign(transport, { signal: stop.signal });
+      transport.send = async (target, text, replyTo, options) => {
+        posts.push(text);
+        if (mode === "notice failed") throw Object.assign(new Error("PRIVATE"), { code: "ECONNRESET" });
+        events.push({ target, replyTo, single: options?.singleAttempt });
+        return "123";
+      };
+      const failure = new Error("PRIVATE", { cause: Object.assign(new Error("PRIVATE"), { name: "PluginInstanceUnavailableError" }) });
+      Object.assign(ctx.channelRuntime.inbound, { ingress: {
+        resolveStable: async () => ({ ingress: { admission: admitted ? "dispatch" : "deny" } }),
+      } });
+      ctx.channelRuntime.inbound.dispatch = async input => {
+        if (mode === "recorded") await input.afterRecord();
+        if (mode === "revoked") {
+          admitted = false;
+          if (!direct) ctx.channelRuntime.routing.resolveAgentRoute = () => ({ ...route, agentId: "other" });
+        }
+        if (mode === "aborted") stop.abort();
+        if (mode === "delivery") await input.delivery.deliver({ text: "answer" }, { kind: "final" });
+        throw failure;
+      };
+      const incoming = { ...message, text: "PRIVATE", ...(direct && { scope: "direct" as const, guildId: undefined, mentionedIds: [] }) };
+      await assert.rejects(dispatchInbound(ctx, transport, incoming, (_level, event, details) => {
+        if (event === "dispatch_notice_failed") events.push(details);
+      }, undefined, undefined, undefined, deps), error => error === failure);
+      if (mode === "early") {
+        assert.deepEqual(events, [{ target: "22", replyTo: "101", single: true }]);
+        assert.equal(posts.length, 1);
+        assert.match(posts[0], /couldn.t confirm/i);
+      } else if (mode === "notice failed") {
+        assert.equal(posts.length, 1);
+        assert.equal(events[0].reason, "network");
+      } else assert.deepEqual(posts, mode === "delivery" ? ["answer"] : []);
+      assert.doesNotMatch(JSON.stringify({ posts, events }), /PRIVATE/);
+    }
+  }
+});
+
+test("queued dispatch failures log safe details with or without delivery tracing", async () => {
+  for (const trace of [false, true]) {
+    const { ctx, transport, deps } = harness();
+    const lines: string[] = [], posts: string[] = [];
+    const done = Promise.withResolvers<void>();
+    Object.assign(ctx, { isDiagnosticFlagEnabled: () => trace, log: {
+      error: (line: string) => { lines.push(line); done.resolve(); },
+      info: (line: string) => lines.push(line),
+    } });
+    transport.send = async (_id, text) => { posts.push(text); return "121"; };
+    ctx.channelRuntime.inbound.dispatch = async () => {
+      throw new Error("PRIVATE", { cause: Object.assign(new Error("PRIVATE"), { name: "PluginInstanceUnavailableError" }) });
+    };
+    createInboundQueue(ctx, transport, createLogger(ctx), () => false, undefined, undefined, deps)({ ...message, text: "PRIVATE" });
+    await done.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    const failures = lines.map(line => JSON.parse(line)).filter(row => row.level === "error");
+    assert.equal(failures.length, 1);
+    assert.equal(failures[0].reason, "plugin_unavailable");
+    assert.equal(failures[0].source, "openclaw");
+    assert.equal(Boolean(failures[0].correlation), trace);
+    assert.equal(posts.length, 1);
+    assert.doesNotMatch(JSON.stringify({ posts, lines }), /PRIVATE/);
   }
 });

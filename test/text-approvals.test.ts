@@ -219,13 +219,27 @@ test("native Fluxer text approvals", {
           title: "Test change", description: "Change a setting", sessionKey: key,
           turnSourceChannel: channel, turnSourceAccountId: "lab", turnSourceTo: origin.turnSourceTo,
           allowedDecisions: ["allow-once", "deny"] as const,
-          ...(kind === "system-agent" && { command: "config.set", proposalHash: "fixture", sessionId: "fixture" }),
+          ...(kind === "system-agent" && {
+            command: "config.set", proposalHash: "fixture", sessionId: "fixture", agentId: "fixture",
+            description: "Change a setting\n\nKeep this notice.\nChange: extra details",
+          }),
         } };
         const messageId = kind === "plugin" ? "401" : "402";
         const delivered = async ({ payload, to }) => {
           assert.equal(to, target);
           assert.match(payload.text, /Change a setting[\s\S]*👍[\s\S]*👎/);
           assert.doesNotMatch(payload.text, /♾/);
+          if (kind === "system-agent") {
+            assert.equal(payload.text, [
+              "🛠️ **OpenClaw change requires approval**",
+              "🤖 fixture · ⏳ Deadline: <t:" + Math.ceil(req.expiresAtMs / 1000) + ":R>",
+              "", "**Change**", "> Change a setting", "> ", "> Keep this notice.", "> Change: extra details",
+              "", "**Reply with:**", "`/approve " + approvalId + " allow-once|deny`",
+              "", "**Or react with:**", "👍 **Allow Once**　│　👎 **Deny**",
+            ].join("\n"));
+          } else {
+            assert.match(payload.text, /React with:[\s\S]*👍 Allow Once\n👎 Deny/);
+          }
           if (dm) assert.ok(replies.resolveSend(cfg, target, undefined, payload));
           await reactions.delivered(payload, target, guildId, messageId);
         };
@@ -301,6 +315,8 @@ test("native Fluxer text approvals", {
         assert.ok(entry);
         assert.deepEqual(seeds.splice(0), [[target, "405", "👎", false]]);
         assert.doesNotMatch(sent.at(-1)!, /allow-once|👍|♾/);
+        assert.doesNotMatch(sent.at(-1)!, /🤖|│/);
+        assert.ok(sent.at(-1)!.endsWith("`/approve " + requestChange.id + " deny`\n\n**Or react with:**\n👎 **Deny**"));
         if (cancelled) {
           await native.interactions!.cancelDelivered!({ ...context, entry });
           const clock = t.mock.method(Date, "now", () => requestChange.expiresAtMs);
@@ -486,6 +502,14 @@ test("native Fluxer text approvals", {
     });
     for (let n = 0; n < 256; n++) assert.match(prepare("fixture-" + n).text!, /👎/);
     assert.deepEqual(prepare(id), { text: "/approve " + id + " deny" });
+    const command = "`/approve system-agent:" + id + " deny`";
+    const fallback = approvals.prepare({ text: "**Reply with:**\n" + command }, {
+      kind: "system-agent", target: "22", approvalId: "system-agent:" + id, sessionKey, direct: false,
+      allowedDecisions: ["deny"], expiresAtMs: now + 1000,
+    });
+    assert.ok(fallback.text?.endsWith("**Reply with:**\n" + command));
+    assert.match(fallback.text!, /Deadline: <t:\d+:R>/);
+    assert.doesNotMatch(fallback.text!, /react with|👎/i);
     let selected = false;
     const slot = engine.reserve({ kind: "menu" })!;
     await slot.bind({ channelId: "22", messageId: "55", emojis: ["1️⃣"], async handle() { selected = true; } });

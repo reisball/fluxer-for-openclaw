@@ -1,12 +1,36 @@
 # Changelog
 
-## Unreleased
+## 0.5.3 — 2026-12-21
 
-- [Queued DM answers](docs/direct-messages.md) can now use automatic reply links on supported OpenClaw hosts without being rejected at delivery (#174).
-- Show context compaction progress and completion on the [working card](docs/live-status-cards.md) instead of separate routine messages. Summaries can independently show tool counts and completed compactions with total duration. The default activity limit is now five rows; explicit limits are unchanged (#332).
-- Show a relative deadline on [approval requests](docs/approvals.md#pending-requests-and-cleanup), display remaining time and decisions on the working card, and remove confirmed origin prompts after resolution or expiry (#335).
-- [Search messages](docs/messaging.md#search-messages) in the current community text channel or one-to-one DM, with short excerpts and message links (#296).
-- Keep an existing [progress card](docs/live-status-cards.md) visible during a confirmed background wait and reuse it for matching execution continuations on supported hosts (#345).
+### Added
+
+- [Search messages](docs/messaging.md#search-messages) in the current community text channel or one-to-one DM. Ask for an earlier message to get short excerpts and links from Fluxer’s search index. In a community, both you and the bot need permission to view the channel and read its history. Search does not extend to other conversations (#296).
+- [Approval requests](docs/approvals.md#pending-requests-and-cleanup) show a relative deadline. An active working card shows the remaining time, then the decision and how long it took. A decision does not mean the command succeeded. After resolution or expiry, the bot tries to remove its confirmed prompts in the original conversation, not results or forwarded copies (#335).
+
+### Changed
+
+- [Failure diagnostics](docs/diagnostics.md#trace-a-missing-reply) distinguish more OpenClaw, Fluxer and plugin errors, including nested causes and an inactive Fluxer runtime. If an early handoff fails, the bot can notify you in the original conversation without repeating the request. Check the result before repeating any action (#354).
+- [Reaction menus](docs/commands.md#reaction-menus) now open by default for authorized users who send `/model`, `/think`, `/reasoning` or `/verbose` without arguments in community channels and one-to-one DMs. Explicit settings still apply. Set `behavior.reactionMenus.enabled` to `false` to keep text-only commands (#352).
+- [OpenClaw change requests](docs/approvals.md#which-requests-support-reactions) show the agent and deadline together, quote the full description and list reaction choices side by side. Reply with the command **or** react, not both (#350).
+- [Working cards](docs/live-status-cards.md) show context compaction progress and completion instead of separate routine notices. With cards off, routine notices stay hidden; warnings still come through. The default activity limit is now five rows. Explicit limits are unchanged (#332).
+- Summaries can show tool counts and the number and total duration of completed compactions independently. Both fields default to on. For elapsed time alone, set `behavior.statusCard.summary.showTools` and `behavior.statusCard.summary.showCompaction` to `false` and leave the summary enabled (#332).
+- In `progress` mode, an existing card can stay visible while OpenClaw waits for background work. A matching execution can resume the same card for up to 15 minutes from the original pause. This requires OpenClaw 2026.12.12 or newer (starting with beta.1) and a trusted source run ID. Callbacks without that ID cannot take over the card (#345).
+
+### Fixed
+
+- After a reload, a reused connection could cause a connected bot to stop answering DMs or community messages. Gateway events now run in the context of the account that registered them (#359).
+- Background replies routed through OpenClaw’s final reply hook now respect disabled [link previews](docs/behavior.md#what-behavior-settings-do-not-change) in the destination community or channel. Links remain clickable (#357).
+- [Queued DM answers](docs/direct-messages.md) can link back to the message that was queued without being rejected at delivery on hosts that support queued reply preparation. With `replyToMode: "first"`, only the first part links back; with `"all"`, every part does (#174).
+
+### Upgrading
+
+No configuration migration is required from 0.5.2. Existing OpenClaw sessions may retain the previous tool definitions. If search is unavailable after upgrading, start a new session with `/new`. For versions before 0.5.0, follow the [migration guide](docs/migration.md).
+
+### Known Issues
+
+- **Missing DM replies after reload:** A bot may appear connected but not answer DMs after a plugin reload. Observed with 0.5.2 on OpenClaw 2026.12.16; 0.5.3 addresses connection reuse, but recovery for the original incident is not yet confirmed. [#355](https://github.com/reisball/fluxer-for-openclaw/issues/355)
+- **Approval notifications:** On OpenClaw 2026.12.17, an expired exec approval can also appear as denied. This does not mean someone rejected it. [#335](https://github.com/reisball/fluxer-for-openclaw/issues/335)
+- **Background progress:** If OpenClaw does not identify the original run when a plugin returns a result, the progress card can still show “Waiting”. Check the final reply instead. [#347](https://github.com/reisball/fluxer-for-openclaw/issues/347)
 
 ## 0.5.2 — 2026-12-20
 

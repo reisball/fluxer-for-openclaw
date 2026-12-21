@@ -1,3 +1,4 @@
+import { failureReason, tagFailure } from "./failure.ts";
 import { openIngressRecovery, type IngressState } from "./ingress-recovery.ts";
 import { callSettings } from "./share-call.ts";
 import { createCommunityGreetings } from "./community-greetings.ts";
@@ -18,7 +19,7 @@ import { copyReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { requireStickerIds } from "./stickers.ts";
-import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
+import { chunkFluxerMarkdown, routedTextChunks } from "./markdown-chunks.ts";
 import { jsonResult, readPositiveIntegerParam, readReactionParams, readStringArrayParam, readStringParam, resolvePollMaxSelections } from "openclaw/plugin-sdk/channel-actions";
 import { readBooleanParam } from "openclaw/plugin-sdk/boolean-param";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-plugin-common";
@@ -30,7 +31,7 @@ import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-ru
 import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.ts";
 import { createBotLoopGuard } from "./bot-loop.ts";
 import { assertNoDmReplyMarker, createDmReplyAuthority, dmSendDenied, type PrepareSend } from "./dm-reply-authority.ts";
-import { behaviorOverrides } from "./behavior.ts";
+import { behaviorCommunity, behaviorOverrides, maySuppressCommunityPreview } from "./behavior.ts";
 import { establishedDms } from "./established-dms.ts";
 import { createApprovalReactions, supportsApprovalReactions } from "./approval-reactions.ts";
 import { fluxerApprovals } from "./approvals.ts";
@@ -73,6 +74,7 @@ let progressEvents: ProgressEvents | undefined;
 let ingressState: (() => IngressState) | undefined;
 let greetingCompletion: Parameters<typeof createCommunityGreetings>[0]["complete"];
 type AccountRun = {
+  log: ReturnType<typeof createLogger>;
   share?: ActiveShare;
   reactions?: ReturnType<typeof createApprovalReactions>;
   account: Account;
@@ -82,6 +84,8 @@ type AccountRun = {
   dmReplies?: ReturnType<typeof createDmReplyAuthority>;
   communityTurns: Map<string, CommunityTurn>;
 };
+// Presentation only. Never use this marker as destination or reply authority.
+const routedFinal = "fluxerRoutedFinal";
 const mentionIntent = "fluxerMentionIntent";
 const mentionProofs = new Map<string, { users: string[]; text: string; to: string; account: string }>();
 const searchSchema = {
@@ -325,6 +329,20 @@ function voiceHints(account: Account) {
   return hints;
 }
 
+// Keep the original error (including partial-delivery receipts) for Core.
+// Only the closed failure category crosses into the account logger.
+async function observeOperation<T>(ctx: Pick<ChannelMessageActionContext, "cfg" | "accountId">,
+  event: "outbound_send_failed" | "message_action_failed", run: () => Promise<T>) {
+  try {
+    return await run();
+  } catch (error) {
+    try {
+      accountRuns.get(ctx.accountId ?? defaultAccountId(ctx.cfg))?.log("error", event, { reason: failureReason(error) });
+    } catch { /* Logging must not alter delivery semantics. */ }
+    throw error;
+  }
+}
+
 export const plugin = {
   id: channel,
   meta: {
@@ -483,7 +501,7 @@ export const plugin = {
       const setConnected = (connected: boolean) =>
         ctx.setStatus({ ...ctx.getStatus(), accountId, connected });
       let transport: Transport | undefined;
-      const state: AccountRun = { account: ctx.account, ready: false, readinessGeneration: 0, communityTurns: new Map() };
+      const state: AccountRun = { log, account: ctx.account, ready: false, readinessGeneration: 0, communityTurns: new Map() };
       let terminalEventReported = false;
       let finish!: (failure: boolean) => void;
       const finished = new Promise<boolean>((resolve) => { finish = resolve; });
@@ -496,7 +514,7 @@ export const plugin = {
       const startupJoins: CommunityJoin[] = [];
       let greet: ReturnType<typeof createCommunityGreetings> | undefined;
       const onJoin = (member: CommunityJoin) => {
-        if (greet) void greet(member).catch(() => log("warn", "greeting_failed"));
+        if (greet) void greet(member).catch(error => log("warn", "greeting_failed", { reason: failureReason(error) }));
         else if (startupJoins.length < 32) startupJoins.push(member);
         else log("warn", "startup_join_queue_full");
       };
@@ -610,13 +628,14 @@ export const plugin = {
         for (const msg of startupMessages.splice(0)) {
           // The transport isolates live handler errors per message; keep that
           // boundary when replaying messages received before queue creation.
-          try { enqueue(msg); } catch { log("warn", "transport_event_failed"); }
+          try { enqueue(msg); } catch (error) { log("warn", "transport_event_failed", { reason: failureReason(error) }); }
         }
         if (await finished) throw new Error("Fluxer gateway disconnected permanently");
-      } catch {
+      } catch (error) {
         if (!ctx.abortSignal.aborted) {
-          if (!terminalEventReported) log("error", transport ? "channel_runtime_failed" : "channel_start_failed");
-          throw new Error("Fluxer connection failed");
+          if (!terminalEventReported) log("error", transport ? "channel_runtime_failed" : "channel_start_failed", { reason: failureReason(error) });
+          // Do not expose the original exception to the Gateway or its clients.
+          throw tagFailure(new Error("Fluxer connection failed"), failureReason(error));
         }
       } finally {
         startupMessages.length = 0;
@@ -625,8 +644,8 @@ export const plugin = {
         await state.share?.call.leave();
         try {
           await transport?.stop();
-        } catch {
-          log("warn", "channel_stop_failed");
+        } catch (error) {
+          log("warn", "channel_stop_failed", { reason: failureReason(error) });
         } finally {
           accountRuns.delete(accountId);
           setConnected(false);
@@ -655,29 +674,31 @@ export const plugin = {
     // Ordinary sends still belong to the outbound adapter.
     supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => communityActions.some(name => name === action),
     async handleAction(ctx: ChannelMessageActionContext) {
-      const { params } = ctx;
-      if (ctx.action === "search") return searchAction(ctx);
-      if (ctx.action === "set-presence") return presenceAction(ctx);
-      const infoAction = infoActions.find(name => name === ctx.action);
-      if (infoAction) return communityInfoAction(ctx, infoAction);
-      if (ctx.action === "read") return readPollAction(ctx);
-      if (ctx.action === "list-pins" || ctx.action === "pin" || ctx.action === "unpin") return handlePinAction(ctx);
-      if (ctx.action === "poll") return handlePollAction(ctx);
-      const mutation = parseMessageMutation(ctx);
-      const { transport, target, assertConnected } = await resolveOutboundTarget({
-        cfg: ctx.cfg, accountId: ctx.accountId, to: params.target ?? params.to ?? params.channelId, signal: ctx.abortSignal,
-      }, false);
-      assertConnected();
-      ctx.assertDirectAdapterHandoff?.();
-      ctx.abortSignal?.throwIfAborted();
-      if (ctx.dryRun) return jsonResult({ dryRun: true });
-      if (mutation.kind === "sticker") {
-        const messageId = await transport.sendStickers(target, mutation.ids, ctx.abortSignal);
-        return jsonResult({ ok: true, messageId, channelId: target });
-      }
-      const { messageId, emoji, remove } = mutation;
-      await transport.setOwnReaction(target, messageId, emoji, remove, ctx.abortSignal);
-      return jsonResult({ ok: true, messageId, removed: remove });
+      return observeOperation(ctx, "message_action_failed", async () => {
+        const { params } = ctx;
+        if (ctx.action === "search") return searchAction(ctx);
+        if (ctx.action === "set-presence") return presenceAction(ctx);
+        const infoAction = infoActions.find(name => name === ctx.action);
+        if (infoAction) return communityInfoAction(ctx, infoAction);
+        if (ctx.action === "read") return readPollAction(ctx);
+        if (ctx.action === "list-pins" || ctx.action === "pin" || ctx.action === "unpin") return handlePinAction(ctx);
+        if (ctx.action === "poll") return handlePollAction(ctx);
+        const mutation = parseMessageMutation(ctx);
+        const { transport, target, assertConnected } = await resolveOutboundTarget({
+          cfg: ctx.cfg, accountId: ctx.accountId, to: params.target ?? params.to ?? params.channelId, signal: ctx.abortSignal,
+        }, false);
+        assertConnected();
+        ctx.assertDirectAdapterHandoff?.();
+        ctx.abortSignal?.throwIfAborted();
+        if (ctx.dryRun) return jsonResult({ dryRun: true });
+        if (mutation.kind === "sticker") {
+          const messageId = await transport.sendStickers(target, mutation.ids, ctx.abortSignal);
+          return jsonResult({ ok: true, messageId, channelId: target });
+        }
+        const { messageId, emoji, remove } = mutation;
+        await transport.setOwnReaction(target, messageId, emoji, remove, ctx.abortSignal);
+        return jsonResult({ ok: true, messageId, removed: remove });
+      });
     },
     async prepareSendPayload(input: Parameters<PrepareSend>[0]) {
       assertNoDmReplyMarker(input.payload);
@@ -708,9 +729,11 @@ export const plugin = {
     textChunkLimit,
     chunker: chunkFluxerMarkdown,
     pollMaxOptions: 10,
-    sendPoll: sendOutboundPoll,
+    sendPoll: (ctx: Parameters<typeof sendOutboundPoll>[0]) => observeOperation(ctx, "outbound_send_failed", () => sendOutboundPoll(ctx)),
     async sendText(ctx: any) {
-      return sendOutboundText(ctx, await resolveOutboundTarget(ctx));
+      return observeOperation(ctx, "outbound_send_failed", async () => {
+        return sendOutboundText(ctx, await resolveOutboundTarget(ctx));
+      });
     },
     async sendMedia(ctx: any) {
       assertNoDmReplyMarker(ctx.payload);
@@ -719,35 +742,37 @@ export const plugin = {
       });
     },
     async sendPayload(ctx: any) {
-      const payload = ctx.payload;
-      const voice = payload.audioAsVoice === true;
-      const sources = voice ? [] : attachmentSources(payload);
-      const outbound = await resolveOutboundTarget(ctx);
-      if (!voice && !sources.length) {
-        const live = accountRuns.get(ctx.accountId ?? defaultAccountId(ctx.cfg));
-        const prompt = live && live.transport === outbound.transport
-          ? live.reactions?.claim(payload, outbound.target, outbound.verifiedGuildId) : undefined;
-        const sent = await sendOutboundText({ ...ctx, text: payload.text ?? "" }, outbound, prompt?.receipt)
-          .catch(error => { prompt?.failed(); throw error; });
-        void prompt?.bind(sent.messageId).catch(() => { /* Never replay a delivered prompt. */ });
-        return sent;
-      }
-      const { transport, target, outboundAttachmentSettings, voiceMediaLoadTimeoutSeconds, assertConnected, beforeSend } = outbound;
-      const signal = ctx.signal ? AbortSignal.any([ctx.signal, transport.signal]) : transport.signal;
-      const result = (messageId: string) => ({ channel, messageId, chatId: target });
-      const send = {
-        transport, target, replyToId: ctx.replyToId ?? undefined, signal, silent: ctx.silent,
-        textChunks: chunkFluxerMarkdown, continuationReplyToId: outbound.continuationReplyToId,
-        beforeSend,
-        assertSendAuthorized: () => { ctx.assertDirectAdapterHandoff?.(); assertConnected(); },
-        afterSend: (id: string) => ctx.onDeliveryResult?.(result(id)),
-      };
-      const id = voice
-        ? await deliverVoicePayload({
-          ...send, payload, media: await voiceMediaOptions(ctx.cfg, ctx), mediaLoadTimeoutSeconds: voiceMediaLoadTimeoutSeconds,
-        })
-        : await deliverAttachmentPayload({ ...send, sources, text: payload.text, settings: outboundAttachmentSettings, loadMediaOptions: () => attachmentMediaOptions(ctx.cfg, ctx) });
-      return result(id);
+      return observeOperation(ctx, "outbound_send_failed", async () => {
+        const payload = ctx.payload;
+        const voice = payload.audioAsVoice === true;
+        const sources = voice ? [] : attachmentSources(payload);
+        const outbound = await resolveOutboundTarget(ctx);
+        if (!voice && !sources.length) {
+          const live = accountRuns.get(ctx.accountId ?? defaultAccountId(ctx.cfg));
+          const prompt = live && live.transport === outbound.transport
+            ? live.reactions?.claim(payload, outbound.target, outbound.verifiedGuildId) : undefined;
+          const sent = await sendOutboundText({ ...ctx, text: payload.text ?? "" }, outbound, prompt?.receipt)
+            .catch(error => { prompt?.failed(); throw error; });
+          void prompt?.bind(sent.messageId).catch(() => { /* Never replay a delivered prompt. */ });
+          return sent;
+        }
+        const { transport, target, outboundAttachmentSettings, voiceMediaLoadTimeoutSeconds, assertConnected, beforeSend } = outbound;
+        const signal = ctx.signal ? AbortSignal.any([ctx.signal, transport.signal]) : transport.signal;
+        const result = (messageId: string) => ({ channel, messageId, chatId: target });
+        const send = {
+          transport, target, replyToId: ctx.replyToId ?? undefined, signal, silent: ctx.silent,
+          textChunks: chunkFluxerMarkdown, continuationReplyToId: outbound.continuationReplyToId,
+          beforeSend,
+          assertSendAuthorized: () => { ctx.assertDirectAdapterHandoff?.(); assertConnected(); },
+          afterSend: (id: string) => ctx.onDeliveryResult?.(result(id)),
+        };
+        const id = voice
+          ? await deliverVoicePayload({
+            ...send, payload, media: await voiceMediaOptions(ctx.cfg, ctx), mediaLoadTimeoutSeconds: voiceMediaLoadTimeoutSeconds,
+          })
+          : await deliverAttachmentPayload({ ...send, sources, text: payload.text, settings: outboundAttachmentSettings, loadMediaOptions: () => attachmentMediaOptions(ctx.cfg, ctx) });
+        return result(id);
+      });
     },
   },
 };
@@ -771,20 +796,25 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
     ctx.assertDirectAdapterHandoff?.();
     ctx.signal?.throwIfAborted();
     assertConnected();
-    const messageId = await transport.send(target, text, replyId, { signal: ctx.signal, silent: ctx.silent, mentionUsers: proof?.users });
+    const messageId = await transport.send(target, text, replyId, { signal: ctx.signal, silent: ctx.silent, mentionUsers: proof?.users,
+      ...(outbound.suppressPreview ? { linkPreview: false } : {}) });
     onPromptPart?.(messageId);
     return { channel, messageId, chatId: target };
   };
-  if (ctx.text.length <= textChunkLimit) return send(ctx.text, replyToId);
+  const routed = outbound.verifiedGuildId && ctx.payload?.channelData?.[routedFinal] === target;
+  if (!routed && ctx.text.length <= textChunkLimit) return send(ctx.text, replyToId);
 
-  // The host delegates the whole payload when channelData carries DM authority.
+  // The host delegates the whole payload when channelData is present.
   // Keep the native text budget and receipt semantics when splitting it here.
   const delivery = createChannelDeliveryAccumulator({ kind: "text" });
-  const chunks = chunkFluxerMarkdown(ctx.text);
+  const chunks = routed ? routedTextChunks(ctx.text, ctx.cfg, ctx.accountId, ctx.formatting) : chunkFluxerMarkdown(ctx.text);
+  if (chunks.length === 1) return send(chunks[0], replyToId);
+  // Only implicit single-use targets are consumed by the first part.
+  const repeatTarget = routed && (ctx.replyToIdSource !== "implicit" || ctx.replyToMode === "all");
   let last: Awaited<ReturnType<typeof send>> | undefined;
   try {
     for (const [index, chunk] of chunks.entries()) {
-      const reference = index === 0 ? replyToId : outbound.continuationReplyToId?.();
+      const reference = index === 0 || repeatTarget ? replyToId : outbound.continuationReplyToId?.();
       const result = await send(chunk, reference);
       last = result;
       const receipt = createMessageReceiptFromOutboundResults({ results: [result], kind: "text", replyToId: reference });
@@ -903,7 +933,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
     const singleAttempt: Transport = { ...transport!, send: (id, text, replyTo, options) =>
       transport!.send(id, text, replyTo, { ...options, singleAttempt: true }) };
     return {
-      continuationReplyToId: undefined,
+      continuationReplyToId: undefined, suppressPreview: false,
       transport: singleAttempt, target: channelId, verifiedGuildId: undefined, outboundAttachmentSettings: account.outboundAttachmentSettings,
       voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds, assertConnected,
       beforeSend: async () => {
@@ -937,6 +967,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
     }
   };
   let verifiedGuildId: string | undefined;
+  let suppressPreview = false;
   if (dm) {
     await dm.checkPolicy();
     await checkDirectParticipant();
@@ -949,10 +980,22 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
       throw new Error("Fluxer target is not an accessible allowed community channel");
     }
     verifiedGuildId = destination.guildId;
+    if (ctx.payload?.channelData?.[routedFinal] === target && account.linkPreview) {
+      const config = account.behaviorConfig;
+      const community = behaviorCommunity(config, verifiedGuildId);
+      const classify = config.channelTypes?.privateText?.behavior?.messages?.linkPreview !== undefined ||
+        community?.channelTypes?.privateText?.behavior?.messages?.linkPreview !== undefined ||
+        community?.channelTypes?.text?.behavior?.messages?.linkPreview !== undefined;
+      const metadata = classify || community?.channelTypes?.voice?.behavior?.messages?.linkPreview !== undefined ||
+        Object.values(community?.categories ?? {}).some(scope => scope.behavior?.messages?.linkPreview !== undefined)
+        ? await transport!.resolveCommunityChannelMetadata?.(target, verifiedGuildId, classify) : undefined;
+      suppressPreview = behaviorOverrides(config, { guildId: verifiedGuildId, channelId: target, metadata }).linkPreview === false;
+    }
   }
   assertConnected();
   return {
-    transport: transport!, target, dm, verifiedGuildId, outboundAttachmentSettings: account.outboundAttachmentSettings,
+    transport: transport!, suppressPreview,
+    target, dm, verifiedGuildId, outboundAttachmentSettings: account.outboundAttachmentSettings,
     voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds,
     continuationReplyToId: dm?.continuationReplyToId,
     beforeSend: dm ? async () => {
@@ -990,9 +1033,16 @@ export default defineChannelPluginEntry({
           !ctx.accountId || !event.sessionKey || event.sessionKey !== ctx.sessionKey) return;
       const target = normalizeTarget(ctx.conversationId);
       if (!target) return;
-      const payload = await accountRuns.get(ctx.accountId)?.dmReplies?.prepareFinal(
+      const run = accountRuns.get(ctx.accountId);
+      const payload = await run?.dmReplies?.prepareFinal(
         getRuntimeConfigSnapshot() ?? api.config, target, event.sessionKey, event.payload);
       if (payload) return { payload };
+      if (!run?.account.linkPreview || !isId(target) || run.dmReplies?.participant(target) ||
+          !event.payload.text?.trim() || event.payload.audioAsVoice || attachmentSources(event.payload).length ||
+          !maySuppressCommunityPreview(run.account.behaviorConfig, target)) return;
+      return { payload: copyReplyPayloadMetadata(event.payload, {
+        ...event.payload, channelData: { ...event.payload.channelData, [routedFinal]: target },
+      }) };
     });
   },
 });

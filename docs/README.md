@@ -8,13 +8,14 @@ Start with [one bot in one channel](setup.md). Upgrading from any version before
 - [Community access](access-control.md) — Channel filters, sender lists, mentions and bot loops.
 - [Direct messages](direct-messages.md) — Pairing, existing conversations and starting a DM.
 - [Diagnostics](diagnostics.md) — Status checks, permissions, missing replies and delivery logs.
+- [Known issues](known-issues.md) — Affected versions, what to check and links to open issues.
 
 ## Conversations
 
 - [Chat behavior](behavior.md) — Inherited settings, reply links and quoted context with a [complete community example](behavior.md#example-project-community).
 - [Community join greetings](behavior.md#community-join-greetings) — Send a shared welcome or separate channel and DM messages.
 - [Live status cards](live-status-cards.md) — Answer previews, plans, tool activity and summaries.
-- [Commands and menus](commands.md) — Command grants, session commands and optional reaction menus in channels and DMs.
+- [Commands and menus](commands.md) — Command grants, session commands and reaction menus in channels and DMs.
 - [Approval requests](approvals.md) — Forward exec and plugin requests. Respond to supported requests with reactions or `/approve`.
 
 ## Messages and media

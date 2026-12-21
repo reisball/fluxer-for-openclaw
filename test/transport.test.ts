@@ -1,6 +1,7 @@
 import "./offline-routing.ts";
 import { transferClock } from "./fixtures/transfer-clock.ts";
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import { openAsBlob } from "node:fs";
 import { createServer } from "node:http";
@@ -742,6 +743,61 @@ test("rate limits are surfaced without a potentially duplicate send", async (t) 
   assert.equal(calls.filter(({ init }) => init.method === "POST").length, 1);
 });
 
+
+test("gateway callbacks keep their account context after reload and reconnect", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const context = new AsyncLocalStorage<string>();
+  const retired = context.run("retired", () => setup(t));
+  await nextTurn();
+  const old = Socket.sockets[0];
+  old.ready();
+  await retired.promise;
+  retired.controller.abort();
+
+  const seen: string[] = [];
+  async function start(account: string) {
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const record = (event: string) => seen.push(account + ":" + event + ":" + context.getStore());
+    const connected = context.run(account, () => createTransport({
+      origin, token: token + account, signal: controller.signal,
+      saveMediaStream: async () => { throw new Error("unexpected attachment"); },
+      onReady: () => record("ready"),
+      onError: event => record(event),
+      onMessage: msg => record(msg.id),
+    }));
+    await nextTurn();
+    const socket = Socket.sockets.at(-1)!;
+    context.run("retired", () => socket.ready());
+    await connected;
+    return socket;
+  }
+  const a = await start("a");
+  const b = await start("b");
+  // A reused socket may emit in an earlier instance's context or a sibling account's.
+  context.run("retired", () => {
+    old.dispatch("MESSAGE_CREATE", message);
+    a.dispatch("MESSAGE_CREATE", message);
+    b.dispatch("MESSAGE_CREATE", { ...message, id: "11", guild_id: undefined, channel_type: 1 });
+    a.close(1006);
+    assert.equal(context.getStore(), "retired");
+  });
+  t.mock.timers.tick(1_300);
+  await nextTurn();
+  const resumed = Socket.sockets.at(-1)!;
+  assert.notEqual(resumed, b);
+  context.run("b", () => {
+    resumed.frame({ op: 10, d: { heartbeat_interval: 60_000 } });
+    resumed.dispatch("MESSAGE_CREATE", { ...message, id: "12" });
+    resumed.dispatch("RESUMED", null);
+    assert.equal(context.getStore(), "b");
+  });
+  assert.deepEqual(retired.messages, []);
+  assert.deepEqual(seen, [
+    "a:ready:a", "b:ready:b", "a:10:a", "b:11:b",
+    "a:fluxer_gateway_disconnected:a", "a:12:a", "a:ready:a",
+  ]);
+});
 
 test("reconnect resumes the identified shard and preserves replayed messages", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

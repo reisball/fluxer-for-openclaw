@@ -1,6 +1,8 @@
+import { failureReason, rejectionReason, tagFailure } from "./failure.ts";
 import { gatewayPresence, type FluxerPresence } from "./presence.ts";
 import type { ChannelMetadata } from "./behavior.ts";
 import { inboundStickers } from "./stickers.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import {
   ChannelType,
@@ -367,7 +369,7 @@ function checkPinStatus(status: number, expected: 200 | 204) {
   if (status === expected) return;
   if (status === 403) throw new TransportError("Fluxer denied the pin action. Check bot permissions and channel restrictions.");
   if (status === 404) throw new TransportError("Fluxer pin channel or message unavailable");
-  if (status === 429) throw new TransportError("fluxer_rate_limited");
+  if (status === 429) throw tagFailure(new TransportError("fluxer_rate_limited"), "rate_limited");
   throw new TransportError("Fluxer pin action unconfirmed");
 }
 
@@ -422,10 +424,11 @@ async function request(url: string, signal: AbortSignal, token?: string, method 
     else await response.body?.cancel();
     return { status: response.status, data: undefined, retryAfter: response.headers.get("Retry-After") };
   } catch (error) {
-    if (signal.aborted) throw new RequestIoError("fluxer_request_aborted");
+    if (signal.aborted) throw tagFailure(new RequestIoError("fluxer_request_aborted"), "aborted");
     // Invalid JSON is a provider response, not a lost connection.
     if (error instanceof SyntaxError) throw new TransportError("fluxer_request_failed");
-    throw new RequestIoError("fluxer_request_failed");
+    const reason = failureReason(error);
+    throw tagFailure(new RequestIoError("fluxer_request_failed"), reason === "unknown" || reason === "type" ? "request_failed" : reason);
   }
 }
 
@@ -438,7 +441,7 @@ function validateConnection(origin: string, token: string) {
   if (!bootstrap || !/^https:\/\/[^/]+\/?$/i.test(origin)) {
     throw new TransportError("fluxer_origin_invalid");
   }
-  if (!validBotToken(token)) throw new TransportError("fluxer_token_invalid");
+  if (!validBotToken(token)) throw tagFailure(new TransportError("fluxer_token_invalid"), "invalid_token");
   return bootstrap;
 }
 
@@ -491,7 +494,7 @@ export async function createTransport({
     const { apiBase, gateway: gatewayUrl, voiceEndpoints } = validatedDiscovery(discovered.data, bootstrap.origin);
     const api = apiBase + "/v1";
     const info = await request(api + "/gateway/bot", startup, token);
-    if (info.status === 401 || info.status === 403) throw new TransportError("fluxer_gateway_auth_failed");
+    if (info.status === 401 || info.status === 403) throw tagFailure(new TransportError("fluxer_gateway_auth_failed"), "authentication");
     const registration = record(info.data);
     const gatewayEndpoint = endpoint(registration?.url, "wss:");
     if (!gatewayEndpoint || gatewayEndpoint.href !== gatewayUrl) {
@@ -559,7 +562,9 @@ export async function createTransport({
       try { onReady(); } catch { report("fluxer_ready_handler_failed"); }
     }
 
-    gateway.on("ready", ({ shardId, data }: { shardId: number; data: unknown }) => {
+    // A pooled socket can emit in another account's or a retired instance's
+    // async context. Capture this account at registration, including on RESUME.
+    gateway.on("ready", AsyncLocalStorage.bind(({ shardId, data }: { shardId: number; data: unknown }) => {
       if (lifetime.signal.aborted) return;
       const payload = record(data);
       const user = wireUser(payload?.user);
@@ -571,11 +576,11 @@ export async function createTransport({
       botId = user.id;
       identified.add(shardId);
       markOnline(shardId);
-    });
-    gateway.on("resumed", (shardId: number) => {
+    }));
+    gateway.on("resumed", AsyncLocalStorage.bind((shardId: number) => {
       if (!lifetime.signal.aborted && identified.has(shardId)) markOnline(shardId);
-    });
-    gateway.on("close", ({ shardId, code }: { shardId: number; code: number }) => {
+    }));
+    gateway.on("close", AsyncLocalStorage.bind(({ shardId, code }: { shardId: number; code: number }) => {
       if (lifetime.signal.aborted) return;
       online.delete(shardId);
       if (!shouldReconnectOnClose(code)) {
@@ -584,11 +589,11 @@ export async function createTransport({
       } else if (startupComplete) {
         report("fluxer_gateway_disconnected");
       }
-    });
-    gateway.on("error", () => {
+    }));
+    gateway.on("error", AsyncLocalStorage.bind(() => {
       if (!lifetime.signal.aborted && startupComplete) report("fluxer_gateway_error");
-    });
-    gateway.on("dispatch", ({ shardId, payload }: { shardId: number; payload: unknown }) => {
+    }));
+    gateway.on("dispatch", AsyncLocalStorage.bind(({ shardId, payload }: { shardId: number; payload: unknown }) => {
       if (lifetime.signal.aborted || !identified.has(shardId)) return;
       const frame = record(payload);
       if (frame?.op !== GatewayOpcodes.Dispatch) return;
@@ -622,7 +627,7 @@ export async function createTransport({
           if (result) void result.catch(reactionFailed);
         } catch { reactionFailed(); }
       }
-    });
+    }));
 
     const [, id] = await Promise.all([gateway.connect(), ready]);
     if (startup.aborted) throw new TransportError("fluxer_startup_aborted");
@@ -637,7 +642,7 @@ export async function createTransport({
     function messageEnvelope(channelId: string, replyToId?: string) {
       requireActive();
       if (!snowflake(channelId) || (replyToId !== undefined && !snowflake(replyToId))) {
-        throw new TransportError("fluxer_message_target_invalid");
+        throw tagFailure(new TransportError("fluxer_message_target_invalid"), "invalid_target");
       }
       return {
         allowed_mentions: { parse: [], replied_user: false },
@@ -645,13 +650,13 @@ export async function createTransport({
       };
     }
     function checkWriteRejection(status: number, message: string) {
-      if (status === 429) throw new SendRejectedError("fluxer_rate_limited");
-      if (status >= 400 && status < 500 && status !== 408) throw new SendRejectedError(message);
+      if (status === 429) throw tagFailure(new SendRejectedError("fluxer_rate_limited"), "rate_limited");
+      if (status >= 400 && status < 500 && status !== 408) throw tagFailure(new SendRejectedError(message), rejectionReason(status));
     }
     function confirmedId(result: Awaited<ReturnType<typeof request>>) {
       checkWriteRejection(result.status, "fluxer_send_unconfirmed");
       const messageId = record(result.data)?.id;
-      if (!snowflake(messageId)) throw new TransportError("fluxer_send_unconfirmed");
+      if (!snowflake(messageId)) throw tagFailure(new TransportError("fluxer_send_unconfirmed"), rejectionReason(result.status));
       return messageId;
     }
     function requireActive() {
@@ -807,13 +812,13 @@ export async function createTransport({
       },
       async openDirectConversation(recipientId, signal) {
         requireActive();
-        if (!directId(recipientId) || recipientId === id) throw new TransportError("fluxer_dm_recipient_invalid");
-        if (signal?.aborted) throw new TransportError("fluxer_request_aborted");
+        if (!directId(recipientId) || recipientId === id) throw tagFailure(new TransportError("fluxer_dm_recipient_invalid"), "invalid_target");
+        if (signal?.aborted) throw tagFailure(new TransportError("fluxer_request_aborted"), "aborted");
         const result = await post(Routes.userMeChannels(), 5_000, oneShotJson({ recipient_id: recipientId }), signal);
-        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+        if (result.status === 429) throw tagFailure(new TransportError("fluxer_rate_limited"), "rate_limited");
         const channel = record(result.data);
         if (result.status !== 200 || !channel || !directId(channel.id) || !matchesDirectPeer(channel, recipientId)) {
-          throw new TransportError("fluxer_dm_open_unconfirmed");
+          throw tagFailure(new TransportError("fluxer_dm_open_unconfirmed"), rejectionReason(result.status));
         }
         return channel.id;
       },
@@ -870,7 +875,7 @@ export async function createTransport({
       },
       async listPins(channelId, { limit, before }, signal) {
         requireActive();
-        if (!providerSnowflake(channelId)) throw new TransportError("fluxer_message_target_invalid");
+        if (!providerSnowflake(channelId)) throw tagFailure(new TransportError("fluxer_message_target_invalid"), "invalid_target");
         const url = new URL(api + Routes.channelPins(channelId));
         if (limit !== undefined) url.searchParams.set("limit", String(limit));
         if (before !== undefined) url.searchParams.set("before", before);
@@ -898,7 +903,7 @@ export async function createTransport({
       },
       async setPinned(channelId, messageId, pinned, signal) {
         requireActive();
-        if (!providerSnowflake(channelId) || !providerSnowflake(messageId)) throw new TransportError("fluxer_message_target_invalid");
+        if (!providerSnowflake(channelId) || !providerSnowflake(messageId)) throw tagFailure(new TransportError("fluxer_message_target_invalid"), "invalid_target");
         const active = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000), ...(signal ? [signal] : [])]);
         active.throwIfAborted();
         const result = await request(api + Routes.channelPinMessage(channelId, messageId), active, token,
@@ -907,7 +912,7 @@ export async function createTransport({
       },
       async readPoll(channelId, messageId, signal) {
         requireActive();
-        if (!snowflake(channelId) || !snowflake(messageId)) throw new TransportError("fluxer_message_target_invalid");
+        if (!snowflake(channelId) || !snowflake(messageId)) throw tagFailure(new TransportError("fluxer_message_target_invalid"), "invalid_target");
         const active = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000), ...(signal ? [signal] : [])]);
         active.throwIfAborted();
         const result = await request(api + Routes.channelMessage(channelId, messageId), active, token);
@@ -952,7 +957,7 @@ export async function createTransport({
         }
         const message = record(result.data);
         const confirmedPoll = record(message?.poll);
-        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+        if (result.status === 429) throw tagFailure(new TransportError("fluxer_rate_limited"), "rate_limited");
         if (result.status < 200 || result.status >= 300 || message?.channel_id !== channelId ||
             record(confirmedPoll?.question)?.text !== poll.question.trim() || !Array.isArray(confirmedPoll?.answers) ||
             confirmedPoll.answers.length !== poll.options.length ||
@@ -968,7 +973,7 @@ export async function createTransport({
       },
       async setOwnReaction(channelId, messageId, emoji, remove, signal) {
         requireActive();
-        if (!providerSnowflake(channelId) || !providerSnowflake(messageId)) throw new TransportError("fluxer_message_target_invalid");
+        if (!providerSnowflake(channelId) || !providerSnowflake(messageId)) throw tagFailure(new TransportError("fluxer_message_target_invalid"), "invalid_target");
         const raw = emoji.replace(/^<a?:(\w+:[0-9]+)>$/, "$1");
         const custom = /^(\w+):([0-9]+)$/.exec(raw);
         if (!raw || [...raw].length > 64 || !(custom ? providerSnowflake(custom[2]) :
@@ -979,12 +984,12 @@ export async function createTransport({
         const result = await request(api + Routes.channelMessageReactionMe(channelId, messageId, raw),
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(3_000), ...(signal ? [signal] : [])]),
           token, remove ? "DELETE" : "PUT");
-        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+        if (result.status === 429) throw tagFailure(new TransportError("fluxer_rate_limited"), "rate_limited");
         if (result.status !== 204) throw new TransportError("fluxer_reaction_unconfirmed");
       },
       async editText(channelId, messageId, text, signal) {
         const envelope = messageEnvelope(channelId);
-        if (!snowflake(messageId)) throw new TransportError("fluxer_message_target_invalid");
+        if (!snowflake(messageId)) throw tagFailure(new TransportError("fluxer_message_target_invalid"), "invalid_target");
         validateText(text);
         const result = await request(api + Routes.channelMessage(channelId, messageId),
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(3_000), ...(signal ? [signal] : [])]),
@@ -997,10 +1002,10 @@ export async function createTransport({
       },
       async deleteMessage(channelId, messageId) {
         requireActive();
-        if (!snowflake(channelId) || !snowflake(messageId)) throw new TransportError("fluxer_message_target_invalid");
+        if (!snowflake(channelId) || !snowflake(messageId)) throw tagFailure(new TransportError("fluxer_message_target_invalid"), "invalid_target");
         const result = await request(api + Routes.channelMessage(channelId, messageId),
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(3_000)]), token, "DELETE");
-        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+        if (result.status === 429) throw tagFailure(new TransportError("fluxer_rate_limited"), "rate_limited");
         if (result.status !== 204) throw new TransportError("fluxer_delete_unconfirmed");
       },
       async sendAttachments(channelId, attachments, caption, replyToId, options) {
@@ -1075,9 +1080,9 @@ export async function createTransport({
       },
       async typing(channelId) {
         requireActive();
-        if (!snowflake(channelId)) throw new TransportError("fluxer_message_target_invalid");
+        if (!snowflake(channelId)) throw tagFailure(new TransportError("fluxer_message_target_invalid"), "invalid_target");
         const result = await post(Routes.channelTyping(channelId), 3_000);
-        if (result.status === 429) throw new TransportError("fluxer_rate_limited");
+        if (result.status === 429) throw tagFailure(new TransportError("fluxer_rate_limited"), "rate_limited");
         if (result.status < 200 || result.status >= 300) throw new TransportError("fluxer_typing_unconfirmed");
       },
       storeAttachments(message, signal) {
@@ -1098,9 +1103,9 @@ export async function createTransport({
     stopNow();
     // Only return events created above; never propagate SDK details.
     if (signal.aborted) throw new TransportError("fluxer_startup_aborted");
-    if (startupTimeout.aborted) throw new TransportError("fluxer_startup_timeout");
+    if (startupTimeout.aborted) throw tagFailure(new TransportError("fluxer_startup_timeout"), "timeout");
     if (error instanceof TransportError) throw error;
-    throw new TransportError("fluxer_startup_failed");
+    throw tagFailure(new TransportError("fluxer_startup_failed"), "startup_failed");
   } finally {
     startup.removeEventListener("abort", abortStartup);
     readyResolve = undefined;
