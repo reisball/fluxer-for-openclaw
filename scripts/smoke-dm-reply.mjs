@@ -135,10 +135,20 @@ async function checkSearch(tool, target, config, p, context) {
   searchAfterTurn = action;
   let beforeResult;
   const prior = globalThis.fetch;
+  let reads = 0;
   let requests = 0;
   globalThis.fetch = async (url, init) => {
     const { pathname, origin: host } = new URL(url);
     assert.equal(host, origin);
+    const messages = "/api/v1/channels/" + target + "/messages";
+    if (init.method === "GET" && (pathname === messages || pathname === messages + "/101")) {
+      reads++;
+      await beforeResult?.();
+      const row = { id: "101", channel_id: target, author: { id: "40" }, content: "untrusted fixture" };
+      if (pathname !== messages) return Response.json(row);
+      assert.equal(new URL(url).search, "?limit=1&before=102");
+      return Response.json([row]);
+    }
     if (pathname === "/api/v1/search/messages") {
       const body = JSON.parse(init.body);
       assert.equal(init.method, "POST");
@@ -163,6 +173,17 @@ async function checkSearch(tool, target, config, p, context) {
     return prior(url, init);
   };
   try {
+    const params = { channelId: target, fluxerReadMode: "history", limit: 1, before: "102" };
+    const read = fields => tool.execute("read-" + target + "-" + reads, { action: "read", channel, ...fields });
+    const page = await read(params);
+    assert.equal(page.details.nextBefore, "101");
+    assert.match(page.details.messages[0].text, /EXTERNAL_UNTRUSTED_CONTENT[\s\S]*untrusted fixture/);
+    const single = await read({ channelId: target, fluxerReadMode: "message", messageId: "101" });
+    assert.equal(single.details.messages[0].messageId, "101");
+    await assert.rejects(read({ ...params, channelId: "23" }));
+    await assert.rejects(read({ ...params, accountId: "beta" }));
+    assert.deepEqual((await action({ action: "read", params, dryRun: true })).details, { dryRun: true });
+    assert.equal(reads, 2);
     const search = id => tool.execute("search-" + target + "-" + id, { action: "search", channel, channelId: id, query: "needle" });
     const result = await search(target);
     assert.equal(result.details.matches[0].excerpt, "needle");
@@ -182,6 +203,10 @@ async function checkSearch(tool, target, config, p, context) {
     if (p.ChatType === "direct") revoked.channels[channel].accounts.alpha.dm.policy = "disabled";
     else revoked.channels[channel].accounts.alpha.access.channelIds = ["23"];
     beforeResult = () => setRuntimeConfigSnapshot(revoked);
+    try {
+      await assert.rejects(action({ action: "read", params }));
+      assert.equal(reads, 3);
+    } finally { setRuntimeConfigSnapshot(config); }
     try {
       await assert.rejects(action(), undefined, "do not return hits after access is revoked");
       assert.equal(requests, 2, "revocation must occur after the search started");

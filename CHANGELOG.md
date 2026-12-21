@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- [Read recent messages or one message by ID](docs/messaging.md#read-messages) in the current community text channel or one-to-one DM. The existing poll lookup remains the default (#295).
+
 ## 0.5.3 — 2026-12-21
 
 ### Added
