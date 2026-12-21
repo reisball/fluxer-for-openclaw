@@ -29,6 +29,8 @@ import { OutboundAttachmentError } from "./outbound-attachment-error.ts";
 import type { OutboundAttachment } from "./outbound-attachments.ts";
 
 export interface FluxerMessage {
+  publicThread?: true;
+  thread?: import("./threads.ts").ThreadIdentity;
   id: string;
   scope?: "direct";
   guildId?: string;
@@ -78,6 +80,8 @@ export type CommunityJoin = {
 };
 
 export interface Transport {
+  inspectThread?(message: FluxerMessage): Promise<import("./threads.ts").ThreadIdentity | undefined>;
+  threadStarter?(message: FluxerMessage, account: import("./channel.ts").Account): Promise<string | undefined>;
   greetingRead?(guildId: string, resource: "guild" | "member" | "channels", signal: AbortSignal): Promise<unknown>;
   voiceHuman?(guildId: string, userId: string, signal: AbortSignal): Promise<boolean | undefined>;
   setPresence(value: FluxerPresence | undefined): void;
@@ -246,7 +250,8 @@ function normalizeMessage(
   if (guildId !== undefined && !snowflake(guildId)) return;
   // A missing guild does not distinguish a one-to-one DM from a group DM
   // or an incomplete event. Use the channel type from the raw dispatch.
-  if (data.channel_type === ChannelType.GroupDM) return;
+  if (data.channel_type === ChannelType.GroupDM || data.channel_type === ChannelType.PrivateThread ||
+      data.channel_type === ChannelType.AnnouncementThread) return;
   const direct = data.channel_type === ChannelType.DM;
   if (direct ? guildId !== undefined : guildId === undefined) return;
   const author = wireUser(data.author);
@@ -299,6 +304,7 @@ function normalizeMessage(
     data.attachments, voiceEndpoints.mediaOrigins, data.channel_id, inboundAttachmentLimits,
   );
   const message: FluxerMessage = {
+    ...(data.channel_type === ChannelType.PublicThread ? { publicThread: true } : {}),
     id: data.id, ...(direct ? { scope: "direct" } : { guildId }), channelId: data.channel_id,
     senderId: author.id, ...(senderName ? { senderName } : {}), senderIsBot: author.bot,
     ...(stickers.length ? { stickers } : {}),
@@ -668,6 +674,13 @@ export async function createTransport({
       }
     }
     // Classify only the channel GET, never a provider write.
+    function threadReader() {
+      const active = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]);
+      return async (path: string) => {
+        const response = await request(api + path, active, token);
+        if (!active.aborted && response.status === 200) return response.data;
+      };
+    }
     async function lookupChannel(channelId: string, signal: AbortSignal | undefined, label: string) {
       const cancelled = () => lifetime.signal.aborted || signal?.aborted === true;
       const unavailable = async (result?: { status: number; retryAfter?: string | null }): Promise<never> => {
@@ -776,10 +789,20 @@ export async function createTransport({
         const channel = record(result.data);
         if (result.status !== 200 || channel?.id !== channelId) return;
         if (channel.type === ChannelType.DM && channel.guild_id == null) return { kind: "direct" };
+        if (channel.type === ChannelType.PublicThread || channel.type === ChannelType.PrivateThread ||
+            channel.type === ChannelType.AnnouncementThread) return;
         if (textOnly && channel.type !== ChannelType.GuildText) return;
         if (channel.type !== ChannelType.DM && channel.type !== ChannelType.GroupDM && snowflake(channel.guild_id)) {
           return { kind: "community", guildId: channel.guild_id };
         }
+      },
+      async inspectThread(message) {
+        const { inspectThread } = await import("./threads.ts");
+        return inspectThread(message, id, threadReader()).catch(() => undefined);
+      },
+      async threadStarter(message, account) {
+        const { readThreadStarter } = await import("./threads.ts");
+        return readThreadStarter(message, account, id, threadReader()).catch(() => undefined);
       },
       async resolveCommunityChannelMetadata(channelId, guildId, classifyText) {
         if (lifetime.signal.aborted || !snowflake(channelId) || !snowflake(guildId)) return;

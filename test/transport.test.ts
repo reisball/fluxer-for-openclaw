@@ -1966,3 +1966,56 @@ test("recovery verifies REST destination, DM participant and native message auth
     assert.equal(await read(), undefined);
   }
 });
+
+test("only public thread events request a thread route, never a parent starter or reply", async t => {
+  const { promise, messages } = setup(t);
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  await promise;
+  for (const channel_type of [0, 10, 11, 12]) {
+    socket.dispatch("MESSAGE_CREATE", { ...message, channel_type, thread: { id: "77" } });
+  }
+  assert.deepEqual(messages.map(x => [x.channelId, x.publicThread]), [["20", undefined], ["20", true]]);
+});
+
+test("thread metadata pins the lifetime, parent and send-in-threads permission", async t => {
+  const viewHistory = 1024n | 65536n;
+  const post = 1n << 38n;
+  let permissions = viewHistory | post;
+  const meta = { archived: false, locked: false, create_timestamp: "2026-10-10T12:00:00Z" };
+  const room = { id: "20", type: 11, guild_id: "30", parent_id: "21", thread_metadata: meta };
+  const parent = { id: "21", type: 0, guild_id: "30", permission_overwrites: [] };
+  const { promise, messages, calls } = setup(t, { onPrivacyRead(url) {
+    const rows: Record<string, unknown> = {
+      "/channels/20": room, "/channels/21": parent,
+      "/guilds/30": { id: "30", owner_id: "60", roles: [{ id: "30", permissions: String(permissions) }] },
+      "/guilds/30/members/@me": { user: { id: "99" }, roles: [] },
+      "/guilds/30/members/40": { user: { id: "40" }, roles: [] },
+    };
+    return Response.json(rows[url.split("/v1")[1]] ?? {});
+  } });
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  const transport = await promise;
+  socket.dispatch("MESSAGE_CREATE", { ...message, channel_type: 11 });
+  const event = messages[0];
+  const inspect = () => transport.inspectThread!(event);
+  const identity = await inspect();
+  assert.deepEqual(identity, { parentId: "21", created: Date.parse(meta.create_timestamp) }, calls.map(x => x.url).join(", "));
+  event.thread = identity;
+  assert.equal(await transport.resolveOutboundChannel("20"), undefined);
+  for (const patch of [{ archived: true }, { locked: true }, { create_timestamp: "2026-10-11T12:00:00Z" }]) {
+    room.thread_metadata = { ...meta, ...patch };
+    assert.equal(await inspect(), undefined);
+  }
+  room.thread_metadata = meta;
+  for (permissions of [viewHistory | 2048n, post | 1024n, post | 65536n]) assert.equal(await inspect(), undefined);
+  permissions = viewHistory | post;
+  parent.guild_id = "31";
+  assert.equal(await inspect(), undefined);
+  parent.guild_id = "30";
+  room.type = 12;
+  assert.equal(await inspect(), undefined);
+});

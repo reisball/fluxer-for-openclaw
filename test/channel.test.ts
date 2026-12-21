@@ -2119,3 +2119,62 @@ test("only host-marked verbose or prefixed compaction notices are absorbed", asy
   await dispatchInbound(ctx, transport, message, () => {});
   assert.deepEqual(sent, [verbose, prefixed]);
 });
+
+test("public thread sessions inherit the parent binding once and reply only to the thread", async t => {
+  mockDeliverySdk(t);
+  const sent: string[] = [];
+  const facts: any[] = [];
+  let existing = false;
+  let sameAgent = true;
+  let created = 100;
+  const transport = {
+    botId: "44", signal: new AbortController().signal, typing: async () => {},
+    inspectThread: async () => ({ parentId: "22", created }),
+    resolveCommunityChannelMetadata: async () => ({ kind: "text" }),
+    threadStarter: async () => "Original question",
+    send: async (target: string) => { sent.push(target); return "99"; },
+  };
+  const ctx = { account, cfg: config, channelRuntime: {
+    routing: { resolveAgentRoute({ peer, parentPeer }: any) {
+      if (peer.id !== "22") assert.deepEqual(parentPeer, { kind: "channel", id: "22" });
+      return { agentId: peer.id === "22" && !sameAgent ? "other" : "example-agent", matchedBy: "binding.peer" };
+    } },
+    text: { chunkText: (x: string) => [x] },
+    inbound: {
+      buildContext: (input: any) => { facts.push(input); return input; },
+      dispatch: async (input: any) => input.delivery.deliver({ text: "answer" }),
+    },
+  } };
+  const run = (channelId: string) => dispatchInbound(ctx, transport as any,
+    { ...message, publicThread: true, channelId }, () => {}, undefined, undefined, undefined,
+    { readConfig: () => config, readSession: async () => existing ? { sessionId: "existing" } : undefined } as any);
+  await run("70");
+  await run("71");
+  const [a, b] = facts;
+  assert.equal(a.route.parentSessionKey, "agent:example-agent:fluxer-for-openclaw:channel:lab-22");
+  assert.notEqual(a.route.routeSessionKey, b.route.routeSessionKey);
+  assert.equal(a.supplemental.thread.starterBody, "Original question");
+  assert.equal(a.conversation.threadId, "70");
+  assert.equal(a.conversation.parentId, "22");
+  existing = true;
+  await run("70");
+  assert.equal(facts[2].route.routeSessionKey, a.route.routeSessionKey);
+  assert.equal(facts[2].route.parentSessionKey, undefined);
+  assert.equal(facts[2].supplemental, undefined);
+  existing = false;
+  sameAgent = false;
+  created++;
+  await run("70");
+  assert.notEqual(facts[3].route.routeSessionKey, a.route.routeSessionKey);
+  assert.equal(facts[3].route.parentSessionKey, undefined);
+  assert.deepEqual(sent, ["70", "71", "70", "70"]);
+  sameAgent = true;
+  transport.inspectThread = async () => ({ parentId: "22", created, cutoff: 98 });
+  await run("70");
+  assert.notEqual(facts[4].route.routeSessionKey, facts[3].route.routeSessionKey);
+  assert.equal(facts[4].route.parentSessionKey, undefined);
+  assert.equal(facts[4].supplemental, undefined);
+  transport.inspectThread = async () => ({ parentId: "80", created });
+  await run("70");
+  assert.equal(facts.length, 5);
+});

@@ -256,7 +256,7 @@ export function mergeBehavior(...scopes: (BehaviorSettings | undefined)[]): Beha
 }
 
 export function behaviorOverrides(config: BehaviorConfig | undefined, target: {
-  direct?: boolean; guildId?: string; channelId: string; metadata?: ChannelMetadata;
+  direct?: boolean; guildId?: string; channelId: string; parentId?: string; metadata?: ChannelMetadata;
 }): Behavior {
   if (target.direct) {
     // A one-to-one DM never participates in community or private text channel rules.
@@ -273,6 +273,7 @@ export function behaviorOverrides(config: BehaviorConfig | undefined, target: {
     community?.behavior,
     kind ? community?.channelTypes?.[kind]?.behavior : undefined,
     target.metadata?.categoryId ? community?.categories?.[target.metadata.categoryId]?.behavior : undefined,
+    target.parentId ? community?.channels?.[target.parentId]?.behavior : undefined,
     community?.channels?.[target.channelId]?.behavior,
   );
 }

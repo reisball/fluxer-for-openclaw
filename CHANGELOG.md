@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- [Public threads](docs/accounts.md#public-threads) under text channels get separate conversations and in-thread replies. OpenClaw can start each conversation from the parent session at first use (#157).
+
 ## 0.5.3 — 2026-12-21
 
 ### Added
