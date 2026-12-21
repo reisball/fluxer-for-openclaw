@@ -2087,3 +2087,35 @@ test("compaction notices stay out of chat without hiding warnings or unmarked te
     assert.equal(cards.length, mode === "off" ? 0 : 1);
   }
 });
+
+test("only host-marked verbose or prefixed compaction notices are absorbed", async t => {
+  mockDeliverySdk(t);
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    if (specifier !== "openclaw/plugin-sdk/reply-payload") return next(specifier, context);
+    return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(`
+      export const stripReplyPayloadResponsePrefix = (payload, text) => text.slice(payload.prefixLength ?? 0);
+      export const isHostNoticePayload = payload => payload.hostNotice === true;`) };
+  } });
+  t.after(() => hooks.deregister());
+  const sent: string[] = [];
+  const transport = {
+    signal: new AbortController().signal, botId: "44", async typing() {},
+    async send(_target: string, text: string) { sent.push(text); return "501"; },
+  } as any;
+  const verbose = "🧹 Auto-compaction complete (count 4).";
+  const prefixed = "[bot] 🧹 Compaction complete";
+  const ctx = { cfg: config, account, channelRuntime: {
+    routing: { resolveAgentRoute: () => ({ agentId: account.agentId, sessionKey: "fixture", matchedBy: "binding.peer" }) },
+    inbound: {
+      buildContext: (facts: unknown) => facts,
+      async dispatch({ delivery }: any) {
+        for (const payload of [{ text: verbose, hostNotice: true }, { text: verbose },
+          { text: prefixed, isCompactionNotice: true, prefixLength: 6 }, { text: prefixed, prefixLength: 6 }]) {
+          await delivery.deliver(payload, { kind: "block" });
+        }
+      },
+    },
+  } };
+  await dispatchInbound(ctx, transport, message, () => {});
+  assert.deepEqual(sent, [verbose, prefixed]);
+});

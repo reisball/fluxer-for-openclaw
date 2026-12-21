@@ -1482,3 +1482,27 @@ test("working cards default to five activity rows and respect explicit limits", 
     await c.close();
   }
 });
+
+test("queued work does not inherit an open compaction or attach a summary to the old answer", async t => {
+  const tick = mockClock(t);
+  const c = fixture({ summary: true });
+  const o = c.options;
+  c.start();
+  o.onCompactionStart();
+  await setImmediate();
+  tick(4000);
+  await o.onQueuedFollowupAdmitted();
+  const before = c.operations.length;
+  o.onCompactionEnd({ completed: true });
+  await setImmediate();
+  assert.equal(c.operations.length, before);
+  o.onCompactionStart();
+  await setImmediate();
+  tick(2000);
+  o.onCompactionEnd({ completed: true });
+  await setImmediate();
+  assert.match(c.operations.at(-1)!.text!, /Compaction complete \(00:02\)/);
+  await o.onQueuedFollowupSettled();
+  await c.close({ id: "77" });
+  assert.equal(c.operations.filter(op => op.method === "RECAP").length, 0);
+});
