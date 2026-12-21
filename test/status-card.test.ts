@@ -1552,6 +1552,57 @@ const waiting = { phase: "end", executionSettled: true, yielded: true, stopReaso
 const finished = { phase: "end", executionSettled: true };
 const started = { phase: "start" };
 
+for (const mode of ["headline", "list"] as const) {
+  for (const clock of [true, false]) {
+    test(`yield: replace only the ${mode} heading across waits (clock=${clock})`, async t => {
+      const tick = mockClock(t);
+      for (const label of [undefined, "🌌 Checking", "auto", false] as const) {
+        const c = watchFixture({ behavior: {
+          streaming: { mode: "progress", progress: { label, labels: label === "auto" ? ["Alpha", "Beta"] : undefined,
+            toolProgress: true, commentary: true } },
+          fluxer: { clock, plan: true, model: true, status: { mode } },
+        } });
+        c.start();
+        c.setModel("host/example");
+        c.options.onItemEvent({ kind: "preamble", itemId: "note", phase: "end", progressText: "Checking files" });
+        c.tool("read", "running");
+        c.options.onPlanUpdate({ steps: [{ step: "Build", status: "in_progress" }] });
+        await setImmediate();
+        tick(2000);
+        await setImmediate();
+        const original = c.operations.at(-1)!.text!;
+        const prefix = "Model: example\n";
+        assert.ok(original.startsWith(prefix), original);
+        const body = original.slice(prefix.length).split("\n\n").slice(clock || label !== false ? 1 : 0).join("\n\n");
+        for (const value of ["Checking files", "Read", "Build"]) assert.ok(body.includes(value), original);
+        const check = (icon: string, state: string, time: string) => {
+          const edit = c.operations.at(-1)!;
+          assert.equal(edit.method, "PATCH");
+          assert.equal(edit.id, "99");
+          assert.equal(edit.text, prefix + icon + (clock ? " " + time + " · " : " ") + state + " background work…\n\n" + body);
+        };
+        c.emit("run-1", waiting);
+        c.end("completed");
+        await c.close();
+        check("⏳", "Waiting for", "00:02");
+        tick(3000);
+        c.emit("next", started, { execSourceRunId: "run-1" });
+        await setImmediate();
+        check("▶️", "Continuing", "00:05");
+        c.emit("next", waiting);
+        await setImmediate();
+        check("⏳", "Waiting for", "00:05");
+        c.emit("last", started, { execSourceRunId: "next" });
+        await setImmediate();
+        check("▶️", "Continuing", "00:05");
+        c.emit("last", finished);
+        await setImmediate();
+        assert.equal(c.operations.at(-1)!.method, "DELETE");
+      }
+    });
+  }
+}
+
 test("yield: retain only the original card, resume by trusted exec ID and clean up once", async () => {
   const c = watchFixture({ summary: true });
   c.start();

@@ -35,7 +35,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   let delegation = "";
   let latest = "";
   let answering = false;
-  let backgroundBody: string | undefined;
+  let backgroundBody: { prefix: string; content: string } | undefined;
   let unconfirmedAnswer: string | undefined;
   let finalized = false;
   let events = Promise.resolve();
@@ -54,6 +54,20 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     const icon = progress.label || progress.labels?.length ? "" : "⏳ ";
     if (progress.label === false) return icon + time + "\n\n" + text;
     return icon + time + " · " + text;
+  }
+
+  // Freeze only confirmed content. The compositor may already have newer
+  // rows pending when the host pauses. Match its seeded title, not a literal
+  // "Working" or the first paragraph (which can be activity with label off).
+  function confirmedBody() {
+    const prefix = lastSent.match(/^Model: [^\n]+\n(?!\n)/u)?.[0] ?? "";
+    let content = lastSent.slice(prefix.length);
+    if (params.clock) content = content.replace(/^(?:⏳ )?(?:\d+:)?\d\d:\d\d(?: · |\n\n)/u, "");
+    const title = list?.title ?? sdk.formatChannelProgressDraftText({
+      entry: { streaming: { mode: "progress", progress } }, seed: target, lines: [],
+    });
+    if (title && content.startsWith(title + "\n\n")) content = content.slice(title.length + 2);
+    return { prefix, content };
   }
 
   const hasActivity = () => !!(latest || delegation || list?.size);
@@ -197,7 +211,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   transport.signal.addEventListener("abort", stop, { once: true });
   return {
     enqueue,
-    async showBackgroundStatus(label: string) {
+    async showBackgroundStatus(icon: string, label: string) {
       // Freeze progress before editing the same confirmed post. A late draft
       // write must not overwrite the notice or race with retirement.
       ended = true;
@@ -206,8 +220,10 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
       events = events.then(async () => {
         await draft.stopForClear();
         if (!messageId || retained || answering || finalized || unavailable()) return;
-        backgroundBody ??= lastSent;
-        const text = clipLiteral(label + "\n\n" + backgroundBody, messageTextLimit);
+        backgroundBody ??= confirmedBody();
+        const time = params.clock ? formatElapsed(performance.now() - startedAt) + " · " : "";
+        const heading = backgroundBody.prefix + icon + " " + time + label;
+        const text = clipLiteral([heading, backgroundBody.content].filter(Boolean).join("\n\n"), messageTextLimit);
         if (text !== lastSent) await transport.editText(target, messageId, text, transport.signal);
         lastSent = text;
         shown = true;
