@@ -1,3 +1,4 @@
+import { failureReason, tagFailure } from "./failure.ts";
 import { openIngressRecovery, type IngressState } from "./ingress-recovery.ts";
 import { callSettings } from "./share-call.ts";
 import { createCommunityGreetings } from "./community-greetings.ts";
@@ -73,6 +74,7 @@ let progressEvents: ProgressEvents | undefined;
 let ingressState: (() => IngressState) | undefined;
 let greetingCompletion: Parameters<typeof createCommunityGreetings>[0]["complete"];
 type AccountRun = {
+  log: ReturnType<typeof createLogger>;
   share?: ActiveShare;
   reactions?: ReturnType<typeof createApprovalReactions>;
   account: Account;
@@ -325,6 +327,20 @@ function voiceHints(account: Account) {
   return hints;
 }
 
+// Keep the original error (including partial-delivery receipts) for Core.
+// Only the closed failure category crosses into the account logger.
+async function observeOperation<T>(ctx: Pick<ChannelMessageActionContext, "cfg" | "accountId">,
+  event: "outbound_send_failed" | "message_action_failed", run: () => Promise<T>) {
+  try {
+    return await run();
+  } catch (error) {
+    try {
+      accountRuns.get(ctx.accountId ?? defaultAccountId(ctx.cfg))?.log("error", event, { reason: failureReason(error) });
+    } catch { /* Logging must not alter delivery semantics. */ }
+    throw error;
+  }
+}
+
 export const plugin = {
   id: channel,
   meta: {
@@ -483,7 +499,7 @@ export const plugin = {
       const setConnected = (connected: boolean) =>
         ctx.setStatus({ ...ctx.getStatus(), accountId, connected });
       let transport: Transport | undefined;
-      const state: AccountRun = { account: ctx.account, ready: false, readinessGeneration: 0, communityTurns: new Map() };
+      const state: AccountRun = { log, account: ctx.account, ready: false, readinessGeneration: 0, communityTurns: new Map() };
       let terminalEventReported = false;
       let finish!: (failure: boolean) => void;
       const finished = new Promise<boolean>((resolve) => { finish = resolve; });
@@ -496,7 +512,7 @@ export const plugin = {
       const startupJoins: CommunityJoin[] = [];
       let greet: ReturnType<typeof createCommunityGreetings> | undefined;
       const onJoin = (member: CommunityJoin) => {
-        if (greet) void greet(member).catch(() => log("warn", "greeting_failed"));
+        if (greet) void greet(member).catch(error => log("warn", "greeting_failed", { reason: failureReason(error) }));
         else if (startupJoins.length < 32) startupJoins.push(member);
         else log("warn", "startup_join_queue_full");
       };
@@ -610,13 +626,14 @@ export const plugin = {
         for (const msg of startupMessages.splice(0)) {
           // The transport isolates live handler errors per message; keep that
           // boundary when replaying messages received before queue creation.
-          try { enqueue(msg); } catch { log("warn", "transport_event_failed"); }
+          try { enqueue(msg); } catch (error) { log("warn", "transport_event_failed", { reason: failureReason(error) }); }
         }
         if (await finished) throw new Error("Fluxer gateway disconnected permanently");
-      } catch {
+      } catch (error) {
         if (!ctx.abortSignal.aborted) {
-          if (!terminalEventReported) log("error", transport ? "channel_runtime_failed" : "channel_start_failed");
-          throw new Error("Fluxer connection failed");
+          if (!terminalEventReported) log("error", transport ? "channel_runtime_failed" : "channel_start_failed", { reason: failureReason(error) });
+          // Do not expose the original exception to the Gateway or its clients.
+          throw tagFailure(new Error("Fluxer connection failed"), failureReason(error));
         }
       } finally {
         startupMessages.length = 0;
@@ -625,8 +642,8 @@ export const plugin = {
         await state.share?.call.leave();
         try {
           await transport?.stop();
-        } catch {
-          log("warn", "channel_stop_failed");
+        } catch (error) {
+          log("warn", "channel_stop_failed", { reason: failureReason(error) });
         } finally {
           accountRuns.delete(accountId);
           setConnected(false);
@@ -655,29 +672,31 @@ export const plugin = {
     // Ordinary sends still belong to the outbound adapter.
     supportsAction: ({ action }: Pick<ChannelMessageActionContext, "action">) => communityActions.some(name => name === action),
     async handleAction(ctx: ChannelMessageActionContext) {
-      const { params } = ctx;
-      if (ctx.action === "search") return searchAction(ctx);
-      if (ctx.action === "set-presence") return presenceAction(ctx);
-      const infoAction = infoActions.find(name => name === ctx.action);
-      if (infoAction) return communityInfoAction(ctx, infoAction);
-      if (ctx.action === "read") return readPollAction(ctx);
-      if (ctx.action === "list-pins" || ctx.action === "pin" || ctx.action === "unpin") return handlePinAction(ctx);
-      if (ctx.action === "poll") return handlePollAction(ctx);
-      const mutation = parseMessageMutation(ctx);
-      const { transport, target, assertConnected } = await resolveOutboundTarget({
-        cfg: ctx.cfg, accountId: ctx.accountId, to: params.target ?? params.to ?? params.channelId, signal: ctx.abortSignal,
-      }, false);
-      assertConnected();
-      ctx.assertDirectAdapterHandoff?.();
-      ctx.abortSignal?.throwIfAborted();
-      if (ctx.dryRun) return jsonResult({ dryRun: true });
-      if (mutation.kind === "sticker") {
-        const messageId = await transport.sendStickers(target, mutation.ids, ctx.abortSignal);
-        return jsonResult({ ok: true, messageId, channelId: target });
-      }
-      const { messageId, emoji, remove } = mutation;
-      await transport.setOwnReaction(target, messageId, emoji, remove, ctx.abortSignal);
-      return jsonResult({ ok: true, messageId, removed: remove });
+      return observeOperation(ctx, "message_action_failed", async () => {
+        const { params } = ctx;
+        if (ctx.action === "search") return searchAction(ctx);
+        if (ctx.action === "set-presence") return presenceAction(ctx);
+        const infoAction = infoActions.find(name => name === ctx.action);
+        if (infoAction) return communityInfoAction(ctx, infoAction);
+        if (ctx.action === "read") return readPollAction(ctx);
+        if (ctx.action === "list-pins" || ctx.action === "pin" || ctx.action === "unpin") return handlePinAction(ctx);
+        if (ctx.action === "poll") return handlePollAction(ctx);
+        const mutation = parseMessageMutation(ctx);
+        const { transport, target, assertConnected } = await resolveOutboundTarget({
+          cfg: ctx.cfg, accountId: ctx.accountId, to: params.target ?? params.to ?? params.channelId, signal: ctx.abortSignal,
+        }, false);
+        assertConnected();
+        ctx.assertDirectAdapterHandoff?.();
+        ctx.abortSignal?.throwIfAborted();
+        if (ctx.dryRun) return jsonResult({ dryRun: true });
+        if (mutation.kind === "sticker") {
+          const messageId = await transport.sendStickers(target, mutation.ids, ctx.abortSignal);
+          return jsonResult({ ok: true, messageId, channelId: target });
+        }
+        const { messageId, emoji, remove } = mutation;
+        await transport.setOwnReaction(target, messageId, emoji, remove, ctx.abortSignal);
+        return jsonResult({ ok: true, messageId, removed: remove });
+      });
     },
     async prepareSendPayload(input: Parameters<PrepareSend>[0]) {
       assertNoDmReplyMarker(input.payload);
@@ -708,9 +727,11 @@ export const plugin = {
     textChunkLimit,
     chunker: chunkFluxerMarkdown,
     pollMaxOptions: 10,
-    sendPoll: sendOutboundPoll,
+    sendPoll: (ctx: Parameters<typeof sendOutboundPoll>[0]) => observeOperation(ctx, "outbound_send_failed", () => sendOutboundPoll(ctx)),
     async sendText(ctx: any) {
-      return sendOutboundText(ctx, await resolveOutboundTarget(ctx));
+      return observeOperation(ctx, "outbound_send_failed", async () => {
+        return sendOutboundText(ctx, await resolveOutboundTarget(ctx));
+      });
     },
     async sendMedia(ctx: any) {
       assertNoDmReplyMarker(ctx.payload);
@@ -719,35 +740,37 @@ export const plugin = {
       });
     },
     async sendPayload(ctx: any) {
-      const payload = ctx.payload;
-      const voice = payload.audioAsVoice === true;
-      const sources = voice ? [] : attachmentSources(payload);
-      const outbound = await resolveOutboundTarget(ctx);
-      if (!voice && !sources.length) {
-        const live = accountRuns.get(ctx.accountId ?? defaultAccountId(ctx.cfg));
-        const prompt = live && live.transport === outbound.transport
-          ? live.reactions?.claim(payload, outbound.target, outbound.verifiedGuildId) : undefined;
-        const sent = await sendOutboundText({ ...ctx, text: payload.text ?? "" }, outbound, prompt?.receipt)
-          .catch(error => { prompt?.failed(); throw error; });
-        void prompt?.bind(sent.messageId).catch(() => { /* Never replay a delivered prompt. */ });
-        return sent;
-      }
-      const { transport, target, outboundAttachmentSettings, voiceMediaLoadTimeoutSeconds, assertConnected, beforeSend } = outbound;
-      const signal = ctx.signal ? AbortSignal.any([ctx.signal, transport.signal]) : transport.signal;
-      const result = (messageId: string) => ({ channel, messageId, chatId: target });
-      const send = {
-        transport, target, replyToId: ctx.replyToId ?? undefined, signal, silent: ctx.silent,
-        textChunks: chunkFluxerMarkdown, continuationReplyToId: outbound.continuationReplyToId,
-        beforeSend,
-        assertSendAuthorized: () => { ctx.assertDirectAdapterHandoff?.(); assertConnected(); },
-        afterSend: (id: string) => ctx.onDeliveryResult?.(result(id)),
-      };
-      const id = voice
-        ? await deliverVoicePayload({
-          ...send, payload, media: await voiceMediaOptions(ctx.cfg, ctx), mediaLoadTimeoutSeconds: voiceMediaLoadTimeoutSeconds,
-        })
-        : await deliverAttachmentPayload({ ...send, sources, text: payload.text, settings: outboundAttachmentSettings, loadMediaOptions: () => attachmentMediaOptions(ctx.cfg, ctx) });
-      return result(id);
+      return observeOperation(ctx, "outbound_send_failed", async () => {
+        const payload = ctx.payload;
+        const voice = payload.audioAsVoice === true;
+        const sources = voice ? [] : attachmentSources(payload);
+        const outbound = await resolveOutboundTarget(ctx);
+        if (!voice && !sources.length) {
+          const live = accountRuns.get(ctx.accountId ?? defaultAccountId(ctx.cfg));
+          const prompt = live && live.transport === outbound.transport
+            ? live.reactions?.claim(payload, outbound.target, outbound.verifiedGuildId) : undefined;
+          const sent = await sendOutboundText({ ...ctx, text: payload.text ?? "" }, outbound, prompt?.receipt)
+            .catch(error => { prompt?.failed(); throw error; });
+          void prompt?.bind(sent.messageId).catch(() => { /* Never replay a delivered prompt. */ });
+          return sent;
+        }
+        const { transport, target, outboundAttachmentSettings, voiceMediaLoadTimeoutSeconds, assertConnected, beforeSend } = outbound;
+        const signal = ctx.signal ? AbortSignal.any([ctx.signal, transport.signal]) : transport.signal;
+        const result = (messageId: string) => ({ channel, messageId, chatId: target });
+        const send = {
+          transport, target, replyToId: ctx.replyToId ?? undefined, signal, silent: ctx.silent,
+          textChunks: chunkFluxerMarkdown, continuationReplyToId: outbound.continuationReplyToId,
+          beforeSend,
+          assertSendAuthorized: () => { ctx.assertDirectAdapterHandoff?.(); assertConnected(); },
+          afterSend: (id: string) => ctx.onDeliveryResult?.(result(id)),
+        };
+        const id = voice
+          ? await deliverVoicePayload({
+            ...send, payload, media: await voiceMediaOptions(ctx.cfg, ctx), mediaLoadTimeoutSeconds: voiceMediaLoadTimeoutSeconds,
+          })
+          : await deliverAttachmentPayload({ ...send, sources, text: payload.text, settings: outboundAttachmentSettings, loadMediaOptions: () => attachmentMediaOptions(ctx.cfg, ctx) });
+        return result(id);
+      });
     },
   },
 };

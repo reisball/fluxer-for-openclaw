@@ -9,6 +9,7 @@
 
 ### Changed
 
+- [Failure diagnostics](docs/diagnostics.md#trace-a-missing-reply) distinguish more OpenClaw, Fluxer and plugin errors, including nested causes. If an early handoff fails, the bot can notify you in the original conversation without repeating the request. Check the result before repeating any action (#354).
 - [Reaction menus](docs/commands.md#reaction-menus) now open by default for authorized users who send `/model`, `/think`, `/reasoning` or `/verbose` without arguments in community channels and one-to-one DMs. Explicit settings still apply. Set `behavior.reactionMenus.enabled` to `false` to keep text-only commands (#352).
 - [OpenClaw change requests](docs/approvals.md#which-requests-support-reactions) show the agent and deadline together, quote the full description and list reaction choices side by side. Reply with the command **or** react, not both (#350).
 - [Working cards](docs/live-status-cards.md) show context compaction progress and completion instead of separate routine notices. With cards off, routine notices stay hidden; warnings still come through. The default activity limit is now five rows. Explicit limits are unchanged (#332).
@@ -25,6 +26,7 @@ No configuration migration is required from 0.5.2. Existing OpenClaw sessions ma
 
 ### Known Issues
 
+- **Missing DM replies after reload:** A bot may appear connected but not answer DMs after a plugin reload. Observed with 0.5.2 on OpenClaw 2026.12.16; the cause remains under investigation. [#355](https://github.com/reisball/fluxer-for-openclaw/issues/355)
 - **Approval notifications:** On OpenClaw 2026.12.17, an expired exec approval can also appear as denied. This does not mean someone rejected it. [#335](https://github.com/reisball/fluxer-for-openclaw/issues/335)
 - **Background progress:** If OpenClaw does not identify the original run when a plugin returns a result, the progress card can still show “Waiting”. Check the final reply instead. [#347](https://github.com/reisball/fluxer-for-openclaw/issues/347)
 

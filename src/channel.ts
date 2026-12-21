@@ -1,9 +1,10 @@
+import { failureReason, failureSource, type FailureReason } from "./failure.ts";
 import { bindingDigest, plainText, resolveRecovery, type IngressRecovery } from "./ingress-recovery.ts";
 import type { VoiceCallConfig } from "./share-tool.ts";
 import { interruptionSettings, SpeechDecision } from "./live-floor.ts";
 import { liveWav } from "./live-output.ts";
 import { leaveNotice } from "./leave-notice.ts";
-import { InboundDiagnostic, failureReason, type FailureFields, type FailureReason } from "./inbound-diagnostics.ts";
+import { InboundDiagnostic, type FailureFields } from "./inbound-diagnostics.ts";
 import { createDeliveryObservations } from "./delivery-observations.ts";
 import { prepareMessageReactions } from "./message-reactions.ts";
 import type { createQuestionReactions } from "./question-reactions.ts";
@@ -447,9 +448,11 @@ export function configurationError(account: Account) {
 export function createLogger(ctx: any) {
   return (level: typeof levels[number], event: string, details?: { correlation?: string; elapsedMs?: number } & Partial<FailureFields>) => {
     if (levels.indexOf(level) < levels.indexOf(ctx.account.logLevel)) return;
+    const reason = event === "inbound_config_changed" ? "config_changed" : details?.reason;
     const line = JSON.stringify({ timestamp: new Date().toISOString(), level, service: channel, ...(details?.correlation
       ? { correlation: details.correlation, elapsedMs: details.elapsedMs } : { accountId: ctx.account.accountId }),
-      inputKind: details?.inputKind, stage: details?.stage, reason: details?.reason, event });
+      inputKind: details?.inputKind, stage: details?.stage, reason,
+      source: reason && failureSource(reason), event });
     ctx.log?.[level]?.(line);
   };
 }
@@ -917,8 +920,8 @@ export function createInboundQueue(
   }, log, { mode: "dispatch", onQueued(slot) {
     if (!recovery || !slot.message) return;
     // Serialize writes in admission order but never wait for an agent turn.
-    slot.admission = admissions.then(() => admit(slot, recovery)).catch(() => {
-      if (!transport.signal.aborted) log("warn", "ingress_admission_failed");
+    slot.admission = admissions.then(() => admit(slot, recovery)).catch(error => {
+      if (!transport.signal.aborted) log("warn", "ingress_admission_failed", { reason: failureReason(error) });
       return "skip" as const;
     });
     admissions = slot.admission.then(() => {});
@@ -958,8 +961,8 @@ export function createInboundQueue(
       const mode = trigger.behavior?.replyToMode ?? current.account.replyToMode;
       await transport.send(message.channelId, "Stop requested.", mode === "off" ? undefined : message.id,
         { signal: transport.signal });
-    } catch {
-      if (!transport.signal.aborted) log("warn", "stop_acknowledgment_failed");
+    } catch (error) {
+      if (!transport.signal.aborted) log("warn", "stop_acknowledgment_failed", { reason: failureReason(error) });
     }
   }
   const stop = createQueue(transport.signal, async ({ message, target }: {
@@ -986,7 +989,7 @@ export function createInboundQueue(
         message.referencedAuthorId === transport.botId && !/^[/!]/.test(body)) {
       const answer = commands?.questions?.reply(message, body);
       if (answer) {
-        void answer.catch(() => log("warn", "question_answer_failed"));
+        void answer.catch(error => log("warn", "question_answer_failed", { reason: failureReason(error) }));
         return "queued";
       }
     }
@@ -1234,8 +1237,8 @@ async function dispatchInboundTurn(
   if (limitViolation) {
     try {
       await transport.send(message.channelId, attachmentLimitNotice(limitViolation, account.inboundAttachmentLimits), anchor, { signal: abortSignal });
-    } catch {
-      if (!abortSignal.aborted) log("warn", "inbound_attachment_limit_notice_failed");
+    } catch (error) {
+      if (!abortSignal.aborted) log("warn", "inbound_attachment_limit_notice_failed", { reason: failureReason(error) });
     }
     return;
   }
@@ -1372,8 +1375,8 @@ async function dispatchInboundTurn(
         // One deterministic notice, not an instruction for the agent to echo.
         try {
           await transport.send(message.channelId, attachmentFailureNotice(failures), anchor, { signal: abortSignal });
-        } catch {
-          if (!abortSignal.aborted) log("warn", "inbound_attachment_notice_failed");
+        } catch (error) {
+          if (!abortSignal.aborted) log("warn", "inbound_attachment_notice_failed", { reason: failureReason(error) });
         }
       }
     }
@@ -1555,6 +1558,7 @@ async function dispatchInboundTurn(
     // notice, a preview, a hook event or another source in a collected batch.
     const finalPosts = trace ? new WeakMap<object, string[]>() : undefined;
     let confirmedAnswer = false;
+    let handoffPending = false;
     let finalStarted = false;
     let failedWithoutReply = false;
     let allowWait = false;
@@ -1571,8 +1575,30 @@ async function dispatchInboundTurn(
         await transport.send(message.channelId,
           "The session queue was full and this message was dropped. Please send it again after the current response finishes.",
           anchor, { signal: abortSignal, singleAttempt: true });
-      } catch {
-        if (!abortSignal.aborted) log("warn", "followup_notice_failed");
+      } catch (error) {
+        if (!abortSignal.aborted) log("warn", "followup_notice_failed", { reason: failureReason(error) });
+      }
+    }
+    // A failed handoff is not proof that the action never ran. Only report
+    // early rejections, never replay a turn or compete with a delivery.
+    async function reportHandoffFailure() {
+      if (!handoffPending || live || expected || message.senderIsBot || message.voiceMessage ||
+          message.inboundAttachments || message.stickers?.length || hasConfirmedPost || finalStarted ||
+          deliveryError || isApprovalDecision(message, cfg, trigger.body)) return;
+      try {
+        if (nativeStopAtHandoff() || !await admissionCurrent()) return;
+        if (peer.kind === "channel") {
+          const current = await resolveInboundRoute(ctx, peer, message, log);
+          if (!current || !sameRoute(current, route) ||
+              !await resolveInboundTrigger(message, lifecycle?.baseAccount ?? account, transport, { log, diagnostic, handoff: true })) return;
+        }
+        if (abortSignal.aborted || !handoffPending) return;
+        assertCommandCurrent();
+        await transport.send(message.channelId,
+          "I couldn’t confirm that your message was processed. Check the result before repeating any action. If this continues, contact the bot administrator.",
+          replyPlan ? replyPlan.peek() : anchor, { signal: AbortSignal.any([abortSignal, AbortSignal.timeout(5000)]), singleAttempt: true });
+      } catch (error) {
+        if (!abortSignal.aborted) log("warn", "dispatch_notice_failed", diagnostic.fields(failureReason(error), "delivery"));
       }
     }
     let unwatch: (() => void) | undefined;
@@ -1588,18 +1614,19 @@ async function dispatchInboundTurn(
       }
       reactions = startReactions?.(card?.options);
       diagnostic.stage = "dispatch";
-      const dispatch = () => runtime.inbound.dispatch({
+      const dispatchToHost = () => runtime.inbound.dispatch({
         // Native authorization must see the same snapshot used to prepare the sender.
         cfg: sender.cfg, channel, accountId, route: { agentId: route.agentId, sessionKey: route.sessionKey }, ctxPayload,
         // Core checks authority both before recording and again before dispatch.
         // Once recorded, the session may reference these files even if dispatch fails.
-        afterRecord: () => releaseStoredAttachments(stored),
+        afterRecord: () => { handoffPending = false; releaseStoredAttachments(stored); },
         delivery: {
           durable: false,
           // Core owns canonical sent hooks for direct chat delivery. Routed
           // sends already emit their own events; live playout isn't a post.
           ...(!live && { observeMessageSent: true }),
           deliver: async (payload: ReplyPayload, info?: { kind: string; adoptProgressDraft?: AdoptDraft }) => {
+            handoffPending = false;
             if (abortSignal.aborted) return { visibleReplySent: false };
             if (payload.text?.includes("🧹") && await routineCompactionNotice(payload)) return { visibleReplySent: false };
             if (info?.kind === "final") finalStarted = true;
@@ -1770,8 +1797,8 @@ async function dispatchInboundTurn(
                     try {
                       const id = await transport.send(message.channelId, notice, anchor, { signal: abortSignal });
                       recordConfirmed(id, anchor, notice);
-                    } catch {
-                      if (!abortSignal.aborted) log("warn", "outbound_attachment_notice_failed");
+                    } catch (error) {
+                      if (!abortSignal.aborted) log("warn", "outbound_attachment_notice_failed", { reason: failureReason(error) });
                     }
                   }
                   // A notice is the visible part of a failed delivery, not a
@@ -1798,8 +1825,8 @@ async function dispatchInboundTurn(
                   const id = await transport.send(message.channelId, notice, postReplyToId,
                     { signal: abortSignal, singleAttempt: true });
                   recordConfirmed(id, postReplyToId, notice);
-                } catch {
-                  if (!abortSignal.aborted) log("warn", "live_speech_notice_failed");
+                } catch (error) {
+                  if (!abortSignal.aborted) log("warn", "live_speech_notice_failed", { reason: failureReason(error) });
                 }
               }
               throw results.length ? sdk!.createChannelPartialDeliveryError(error, accepted()) : error;
@@ -1891,6 +1918,10 @@ async function dispatchInboundTurn(
         },
         record: { onRecordError: () => log("warn", "session_record_failed") },
       });
+      const dispatch = () => {
+        handoffPending = true;
+        return dispatchToHost();
+      };
       const turn = !suppress && /^\/leave$/i.test(trigger.body) ? await leaveNotice.run({
         accountId, sessionKey: route.sessionKey,
         async start(text) {
@@ -1909,6 +1940,7 @@ async function dispatchInboundTurn(
           };
         },
       }, dispatch) : await dispatch();
+      handoffPending = false;
       canReportEviction = !message.senderIsBot;
       // Some runtimes complete without a record callback.
       releaseStoredAttachments(stored);
@@ -1960,6 +1992,7 @@ async function dispatchInboundTurn(
       trace?.(abortSignal.aborted ? "info" : "error", abortSignal.aborted ? "dispatch_cancelled" :
         changed ? "inbound_config_changed" : "dispatch_failed",
         abortSignal.aborted || changed ? undefined : diagnostic.fields(failureReason(error)));
+      if (!changed && !abortSignal.aborted && failureReason(error) !== "aborted") await reportHandoffFailure();
       // Approvals use their own queue without installing a stop target.
       if (trace && changed) error.reported = true;
       if (!turnStop?.signal.aborted || !cancelled) {

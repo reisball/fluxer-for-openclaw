@@ -26,6 +26,17 @@ Look for `inbound_dispatch_failed` in the Gateway log. You do not need to turn o
 - `stage` identifies where the failure surfaced. Check access and bindings for `admission`, `routing`, `sender` or `command`. The `stop` stage identifies stop-queue failures. Check media handling for `voice_input`, `voice_download`, `voice_transcription` or `attachments`. Later steps include `context`, `preparation`, `dispatch`, `delivery` and `cleanup`.
 - `reason` is a category, not the underlying exception. For example, `timeout` or `network` can help narrow the search. An unrecognized error is `unknown`. The plugin does not include message content, transcripts, platform IDs, paths, URLs or raw error text in these fields.
 
+When available, `source` identifies the component associated with the error category, not necessarily the root cause. The same categories apply to delivery tracing and errors such as `outbound_send_failed` and `message_action_failed`. The plugin checks the exception and up to four nested causes. Unknown names, codes and free-form error messages are not logged.
+
+| Source | Example reasons | What to check |
+| --- | --- | --- |
+| `openclaw` | `plugin_unavailable`, `inventory_retired`, `database_reference_released` | Check Gateway lifecycle events and the session around the failure. See [missing DM replies after reload](known-issues.md#missing-dm-replies-after-a-plugin-reload). |
+| `fluxer` | `authentication`, `forbidden`, `not_found`, `too_large`, `rate_limited`, `service_error` | Check credentials, destination, permissions or instance limits. For rate limits, wait before retrying. |
+| `plugin` | `invalid_target`, `invalid_token`, `config_changed` | Check the account and destination configuration. |
+| `transport` | `unconfirmed`, `request_failed`, `startup_failed` | Check connectivity and actual delivery before resending. |
+
+For an early failed handoff of a human text message, the bot can post one short notice in the same channel or DM after checking access again. The notice does **not** mean an action failed or is safe to repeat. The bot does not retry the original request. It skips this notice after recording or delivery starts, on cancellation, for approvals, and when it cannot confirm access. A notice failure is logged separately as `dispatch_notice_failed`.
+
 An `inbound_channel_metadata_unavailable` warning means a queued message depended on a category or channel-type exception to the mention rule. Fluxer could not confirm the exception at dequeue (`routing`) or before dispatch (`preparation`), so it did not forward the message to OpenClaw. Check the channel and role lookup permissions or resend with an explicit mention.
 
 With tracing off, `inbound_voice_unavailable` is a warning. A missing or unusable recording can produce `unavailable`, a missing or blank transcript produces `empty`, and `busy` means a previous transcription is still running. A separate `reply_delivery_failed` can mean the failure notice itself could not be sent. With tracing on, look for the specific voice event or `dispatch_failed` instead. For example, `voice_admission_failed` indicates that the access recheck after download failed. A failure is not proof that no reply was posted.
