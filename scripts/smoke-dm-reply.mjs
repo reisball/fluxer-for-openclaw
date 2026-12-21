@@ -123,7 +123,17 @@ globalThis.WebSocket = class extends EventEmitter {
 };
 
 // Exercise native search discovery and delegation inside an admitted turn.
-async function checkSearch(tool, target) {
+let searchAfterTurn;
+let finishDelayedSearch;
+async function checkSearch(tool, target, config, p, context) {
+  const toolContext = { ...context, currentChatType: p.ChatType };
+  const action = (fields = {}) => plugin.actions.handleAction({
+    action: "search", channel, cfg: config, accountId: p.AccountId, agentId: "fixture",
+    requesterSenderId: p.SenderId, requesterAccountId: p.AccountId, toolContext,
+    params: { channelId: target, query: "needle" }, ...fields,
+  });
+  searchAfterTurn = action;
+  let beforeResult;
   const prior = globalThis.fetch;
   let requests = 0;
   globalThis.fetch = async (url, init) => {
@@ -137,6 +147,7 @@ async function checkSearch(tool, target) {
       assert.equal(body.context_guild_id, undefined);
       assert.equal(body.content, "needle");
       requests++;
+      await beforeResult?.();
       return Response.json({ page: 1, hits_per_page: 5, messages: [{ id: "101", channel_id: target, content: "needle" }] });
     }
     if (pathname === "/api/v1/users/@me") return Response.json({ id: "90", bot: true });
@@ -159,7 +170,36 @@ async function checkSearch(tool, target) {
     await assert.rejects(tool.execute("search-wrong-account-" + target, {
       action: "search", channel, channelId: target, accountId: "beta", query: "needle",
     }));
-    assert.equal(requests, 1);
+    assert.deepEqual((await action({ dryRun: true })).details, { dryRun: true });
+    for (const change of [
+      { requesterSenderId: "41" }, { agentId: "other" }, { requesterAccountId: "beta" },
+      { toolContext: undefined },
+      ...[{ currentMessageId: "999" }, { currentMessageId: undefined }, { currentThreadTs: "10" },
+        { currentMessagingTarget: channel + ":23" }].map(patch => ({ toolContext: { ...toolContext, ...patch } })),
+    ]) await assert.rejects(action(change));
+    assert.equal(requests, 1, "denied and dry-run probes must never issue a search");
+    const revoked = structuredClone(config);
+    if (p.ChatType === "direct") revoked.channels[channel].accounts.alpha.dm.policy = "disabled";
+    else revoked.channels[channel].accounts.alpha.access.channelIds = ["23"];
+    beforeResult = () => setRuntimeConfigSnapshot(revoked);
+    try {
+      await assert.rejects(action(), undefined, "do not return hits after access is revoked");
+      assert.equal(requests, 2, "revocation must occur after the search started");
+      await assert.rejects(action());
+      assert.equal(requests, 2);
+    } finally { setRuntimeConfigSnapshot(config); }
+
+    // Hold a valid response until the original human turn no longer exists.
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    beforeResult = () => { started.resolve(); return release.promise; };
+    const delayed = action();
+    await Promise.race([started.promise, delayed.then(() => assert.fail("search must start"))]);
+    finishDelayedSearch = async () => {
+      release.resolve();
+      await assert.rejects(delayed);
+      assert.equal(requests, 3);
+    };
   } finally { globalThis.fetch = prior; }
 }
 
@@ -396,7 +436,7 @@ async function checkDm(input, options) {
   outsideTurn = nativeSend;
 
   try {
-    await checkSearch(message, "22");
+    await checkSearch(message, "22", cfg, p, toolContext);
     let count = posts.length;
     const nativeText = await message.execute("fixture-message-dm-text", { ...send, message: "Tool DM reply", replyTo: "101" });
     assert.deepEqual(postsSince(count), [["alpha", "22", "Tool DM reply", "101"]]);
@@ -617,6 +657,8 @@ try {
       ["alpha", "22", "Explicit final", undefined]]);
   }
   let count = posts.length;
+  await assert.rejects(searchAfterTurn(), /requires an authorized current conversation/);
+  await finishDelayedSearch();
   await outsideTurn({ message: "Same-session follow-up" });
   assert.deepEqual(postsSince(count), [["alpha", "22", "Same-session follow-up", undefined]]);
   count = posts.length;
@@ -870,6 +912,9 @@ const botRun = start("beta", botCfg, async ({ ctxPayload: p }, options) => {
   assert.equal(p.CommandInterpretationSuppressed, true);
   assert.equal(p.ReplyToMode, "all", "account DM override wins over shared off");
   const toolContext = { ...buildThreadingToolContext({ config: botCfg, sessionCtx: p }), currentChatType: p.ChatType };
+  await assert.rejects(plugin.actions.handleAction({ action: "search", channel, cfg: botCfg, accountId: "beta",
+    agentId: "fixture", requesterAccountId: "beta", requesterSenderId: p.SenderId, toolContext,
+    params: { channelId: "22", query: "needle" } }), /requires an authorized current conversation/);
   botProof = await plugin.actions.prepareSendPayload({ ctx: { cfg: botCfg, channel, accountId: "beta",
     agentId: "fixture", requesterAccountId: "beta", requesterSenderId: p.SenderId, sessionKey: p.SessionKey,
     toolContext }, to: botTarget.to, payload: { text: "Scoped bot reply" } });
@@ -1072,7 +1117,7 @@ for (const [index, [base, override]] of [
           replyToMode: context.replyToMode, hasRepliedRef: context.hasRepliedRef,
           currentChatType: p.ChatType, requesterSenderId: p.SenderId, messageActionTurnCapability: token,
         }).find(tool => tool.name === "message");
-        if (anchor === id && index === 0) await checkSearch(tool, "20");
+        if (anchor === id && index === 0) await checkSearch(tool, "20", config, p, context);
         const send = (message, replyTo) => tool.execute(runId + message, {
           action: "send", message, ...(replyTo && { replyTo }),
         });
@@ -1100,6 +1145,10 @@ for (const [index, [base, override]] of [
       author: { id: "40" }, content: "Hello in channel", mentions: [],
     } });
     await waitFor(() => done);
+    if (index === 0) {
+      await assert.rejects(searchAfterTurn(), /requires an authorized community text channel/);
+      await finishDelayedSearch();
+    }
     assert.deepEqual(unexpected, []);
   } finally {
     run.abort.abort();
