@@ -1889,7 +1889,18 @@ async function dispatchInboundTurn(
               } else {
                 const questionTurn = questions && await prepareQuestionTurn();
                 if (questionTurn) {
-                  await questions.deliver(payload, questionTurn, async text => {
+                  // These receipts belong to this ask_user delivery only. The
+                  // final part anchors replies; all confirmed parts are prompts.
+                  await questions.deliver(payload, {
+                    ...questionTurn,
+                    onAnswered() {
+                      for (const id of new Set(results.map(part => part.messageId))) {
+                        if (isId(id) && !transport.signal.aborted) {
+                          void transport.deleteMessage(message.channelId, id).catch(() => log("warn", "question_cleanup_failed"));
+                        }
+                      }
+                    },
+                  }, async text => {
                     await sendPlainText(text);
                     return results.at(-1)?.messageId;
                   });
