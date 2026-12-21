@@ -251,7 +251,10 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
           (turn && (turn.senderIsBot || proof.approvalExpiresAt != null) && active.get(turn.anchor) !== turn) ||
           (!turn && activeFor(target))) throw dmSendDenied();
     };
-    return policyGuard(config, proof, assertProof, resolve);
+    return {
+      ...policyGuard(config, proof, assertProof, resolve),
+      continuationReplyToId: proof.linkAll && replyToId ? () => proof.queuedAnchor : undefined,
+    };
   }
 
   // A read needs an active human turn, never an established contact or send grant.
@@ -275,7 +278,6 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     }
     return {
       senderId, established: !turn, assertCurrent,
-      continuationReplyToId: proof.linkAll && replyToId ? () => proof.queuedAnchor : undefined,
       async checkPolicy() {
         checked = undefined;
         assertProof();

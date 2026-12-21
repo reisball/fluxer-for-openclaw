@@ -496,6 +496,30 @@ test("native Fluxer text approvals", {
     abort.abort();
   });
 
+  await t.test("queued DM continuation links are send-only and require the implicit source", async () => {
+    const { createDmReplyAuthority } = await import("../src/dm-reply-authority.ts");
+    const replies = createDmReplyAuthority(account, new AbortController().signal, resolveStableChannelMessageIngress,
+      { remember() {}, participant: () => "33" }, () => assert.fail());
+    const source = { target: "77", senderId: "33", agentId: "fixture", anchor: "101", sessionKey };
+    for (const linkAll of [true, false]) {
+      const queued = replies.prepareQueued({ ...source, linkAll }, { text: "Queued reply" });
+      const final = await replies.prepareFinal(cfg, source.target, sessionKey, queued);
+      assert.ok(final);
+      assert.throws(() => replies.resolveSend(cfg, "77", "102", final, true));
+      assert.throws(() => replies.resolveSend(cfg, "77", "101", final, false));
+      const send = replies.resolveSend(cfg, "77", "101", final, true)!;
+      await send.checkPolicy();
+      send.assertCurrent();
+      assert.equal(send.continuationReplyToId?.(), linkAll ? "101" : undefined);
+      assert.equal(replies.resolveSend(cfg, "77", undefined, final, true)?.continuationReplyToId, undefined);
+    }
+    const end = replies.beginTurn({ ...source, senderIsBot: false, requesterId: "33" })!;
+    const search = replies.searchGuard(cfg, "77", "101", "33", "fixture")!;
+    assert.ok(search);
+    assert.equal("continuationReplyToId" in search, false);
+    end();
+  });
+
   await t.test("only the current DM turn can receive its own forwarded exec prompt", async () => {
     const { createDmReplyAuthority } = await import("../src/dm-reply-authority.ts");
     const { fluxerApprovals } = await import("../src/approvals.ts");
