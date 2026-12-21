@@ -36,7 +36,7 @@ type Proof = Pick<Turn, "target" | "senderId" | "agentId" | "sessionKey"> & {
   replyToId?: string;
   expiresAt: number;
 };
-export const systemExpiryNotice = "⏱️ The approval window expired. Check OpenClaw for the outcome before retrying.";
+export const systemExpiryNotice = "⏱️ OpenClaw change expired. Check OpenClaw before retrying.";
 const proofKey = "fluxerCurrentDmReply";
 const proofLifetimeMs = 15 * 60_000;
 const maxProofs = 256;
