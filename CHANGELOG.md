@@ -9,6 +9,7 @@
 
 ### Changed
 
+- [OpenClaw change requests](docs/approvals.md#which-requests-support-reactions) show the agent and deadline together, quote the full description and list reaction choices side by side. Reply with the command **or** react, not both (#350).
 - [Working cards](docs/live-status-cards.md) show context compaction progress and completion instead of separate routine notices. With cards off, routine notices stay hidden; warnings still come through. The default activity limit is now five rows. Explicit limits are unchanged (#332).
 - Summaries can show tool counts and the number and total duration of completed compactions independently. Both fields default to on. For elapsed time alone, set `behavior.statusCard.summary.showTools` and `behavior.statusCard.summary.showCompaction` to `false` and leave the summary enabled (#332).
 - In `progress` mode, an existing card can stay visible while OpenClaw waits for background work. A matching execution can resume the same card for up to 15 minutes from the original pause. This requires OpenClaw 2026.12.12 or newer (starting with beta.1) and a trusted source run ID. Callbacks without that ID cannot take over the card (#345).
