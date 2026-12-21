@@ -447,7 +447,7 @@ function validateConnection(origin: string, token: string) {
 export function createStatusReader(origin: string, token: string) {
   const bootstrap = validateConnection(origin, token);
   let api: string | undefined;
-  return async (path: string, signal: AbortSignal) => {
+  return async (path: string, signal: AbortSignal, search?: object) => {
     signal.throwIfAborted();
     if (!api) {
       const discovery = await request(bootstrap.origin + INSTANCE_DISCOVERY_PATH, signal);
@@ -455,7 +455,8 @@ export function createStatusReader(origin: string, token: string) {
       api = validatedDiscovery(discovery.data, bootstrap.origin).apiBase + "/v1";
       signal.throwIfAborted();
     }
-    return request(api + path, signal, token);
+    if (search && path !== Routes.searchMessages()) throw new TransportError("fluxer_request_failed");
+    return request(api + path, signal, token, search ? "POST" : "GET", search);
   };
 }
 

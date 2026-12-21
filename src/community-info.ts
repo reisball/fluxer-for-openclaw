@@ -8,7 +8,7 @@ import { createStatusReader, record } from "./transport.ts";
 type Row = Record<string, unknown>;
 type Access = ReturnType<NonNullable<ReturnType<typeof channelPermissions>>>;
 type Request = {
-  action: "channel-info" | "channel-list" | "member-info" | "role-info" | "permissions";
+  action: "channel-info" | "channel-list" | "member-info" | "role-info" | "permissions" | "history-access";
   account: Account;
   botId: string;
   channelId: string;
@@ -142,6 +142,11 @@ export async function readCommunityInfo(request: Request): Promise<object> {
   const access = botAccess?.(room);
   if (senderId !== undefined && !requesterAccess?.(room)?.permissions.has(PermissionFlags.ViewChannel)) unavailable();
   if (access && !access.permissions.has(PermissionFlags.ViewChannel)) unavailable();
+  if (action === "history-access") {
+    const required = PermissionFlags.ViewChannel | PermissionFlags.ReadMessageHistory;
+    if (!senderId || !access?.permissions.has(required) || !requesterAccess?.(room)?.permissions.has(required)) unavailable();
+    return { allowed: true };
+  }
   if (action === "permissions") return { guildId, channelId, ...permissionInfo(access, guild.disabled_operations) };
   if (!access) unavailable();
 

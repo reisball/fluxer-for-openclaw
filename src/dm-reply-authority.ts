@@ -241,7 +241,7 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
       if (activeFor(target) || established.participant(target)) throw dmSendDenied();
       return;
     }
-    const { turn, senderId } = proof;
+    const { turn } = proof;
     const assertProof = () => {
       if (signal.aborted || proofs.get(key as string) !== proof || performance.now() >= proof.expiresAt ||
           target !== proof.target ||
@@ -251,6 +251,21 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
           (turn && (turn.senderIsBot || proof.approvalExpiresAt != null) && active.get(turn.anchor) !== turn) ||
           (!turn && activeFor(target))) throw dmSendDenied();
     };
+    return policyGuard(config, proof, assertProof, resolve);
+  }
+
+  // A read needs an active human turn, never an established contact or send grant.
+  function searchGuard(config: Config, target: string, anchor: string, requesterId: string, agentId: string) {
+    const turn = active.get(anchor);
+    if (!resolveIngress || !turn || turn.senderIsBot || turn.target !== target || turn.agentId !== agentId ||
+        turn.requesterId !== requesterId) return;
+    return policyGuard(config, { ...turn, turn }, () => {
+      if (signal.aborted || active.get(anchor) !== turn) throw dmSendDenied();
+    }, resolveIngress);
+  }
+
+  function policyGuard(config: Config, proof: Omit<Proof, "expiresAt">, assertProof: () => void, resolve: ResolveIngress) {
+    const { turn, senderId, target } = proof;
     assertProof();
     const readConfig = () => getRuntimeConfigSnapshot() ?? config;
     let checked: Config | undefined;
@@ -297,6 +312,6 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     const turn = activeFor(target);
     return !!turn && !turn.senderIsBot && turn.sessionKey === sessionKey && !signal.aborted;
   }
-  return { beginTurn, hasApprovalTurn, participant: (target: string) => activeFor(target)?.senderId ?? established.participant(target),
+  return { beginTurn, searchGuard, hasApprovalTurn, participant: (target: string) => activeFor(target)?.senderId ?? established.participant(target),
     prepareQueued, prepareFinal, prepareSystemApproval, prepareApproval, prepareApprovalResult, prepareSendPayload, resolveSend };
 }
