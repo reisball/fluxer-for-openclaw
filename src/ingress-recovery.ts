@@ -140,19 +140,9 @@ export async function openIngressRecovery(state: IngressState | undefined, accou
     throw error;
   }
 
-  const byId = new Map(pending.map(row => [row.id, row.payload]));
   let receivedAt = pending.reduce((last, row) => Math.max(last, row.receivedAt), 0);
   return {
-    pending: pending.map(row => row.id),
-    // ID-only routing hint for scheduling. Never authorize or dispatch it.
-    routingHint(messageId: string): FluxerMessage | undefined {
-      const p = byId.get(messageId);
-      if (!p || !id(p.channelId) || !id(p.senderId) || (p.guildId !== undefined && !id(p.guildId))) return;
-      return {
-        id: messageId, channelId: p.channelId, ...(p.guildId ? { guildId: p.guildId } : { scope: "direct" }),
-        senderId: p.senderId, senderIsBot: false, text: "", mentionedIds: [],
-      };
-    },
+    ...recoveryWindow(pending),
     // Persist while earlier turns are still running, not at dequeue.
     async persist(message: FluxerMessage, binding: string, assertCurrent: () => void) {
       signal.throwIfAborted();
@@ -189,3 +179,55 @@ export async function openIngressRecovery(state: IngressState | undefined, accou
 }
 
 export type IngressRecovery = Awaited<ReturnType<typeof openIngressRecovery>>;
+
+// Index only existing durable IDs, never new overflow. An older installation
+// can have more records than fit in the dispatch window. A row is eligible
+// when it heads both queues: different DMs can share a session, and a native
+// conversation can change bindings. Neither key authorizes a read or a turn.
+function recoveryWindow(rows: Row[]) {
+  const pending = new Set<string>();
+  const hints = new Map<string, Envelope>();
+  const lanes = new Map<string, Set<string>>();
+  const heads = new Set<string>();
+  for (const { id: mid, payload: p } of rows) {
+    pending.add(mid);
+    if (!p || typeof p.binding !== "string" || !/^[0-9a-f]{64}$/.test(p.binding) ||
+        !id(p.channelId) || !id(p.senderId) || (p.guildId !== undefined && !id(p.guildId))) continue;
+    hints.set(mid, p);
+    for (const key of [p.channelId, p.binding]) {
+      const lane = lanes.get(key) ?? new Set<string>();
+      lane.add(mid);
+      lanes.set(key, lane);
+    }
+    if (first(p.channelId) === mid && first(p.binding) === mid) heads.add(mid);
+  }
+  function first(key: string) { return lanes.get(key)?.values().next().value; }
+  return {
+    pending,
+    precedes(channelId: string, binding?: string) {
+      return lanes.has(channelId) || (binding !== undefined && lanes.has(binding));
+    },
+    refill(full: () => boolean, schedule: (hint: FluxerMessage) => boolean) {
+      for (const mid of heads) {
+        if (full()) break;
+        const p = hints.get(mid)!;
+        if (!schedule({
+          id: mid, channelId: p.channelId, ...(p.guildId ? { guildId: p.guildId } : { scope: "direct" }),
+          senderId: p.senderId, senderIsBot: false, text: "", mentionedIds: [],
+        })) continue;
+        heads.delete(mid);
+        hints.delete(mid);
+        for (const key of [p.channelId, p.binding]) {
+          const lane = lanes.get(key)!;
+          lane.delete(mid);
+          if (!lane.size) lanes.delete(key);
+          const next = first(key);
+          if (next) {
+            const row = hints.get(next)!;
+            if (first(row.channelId) === next && first(row.binding) === next) heads.add(next);
+          }
+        }
+      }
+    },
+  };
+}
