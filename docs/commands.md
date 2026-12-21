@@ -55,7 +55,7 @@ the bot uses the normal command response. The bot still joins muted.
 | `/new` | Start a fresh conversation context through OpenClaw’s session reset handling. |
 | `/status` | Show the current session status without a menu. |
 | `/stop` | Interrupt active media preparation or dispatch in this conversation. Recognized stop phrases such as `stop` and `/stop.` follow the same access checks. They cannot cancel a future turn or another conversation sharing the session. |
-| `/approve <id> <decision>` | [Decide a pending request](approvals.md) in the originating conversation, even while the agent is waiting. |
+| `/approve <id> <decision>` | [Decide a pending request](approvals.md) in the originating conversation, even while the agent is waiting. Not supported in threads. |
 | `/model` | Choose a provider and then a model for the session. Check the displayed runtime, billing and sign-in information before selecting. |
 | `/think` | Select a thinking level supported by the current model. |
 | `/reasoning` | Choose how OpenClaw displays reasoning. |
@@ -63,7 +63,7 @@ the bot uses the normal command response. The bot still joins muted.
 
 ## Reaction menus
 
-**Menus are on by default** in community channels and one-to-one DMs for users with command permission. OpenClaw handles commands as text when menus are off or when you supply an argument such as `/verbose on`.
+**Menus are on by default** in community channels and one-to-one DMs for users with command permission. Menus are unavailable in [threads](accounts.md#public-threads). OpenClaw handles commands as text when menus are off or when you supply an argument such as `/verbose on`.
 
 Set `behavior.reactionMenus.enabled` to `false` on the Fluxer account to turn off all four menus. To keep `/verbose` text-only and allow 60 seconds per page, merge this fragment into the account settings.
 

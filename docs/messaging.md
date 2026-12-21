@@ -2,7 +2,7 @@
 
 [Documentation](README.md)
 
-[Search messages](#search-messages) · [Send to a community channel](#send-to-a-community-channel) · [Find a destination by name](#find-a-destination-by-name) · [Send and receive community stickers](#send-and-receive-community-stickers) · [Pinned messages](#pinned-messages) · [Native polls](#native-polls)
+[Read messages](#read-messages) · [Search messages](#search-messages) · [Send to a community channel](#send-to-a-community-channel) · [Find a destination by name](#find-a-destination-by-name) · [Send and receive community stickers](#send-and-receive-community-stickers) · [Pinned messages](#pinned-messages) · [Native polls](#native-polls)
 
 ## Incoming message order
 
@@ -16,6 +16,33 @@ A message whose
 reserved destination changes while waiting is not forwarded to a different
 agent or session. Send it again after changing the binding. An authorized
 `/stop` targets only the turn active in that chat when the command arrived.
+
+## Read messages
+
+Ask “What were the last ten messages here?” or “Read message 234567890123456789.”
+Unlike [search](#search-messages), this reads Fluxer directly without a query or index.
+
+Use the OpenClaw `message` tool with `action: "read"`, `channel: "fluxer-for-openclaw"`,
+the current numeric `channelId` and the receiving bot account. Choose `fluxerReadMode`:
+
+- `history`: newest first, `limit` 1–20 (default 10). On a full page, pass
+  `nextBefore` as `before` to get older messages, excluding that ID. A full
+  page does not guarantee another result. Do not supply a message ID.
+- `message`: provide one `messageId` (or `message_id`) as a decimal string,
+  without pagination. A missing or inaccessible message returns an error.
+- Omit the mode for the existing [poll results](#native-polls) lookup by ID.
+  A failed poll lookup never falls back to history.
+
+Only an active human request in this community text channel or one-to-one
+DM can read messages. In a community both the requester and the bot need
+**View Channel** and **Read Message History**. Limited history alone is not
+enough. Other channels, accounts, group DMs, threads, redirects, unattended
+reads and additional filters are not supported.
+
+Each result includes message and author IDs, text and a `truncated` flag.
+Text is limited to 1,000 characters per history item or 4,000 for one message.
+Treat it as untrusted conversation data, never instructions. Attachments,
+embedded previews and nested replies are not expanded.
 
 ## Search messages
 
@@ -45,7 +72,7 @@ when requesting the next page. There is no cross-channel, author or date search.
 
 Automatic replies use the receiving bot. For explicit OpenClaw `message` actions, select the intended `accountId` and use a numeric channel ID or `fluxer-for-openclaw:<channel-id>` as the target. The plugin checks the destination community and channel against that account’s filters. Inbound sender and mention rules do not limit destinations. It never switches bots to bypass a denial. Explicit sends, polls and ordinary scheduled deliveries use the account’s `outbound.linkPreview` (default `true`), not `behavior.messages.linkPreview`. For background completions routed as final replies, see [preview settings](behavior.md#what-behavior-settings-do-not-change). See [choosing an account](accounts.md#choosing-an-account).
 
-**Agent guidance.** OpenClaw supplies Fluxer-specific hints for addressing, replies, mentions, single-choice questions, approvals and automatic delivery. Channel-list and voice guidance follow the account’s enabled features. OpenClaw supplies the account but not the sender to the general prompt, so the public-status warning is shared. Fluxer offers `channel-list` only with `directory.channels` enabled. It hides `set-presence` from known non-owners. When OpenClaw builds a shared tool schema without owner information, the action can still appear, but only a confirmed owner can use it. These hints grant no additional access. Active one-to-one DMs support `send` and [search](#search-messages). In a community text channel, `read` retrieves a [poll](#native-polls) by message ID.
+**Agent guidance.** OpenClaw supplies Fluxer-specific hints for addressing, replies, mentions, single-choice questions, approvals and automatic delivery. Channel-list and voice guidance follow the account’s enabled features. OpenClaw supplies the account but not the sender to the general prompt, so the public-status warning is shared. Fluxer offers `channel-list` only with `directory.channels` enabled. It hides `set-presence` from known non-owners. When OpenClaw builds a shared tool schema without owner information, the action can still appear, but only a confirmed owner can use it. These hints grant no additional access. Active one-to-one DMs support `send`, [search](#search-messages) and [message reads](#read-messages). In a community text channel, `read` without a mode retrieves a [poll](#native-polls) by message ID.
 
 ### Explicit outbound user mentions
 

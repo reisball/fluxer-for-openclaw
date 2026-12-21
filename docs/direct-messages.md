@@ -6,7 +6,7 @@
 
 ## Incoming DMs
 
-Fluxer must permit the DM. Set `dm.policy` and `dm.allowFrom` (default `[]`) on the receiving bot and supply a matching binding. Community access and command grants do not open DMs. Group DMs are unsupported. [Search messages](messaging.md#search-messages) is limited to the active one-to-one conversation. To change replies after admission, see [Customize one-to-one DMs](behavior.md#customize-one-to-one-dms).
+Fluxer must permit the DM. Set `dm.policy` and `dm.allowFrom` (default `[]`) on the receiving bot and supply a matching binding. Community access and command grants do not open DMs. Group DMs are unsupported. [Search](messaging.md#search-messages) and [message reads](messaging.md#read-messages) are limited to the active one-to-one conversation. To change replies after admission, see [Customize one-to-one DMs](behavior.md#customize-one-to-one-dms).
 
 | `dm.policy` | Who can reach the agent |
 | --- | --- |

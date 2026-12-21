@@ -11,8 +11,8 @@ Set `access` on each account. Use exact IDs as strings of 1–20 digits with no 
 | Under `access` | When omitted | When set |
 | --- | --- | --- |
 | `communityIds` | Any community | Allow only these communities. An empty list blocks all communities. |
-| `channelIds` | Any channel in an allowed community | Allow only these channels (up to 256). An empty list blocks all community channels. |
-| `channelAllowFrom` | Any otherwise eligible sender | Map channel IDs to allowed inbound human or bot IDs. An empty list blocks everyone in that channel. Unlisted channels stay unrestricted by this map. Threads and forum posts do not inherit a parent’s list. |
+| `channelIds` | Any channel in an allowed community | Allow only these channels (up to 256). An empty list blocks all community channels. For [public threads](accounts.md#public-threads), allow the parent channel. |
+| `channelAllowFrom` | Any otherwise eligible sender | Map channel IDs to allowed inbound human or bot IDs. An empty list blocks everyone in that channel. For public threads, the sender must pass both the parent and thread lists when set. An unlisted ID adds no restriction of its own. |
 | `bots.allowFrom` | `[]` | Admit only the listed other bots (up to 256 distinct IDs), subject to all other checks. The bot always ignores itself and webhooks. |
 
 In this example, only the listed sender can reach the bot in the first channel, with a mention or direct reply. Any human can reach it in the second without a mention. Merge into the [setup example](setup.md), replacing the sample IDs. The second channel must pass both filters: the behavior override under `communities` alone would grant no access.
