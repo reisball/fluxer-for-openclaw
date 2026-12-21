@@ -36,3 +36,13 @@ test("HTTP errors keep their identity and only expose a known category and sourc
   assert.equal(failureSource("unknown"), undefined);
   assert.equal(failureSource("invalid_target"), "plugin");
 });
+
+test("inactive Fluxer runtime is recognized exactly, including nested errors", () => {
+  const message = 'Plugin "fluxer-for-openclaw" runtime is no longer active.';
+  const cause = new Error(message);
+  assert.equal(failureReason(cause), "runtime_inactive");
+  assert.equal(failureSource(failureReason(new Error("PRIVATE", { cause }))), "openclaw");
+  for (const other of [message + " PRIVATE", message.replace("fluxer-for-openclaw", "another")]) {
+    assert.equal(failureReason(new Error(other)), "unknown");
+  }
+});

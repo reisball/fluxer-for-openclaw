@@ -1,7 +1,7 @@
 // Fixed vocabulary only. Never copy a thrown value, message, name, stack or
 // arbitrary code into a log or a user notice, even when following a cause.
 const known = {
-  plugin_unavailable: "openclaw", inventory_retired: "openclaw", database_reference_released: "openclaw",
+  plugin_unavailable: "openclaw", runtime_inactive: "openclaw", inventory_retired: "openclaw", database_reference_released: "openclaw",
   dispatch_not_sent: "openclaw", config_changed: "plugin", invalid_target: "plugin", invalid_token: "plugin",
   rate_limited: "fluxer", authentication: "fluxer", forbidden: "fluxer", not_found: "fluxer",
   too_large: "fluxer", rejected: "fluxer", service_error: "fluxer",
@@ -71,7 +71,8 @@ export function failureReason(error: unknown): Reason {
         case "TimeoutError": return "timeout";
         case "AbortError": return "aborted";
       }
-      // This OpenClaw error has no structured code. Only accept the exact invariant.
+      // These OpenClaw errors have no structured code. Only accept exact invariants.
+      if (own(error, "message") === 'Plugin "fluxer-for-openclaw" runtime is no longer active.') return "runtime_inactive";
       if (own(error, "message") === "Agent database execution reference is released") return "database_reference_released";
       if (error instanceof DOMException) {
         const name = Object.getOwnPropertyDescriptor(DOMException.prototype, "name")?.get?.call(error);

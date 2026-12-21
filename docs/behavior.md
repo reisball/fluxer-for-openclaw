@@ -217,7 +217,7 @@ Channel types and categories depend on channel data. The plugin looks it up when
 
 - **Access.** Keys under `communities`, `categories` and `channels` never admit a community, channel or sender. `requireMention: false` only removes the human mention requirement after [account access checks](access-control.md). For example, a channel override cannot bypass `access.channelIds`.
 - **Routing.** [Bindings](accounts.md#binding-precedence) select the agent. Behavior has no agent setting.
-- **Explicit sends.** Aside from join greetings, behavior applies to an incoming turn: its mention check and its automatic replies, status cards and transcripts. `message` tool sends and polls use the bot’s `outbound.linkPreview` setting (default `true`), even during a turn. Scheduled deliveries do the same.
+- **Explicit sends.** Aside from join greetings, behavior applies to an incoming turn: its mention check and its automatic replies, status cards and transcripts. `message` tool sends and polls use the bot’s `outbound.linkPreview` setting (default `true`), even during a turn. Ordinary scheduled deliveries do the same. When OpenClaw routes a background completion through the final reply hook with a matching session and account, community text also respects `behavior.messages.linkPreview: false` for the verified destination. A channel override can opt back in, but cannot lift an account-wide outbound suppression on this path. This depends on the delivery path, not the task that triggered it.
 
 ## Example project community
 
