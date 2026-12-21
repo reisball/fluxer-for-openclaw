@@ -70,6 +70,8 @@ test("unattributed forwarded cancellations do not claim a human denied the reque
   const cancel = { decision: "deny", terminalStatus: "cancelled" };
   assert.equal(forwardedOutcome({ decision: "deny" }), "not-approved");
   assert.equal(forwardedOutcome(denial), "denied");
+  const storageFailure = { decision: "deny", resolvedBy: "storage-error" };
+  assert.equal(forwardedOutcome(storageFailure), "not-approved");
   assert.equal(forwardedOutcome(cancel), "cancelled");
   assert.equal(gatewayOutcome({ approval: { status: "allowed" } }, "deny"), "approved");
 });
@@ -137,6 +139,11 @@ test("an unconfirmed send can be retried, but a partial delivery or a settled pr
   const payload = prompts.prepare({ text: "Confirm?" }, request);
   assert.match(payload.text!, /Deadline:/);
   assert.doesNotMatch(payload.text!, /👎/);
+  const system = { ...request, kind: "system-agent" as const };
+  prompts.prepare({ text: "System?" }, system);
+  const duplicate = prompts.prepare({ text: "System?" }, system);
+  assert.match(duplicate.text!, /Deadline:/);
+  assert.equal(prompts.claim(duplicate, "22", "11"), undefined);
   const send = () => prompts.claim(payload, "22", "11");
   const first = send()!;
   assert.equal(send(), undefined);

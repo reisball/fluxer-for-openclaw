@@ -51,8 +51,12 @@ export function createApprovalReactions(ctx: any, transport: Transport, engine: 
   function prepare(payload: ReplyPayload, request: Request) {
     const { approvalId, expiresAtMs } = request;
     const binding = request.kind + ":" + approvalId;
-    if (!current() || !payload.text || !Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now() ||
-        byId.get(binding)?.slot.active()) return payload;
+    if (!payload.text || !Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) return payload;
+    const timed = payload.text + "\n\n⌛ Deadline: <t:" + Math.ceil(expiresAtMs / 1000) + ":R>";
+    // Only the native system renderer relies on us to supply the deadline.
+    const fallback = () => request.kind === "system-agent"
+      ? copyReplyPayloadMetadata(payload, { ...payload, text: timed }) : payload;
+    if (!current() || byId.get(binding)?.slot.active()) return fallback();
     const hint = interactive ? buildApprovalReactionHint(request) : "";
     const key = randomUUID();
     const slot = engine.reserve({
@@ -66,8 +70,7 @@ export function createApprovalReactions(ctx: any, transport: Transport, engine: 
         }
       },
     });
-    const timed = payload.text + "\n\n⌛ Deadline: <t:" + Math.ceil(expiresAtMs / 1000) + ":R>";
-    if (!slot) return copyReplyPayloadMetadata(payload, { ...payload, text: timed });
+    if (!slot) return fallback();
     const text = timed + (hint ? "\n" + hint : "");
     const prompt = { ...request, slot, text, activity: activity.track(request, () => {
       if (byId.get(binding)?.slot === slot) clear(request.kind, approvalId, "expired");

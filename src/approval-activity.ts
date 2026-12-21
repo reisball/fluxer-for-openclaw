@@ -13,7 +13,8 @@ export function approvalOutcome(decision: string | null | undefined, terminal?: 
 // someone explicitly rejected the request when the reason is unknown.
 export function forwardedOutcome(event: { decision?: string | null }): ApprovalState {
   const terminal = "terminalStatus" in event && typeof event.terminalStatus === "string" ? event.terminalStatus : undefined;
-  if (event.decision === "deny" && !terminal && !("resolvedBy" in event && event.resolvedBy)) return "not-approved";
+  const resolver = "resolvedBy" in event ? event.resolvedBy : undefined;
+  if (event.decision === "deny" && !terminal && (!resolver || resolver === "storage-error")) return "not-approved";
   return approvalOutcome(event.decision, terminal);
 }
 
