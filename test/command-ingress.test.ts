@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 import {
-  createInboundQueue, dispatchFluxerMenuSelection, dispatchInbound, loadFluxerStopDetector, normalizeStopCommandText,
+  createInboundQueue, createLogger, dispatchFluxerMenuSelection, dispatchInbound, loadFluxerStopDetector, normalizeStopCommandText,
   recheckFluxerMenu, resolveAccount,
 } from "../src/channel.ts";
 import type { FluxerCommandIngress } from "../src/channel.ts";
@@ -1373,5 +1373,78 @@ test("channel menus default on and respect explicit opt-outs and timeouts", asyn
         assert.equal(dispatched[0].ctxPayload.command.body, "/" + name);
       }
     }
+  }
+});
+
+test("failed handoff reports once to an authorized human, not after recording or revoked access", async () => {
+  for (const direct of [false, true]) {
+    for (const mode of ["early", "recorded", "revoked", "aborted", "delivery", "notice failed"]) {
+      const { ctx, transport, deps } = harness({
+        channels: channelsFor({ ...lab, dm: { policy: "allowlist", allowFrom: ["33"] } }),
+      });
+      const stop = new AbortController();
+      let admitted = true;
+      const posts: string[] = [], events: any[] = [];
+      Object.assign(transport, { signal: stop.signal });
+      transport.send = async (target, text, replyTo, options) => {
+        posts.push(text);
+        if (mode === "notice failed") throw Object.assign(new Error("PRIVATE"), { code: "ECONNRESET" });
+        events.push({ target, replyTo, single: options?.singleAttempt });
+        return "123";
+      };
+      const failure = new Error("PRIVATE", { cause: Object.assign(new Error("PRIVATE"), { name: "PluginInstanceUnavailableError" }) });
+      Object.assign(ctx.channelRuntime.inbound, { ingress: {
+        resolveStable: async () => ({ ingress: { admission: admitted ? "dispatch" : "deny" } }),
+      } });
+      ctx.channelRuntime.inbound.dispatch = async input => {
+        if (mode === "recorded") await input.afterRecord();
+        if (mode === "revoked") {
+          admitted = false;
+          if (!direct) ctx.channelRuntime.routing.resolveAgentRoute = () => ({ ...route, agentId: "other" });
+        }
+        if (mode === "aborted") stop.abort();
+        if (mode === "delivery") await input.delivery.deliver({ text: "answer" }, { kind: "final" });
+        throw failure;
+      };
+      const incoming = { ...message, text: "PRIVATE", ...(direct && { scope: "direct" as const, guildId: undefined, mentionedIds: [] }) };
+      await assert.rejects(dispatchInbound(ctx, transport, incoming, (_level, event, details) => {
+        if (event === "dispatch_notice_failed") events.push(details);
+      }, undefined, undefined, undefined, deps), error => error === failure);
+      if (mode === "early") {
+        assert.deepEqual(events, [{ target: "22", replyTo: "101", single: true }]);
+        assert.equal(posts.length, 1);
+        assert.match(posts[0], /couldn.t confirm/i);
+      } else if (mode === "notice failed") {
+        assert.equal(posts.length, 1);
+        assert.equal(events[0].reason, "network");
+      } else assert.deepEqual(posts, mode === "delivery" ? ["answer"] : []);
+      assert.doesNotMatch(JSON.stringify({ posts, events }), /PRIVATE/);
+    }
+  }
+});
+
+test("queued dispatch failures log safe details with or without delivery tracing", async () => {
+  for (const trace of [false, true]) {
+    const { ctx, transport, deps } = harness();
+    const lines: string[] = [], posts: string[] = [];
+    const done = Promise.withResolvers<void>();
+    Object.assign(ctx, { isDiagnosticFlagEnabled: () => trace, log: {
+      error: (line: string) => { lines.push(line); done.resolve(); },
+      info: (line: string) => lines.push(line),
+    } });
+    transport.send = async (_id, text) => { posts.push(text); return "121"; };
+    ctx.channelRuntime.inbound.dispatch = async () => {
+      throw new Error("PRIVATE", { cause: Object.assign(new Error("PRIVATE"), { name: "PluginInstanceUnavailableError" }) });
+    };
+    createInboundQueue(ctx, transport, createLogger(ctx), () => false, undefined, undefined, deps)({ ...message, text: "PRIVATE" });
+    await done.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    const failures = lines.map(line => JSON.parse(line)).filter(row => row.level === "error");
+    assert.equal(failures.length, 1);
+    assert.equal(failures[0].reason, "plugin_unavailable");
+    assert.equal(failures[0].source, "openclaw");
+    assert.equal(Boolean(failures[0].correlation), trace);
+    assert.equal(posts.length, 1);
+    assert.doesNotMatch(JSON.stringify({ posts, lines }), /PRIVATE/);
   }
 });

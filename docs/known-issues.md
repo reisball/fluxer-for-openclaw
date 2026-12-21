@@ -15,3 +15,11 @@ A denial message alone does not prove that someone rejected the request. Check t
 Check the final reply or task result rather than relying on the card. Fluxer tracks the waiting card for up to 15 minutes from the original pause. Removing the post is best effort. There is no setting that restores a missing run ID.
 
 [Track background progress in #347](https://github.com/reisball/fluxer-for-openclaw/issues/347)
+
+## Missing DM replies after a plugin reload
+
+**Observed with Fluxer for OpenClaw 0.5.2 and OpenClaw 2026.12.16.** After a settings change reloaded the plugin, a bot reconnected but stopped answering direct messages. Another account still answered in a community channel. The timing does not establish the cause. Version 0.5.3 improves diagnostics, not the underlying behavior.
+
+Check the [Gateway log](diagnostics.md#trace-a-missing-reply) for `inbound_dispatch_failed` or `dispatch_failed`. A connected status alone does not confirm that messages reach the agent. Check whether the original action ran before repeating it. To test recovery, send a new, harmless message and confirm a reply. Do not rely on automatic replay.
+
+[Track the reload investigation in #355](https://github.com/reisball/fluxer-for-openclaw/issues/355)
