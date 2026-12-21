@@ -15,6 +15,7 @@ type Decision = "allow-once" | "allow-always" | "deny";
 export type ApprovalKind = "exec" | "plugin" | "system-agent";
 type Request = {
   kind: ApprovalKind;
+  agentId?: string | null;
   createdAtMs?: number; approvalId: string; expiresAtMs: number; allowedDecisions: readonly Decision[];
   target: string; sessionKey: string; direct: boolean;
 };
@@ -22,6 +23,11 @@ type Prompt = Request & {
   activity: ReturnType<ReturnType<typeof createApprovalActivity>["track"]>;
   slot: ReactionSlot; text?: string; resolving?: boolean; submitted?: boolean;
 };
+
+function systemReactionHint(request: Request) {
+  const choices = listApprovalReactionBindings(request).map(({ emoji, label }) => emoji + " **" + label + "**");
+  return choices.length ? "\n**Or react with:**\n" + choices.join("　│　") : "";
+}
 
 // Earlier hosts omit the reviewer's conversation from the Gateway request.
 export function supportsApprovalReactions(version?: string) {
@@ -52,12 +58,18 @@ export function createApprovalReactions(ctx: any, transport: Transport, engine: 
     const { approvalId, expiresAtMs } = request;
     const binding = request.kind + ":" + approvalId;
     if (!payload.text || !Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) return payload;
-    const timed = payload.text + "\n\n⌛ Deadline: <t:" + Math.ceil(expiresAtMs / 1000) + ":R>";
+    const deadline = "Deadline: <t:" + Math.ceil(expiresAtMs / 1000) + ":R>";
+    const timed = request.kind === "system-agent" ? [
+      "🛠️ **OpenClaw change requires approval**",
+      (request.agentId ? "🤖 " + request.agentId + " · " : "") + "⏳ " + deadline,
+      "", payload.text,
+    ].join("\n") : payload.text + "\n\n⌛ " + deadline;
     // Only the native system renderer relies on us to supply the deadline.
     const fallback = () => request.kind === "system-agent"
       ? copyReplyPayloadMetadata(payload, { ...payload, text: timed }) : payload;
     if (!current() || byId.get(binding)?.slot.active()) return fallback();
-    const hint = interactive ? buildApprovalReactionHint(request) : "";
+    const hint = !interactive ? "" : request.kind === "system-agent"
+      ? systemReactionHint(request) : buildApprovalReactionHint(request);
     const key = randomUUID();
     const slot = engine.reserve({
       kind: "approval", expiresAtMs, current,

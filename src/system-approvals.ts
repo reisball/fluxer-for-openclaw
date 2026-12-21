@@ -76,10 +76,8 @@ export function systemApprovals(
           const choices = source.allowedDecisions.filter(d => d === "allow-once" || d === "deny");
           if (!choices.length) return null;
           return { choices, text: [
-            "🛠️ OpenClaw change requires approval", "Change: " + source.description,
-            ...(source.agentId ? ["Agent: " + source.agentId] : []),
-            "ID: " + request.id,
-            "Reply with: /approve " + request.id + " " + choices.join("|"),
+            "**Change**", ...source.description.split(/\r\n?|\n/).map(line => "> " + line),
+            "", "**Reply with:**", "`/approve " + request.id + " " + choices.join("|") + "`",
           ].join("\n") };
         },
         async buildResolvedResult({ cfg, entry, view, resolved, request }) {
@@ -112,7 +110,7 @@ export function systemApprovals(
           const reactions = lookup(accountId)!.reactions!;
           const { choices, text } = ctx.pendingPayload as { choices: ("allow-once" | "deny")[]; text: string };
           const render = () => reactions.prepare({ text }, {
-            kind: "system-agent", approvalId: id, allowedDecisions: choices, target: to,
+            kind: "system-agent", agentId: ctx.request.request.agentId, approvalId: id, allowedDecisions: choices, target: to,
             direct, sessionKey, createdAtMs: ctx.request.createdAtMs, expiresAtMs: ctx.request.expiresAtMs,
           });
           const dm = direct ? dmReplies(accountId)?.prepareSystemApproval(to, sessionKey, ctx.request.expiresAtMs, render) : null;
