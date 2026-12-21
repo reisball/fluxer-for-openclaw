@@ -8,6 +8,7 @@ Start with [one bot in one channel](setup.md). Upgrading from any version before
 - [Community access](access-control.md) — Channel filters, sender lists, mentions and bot loops.
 - [Direct messages](direct-messages.md) — Pairing, existing conversations and starting a DM.
 - [Diagnostics](diagnostics.md) — Status checks, permissions, missing replies and delivery logs.
+- [Known issues](known-issues.md) — Affected versions, what to check and links to open issues.
 
 ## Conversations
 

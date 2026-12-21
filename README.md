@@ -75,7 +75,7 @@ If OpenClaw asks for capability consent, review the requested capabilities. If y
 
 ## 📚 Documentation
 
-[Documentation index](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/README.md) · [Setup](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/setup.md) · [Migration](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/migration.md)
+[Documentation index](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/README.md) · [Setup](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/setup.md) · [Migration](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/migration.md) · [Known issues](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/known-issues.md)
 
 For an installed plugin, use the guides in its `docs/` directory. You can also [browse the latest guides on GitHub](https://github.com/reisball/fluxer-for-openclaw/tree/main/docs).
 

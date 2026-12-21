@@ -21,6 +21,11 @@
 
 No configuration migration is required from 0.5.2. Existing OpenClaw sessions may retain the previous tool definitions. If search is unavailable after upgrading, start a new session with `/new`. For versions before 0.5.0, follow the [migration guide](docs/migration.md).
 
+### Known Issues
+
+- **Approval notifications:** On OpenClaw 2026.12.17, an expired exec approval can also appear as denied. This does not mean someone rejected it. [#335](https://github.com/reisball/fluxer-for-openclaw/issues/335)
+- **Background progress:** If OpenClaw does not identify the original run when a plugin returns a result, the progress card can still show “Waiting”. Check the final reply instead. [#347](https://github.com/reisball/fluxer-for-openclaw/issues/347)
+
 ## 0.5.2 — 2026-12-20
 
 ### 🚀 Highlight: Independent Conversation Queues
