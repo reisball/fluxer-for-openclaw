@@ -218,9 +218,10 @@ messages: use them for answers, questions and anything that must stay in the cha
 The tool takes only plain text (up to 500 characters), never a destination.
 It requires progress mode with a non-minimal rolling list and a unique active
 run in the current account, conversation, agent and session. Tool availability
-also depends on OpenClaw's tool policy and the supplied run context. The first
-eligible update can start the card. Later ones use the same list limits and edit
-cycle. The status operation does not consume an extra tool row or summary count.
+also depends on OpenClaw's tool policy and the supplied run context. OpenClaw
+can discover the tool before the run starts, but the tool cannot stage a note
+until the same card has confirmed that run ID. The first eligible completion
+can start the card. Later ones use the same list limits and edit cycle. The status operation does not consume an extra tool row or summary count.
 
 A staged update is not a delivery receipt. Only a matching successful, visible
 tool completion can add the note. Missing or suppressed events, ambiguous runs

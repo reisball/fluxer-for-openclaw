@@ -44,7 +44,7 @@ async function factory() {
   return create;
 }
 
-function fixture(t, runId = "one", mode = "list", summary = false) {
+function fixture(t, runId: string | null = "one", mode = "list", summary = false) {
   const events: string[][] = [];
   const abort = new AbortController();
   const card = createStatusCard({
@@ -67,12 +67,44 @@ function fixture(t, runId = "one", mode = "list", summary = false) {
     }, onError: assert.fail,
   });
   t.after(() => card.close());
-  card.options.onPreparedAgentRunStart({ runId, transcriptStart: null });
+  if (runId) card.options.onPreparedAgentRunStart({ runId, transcriptStart: null });
   const result = (id: string, extra = {}) => card.options.onItemEvent({
     kind: "tool", name: "fluxer_status", toolCallId: id, phase: "end", status: "completed", ...extra,
   });
   return { card, result, events, abort };
 }
+
+test("first-attempt tools require the same card and confirmed run at execution", async t => {
+  const create = await factory();
+  const first = fixture(t, null);
+  const tool = create(caller);
+  assert.ok(tool);
+  for (const key of ["messageChannel", "agentId", "sessionKey", "agentAccountId", "nativeChannelId"]) {
+    assert.equal(create({ ...caller, [key]: "wrong" }), null);
+  }
+  assert.equal(create({ ...caller, runId: undefined }), null);
+  await assert.rejects(tool.execute("x", { text: "Too early" }), /no longer available/);
+  const second = fixture(t, null);
+  assert.equal(create(caller), null);
+  first.card.options.onPreparedAgentRunStart({ runId: "two", transcriptStart: null });
+  second.card.options.onPreparedAgentRunStart({ runId: "one", transcriptStart: null });
+  await assert.rejects(tool.execute("x", { text: "Wrong card" }), /no longer available/);
+  first.result("x"); second.result("x");
+  await setImmediate();
+  assert.deepEqual(first.events, []);
+  assert.deepEqual(second.events, []);
+});
+
+test("a card closed before run start cannot be reused by an early tool handle", async t => {
+  const create = await factory();
+  const early = fixture(t, null);
+  const tool = create(caller);
+  assert.ok(tool);
+  await early.card.close();
+  assert.equal(create(caller), null);
+  fixture(t);
+  await assert.rejects(tool.execute("x", { text: "Late" }), /no longer available/);
+});
 
 test("a successful, visible status updates the existing card once without replacing plan or tools", async t => {
   const create = await factory();

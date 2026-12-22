@@ -94,7 +94,6 @@ export function createStatusCard(params: SummaryOptions & {
   const track = showDetails && progress.toolProgress === true && behavior?.fluxer?.patchSummary === true;
   let patches = track ? trackPatches(current) : undefined;
   let runId: string | undefined;
-  let binding: ReturnType<typeof bindCard> | undefined;
   let observer: ReturnType<typeof observeWait>;
   let endedAt: number | undefined;
   let terminalOutcome: Parameters<NonNullable<GetReplyOptions["onAgentRunTerminalOutcome"]>>[0] | undefined;
@@ -105,8 +104,12 @@ export function createStatusCard(params: SummaryOptions & {
   let narrator: { beginTurn(): void; stopTurn(): void } | undefined;
   const visibleChildren = new Set<string>();
   const hidden = new Set<string>();
-  const active = () => !closed && !signal.aborted && !current.retained && endedAt === undefined &&
-    (queued || (!!runId && !detached));
+  const open = () => !closed && !signal.aborted && !current.retained && endedAt === undefined;
+  const active = () => open() && (queued || (!!runId && !detached));
+  let binding = params.scope && mode === "progress" && current.list
+    ? bindCard(params.scope, params.target, () => runId,
+      () => open() && !queued && !detached && !params.transport.signal.aborted)
+    : undefined;
 
   function unbind() {
     binding?.release();
@@ -172,9 +175,6 @@ export function createStatusCard(params: SummaryOptions & {
         observer = observeWait(params.waiting, start.runId, signal);
       }
       runId ??= start.runId;
-      if (!binding && params.scope && mode === "progress" && current.list && !queued && active()) {
-        binding = bindCard(params.scope, params.target, runId, () => active() && !params.transport.signal.aborted);
-      }
     },
     onAgentRunTerminalOutcome(outcome) {
       if (!active()) return;

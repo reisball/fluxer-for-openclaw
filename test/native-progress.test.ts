@@ -193,6 +193,12 @@ test("native progress dispatch keeps cards separate from source reply delivery",
               // resolver, never the unfiltered adapter callbacks on input.
               async replyResolver(_ctx, options) {
                 modes.push(options?.sourceReplyDeliveryMode);
+                // The host resolves tools once per attempt, before the first
+                // model event notifies the channel of the prepared run.
+                const tool = note && createNote({ messageChannel: channel, runId: id, sessionKey: _ctx.SessionKey,
+                  agentId: "fixture", nativeChannelId: _ctx.NativeChannelId, agentAccountId: _ctx.AccountId,
+                  assertInvocationCurrent() {} });
+                if (note) assert.ok(tool, "tool available on the first attempt");
                 await options?.onPreparedAgentRunStart?.({ runId: id });
                 await options?.onPartialReply?.({ text: "Private reasoning", isReasoning: true });
                 await options?.onItemEvent?.({
@@ -201,10 +207,6 @@ test("native progress dispatch keeps cards separate from source reply delivery",
                 });
                 await setImmediate();
                 if (note) {
-                  const tool = createNote({ messageChannel: channel, runId: id, sessionKey: _ctx.SessionKey,
-                    agentId: "fixture", nativeChannelId: _ctx.NativeChannelId, agentAccountId: _ctx.AccountId,
-                    assertInvocationCurrent() {} });
-                  assert.ok(tool);
                   await tool.execute("note", { text: "Checking details" });
                   await options?.onItemEvent?.({ itemId: "tool:note", toolCallId: "note",
                     kind: "tool", name: tool.name, phase: "end", status: "completed" });
