@@ -233,7 +233,13 @@ export function createStatusCard(params: SummaryOptions & {
             SILENT_REPLY_TOKEN.startsWith(payload.text.trim().toUpperCase()) ||
             isReasoningReplyPayload(payload) || !isReplyPayloadTerminalContent(payload)) return false;
         const chunker = chunking ? new (await import("openclaw/plugin-sdk/agent-runtime")).EmbeddedBlockChunker(chunking) : undefined;
-        if (!active() || current !== draft) return false;
+        // Only Core can settle a rewrite or cancellation. Check each snapshot,
+        // including queued turns, without suppressing status-only activity.
+        // Hook counts cannot establish ownership, even for our own routing hook.
+        const { getGlobalHookRunner } = await import("openclaw/plugin-sdk/plugin-runtime");
+        const runner = getGlobalHookRunner();
+        if (!active() || current !== draft || runner?.hasHooks("reply_payload_sending") ||
+            runner?.hasHooks("message_sending")) return false;
         return draft.answer(payload.text, chunker);
       },
     }),

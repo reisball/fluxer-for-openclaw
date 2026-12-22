@@ -19,6 +19,10 @@ Set `behavior.streaming.mode` on the bot or a [more specific scope](behavior.md#
 
 All fields are optional and [inherit independently](behavior.md#behavior-precedence), including nested fields. For example, a room can set `statusCard.summary.placement` to `reply` without changing the inherited `statusCard.summary.enabled`. Use the root `behavior` block for shared defaults across named bots.
 
+**When answer text can appear.** In `partial` and `block` modes, Fluxer waits for the final delivery decision if OpenClaw has any `reply_payload_sending` or `message_sending` hook. A filter can change or cancel the answer. Only approved text can replace the activity display or become a new post. With no such hooks, eligible replies still stream as described below.
+
+Full plugin registration includes Fluxer's own routing hook for direct messages and link preview settings. OpenClaw reports these hooks globally, even when they only add routing information. **In a normal full installation, expect activity followed by the approved answer, not growing answer text.** With `streaming.preview.toolProgress: false`, expect no preview in that case. Other channels that check for the same hooks can also withhold previews. This does not change `progress` cards or link embeds.
+
 ## Partial answers
 
 The same message first shows activity, then the growing answer, and finally the confirmed text. The initial preview is silent: editing it does not send a new notification.
