@@ -185,7 +185,7 @@ export async function deliverVoicePayload({
   textChunks: (text: string) => Iterable<string>;
   beforeSend?: () => Promise<void>;
   assertSendAuthorized?: () => void;
-  afterSend?: (messageId: string, replyToId: string | undefined, text?: string) => Promise<void> | void;
+  afterSend?: (messageId: string, replyToId: string | undefined, text: string | undefined, kind: "voice" | "text") => Promise<void> | void;
 }) {
   let audio: Awaited<ReturnType<typeof prepareVoice>>;
   try {
@@ -214,14 +214,14 @@ export async function deliverVoicePayload({
     if (!signal.aborted) onStageFailure?.("voice_upload_failed");
     throw error;
   }
-  await afterSend?.(voiceId, replyToId);
+  await afterSend?.(voiceId, replyToId, undefined, "voice");
   for (const chunk of chunks) {
     await prepare();
     signal.throwIfAborted();
     assertSendAuthorized?.();
     const chunkReplyToId = standaloneFinalText ? undefined : continuationReplyToId?.();
     const textId = await transport.send(target, chunk, chunkReplyToId, { signal, silent });
-    await afterSend?.(textId, chunkReplyToId, chunk);
+    await afterSend?.(textId, chunkReplyToId, chunk, "text");
   }
   if (!voiceId) throw new Error("fluxer_voice_delivery_unconfirmed");
   return voiceId;

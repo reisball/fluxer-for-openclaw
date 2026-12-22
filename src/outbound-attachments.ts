@@ -69,7 +69,7 @@ export async function deliverAttachmentPayload({
   textChunks: (text: string) => Iterable<string>;
   beforeSend?: () => Promise<void>;
   assertSendAuthorized?: () => void;
-  afterSend?: (messageId: string, replyToId: string | undefined, text?: string) => Promise<void> | void;
+  afterSend?: (messageId: string, replyToId: string | undefined, text: string | undefined, kind: "media" | "text") => Promise<void> | void;
 }) {
   signal.throwIfAborted();
   if (!settings) throw new OutboundAttachmentError("fluxer_invalid_attachment_limits",
@@ -190,7 +190,7 @@ export async function deliverAttachmentPayload({
       }
     }
   }
-  await afterSend?.(id, replyToId, caption);
+  await afterSend?.(id, replyToId, caption, "media");
   for (const chunk of rest) {
     let textId: string;
     let chunkReplyToId: string | undefined;
@@ -204,7 +204,7 @@ export async function deliverAttachmentPayload({
       if (signal.aborted) break;
       throw error;
     }
-    await afterSend?.(textId, chunkReplyToId, chunk);
+    await afterSend?.(textId, chunkReplyToId, chunk, "text");
   }
   return id;
 }

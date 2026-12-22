@@ -36,10 +36,26 @@ try {
           export const getReplyPayloadTtsSupplement = () => undefined;
           export const isReplyPayloadTerminalContent = payload => Boolean(payload.text);
         `,
-        "openclaw/plugin-sdk/channel-inbound": `
-          export const createAcceptedChannelDeliveryResult = ({ results, replyToId }) => ({
-            receipt: { parts: results.map(({messageId}) => ({platformMessageId: messageId, replyToId})) },
-          });
+        "openclaw/plugin-sdk/channel-outbound": `
+          export function createMessageReceiptFromOutboundResults({ results, kind, replyToId, threadId }) {
+            const parts = results.map(({messageId}) => ({platformMessageId: messageId, kind, replyToId, threadId}));
+            return { parts, replyToId, threadId };
+          }
+          export function createChannelDeliveryAccumulator() {
+            const posts = [];
+            const result = () => ({
+              visibleReplySent: true,
+              messageIds: posts.map(post => post.messageId),
+              content: posts.map(post => post.text).filter(Boolean).join("\\n"),
+              receipt: { ...posts[0]?.receipt, parts: posts.flatMap(post => post.receipt.parts) },
+            });
+            return {
+              get size() { return posts.length; },
+              add(post, text) { posts.push({ ...post, text }); },
+              result,
+              partialError(error) { return Object.assign(error, { deliveryResult: result() }); },
+            };
+          }
         `,
         "openclaw/plugin-sdk/reply-runtime": `
           export const createReplyReferencePlanner = ({ replyToMode, startId }) => {

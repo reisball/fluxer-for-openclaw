@@ -121,6 +121,7 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
     const controller = new AbortController();
     t.after(() => controller.abort());
     const posts: string[] = [];
+    const references: (string | undefined)[] = [];
     const removed: string[] = [];
     const warnings: string[] = [];
     const reactions: unknown[] = [];
@@ -132,7 +133,12 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
     let request: any, finalize: () => void;
     const transport = {
       signal: controller.signal, botId: "99", async typing() {},
-      async send(id: string, text: string) { assert.equal(id, "20"); posts.push(text); return String(99 + posts.length); },
+      async send(id: string, text: string, replyToId?: string) {
+        assert.equal(id, "20");
+        posts.push(text);
+        references.push(replyToId);
+        return String(99 + posts.length);
+      },
       async deleteMessage(target: string, id: string) {
         removed.push(target + ":" + id);
         if (split && id === "101") throw new Error("Forbidden");
@@ -180,8 +186,10 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
               const prompt = split ? { ...payload as object, presentationTextMode: "fallback",
                 text: "x".repeat(4000) + " Green paint" } : payload;
               const result = await delivery.deliver(prompt, { kind: "tool" });
-              assert.equal(result.receipt.parts[0].platformMessageId, "101");
-              if (split) assert.equal(result.receipt.parts[1].platformMessageId, "102");
+              const ids = split ? ["101", "102"] : ["101"];
+              assert.deepEqual(result.messageIds, ids);
+              assert.deepEqual(result.receipt.parts.map((p: any) => [p.platformMessageId, p.kind, p.index, p.replyToId, p.threadId]),
+                ids.map((id, i) => [id, "text", i, references[i + 1], undefined]));
               sent.resolve();
             } },
           });

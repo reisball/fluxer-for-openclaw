@@ -183,31 +183,7 @@ test("the legacy configuration key does not enable the renamed channel", () => {
   assert.equal(legacy.guildIds, undefined);
 });
 
-const deliveryFixture = `
-      export function createAcceptedChannelDeliveryResult({ results, replyToId, content }) {
-        const messageIds = results.map(r => r.messageId);
-        return {
-          visibleReplySent: true, messageIds, content,
-          receipt: {
-            replyToId,
-            parts: messageIds.map((platformMessageId, index) => ({ platformMessageId, index, replyToId })),
-          },
-        };
-      }
-      export function createChannelPartialDeliveryError(error, deliveryResult) {
-        return Object.assign(error, { deliveryResult });
-      }`;
-function mockDeliverySdk(t: { after: (fn: () => void) => void }) {
-  const hooks = registerHooks({ resolve(specifier, context, next) {
-    return specifier === "openclaw/plugin-sdk/channel-inbound"
-      ? { url: "data:text/javascript," + encodeURIComponent(deliveryFixture), shortCircuit: true }
-      : next(specifier, context);
-  } });
-  t.after(() => hooks.deregister());
-}
-
-test("two near-simultaneous authors keep native identities and reply targets in order", async t => {
-  mockDeliverySdk(t);
+test("two near-simultaneous authors keep native identities and reply targets in order", async () => {
   const sent: unknown[][] = [];
   const contexts: any[] = [];
   const binding = { agentId: account.agentId, sessionKey: "agent:example-agent:fluxer-for-openclaw:channel:lab-22", matchedBy: "binding.peer" };
@@ -474,7 +450,6 @@ try {
 }
 
 test("inbound status writes stay bound to their own destination and never block ordinary replies on failure", { skip: !hasProgressSdk, timeout: 30000 }, async t => {
-  mockDeliverySdk(t);
   const sent: string[][] = [];
   const deleted: string[][] = [];
   const reports: string[] = [];
@@ -563,11 +538,7 @@ test("inbound status writes stay bound to their own destination and never block 
 });
 
 function mockMultipartDeliverySdk(t: { after: (fn: () => void) => void }) {
-  // Tests run without the OpenClaw peer installed. These fixture modules model
-  // the public adapter result and classification signatures; release package
-  // verification uses the actual 2026.11.12 SDK.
   const fixtures: Record<string, string> = {
-    "openclaw/plugin-sdk/channel-inbound": deliveryFixture,
     "openclaw/plugin-sdk/reply-payload": `
       export function isReplyPayloadTerminalContent(payload) {
         return !payload.isReasoning && !payload.isCommentary && !payload.fixtureNotice;
@@ -1264,8 +1235,7 @@ test("a backlog in one chat neither drops an independent DM nor admits duplicate
   assert.deepEqual(f.effects, ["typing"]);
 });
 
-test("trace collected, observed and failed deliveries without granting another sender", async t => {
-  mockDeliverySdk(t);
+test("trace collected, observed and failed deliveries without granting another sender", async () => {
   const lines: string[] = [];
   let sends = 0;
   const secret = "PRIVATE-CONTENT-DO-NOT-LOG";
@@ -1331,7 +1301,6 @@ test("trace collected, observed and failed deliveries without granting another s
 });
 
 test("final post confirmation requires this turn's complete, settled terminal receipt", async t => {
-  mockDeliverySdk(t);
   const hooks = registerHooks({ resolve(specifier, context, next) {
     if (specifier === "openclaw/plugin-sdk/reply-chunking") return {
       url: new URL("./fixtures/reply-chunking.mjs", import.meta.url).href, shortCircuit: true,
@@ -1373,7 +1342,6 @@ test("final post confirmation requires this turn's complete, settled terminal re
 });
 
 test("community delivery traces require opt-in and confirmed posts, and respect account filtering", async t => {
-  mockDeliverySdk(t);
   // Use the real gate when the peer SDK is installed; ordinary unit CI omits it.
   const gate = await import("openclaw/plugin-sdk/diagnostic-flags").then(sdk =>
     (flag: string, cfg: typeof config) => sdk.isDiagnosticFlagEnabled(flag, cfg, {}),
@@ -1709,7 +1677,6 @@ test("only a confirmed failed original run with no visible delivery keeps its pr
 test("native restart saves stop typing and leave the next run to start its own progress", {
   skip: !hasProgressSdk,
 }, async t => {
-  mockDeliverySdk(t);
   t.mock.timers.enable({ apis: ["setInterval"] });
   const events: string[] = [];
   let typing = 0;
@@ -1762,8 +1729,7 @@ test("native restart saves stop typing and leave the next run to start its own p
 
 test("native progress observes fallback without replacing response prefixes or the real final", {
   skip: !hasProgressSdk,
-}, async t => {
-  mockDeliverySdk(t);
+}, async () => {
   for (const prefix of ["{model}", "{provider}"]) {
     const cfg = { ...config, messages: { responsePrefix: prefix }, channels: { [channel]: {
       ...config.channels[channel], behavior: { streaming: { mode: "progress", progress: { toolProgress: true }, toolProgressMessages: true },
@@ -1816,8 +1782,7 @@ test("native progress observes fallback without replacing response prefixes or t
 
 for (const mode of ["partial", "block"]) test(mode + " finalization respects reply references, chunk receipts and delivery failures", {
   skip: !hasProgressSdk,
-}, async t => {
-  mockDeliverySdk(t);
+}, async () => {
   for (const scenario of ["reuse", "long", "edit fails", "both fail", "no preview", "error", "unchanged", "interleaved", "timeout", "timeout same", "rejected", "edit rejected", "stale"]) {
     const cfg = { ...config, channels: { [channel]: { ...config.channels[channel], behavior: {
       messages: { replyToMode: ["interleaved", "stale"].includes(scenario) ? "all" : "first" },
@@ -2041,8 +2006,7 @@ test("queued follow-up keeps its own delivery, references and card after late se
   }
 });
 
-test("compaction notices stay out of chat without hiding warnings or unmarked text", { skip: !hasProgressSdk }, async t => {
-  mockDeliverySdk(t);
+test("compaction notices stay out of chat without hiding warnings or unmarked text", { skip: !hasProgressSdk }, async () => {
   const start = "🧹 Compacting context...";
   const end = "🧹 Compaction complete";
   for (const mode of ["progress", "off"]) {
@@ -2089,7 +2053,6 @@ test("compaction notices stay out of chat without hiding warnings or unmarked te
 });
 
 test("only host-marked verbose or prefixed compaction notices are absorbed", async t => {
-  mockDeliverySdk(t);
   const hooks = registerHooks({ resolve(specifier, context, next) {
     if (specifier !== "openclaw/plugin-sdk/reply-payload") return next(specifier, context);
     return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(`
@@ -2120,10 +2083,10 @@ test("only host-marked verbose or prefixed compaction notices are absorbed", asy
   assert.deepEqual(sent, [verbose, prefixed]);
 });
 
-test("public thread sessions inherit the parent binding once and reply only to the thread", async t => {
-  mockDeliverySdk(t);
+test("public thread sessions inherit the parent binding once and reply only to the thread", async () => {
   const sent: string[] = [];
   const facts: any[] = [];
+  const receipts: any[] = [];
   let existing = false;
   let sameAgent = true;
   let unbound = false;
@@ -2147,7 +2110,11 @@ test("public thread sessions inherit the parent binding once and reply only to t
     text: { chunkText: (x: string) => [x] },
     inbound: {
       buildContext: (input: any) => { facts.push(input); return input; },
-      dispatch: async (input: any) => input.delivery.deliver({ text: "answer" }),
+      dispatch: async (input: any) => {
+        const result = await input.delivery.deliver({ text: "answer" });
+        receipts.push(result.receipt);
+        return result;
+      },
     },
   } };
   const run = (channelId: string) => dispatchInbound(ctx, transport as any,
@@ -2161,6 +2128,8 @@ test("public thread sessions inherit the parent binding once and reply only to t
   assert.equal(a.supplemental.thread.starterBody, "Original question");
   assert.equal(a.conversation.threadId, "70");
   assert.equal(a.conversation.parentId, "22");
+  assert.deepEqual(receipts.map(r => [r.threadId, r.parts.map((p: any) => [p.threadId, p.platformMessageId, p.kind, p.replyToId])]),
+    ["70", "71"].map(id => [id, [[id, "99", "text", message.id]]]));
   existing = true;
   await run("70");
   assert.equal(facts[2].route.routeSessionKey, a.route.routeSessionKey);

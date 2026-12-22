@@ -1743,38 +1743,31 @@ async function dispatchInboundTurn(
               !payload.isError && !payload.channelData.execApproval && !payload.channelData.execApprovalUnavailable
               ? deps?.questions : undefined;
             const track = finalReply || answerPreview || peer.kind === "channel" || voice || sources.length > 0 || !!questions;
-            const sdk = track ? await import("openclaw/plugin-sdk/channel-inbound") : undefined;
+            const receiptSdk = track ? sdk ?? await import("openclaw/plugin-sdk/channel-outbound") : undefined;
+            // Do not supply an aggregate reply target: unlinked continuations
+            // must stay unlinked. The first nested receipt sets the aggregate.
+            const delivery = receiptSdk?.createChannelDeliveryAccumulator();
             let finalTextChunk: typeof lastSentFinalText;
-            const results: { messageId: string; replyToId?: string }[] = [];
-            const content: string[] = [];
+            // Keep physical IDs independent of the SDK's normalized, deduplicated
+            // list for question cleanup and terminal confirmation.
+            const postIds: string[] = [];
             const postReplyToId = replyPlan ? replyPlan.peek() : anchor;
             const continuationReplyToId = replyPlan?.peek;
-            const accepted = () => {
-              const result = sdk!.createAcceptedChannelDeliveryResult({
-                results: results.map(({ messageId }) => ({ messageId })),
-                replyToId: results[0]?.replyToId, content: content.join("\n"),
-              });
-              // The SDK applies the aggregate reference (the first confirmed post's)
-              // to every bare result. Correct only the references of individual parts.
-              const refs = new Map(results.map(({ messageId, replyToId }) => [messageId, replyToId] as const));
-              for (const part of result.receipt.parts) {
-                if (!refs.has(part.platformMessageId)) continue;
-                const actual = refs.get(part.platformMessageId);
-                if (part.replyToId === actual) continue;
-                if (actual === undefined) delete part.replyToId;
-                else part.replyToId = actual;
-              }
-              return result;
-            };
-            const recordConfirmed = (messageId: string, replyToId: string | undefined, text?: string) => {
+            const recordConfirmed = (messageId: string, replyToId: string | undefined, text: string | undefined,
+              kind: "text" | "media" | "voice") => {
               if (messageId) hasConfirmedPost = true;
-              results.push({ messageId, replyToId });
-              if (text) content.push(text);
+              if (!delivery || !receiptSdk) return;
+              const receipt = receiptSdk.createMessageReceiptFromOutboundResults({
+                results: [{ messageId }], kind, replyToId, threadId: message.thread ? message.channelId : undefined,
+              });
+              // The SDK preserves nested indexes; each singleton starts at zero.
+              if (receipt.parts[0]) receipt.parts[0].index = postIds.length;
+              delivery.add({ messageId, receipt }, text);
+              postIds.push(messageId);
             };
-            const afterSend = (messageId: string, replyToId: string | undefined, text?: string) => {
+            const afterSend = (...post: Parameters<typeof recordConfirmed>) => {
               replyPlan?.markSent();
-              if (track) recordConfirmed(messageId, replyToId, text);
-              else if (messageId) hasConfirmedPost = true;
+              recordConfirmed(...post);
             };
             const sendPlainText = async (text: string) => {
               let firstId: string | undefined;
@@ -1788,7 +1781,7 @@ async function dispatchInboundTurn(
                   ? await transport.send(message.channelId, chunk, replyToId, { signal: abortSignal })
                   : await transport.send(message.channelId, chunk, replyToId));
                 firstId ??= id;
-                afterSend(id, replyToId, chunk);
+                afterSend(id, replyToId, chunk, "text");
                 if (appendSummary && trackRecap) finalTextChunk = { id, text: chunk };
               }
               return firstId;
@@ -1803,7 +1796,7 @@ async function dispatchInboundTurn(
                 if (output === "voice") {
                   const id = await transport.sendVoice(message.channelId, wav, inspectVoiceWav(wav, transport.voiceLimits),
                     postReplyToId, { signal: abortSignal });
-                  afterSend(id, postReplyToId);
+                  afterSend(id, postReplyToId, undefined, "voice");
                 } else {
                   if (!live.play) throw new Error("Live playback unavailable");
                   const policy = interruptionSettings(account);
@@ -1872,12 +1865,12 @@ async function dispatchInboundTurn(
                 } catch (error) {
                   // If a caption continuation failed, retain the actual upload
                   // receipt; the attachment batch itself already arrived.
-                  if (!abortSignal.aborted && !results.length) {
+                  if (!abortSignal.aborted && !postIds.length) {
                     const notice = error instanceof OutboundAttachmentError
                       ? error.notice : "Could not send the attachment batch.";
                     try {
                       const id = await transport.send(message.channelId, notice, anchor, { signal: abortSignal });
-                      recordConfirmed(id, anchor, notice);
+                      recordConfirmed(id, anchor, notice, "text");
                     } catch (error) {
                       if (!abortSignal.aborted) log("warn", "outbound_attachment_notice_failed", { reason: failureReason(error) });
                     }
@@ -1894,7 +1887,7 @@ async function dispatchInboundTurn(
                   await questions.deliver(payload, {
                     ...questionTurn,
                     onAnswered() {
-                      for (const id of new Set(results.map(part => part.messageId))) {
+                      for (const id of new Set(postIds)) {
                         if (isId(id) && !transport.signal.aborted) {
                           void transport.deleteMessage(message.channelId, id).catch(() => log("warn", "question_cleanup_failed"));
                         }
@@ -1902,33 +1895,31 @@ async function dispatchInboundTurn(
                     },
                   }, async text => {
                     await sendPlainText(text);
-                    return results.at(-1)?.messageId;
+                    return postIds.at(-1);
                   });
                 }
-                if (!results.length) {
+                if (!postIds.length) {
                   if (!payload.text?.trim()) return { visibleReplySent: false };
                   await sendPlainText(payload.text);
                 }
               }
             } catch (error) {
-              if (spoken && !abortSignal.aborted && !results.length && output !== "both") {
+              if (spoken && !abortSignal.aborted && !postIds.length && output !== "both") {
                 const notice = "Could not deliver the spoken reply.";
                 try {
                   const id = await transport.send(message.channelId, notice, postReplyToId,
                     { signal: abortSignal, singleAttempt: true });
-                  recordConfirmed(id, postReplyToId, notice);
+                  recordConfirmed(id, postReplyToId, notice, "text");
                 } catch (error) {
                   if (!abortSignal.aborted) log("warn", "live_speech_notice_failed", { reason: failureReason(error) });
                 }
               }
-              throw results.length ? sdk!.createChannelPartialDeliveryError(error, accepted()) : error;
+              throw delivery?.size ? delivery.partialError(error) : error;
             }
-            if (track) {
-              if (!results.length) return { visibleReplySent: false };
-              const result = accepted();
-              if (finalReply && finalPosts && results.every(part => isId(part.messageId))) {
-                finalPosts.set(result, results.map(part => part.messageId));
-              }
+            if (delivery) {
+              if (!delivery.size) return { visibleReplySent: false };
+              const result = delivery.result();
+              if (finalReply && finalPosts && postIds.every(isId)) finalPosts.set(result, postIds);
               // Keep only the last chunk of a plain text post, never a media
               // caption. The observer pairs it with the SDK receipt by Fluxer ID.
               if (trackRecap) lastSentFinalText = finalTextChunk;

@@ -595,15 +595,22 @@ const waitFor = async (predicate, label = "Unexpected mocked Fluxer traffic") =>
 };
 const voiceJson = (form) => JSON.parse(form.get("payload_json"));
 const replyId = post => (typeof post === "string" ? JSON.parse(post) : voiceJson(post)).message_reference?.message_id;
+function confirmedPart(id) {
+  const post = confirmedPosts.get(id);
+  assert.ok(post, `Expected a confirmed Fluxer POST for ID ${id}`);
+  const kind = typeof post === "string" ? "text" : voiceJson(post).flags & 8192 ? "voice" : "media";
+  return [id, kind, replyId(post), undefined];
+}
+const receiptPart = part => [part.platformMessageId, part.kind, part.replyToId, part.threadId];
 function assertReceiptRefs(result, ids, label) {
-  const expected = ids.map(id => {
-    assert.ok(confirmedPosts.has(id), `Expected a confirmed Fluxer POST for ID ${id}`);
-    return [id, replyId(confirmedPosts.get(id))];
-  });
+  const expected = ids.map(confirmedPart);
   assert.deepEqual(result.messageIds, ids, label);
-  assert.equal(result.receipt.replyToId, expected[0]?.[1], `${label}: aggregate keeps the first confirmed reference`);
-  assert.deepEqual(result.receipt.parts.map(part => [part.platformMessageId, part.replyToId]), expected,
-    `${label}: per-message references match confirmed Fluxer POSTs`);
+  assert.equal(result.receipt.replyToId, expected[0]?.[2], `${label}: aggregate keeps the first confirmed reference`);
+  assert.equal(result.receipt.threadId, undefined);
+  assert.deepEqual(result.receipt.sourceResults.map(source => source.messageId), ids);
+  assert.deepEqual(result.receipt.parts.map(part => part.index), ids.map((_, i) => i));
+  assert.deepEqual(result.receipt.parts.map(receiptPart), expected,
+    `${label}: types and references match confirmed Fluxer POSTs`);
 }
 async function checkNativePins(ctxPayload, toolContext) {
   const bind = await nativeFixture(sdkPath);
@@ -1219,6 +1226,12 @@ try {
   await assertFailedAutomatic("88", beforeUnreadable, 1, /missing, could not be read, or access was denied/);
 
   const beforePartial = posts.length;
+  const partialId = String(100 + beforePartial);
+  const sentHooks = [];
+  const { registerInternalHook } = await import(pathToFileURL(join(sdkPath, "dist/plugin-sdk/hook-runtime.js")));
+  registerInternalHook("message:sent", ({ context }) => {
+    if (context.messageId === partialId) sentHooks.push([context.success, context.content]);
+  });
   failPlain = true;
   socket.message("90");
   await waitFor(() => settledUploads.has("90"));
@@ -1227,6 +1240,7 @@ try {
   assert.ok(posts.at(-2) instanceof FormData);
   assert.equal(settledUploads.get("90").counts.final.failedAfterSend, 1);
   assertReceiptRefs(observedUploadErrors.get("90").deliveryResult, [String(98 + posts.length)], "partial attachment upload");
+  assert.deepEqual(sentHooks, [[false, "C".repeat(3900)]], "one failure hook with only the accepted caption");
 
   const beforeLargeUpload = posts.length;
   await plugin.outbound.sendMedia({ ...explicitDocument, mediaUrl: largeFact.path,
@@ -1597,6 +1611,8 @@ for (const [mode, accountId] of [
                 : { audioAsVoice: true, mediaUrl: autoWav, text: replyFixtureText("caption", "continuation") };
               receipts.push(await params.delivery.deliver(payload, { kind: "block" }));
               await params.delivery.deliver({ text: "later" }, { kind: "final" });
+            } else if (id === "322") {
+              receipts.push(await params.delivery.deliver(question, { kind: "tool" }));
             } else if (id === "319") {
               failPlain = true;
               try {
@@ -1628,6 +1644,23 @@ for (const [mode, accountId] of [
       },
     },
   });
+  const question = { text: replyFixtureText("Which?", "1. Red  2. Green"),
+    channelData: { askUser: { questionId: "ask_" + "a".repeat(32) } } };
+  async function compareExplicit(replyToId, payload, automatic) {
+    const offset = posts.length;
+    const reports = [];
+    const result = await plugin.outbound.sendPayload({
+      cfg: modeConfig, accountId, to: "20", replyToId, replyToIdSource: "explicit", payload,
+      mediaAccess: { localRoots: [stateDir] }, onDeliveryResult: report => reports.push(report),
+    });
+    const ids = posts.slice(offset).map((_, i) => String(100 + offset + i));
+    assert.deepEqual(reports.map(report => report.messageId), ids, "each explicit POST reported once");
+    // Explicit uploads report physical IDs, not an aggregate receipt. Read
+    // kind and reference from the actual POSTs, never from the input payload.
+    const expected = ids.map(confirmedPart);
+    if (!payload.mediaUrl) assert.deepEqual(result.receipt.parts.map(receiptPart), expected);
+    assert.deepEqual(automatic.receipt.parts.map(part => receiptPart(part).slice(1)), expected.map(part => part.slice(1)));
+  }
   async function turn(id, fields = {}) {
     const out = Object.assign(Promise.withResolvers(), { offset: posts.length });
     turns.set(id, out);
@@ -1663,6 +1696,16 @@ for (const [mode, accountId] of [
       const trackedText = await turn("319");
       assert.deepEqual(trackedText.refs, ["319", "319", undefined]);
       assertReceiptRefs(trackedText.receipts[0], trackedText.ids.slice(1), "first tracked text chunks after failed attempt");
+      if (!linkCard) {
+        const prompt = await turn("322");
+        assert.deepEqual(prompt.refs, ["322", undefined]);
+        assertReceiptRefs(prompt.receipts[0], prompt.ids, "split question");
+        const text = replyFixtureText("caption", "continuation");
+        await compareExplicit("319", { text: replyFixtureText("successful", "continuation") }, trackedText.receipts[0]);
+        await compareExplicit("302", { text, mediaUrl: explicitZip }, attachmentReply.receipts[0]);
+        await compareExplicit("303", { text, mediaUrl: explicitWav, audioAsVoice: true }, voice.receipts[0]);
+        await compareExplicit("322", question, prompt.receipts[0]);
+      }
     }
     if (mode === undefined || mode === "first") {
       for (const id of ["320", "321"]) {
