@@ -19,8 +19,10 @@ function separatePlan(text: string) {
   return text.slice(0, start + firstStep) + "\n" + text.slice(start + firstStep);
 }
 
-export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & { clock: boolean; minimal: boolean; toolStatusIcons?: boolean; status?: StatusOptions }, progress: ChannelStreamingProgressConfig) {
-  const { target, transport, replyTo } = params;
+export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
+  clock: boolean; minimal: boolean; independentPlan: boolean; toolStatusIcons?: boolean; status?: StatusOptions;
+}, progress: ChannelStreamingProgressConfig) {
+  const { target, transport, replyTo, independentPlan } = params;
   const startedAt = performance.now();
   const list = params.status?.mode === "list" && !params.minimal
     ? createStatusList(sdk, params.status, progress, target, startedAt) : undefined;
@@ -141,17 +143,48 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     void events.then(() => {
       if (answering || ended || unavailable() || revision !== version || !hasActivity()) return;
       const prefix = model ? "Model: " + model + "\n" : "";
-      const body = renderBody([text, delegation].filter(Boolean).join("\n"), messageTextLimit - prefix.length);
+      const budget = messageTextLimit - prefix.length;
+      let body = renderBody([text, delegation].filter(Boolean).join("\n"), budget);
+      if (independentPlan && compositor.hasPlanProgress && body.length > budget) {
+        // After dropping notes, shorten individual lines rather than losing
+        // the approval or current step at the end of an oversized card.
+        const rows = body.split("\n");
+        const limit = Math.floor((budget - rows.length + 1) / rows.length);
+        body = rows.map(row => clipLiteral(row, limit)).join("\n");
+      }
       draft.update(clipLiteral(prefix + body, messageTextLimit));
     }).catch(failed);
   }
 
   function compose(initialSnapshot?: ChannelProgressDraftCompositorSnapshot) {
     const entry = { streaming: { mode: "progress" as const, progress: list ? { ...progress, label: false as const } : progress } };
+    function formatSections(snapshot: ChannelProgressDraftCompositorSnapshot) {
+      // Render a read-only snapshot with the SDK's streaming priorities. The
+      // generic text formatter moves failed tool items behind newer calls.
+      const hasPlan = !!snapshot.plan?.length;
+      const activity = sdk.createChannelProgressDraftCompositor({
+        entry, mode: "progress", active: false, seed: target,
+        initialSnapshot: hasPlan ? { lines: snapshot.lines, diffStat: snapshot.diffStat } : snapshot,
+      }).getText();
+      const tools = params.toolStatusIcons ? withToolStatusIcons(sdk, progress, activity, snapshot.lines) : activity;
+      if (!snapshot.plan?.length) return tools;
+
+      const heading = sdk.formatChannelProgressDraftText({
+        entry: { streaming: { mode: "progress", progress: { ...progress, label: snapshot.label ?? false } } },
+        seed: target, lines: [], narration: snapshot.statusHeadline, narrationFormat: snapshot.statusHeadlineFormat,
+      });
+      const plan = sdk.formatPlanChecklistLines(snapshot.plan, {
+        maxLines: sdk.resolveChannelProgressDraftMaxLines(entry),
+        maxLineChars: sdk.resolveChannelProgressDraftMaxLineChars(entry),
+      });
+      return [heading, tools, plan.join("\n")].filter(Boolean).join("\n\n");
+    }
+
     return sdk.createChannelProgressDraftCompositor({
       entry,
+      rendersRollingLinesNatively: independentPlan,
+      updateOnLineChange: independentPlan || params.toolStatusIcons,
       ...(params.toolStatusIcons && {
-        updateOnLineChange: true,
         // Missing outcomes must not join an SDK run inferred to be completed.
         buildProgressEventLine: (input, options) => sdk.buildChannelProgressDraftLineForEntry(entry,
           input.event === "item" && input.itemKind === "tool" && !input.status
@@ -163,8 +196,15 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
       commentaryItalics: false, reasoningGate: false,
       shouldStartNow: line => (typeof line === "object" && !!line.toolName && line.kind !== "operation-status"),
       update: (text, update) => {
+        const snapshot = update?.snapshot;
+        // The SDK omits rolling rows for both plans and standalone headlines
+        // when the channel renders them. Keep all other layouts native.
+        if (independentPlan && snapshot && (snapshot.plan?.length || snapshot.statusHeadline)) {
+          publish(formatSections(snapshot));
+          return;
+        }
         const body = params.toolStatusIcons && update?.lines ? withToolStatusIcons(sdk, progress, text, update.lines) : text;
-        publish(update?.snapshot?.plan?.length ? separatePlan(body) : body);
+        publish(snapshot?.plan?.length ? separatePlan(body) : body);
       },
       deleteCurrent: clearActivity,
     });

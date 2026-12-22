@@ -16,6 +16,7 @@
 ### Fixed
 
 - [Working cards](docs/live-status-cards.md) now show waiting and continuation in the existing heading instead of adding a second status above it. The elapsed time stays visible when enabled (#363).
+- In [progress cards](docs/live-status-cards.md#progress-cards), the plan no longer displaces activity rows by default. Explicit `streaming.progress.maxLines` values still limit both sections together (#381).
 
 ## 0.5.4 — 2026-12-21
 
