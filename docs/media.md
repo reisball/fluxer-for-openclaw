@@ -27,6 +27,41 @@ Incoming files do not share a time limit. If files fail, the bot sends one notic
 
 **Outgoing files.** The upload timeout is the base plus total bytes × 8 ÷ assumed bits/s, capped at 2,147,483,647 milliseconds. Lowering the assumed rate gives slow connections more time without throttling the upload.
 
+### When files arrive together
+
+One ordinary file takes one upload. With several files, the boundary is the
+list that reaches the plugin, not the entire turn. For example, two files
+and a short caption can arrive as follows:
+
+| Send | Community channel | Authorized one-to-one DM |
+| --- | --- | --- |
+| Automatic reply with one file list | One post with both files | One post with both files |
+| Explicit `message` action with ordinary media | Two posts, one file each | One post with both files |
+| Final reply routed by OpenClaw with ordinary media | Two posts, one file each | One post with both files on hosts that can authorize the final |
+| Structured payload delivered intact by OpenClaw | One post with both files | One post with both files |
+
+OpenClaw decides whether to pass a complete payload (`sendPayload`) or call
+`sendMedia` for each file. For example, a routed final with `channelData`
+uses the complete payload. On an explicit community action, raw `channelData`
+alone does not force grouping: the ordinary action path can discard it.
+An authorized existing DM carries the plugin's own delivery context. This
+does not authorize new destinations or bypass [DM checks](direct-messages.md).
+The plugin does not opt into durable delivery to force grouping.
+
+With separate uploads, only the first post carries the caption. An explicit
+reply ID applies to each file; an implicit `first` reference applies only
+to the first post when the host passes that reference. A long caption can
+also produce separate text posts.
+
+The [limits above](#send-and-receive-files) apply **per upload**:
+`maxCount` counts files, `maxFileBytes` checks each file and `maxTotalBytes`
+counts their combined bytes. The plugin stages the whole batch before posting.
+If file two fails preparation, no file in that batch is uploaded; an automatic
+reply can post a failure notice instead. With separate uploads, the first file
+can already have a confirmed message ID when the second fails. A routed
+result can therefore report delivery and an error together. Check which
+files arrived before retrying; do not resend a confirmed post.
+
 ## Use voice notes and transcripts
 
 **Receive a note.** Configure audio transcription in OpenClaw. Native WAV/M4A recordings must declare 1 byte to 10 MiB and download completely at that exact size before transcription. The plugin keeps up to 16,000 transcript characters. Ordinary audio attachments follow the file rules. Each account transcribes one recording at a time. A note from another chat waits for the current transcription, not for the agent’s reply. If the provider is still busy after `/stop` or the 60-second timeout, the bot asks the next sender to resend later or use text. It neither queues that recording nor dispatches a late transcript.
