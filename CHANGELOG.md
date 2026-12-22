@@ -22,7 +22,7 @@
 - [Answer previews](docs/live-status-cards.md) wait for the final delivery decision when OpenClaw has outbound reply or message hooks. This prevents a preview from exposing text that a filter rewrites or cancels (#383).
 - [Progress cards](docs/live-status-cards.md#progress-cards) now allow up to five activity rows and five checklist rows separately by default. Explicit `streaming.progress.maxLines` values still limit both sections together (#381).
 - Waiting and continuation now update the existing progress heading instead of adding a second status above it. Elapsed time stays visible when enabled (#363).
-- Foreground progress cards stop updating when OpenClaw confirms an answer to the original chat, even if the run continues. Explicit replies still need a confirmed target for a summary (#387).
+- Foreground progress cards stop updating when OpenClaw confirms an answer to the original chat, even if the run continues. See the summary limitation below (#387).
 - [Automatic reply receipts](docs/diagnostics.md#trace-a-missing-reply) now identify each text, file or voice post and preserve its reply link and public thread ID when present (#385).
 
 ### Upgrading
@@ -34,7 +34,16 @@
 ### Delivery notes
 
 - [File limits](docs/media.md#send-and-receive-files) apply per upload. An intact payload can group files, but separate media calls create separate posts. A later failure does not undo an accepted post. This documents existing behavior (#384).
-- A [background continuation](docs/live-status-cards.md) dispatched separately can still finish without a summary or tool recap if its final receipt cannot be linked to the run (#365).
+
+### Known Issues
+
+- **Attachments on OpenClaw 2026.11.34:** The first post of a queued reply can lack its reply link even when the files arrive. Check the conversation before resending.
+- **Expired exec approvals:** On OpenClaw 2026.12.17, a timeout can also appear as a denial (observed with plugin 0.5.3). This does not prove that someone rejected the request ([#335](https://github.com/reisball/fluxer-for-openclaw/issues/335#issuecomment-7910561807)).
+- **Waiting cards:** A plugin can return a background result without identifying the original run. The card may still say “Waiting” after the work finishes ([#347](https://github.com/reisball/fluxer-for-openclaw/issues/347)).
+- **Background summaries:** After a wait, a separate run can deliver the answer without a summary or tool recap if Fluxer cannot link the final message to that run ([#365](https://github.com/reisball/fluxer-for-openclaw/issues/365)).
+- **Explicit replies:** A reply sent with the message tool can close the working card without a summary if the delivery notification does not identify the final message ([#387](https://github.com/reisball/fluxer-for-openclaw/issues/387)).
+
+See [Known issues](docs/known-issues.md) for affected versions, evidence and what to check.
 
 ## 0.5.4 — 2026-12-21
 
