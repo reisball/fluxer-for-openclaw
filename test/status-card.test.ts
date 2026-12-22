@@ -329,6 +329,145 @@ for (const mode of ["headline", "list"] as const) {
   });
 }
 
+const threeSteps = [
+  { step: "Inspect", status: "completed" },
+  { step: "Verify", status: "in_progress" },
+  { step: "Report", status: "pending" },
+] as const;
+
+function fiveGroups(card: ReturnType<typeof fixture>) {
+  for (const name of ["read", "write", "edit", "web_search"]) card.tool(name, "completed");
+  for (const id of ["a", "b", "c"]) card.tool(id, "completed", { name: "exec" });
+}
+
+for (const mode of ["headline", "list"] as const) {
+  test("default activity rows survive changing checklists in " + mode + " mode", async t => {
+    const tick = mockClock(t);
+    const card = fixture({
+      summary: true, behavior: {
+        streaming: { mode: "progress", progress: { toolProgress: true, label: "Checking" } },
+        fluxer: { status: { mode }, clock: true, toolStatusIcons: mode === "list" },
+      },
+    });
+    const text = () => card.operations.at(-1)!.text!;
+    const update = async (steps: Parameters<typeof card.options.onPlanUpdate>[0]["steps"]) => {
+      tick(1300);
+      card.options.onPlanUpdate({ steps, explanation: "Progress note" });
+      await setImmediate();
+    };
+    card.start();
+    fiveGroups(card);
+    await setImmediate();
+    // When all five rows are full without a plan, the native headline
+    // drops the label and the clock precedes the first tool directly.
+    const before = mode === "list" ? "00:00 · Checking\n\n" : "00:00 · ";
+    assert.ok(text().startsWith(before), text());
+    const tools = text().slice(before.length).split("\n");
+    assert.equal(tools.length, 5);
+    assert.match(tools[0], /Read/);
+    assert.match(tools[4], /Exec ×3/);
+    await update([...threeSteps]);
+    assert.match(text(), /^00:01 · Checking\n\n(?:💬 )?Progress note\n\n/);
+    assert.ok(text().endsWith(tools.join("\n") + "\n\n✅ Inspect\n▸ Verify\n▢ Report"), text());
+
+    const long = [...threeSteps, ...["A", "B", "C", "D"].map(step => ({ step, status: "pending" as const }))];
+    await update(long);
+    assert.ok(text().includes(tools.join("\n") + "\n\n✅ 1/7 done\n▸ Verify\n▢ B\n▢ C\n▢ D"), text());
+    // Changing only the row outside the old combined window must trigger an edit.
+    await update(long.map(step => step.step === "B" ? { ...step, step: "Revised" } : step));
+    assert.match(text(), /▢ Revised/);
+    await update([{ step: "Finished", status: "completed" }]);
+    assert.ok(text().endsWith(tools.join("\n") + "\n\n✅ Finished"));
+    await update([]);
+    assert.ok(text().endsWith(tools.join("\n")), text());
+    assert.equal(card.operations.filter(o => o.method === "POST").length, 1);
+    assert.ok(card.operations.filter(o => o.method === "PATCH").every(o => o.id === "99"));
+    card.end("completed");
+    await card.close({ id: "300" });
+    assert.match(card.operations.at(-1)!.text!, /7 calls/);
+  });
+}
+
+test("explicit maxLines still bounds the combined activity and checklist, including five", async () => {
+  for (const [maxLines, groups] of [[5, 2], [8, 5]]) {
+    const card = native({ maxLines, toolProgress: true });
+    card.start();
+    fiveGroups(card);
+    card.options.onPlanUpdate({ steps: [...threeSteps] });
+    await setImmediate();
+    const rows = card.operations.at(-1)!.text!.split("\n");
+    assert.equal(rows.filter(row => /Read|Write|Edit|Web Search|Exec/.test(row)).length, groups);
+    assert.deepEqual(rows.slice(-3), ["✅ Inspect", "▸ Verify", "▢ Report"]);
+    await card.close();
+  }
+});
+
+test("plan growth preserves pending approvals, updated groups and retractions", async t => {
+  const tick = mockClock(t);
+  const c = native({ toolProgress: true, label: false });
+  c.start();
+  fiveGroups(c);
+  c.options.onApprovalEvent({ phase: "requested", approvalId: "pending" });
+  c.options.onPlanUpdate({ steps: [...threeSteps] });
+  await setImmediate();
+  const text = () => c.operations.at(-1)!.text!;
+  assert.match(text(), /Write[\s\S]+Edit[\s\S]+Web Search[\s\S]+Exec ×3[\s\S]+Approval[\s\S]+▸ Verify/);
+  assert.doesNotMatch(text(), /Read/);
+  tick(1300);
+  c.options.onItemEvent({ kind: "tool", itemId: "tool:b", toolCallId: "b", hideFromChannelProgress: true });
+  await setImmediate();
+  assert.match(text(), /Exec ×2[\s\S]+Approval/);
+  tick(1300);
+  c.options.onApprovalEvent({ phase: "resolved", approvalId: "pending" });
+  c.options.onPlanUpdate({ steps: [] });
+  await setImmediate();
+  assert.doesNotMatch(text(), /Approval|Verify|Exec ×3|Read/);
+  assert.match(text(), /Exec ×2/);
+  await c.close();
+});
+
+test("headlines and plans preserve streaming order for failed items and priority approvals", async t => {
+  const tick = mockClock(t);
+  const c = native({ toolProgress: true, label: false });
+  c.start();
+  c.tool("read", "failed");
+  c.options.onApprovalEvent({ phase: "requested", approvalId: "pending" });
+  c.tool("write", "completed");
+  await setImmediate();
+  const activity = c.operations.at(-1)!.text!;
+  assert.match(activity, /Read: failed[\s\S]+Write[\s\S]+Approval/);
+  for (const steps of [[], [...threeSteps], []]) {
+    tick(1300);
+    c.options.onPlanUpdate({ steps, explanation: "Check *this*", explanationFormat: "plain" });
+    await setImmediate();
+    const [heading, rows, plan] = c.operations.at(-1)!.text!.split("\n\n");
+    assert.equal(heading, "Check \\*this\\*");
+    assert.equal(rows, activity);
+    assert.equal(plan, steps.length ? "✅ Inspect\n▸ Verify\n▢ Report" : undefined);
+  }
+  await c.close();
+});
+
+test("oversized independent sections keep the current step and approval within one Fluxer post", async () => {
+  const c = fixture({ behavior: {
+    streaming: { mode: "progress", progress: { toolProgress: true, maxLineChars: 2000, label: "Checking" } },
+    fluxer: { clock: true, status: { mode: "list" } },
+  } });
+  c.start();
+  c.setModel("fixture");
+  for (let i = 0; i < 5; i++) c.tool("test" + i, "running", { phase: "update", progressText: "📚".repeat(900) });
+  c.options.onApprovalEvent({ phase: "requested", approvalId: "pending" });
+  c.options.onPlanUpdate({ explanation: "Old note", steps: threeSteps.map(s => ({ ...s, step: s.step + "📚".repeat(900) })) });
+  await setImmediate();
+  const text = c.operations[0].text!;
+  assert.ok(text.length <= 3900 && text.isWellFormed());
+  assert.match(text, /^Model: fixture\n00:00 · Checking/);
+  assert.match(text, /Approval[\s\S]+▸ Verify[\s\S]+▢ Report/);
+  assert.doesNotMatch(text, /Old note/);
+  assert.equal(c.operations.length, 1);
+  await c.close();
+});
+
 test("SDK checklists replace in place, keep the current step, and withdraw without consuming tool counts", async t => {
   const tick = mockClock(t);
   const card = native({ toolProgress: true, maxLines: 4, label: "Checking" });

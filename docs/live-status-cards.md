@@ -74,7 +74,6 @@ Set `behavior.streaming.mode` to `progress` for one temporary message that OpenC
         "commandText": "status",
         "commentary": true,
         "narration": false,
-        "maxLines": 8,
         "maxLineChars": 120
       }
     },
@@ -132,7 +131,14 @@ The card shows a checklist only when OpenClaw supplies structured steps through 
 | `commentary` | `false` | A complete assistant preamble can become the current headline. Set to `true` to interleave notes with progress rows. |
 | `narration` | `false` | Request generated progress updates for visible cards. OpenClaw can make additional model calls and incur usage costs. |
 | `label`, `labels` | SDK defaults | Set a fixed label, use `false` to hide the label or supply a list of alternative labels. |
-| `maxLines`, `maxLineChars` | `5`, `120` | Set the SDK's row and line length limits with positive integers. The complete message still has a 3,900-character limit. |
+| `maxLines` | unset | In `progress` mode, allow up to five activity rows and five checklist rows separately. Set a positive integer to use a shared limit instead. |
+| `maxLineChars` | `120` | Set the SDK's per-line character limit with a positive integer. |
+
+With `toolProgress: true` and no `maxLines`, a three-step plan leaves room for five tool groups in either layout. Repeated calls such as **Exec ×3** use one row. Pending approvals take priority within the activity rows. For longer plans, OpenClaw uses one checklist row for the completion count and keeps the current step visible. The [rolling status list](#rolling-status-list) has its own limit.
+
+An explicit or inherited `streaming.progress.maxLines` keeps its previous meaning. For example, `5` allows two activity rows alongside three plan steps. Omit the setting at all applicable scopes for independent limits. Answer preview modes still use a shared limit.
+
+The entire card must fit in one 3,900-character message. Older status-list notes give way first. If a card with independent sections is still too long, Fluxer shortens individual lines so the bottom of the checklist is not cut off. The final summary still counts calls beyond the visible rows.
 
 In the default `headline` layout, `narration: true` does not always mean “only when the assistant is silent”:
 

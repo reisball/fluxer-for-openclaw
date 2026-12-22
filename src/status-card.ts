@@ -87,7 +87,15 @@ export function createStatusCard(params: SummaryOptions & {
   });
   let compaction: { id: string; startedAt: number } | undefined;
   let sequence = 0;
-  const draftOptions = { ...params, minimal, toolStatusIcons: showDetails && behavior?.fluxer?.toolStatusIcons === true, status: showDetails ? behavior?.fluxer?.status : undefined, clock: !minimal && behavior?.fluxer?.clock === true };
+  // An explicit maxLines (even 5) remains a combined SDK limit.
+  const independentPlan = mode === "progress" && showDetails && behavior?.fluxer?.plan !== false &&
+    behavior?.streaming?.progress?.maxLines === undefined;
+  const draftOptions = {
+    ...params, minimal, independentPlan,
+    toolStatusIcons: showDetails && behavior?.fluxer?.toolStatusIcons === true,
+    status: showDetails ? behavior?.fluxer?.status : undefined,
+    clock: !minimal && behavior?.fluxer?.clock === true,
+  };
   let current = createProgressDraft(sdk, draftOptions, progress);
   const track = showDetails && progress.toolProgress === true && behavior?.fluxer?.patchSummary === true;
   let patches = track ? trackPatches(current) : undefined;
