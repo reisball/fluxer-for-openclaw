@@ -15,7 +15,7 @@ export type AdoptDraft = (draft: { push: (item: Item) => void; retire: () => voi
 function separatePlan(text: string) {
   const boundary = text.lastIndexOf("\n\n");
   const start = boundary < 0 ? 0 : boundary + 2;
-  const firstStep = text.slice(start).search(/^[✅▸▢] /mu);
+  const firstStep = text.slice(start).search(/^[✅▸▢](?: |…$)/mu);
   if (firstStep <= 0) return text;
   return text.slice(0, start + firstStep) + "\n" + text.slice(start + firstStep);
 }
@@ -126,9 +126,8 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   });
 
   // Both layouts put the SDK checklist in its own final block. Only
-  // replace a compressed summary in a verified checklist, never in prose.
-  function titlePlan(text: string) {
-    if (!planTitle) return text;
+  // decorate verified checklist rows, never commentary or step text.
+  function renderPlan(text: string) {
     const steps = compositor.getSnapshot().plan;
     if (!steps?.length) return text;
     const boundary = text.lastIndexOf("\n\n");
@@ -139,10 +138,15 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     const rows = sdk.formatPlanChecklistLines(steps, { maxLines, maxLineChars });
     // With a tight shared limit, priority activity can occupy every row.
     const checklist = rows.join("\n");
-    if (block !== checklist && !block.startsWith(checklist + "\n")) return text + "\n\n" + planTitle;
-    const compact = sdk.selectPlanChecklistSteps(steps, { maxLines }).summary;
-    const rest = compact ? block.slice(rows[0].length) : "\n" + block;
-    return text.slice(0, start) + planTitle + rest;
+    if (block !== checklist && !block.startsWith(checklist + "\n")) {
+      return planTitle ? text + "\n\n" + planTitle : text;
+    }
+    if (planTitle) {
+      if (sdk.selectPlanChecklistSteps(steps, { maxLines }).summary) rows.shift();
+      rows.unshift(planTitle);
+    }
+    const plan = rows.join("\n").replace(/^[▸▢]/gmu, marker => marker === "▸" ? "🔄" : "⬜");
+    return text.slice(0, start) + plan + block.slice(checklist.length);
   }
 
   function renderBody(text: string, budget: number) {
@@ -166,7 +170,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
       if (answering || ended || unavailable() || revision !== version || !hasActivity()) return;
       const prefix = model ? "Model: " + model + "\n" : "";
       const budget = messageTextLimit - prefix.length;
-      let body = renderBody([titlePlan(text), delegation].filter(Boolean).join("\n"), budget);
+      let body = renderBody([renderPlan(text), delegation].filter(Boolean).join("\n"), budget);
       if (independentPlan && compositor.hasPlanProgress && body.length > budget) {
         // After dropping notes, shorten individual lines rather than losing
         // the approval or current step at the end of an oversized card.
