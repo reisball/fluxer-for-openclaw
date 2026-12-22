@@ -1425,6 +1425,7 @@ console.log("Native community message-tool reply modes and account fallback pass
 {
   const config = structuredClone(cfg);
   config.bindings = [{ agentId: "fixture", match: { channel, accountId: "alpha", peer: { kind: "channel", id: "20" } } }];
+  config.channels[channel].accounts.alpha.access.channelIds.push("27");
   let threadContext;
   let threadPatch = {};
   let guildPatch = {};
@@ -1479,7 +1480,42 @@ console.log("Native community message-tool reply modes and account fallback pass
     await plugin.outbound.sendText(ctx);
     assert.deepEqual(postsSince(count + 3), [["alpha", "70", ctx.text, undefined]]);
     const denied = { name: "PlatformMessageNotDispatchedError", retryable: false };
-    await assert.rejects(plugin.outbound.sendText({ ...ctx, to: "20" }), denied);
+    // Sending to the parent with thread context is never a valid fallback.
+    const beforeDenied = posts.length;
+    for (const to of ["20", "27"]) {
+      await assert.rejects(plugin.outbound.sendText({ ...ctx, to, threadId: "70" }), denied);
+    }
+    await assert.rejects(plugin.outbound.sendText({ ...ctx, to: "26" }), /outside configured channel/);
+    const unbound = structuredClone(config);
+    unbound.bindings = [];
+    unbound.agents.list = [{ id: "fixture" }, { id: "other" }];
+    setRuntimeConfigSnapshot(unbound);
+    try {
+      await assert.rejects(plugin.outbound.sendText(ctx), denied);
+    } finally { setRuntimeConfigSnapshot(config); }
+    assert.equal(posts.length, beforeDenied);
+
+    // In a message action the session can identify the caller, not the
+    // destination. An explicitly addressed channel is not a thread reply.
+    const source = threadContext;
+    const context = buildThreadingToolContext({ config, sessionCtx: source, hasRepliedRef: { value: false } });
+    const tool = createOpenClawTools({
+      config, disablePluginTools: true, workspaceDir: stateDir, runId: "thread-cross", sessionId: "thread-session",
+      agentSessionKey: source.SessionKey, runSessionKey: source.SessionKey, requesterAgentIdOverride: "fixture",
+      agentChannel: channel, agentAccountId: source.AccountId, agentTo: source.OriginatingTo,
+      currentChannelId: context.currentChannelId, currentMessageId: context.currentMessageId,
+      currentThreadTs: context.currentThreadTs, replyToMode: context.replyToMode, hasRepliedRef: context.hasRepliedRef,
+      currentChatType: source.ChatType, requesterSenderId: source.SenderId,
+    }).find(tool => tool.name === "message");
+    const startPosts = posts.length;
+    const send = { action: "send", channel, accountId: "alpha" };
+    await tool.execute("explicit-cross-channel", { ...send, target: channel + ":27", message: "Other allowed channel" });
+    await tool.execute("explicit-parent", { ...send, target: channel + ":20", message: "Chosen parent", filePath: fixtureFile });
+    assert.deepEqual(postsSince(startPosts), [
+      ["alpha", "27", "Other allowed channel", undefined], ["alpha", "20", "Chosen parent", undefined],
+    ]);
+    assert.deepEqual(posts.at(-1).bytes, await readFile(fixtureFile));
+
     guildPatch = { message_history_cutoff: "2026-01-01T10:00:00Z" };
     await assert.rejects(plugin.outbound.sendText(ctx), denied);
     guildPatch = {};
