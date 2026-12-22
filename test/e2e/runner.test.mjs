@@ -51,6 +51,12 @@ test("configuration binds distinct room and account IDs before launch", () => {
     assert.throws(() => validate({ ...config, ...change }, "chat"), Blocked);
   }
 });
+test("preview requires an explicit contract before launching a browser", () => {
+  for (const previewExpectation of [null, undefined, "auto", ""]) {
+    assert.throws(() => validate({ ...config, previewExpectation }, "preview"), Blocked);
+  }
+  validate({ ...config, previewExpectation: "growing" }, "preview");
+});
 test("unknown, implicit and relative live invocations are refused", async () => {
   for (const args of [["--live", "unknown"], ["smoke"], ["--live", "smoke", "config", "state", "report"]])
     assert.equal(await main(args), 2);
@@ -94,6 +100,15 @@ test("invalid samples block only their mode and report the first affected paragr
     ["result", "BLOCKED", undefined, undefined],
   ]);
   assert.doesNotMatch(JSON.stringify(rows), /private|0,1,2/);
+});
+
+test("a gated preview exposes the contract and early-text diagnostic, not content", async () => {
+  const rows = [];
+  const checks = { partial: env => verifyPreview("partial", "QA", observe("private"), answer, env.previewExpectation) };
+  assert.equal(await run({ ...previewEnv, previewExpectation: "gated" }, "preview", row => rows.push(row), checks), 1);
+  assert.equal(rows[0].expectation, "gated");
+  assert.equal(rows[0].step, "preview-early-text");
+  assert.doesNotMatch(JSON.stringify(rows), /private/);
 });
 
 test("a real block boundary failure takes precedence over an invalid partial sample", async () => {

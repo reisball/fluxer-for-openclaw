@@ -12,6 +12,7 @@ const scopes = {
 export function validate(config, suite) {
   const { origin, user, guild, bot, rooms, viewerName } = config;
   const scope = scopes[suite];
+  if (suite === "preview") requireReady(["gated", "growing"].includes(config.previewExpectation));
   const label = s => typeof s === "string" && s.trim() && !/["\\\r\n]/.test(s);
   requireReady(Array.isArray(scope) && new URL(origin).origin === origin && origin.startsWith("https://"));
   requireReady([viewerName, bot.name, bot.tag].every(label));
@@ -53,7 +54,7 @@ export function browserAdapter(chromium, config, storageState, proxy) {
   }
 
   return {
-    origin, bot, open, verify, ...reactions(bot.id),
+    origin, bot, open, verify, previewExpectation: config.previewExpectation, ...reactions(bot.id),
     ready(suite) { scope = validate(config, suite); return true; },
     author: el => el.getAttribute("data-flx-author-id"),
     async botOption(el, id) {

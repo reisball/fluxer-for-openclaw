@@ -62,6 +62,46 @@ do not overwrite the report or clear any other blocked check.
   and no late answer. Check changed configuration against the
   [migration guide](../../docs/migration.md).
 
+## Delivery checks for 0.5.5
+
+Use unique synthetic markers and the assigned viewer. Record message IDs
+and outcomes, not message content. Do not change permissions or the
+installed configuration to turn missing evidence into a pass.
+
+- Verify [preview expectations](README.md#prepare-a-private-test-account)
+  on the running build. In each mode check the input link, tool activity,
+  one durable reply and no abandoned draft. Do not substitute a hook-free
+  result for a fully registered bot.
+- In the cards room request a structured three-step `progress_card` plan with
+  one completed, one active and one pending step. Keep it visible during
+  read-only status calls. Expect one **📋 Plan · 1/3**, ✅, 🔄 and ⬜ in order
+  and no extra count in the notes. Repeat with five distinct activity groups:
+  if no inherited or explicit `maxLines` applies, all five and the plan fit.
+  A configured limit is shared. Mark unobserved configurations separately.
+- Compare automatic and explicit final replies using actual tool and
+  delivery evidence. Intermediate answers must not retire the card.
+  Confirm removal after observed final delivery. Do not assume a summary
+  can be added to an explicit reply without a confirmed target.
+- Check link previews in enabled and disabled destinations for explicit
+  text and an authorized scheduled fixture if available. Compare account
+  opt-out and poll behavior separately. For files and voice, record actual
+  posts and reply links per part, not just the final ID. Distinguish a
+  single payload from separate sends; see [known issues](../../docs/known-issues.md).
+- In a channel and a DM, [read](../../docs/messaging.md#read-messages)
+  recent synthetic markers and one by ID. Verify action arguments and
+  successful tool results, not just an answer recalled from context.
+  Test access denial only with an existing restricted fixture.
+- Use an active [public thread](../../docs/accounts.md#public-threads) under
+  an allowed channel. Check automatic replies and IDs stay in the thread,
+  later parent and thread turns stay separate, and history cutoffs are
+  respected. Do not send an approval or explicit action into a thread.
+- After an accepted question, check all prompt parts disappear, including
+  after reload. Cover a text reply, the DM path and multipart questions
+  separately from the automated single-prompt reaction.
+- Compare voice note transcript visibility to the effective Fluxer override
+  or inherited global setting. A configured override does not test inheritance.
+  Never use personal voice samples.
+
 ## Real approvals
 
 Use an owner-only test conversation, with [session forwarding and owner
@@ -81,7 +121,9 @@ No extra service or alternate gateway is required.
    unauthorized, late and persistent decisions in the offline tests.
 4. Repeat for a one-to-one DM with forwarding enabled. Verify decision ID,
    destination and no command text in the separate notice. Visible controls
-   alone prove neither validity nor a decision.
+   alone prove neither validity nor a decision. For system approvals, check
+   the full pending description and the separate single-line result. Do not
+   treat an approved request as proof that a change took effect.
 
 ## Media and speech
 

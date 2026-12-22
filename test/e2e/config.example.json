@@ -1,6 +1,7 @@
 {
   "origin": "https://example.invalid",
   "guild": "100",
+  "previewExpectation": "gated",
   "user": "200",
   "viewerName": "tester",
   "bot": { "id": "300", "name": "Demo", "tag": "Demo#1234" },

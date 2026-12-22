@@ -23,6 +23,27 @@ test("prompt requests read-only status and delimits a synthetic answer", () => {
   assert.throws(() => previewPrompt("invalid\ninput"));
 });
 
+for (const mode of ["partial", "block"]) {
+  test(mode + " with hooks requires activity then the complete answer without early text", () => {
+    const observe = (...values) => verifyPreview(mode, nonce, frames(...values), final, "gated");
+    assert.deepEqual(observe("⏳ 00:01", card, card, final, final), { prefixes: 0 });
+    assert.deepEqual(observe("00:03 · Working\n\n Session Status: running",
+      "00:05 · Working\n\n Session Status ×3\n \n (bearbeitet)", final), { prefixes: 0 });
+    for (const early of ["S", first, fragment, "other text", card + "\n" + first, card + " unfiltered"]) {
+      assert.throws(() => observe(card, early, final), { qaStep: "preview-early-text" });
+    }
+    assert.throws(() => observe(final), { qaStep: "preview-tool" });
+    assert.throws(() => observe(card), { qaStep: "preview-final" });
+    assert.throws(() => observe(card, final, card));
+    assert.throws(() => verifyPreview(mode, nonce, frames(card, final), final, "growing"), { qaStep: "preview-growth" });
+    assert.throws(() => verifyPreview(mode, nonce, frames(card, final), final, "automatic"));
+    assert.throws(() => verifyPreview(mode, nonce, frames(card, first), first, "gated"), { qaStep: "fixture-count" });
+    const changedId = frames(card, final);
+    changedId[1].id = "elsewhere";
+    assert.throws(() => verifyPreview(mode, nonce, changedId, final, "gated"));
+  });
+}
+
 test("partial requires an unfinished paragraph and counts distinct nonfinal prefixes", () => {
   const observed = frames("⏳ 00:00", card, card, first, fragment, fragment, final, final);
   assert.deepEqual(verifyPreview("partial", nonce, observed, final), { prefixes: 2 });

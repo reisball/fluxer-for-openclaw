@@ -61,11 +61,27 @@ Only rooms for the chosen groups are required.
 | Key | Expected behavior |
 | --- | --- |
 | media | Uploads enabled, text files and image understanding available; no extra caption or summary in answers |
-| commands | Mentions, all four reaction menus enabled, verbose already off |
+| commands | Mentions, all four reaction menus enabled, verbose already off; for question cleanup, `messages.replyToMode: all` and summaries off |
 | dm | Existing one-to-one thread with the bot, verbose menu enabled, verbose already off and the same progress settings as **cards** |
 | cards | `streaming.mode: progress`, `streaming.progress.label: QA Working`, `streaming.progress.toolProgress: true`, no minimal mode, `statusCard.showToolStatusIcons: true` and rolling status rows |
 | off | `streaming.mode: off`, `reactionMenus.enabled: false`, verbose off |
 | partial, block | Corresponding streaming mode, `streaming.preview.toolProgress: true`, linked reply to input, no summary or recap |
+
+Set `previewExpectation` in the private QA config **before** running either
+preview mode. Verify the effective outbound hooks on the running host, not
+just the configured streaming mode. Both preview rooms use the same host.
+
+- `gated` (normal full installation): a `reply_payload_sending` or
+  `message_sending` hook is registered. Fluxer itself registers a routing
+  hook. Expect Session Status activity, then the complete approved answer
+  with **zero** intermediate answer prefixes. Use the default Working label.
+- `growing`: neither hook is registered and the reply streams. Require at
+  least two distinct intermediate prefixes and the correct boundaries.
+
+The runner does not infer a contract from what it sees. An absent or unknown
+value blocks a preview run before sending. Keep the original result if a
+sample is invalid. The browser observes visible edits; only isolated filter
+tests can prove how rewriting and cancellation affect delivery.
 
 See [streaming](../../docs/live-status-cards.md) for settings. Keep prompts and
 answers in a single message; allow roughly 3,600 characters for previews.
@@ -131,19 +147,22 @@ before repeating interrupted checks.
   think/reasoning/model/verbose menus and confirmation of the already-off
   verbose choice in channel and DM.
 - **preview**: partial and block modes. Requires tool activity, linked reply,
-  two growing intermediate prefixes, correct boundaries and a durable final.
+  a durable final and the preselected expectation. The report includes the
+  expectation and, for a valid pass, the observed prefix count.
   A completed reply with the wrong paragraph count (`fixture-count`), markers
   (`fixture-marker`) or number sequence (`fixture-text`) is **BLOCKED**, not a
   streaming verdict. The report gives the first affected paragraph when known.
   The other mode can still run; neither a blocked sample nor a failed check passes.
   For a valid sample, distinguish missing tool activity (`preview-tool`),
   non-growing or divergent text (`preview-prefix`), missing final frame
-  (`preview-final`), too few edits (`preview-growth`) and incorrect boundaries
+  (`preview-final`), unexpected text before approval (`preview-early-text`),
+  too few edits in growing mode (`preview-growth`) and incorrect boundaries
   (`partial-boundary`, `block-boundary`). A missing completion marker can
   time out at `send-reload` before the final text can be assessed.
 - **question**: in commands, ask for a two-option fruit question via
   `ask_user`. Requires the English reaction footer, two matching controls
-  and a fresh question ID. Chooses pear and checks one matching answer.
+  and a fresh question ID. Chooses pear and checks that the prompt disappears
+  and one matching answer survives reload.
 - **media**: upload one generated PNG and one text file together, check the
   actual attachments and both independent six-digit codes after reload.
 - **off**: isolate the disabled-card case. See [tool evidence](acceptance.md#tool-evidence).
