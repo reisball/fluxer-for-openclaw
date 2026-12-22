@@ -1,4 +1,5 @@
 import type { ChannelProgressDraftCompositorSnapshot, ChannelStreamingProgressConfig } from "openclaw/plugin-sdk/channel-outbound";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { clipLiteral, formatElapsed, type SummaryOptions } from "./status-summary.ts";
 import { withToolStatusIcons } from "./tool-status-icons.ts";
 import { createStatusList, type StatusOptions } from "./status-list.ts";
@@ -35,6 +36,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   let retained = false;
   let model = "";
   let delegation = "";
+  let planTitle = "";
   let latest = "";
   let answering = false;
   let backgroundBody: { prefix: string; content: string } | undefined;
@@ -123,6 +125,26 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     warn: () => { if (!transport.signal.aborted) params.onError("status_card_delete_failed"); },
   });
 
+  // Both layouts put the SDK checklist in its own final block. Only
+  // replace a compressed summary in a verified checklist, never in prose.
+  function titlePlan(text: string) {
+    if (!planTitle) return text;
+    const steps = compositor.getSnapshot().plan;
+    if (!steps?.length) return text;
+    const boundary = text.lastIndexOf("\n\n");
+    const start = boundary < 0 ? 0 : boundary + 2;
+    const block = text.slice(start);
+    const maxLines = block.split("\n").length;
+    const maxLineChars = sdk.resolveChannelProgressDraftMaxLineChars({ streaming: { mode: "progress", progress } });
+    const rows = sdk.formatPlanChecklistLines(steps, { maxLines, maxLineChars });
+    // With a tight shared limit, priority activity can occupy every row.
+    const checklist = rows.join("\n");
+    if (block !== checklist && !block.startsWith(checklist + "\n")) return text + "\n\n" + planTitle;
+    const compact = sdk.selectPlanChecklistSteps(steps, { maxLines }).summary;
+    const rest = compact ? block.slice(rows[0].length) : "\n" + block;
+    return text.slice(0, start) + planTitle + rest;
+  }
+
   function renderBody(text: string, budget: number) {
     if (!list) return withClock(text);
     const heading = withClock(list.title).trimEnd();
@@ -144,7 +166,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
       if (answering || ended || unavailable() || revision !== version || !hasActivity()) return;
       const prefix = model ? "Model: " + model + "\n" : "";
       const budget = messageTextLimit - prefix.length;
-      let body = renderBody([text, delegation].filter(Boolean).join("\n"), budget);
+      let body = renderBody([titlePlan(text), delegation].filter(Boolean).join("\n"), budget);
       if (independentPlan && compositor.hasPlanProgress && body.length > budget) {
         // After dropping notes, shorten individual lines rather than losing
         // the approval or current step at the end of an oversized card.
@@ -251,6 +273,21 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   transport.signal.addEventListener("abort", stop, { once: true });
   return {
     enqueue,
+    plan({ steps, explanation, explanationFormat, source, phase }: Parameters<NonNullable<GetReplyOptions["onPlanUpdate"]>>[0]) {
+      return enqueue(async current => {
+        // OpenClaw projects progress_card as an unformatted N/M complete
+        // explanation. Only move that exact projection of these steps.
+        const count = source === "openclaw" && phase === "update" && !explanationFormat && steps?.length
+          ? `${steps.filter(s => s.status === "completed").length}/${steps.length}` : "";
+        const previous = planTitle;
+        planTitle = count && explanation === count + " complete" ? "📋 Plan · " + count : "";
+        const note = planTitle ? undefined : explanation;
+        list?.status("plan", note, explanationFormat);
+        await current.pushPlanProgress(steps, list ? undefined : { explanation: note, explanationFormat });
+        // A change of note or title alone need not trigger an SDK update.
+        if (list || previous !== planTitle) await refreshList();
+      });
+    },
     async showBackgroundStatus(icon: string, label: string) {
       // Freeze progress before editing the same confirmed post. A late draft
       // write must not overwrite the notice or race with retirement.

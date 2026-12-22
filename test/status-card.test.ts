@@ -388,6 +388,153 @@ for (const mode of ["headline", "list"] as const) {
   });
 }
 
+for (const mode of ["headline", "list"] as const) {
+  test("channel plan counts move to the checklist and track changing totals in " + mode, async t => {
+    const tick = mockClock(t);
+    const c = fixture({ behavior: {
+      streaming: { mode: "progress", progress: { toolProgress: true, label: "Checking" } },
+      fluxer: { clock: true, status: { mode, maxLines: 1 } },
+    } });
+    const text = () => c.operations.at(-1)!.text!;
+    c.start();
+    fiveGroups(c);
+    c.options.onPlanUpdate({ source: "openclaw", phase: "update", steps: [...threeSteps], explanation: "1/3 complete" });
+    await setImmediate();
+    assert.match(text(), /^00:00 · Checking\n\n📖 Read/);
+    assert.ok(text().endsWith("Exec ×3\n\n📋 Plan · 1/3\n✅ Inspect\n▸ Verify\n▢ Report"), text());
+    assert.doesNotMatch(text(), /1\/3 complete/);
+    tick(1300);
+    c.options.onItemEvent({ kind: "preamble", itemId: "note", phase: "end", progressText: "2/4 files checked" });
+    c.options.onPlanUpdate({ source: "openclaw", phase: "update", steps: [...threeSteps.slice(1)], explanation: "0/2 complete" });
+    await setImmediate();
+    assert.match(text(), /2\/4 files checked[\s\S]+Exec ×3\n\n📋 Plan · 0\/2\n▸ Verify/);
+    assert.doesNotMatch(text(), /1\/3|0\/2 complete/);
+    tick(1300);
+    c.options.onPlanUpdate({ source: "openclaw", phase: "update", steps: [{ step: "Report", status: "completed" }], explanation: "1/1 complete" });
+    await setImmediate();
+    assert.match(text(), /📋 Plan · 1\/1\n✅ Report$/);
+    tick(1300);
+    c.options.onPlanUpdate({ source: "openclaw", phase: "update", steps: [] });
+    await setImmediate();
+    assert.match(text(), /2\/4 files checked/);
+    assert.doesNotMatch(text(), /Plan|complete|Report/);
+    assert.equal(c.operations.filter(o => o.method === "POST").length, 1);
+    await c.close();
+  });
+
+  test("no matching structured counter leaves " + mode + " explanations alone", async t => {
+    const tick = mockClock(t);
+    const c = fixture({ behavior: {
+      streaming: { mode: "progress", progress: { toolProgress: true } }, fluxer: { status: { mode } },
+    } });
+    c.start();
+    c.tool("read", "running");
+    for (const [explanation, steps, explanationFormat, source] of [
+      ["1/3 complete", [], undefined, "openclaw"],
+      ["1/3 complete — continuing", [...threeSteps], undefined, "openclaw"],
+      ["2/3 complete", [...threeSteps], undefined, "openclaw"],
+      ["1/3 complete", [...threeSteps], "plain", "openclaw"],
+      ["1/3 complete", [...threeSteps], undefined, "codex-app-server"],
+      ["1/3 complete", [...threeSteps], undefined, undefined],
+    ] as const) {
+      tick(1300);
+      c.options.onPlanUpdate({ source, phase: "update", steps: [...steps], explanation, explanationFormat });
+      await setImmediate();
+      const text = c.operations.at(-1)!.text!;
+      const expected = explanationFormat === "plain" ? "1\\/3 complete" : explanation;
+      assert.ok(text.includes(expected), text);
+      assert.doesNotMatch(text, /📋 Plan/);
+    }
+    await c.close();
+  });
+}
+
+test("a compacted checklist shows the count once, retaining the current step and approval", async () => {
+  for (const maxLines of [undefined, 4, 10]) {
+    const c = native({ label: false, toolProgress: true, ...(maxLines && { maxLines }) });
+    c.start();
+    c.tool("read", "completed");
+    c.options.onApprovalEvent({ phase: "requested", approvalId: "a" });
+    const steps = [...threeSteps, ...["A", "B", "C", "D"].map(step => ({ step, status: "pending" as const }))];
+    c.options.onPlanUpdate({ source: "openclaw", phase: "update", steps, explanation: "1/7 complete" });
+    await setImmediate();
+    const text = c.operations.at(-1)!.text!;
+    assert.equal(text.split("1/7").length, 2, text);
+    assert.match(text, /Approval[\s\S]+📋 Plan · 1\/7\n[\s\S]*▸ Verify/);
+    assert.doesNotMatch(text, /1\/7 complete|1\/7 done/);
+    await c.close();
+  }
+});
+
+test("native progress_card projection replaces only its own note, even with unchanged steps", async t => {
+  const { projectProgressCardChannelUpdate: project } = await import("openclaw/plugin-sdk/agent-harness-runtime");
+  const tick = mockClock(t);
+  const c = fixture({ behavior: {
+    streaming: { mode: "progress", progress: { toolProgress: true } },
+    fluxer: { status: { mode: "list" } },
+  } });
+  const update = async (input: object) => {
+    const payload = project(input);
+    assert.ok(payload);
+    tick(1300);
+    c.options.onPlanUpdate({ source: "openclaw", phase: "update", ...payload });
+    await setImmediate();
+    return c.operations.at(-1)!.text!;
+  };
+  c.start();
+  c.tool("read", "completed");
+  const note = await update({ markdown: "Checking files" });
+  assert.match(note, /💬 Checking files/);
+  const plan = await update({ markdown: "Not projected", plan: threeSteps });
+  assert.match(plan, /Read\n\n📋 Plan · 1\/3\n✅ Inspect/);
+  assert.doesNotMatch(plan, /Not projected|Checking files|complete|💬/);
+  tick(1300);
+  c.options.onPlanUpdate({ source: "codex-app-server", phase: "update", steps: [...threeSteps], explanation: "Reviewing" });
+  await setImmediate();
+  assert.match(c.operations.at(-1)!.text!, /💬 Reviewing/);
+  assert.doesNotMatch(c.operations.at(-1)!.text!, /📋 Plan/);
+  const again = await update({ plan: threeSteps });
+  assert.equal(again, plan);
+  await c.close();
+});
+
+test("the plan title never displaces a priority row or follows a queued turn", async t => {
+  const tick = mockClock(t);
+  const c = native({ label: false, maxLines: 1, toolProgress: true });
+  c.start();
+  c.options.onApprovalEvent({ phase: "requested", approvalId: "pending" });
+  c.options.onPlanUpdate({ source: "openclaw", phase: "update", steps: [...threeSteps], explanation: "1/3 complete" });
+  await setImmediate();
+  assert.match(c.operations.at(-1)!.text!, /Approval[^\n]*\n\n📋 Plan · 1\/3$/);
+  tick(1300);
+  c.options.onApprovalEvent({ phase: "resolved", approvalId: "pending" });
+  await setImmediate();
+  assert.equal(c.operations.at(-1)!.text!, "📋 Plan · 1/3");
+  await c.options.onQueuedFollowupAdmitted();
+  c.tool("write", "running");
+  await setImmediate();
+  assert.match(c.operations.at(-1)!.text!, /Write/);
+  assert.doesNotMatch(c.operations.at(-1)!.text!, /Plan|1\/3/);
+  await c.close();
+});
+
+test("long steps preserve the count without rewriting unrelated commentary", async () => {
+  const c = fixture({ behavior: {
+    streaming: { mode: "progress", progress: { maxLineChars: 2000, toolProgress: true } },
+    fluxer: { status: { mode: "list" } },
+  } });
+  c.start();
+  c.tool("read", "completed");
+  const steps = threeSteps.map(s => ({ ...s, step: s.step + "📚".repeat(900) }));
+  c.options.onPlanUpdate({ source: "openclaw", phase: "update", steps, explanation: "1/3 complete" });
+  await setImmediate();
+  const text = c.operations.at(-1)!.text!;
+  assert.ok(text.length <= 3900 && text.isWellFormed());
+  assert.match(text, /📋 Plan · 1\/3\n✅ Inspect[\s\S]+▸ Verify[\s\S]+▢ Report/);
+  assert.doesNotMatch(text, /complete|💬/);
+  await c.close();
+});
+
 test("explicit maxLines still bounds the combined activity and checklist, including five", async () => {
   for (const [maxLines, groups] of [[5, 2], [8, 5]]) {
     const card = native({ maxLines, toolProgress: true });

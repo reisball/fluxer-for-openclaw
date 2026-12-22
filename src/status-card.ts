@@ -275,13 +275,10 @@ export function createStatusCard(params: SummaryOptions & {
       }
       return eligible && current.enqueue(c => c.pushItemEvent(item));
     },
-    onPlanUpdate({ phase, steps, explanation, explanationFormat }) {
+    onPlanUpdate(update) {
+      const { phase } = update;
       if (!showDetails || behavior?.fluxer?.plan === false || !active() || (phase && phase !== "update")) return false;
-      if (current.list) {
-        current.list.status("plan", explanation, explanationFormat);
-        return current.enqueue(c => c.pushPlanProgress(steps));
-      }
-      return current.enqueue(c => c.pushPlanProgress(steps, { explanation, explanationFormat }));
+      return current.plan(update);
     },
     onApprovalEvent(payload) {
       if (!active() || (payload.approvalId && tracked.has(payload.approvalId))) return false;
