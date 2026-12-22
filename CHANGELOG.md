@@ -11,6 +11,7 @@
 
 ### Changed
 
+- **OpenClaw compatibility:** The package now accepts OpenClaw 2026.12.21 prereleases starting with `2026.12.21-beta.1`, including later betas and release candidates of that same version. The tested build is `2026.12.21-beta.1`. Stable requirements are unchanged.
 - [Typing indicators](docs/behavior.md#reply-links-and-quoted-text) now use OpenClaw’s built-in timer. The behavior stays the same: an immediate signal, then a refresh every seven seconds until completion or cancellation. A slow request skips overlapping refreshes without blocking other conversations ([#386](https://github.com/reisball/fluxer-for-openclaw/issues/386)).
 
 ### Upgrading
