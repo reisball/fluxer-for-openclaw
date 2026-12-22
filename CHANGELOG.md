@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- [Progress cards](docs/live-status-cards.md) now stop updating when OpenClaw reports an answer delivered to the original chat, even if the run continues. Explicit replies without a confirmed summary target still get no summary (#387).
 - [Working cards](docs/live-status-cards.md) now show waiting and continuation in the existing heading instead of adding a second status above it. The elapsed time stays visible when enabled (#363).
 
 ## 0.5.4 — 2026-12-21

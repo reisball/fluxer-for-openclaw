@@ -102,8 +102,8 @@ export function createStatusCard(params: SummaryOptions & {
   let narrator: { beginTurn(): void; stopTurn(): void } | undefined;
   const visibleChildren = new Set<string>();
   const hidden = new Set<string>();
-  const active = () => !closed && !signal.aborted && !current.retained && endedAt === undefined &&
-    (queued || (!!runId && !detached));
+  const ownsDraft = () => !closed && !signal.aborted && !current.retained && (queued || (!!runId && !detached));
+  const active = () => endedAt === undefined && ownsDraft();
 
   function end() {
     if (endedAt !== undefined || current.retained) return;
@@ -166,7 +166,8 @@ export function createStatusCard(params: SummaryOptions & {
       runId ??= start.runId;
     },
     onAgentRunTerminalOutcome(outcome) {
-      if (!active()) return;
+      // The source reply can retire the UI before the run itself settles.
+      if (!ownsDraft() || (endedAt !== undefined && terminalOutcome !== undefined)) return;
       terminalOutcome = outcome;
       if (outcome === "aborted") detached = true;
       end();
@@ -308,6 +309,14 @@ export function createStatusCard(params: SummaryOptions & {
   return {
     options, approval,
     get terminalOutcome() { return terminalOutcome; },
+    retireProgress() {
+      // Core can notify without awaiting us. Freeze this draft synchronously,
+      // then let clear() serialize cleanup with any in-flight write and close().
+      if (preview || queued || !ownsDraft()) return;
+      end();
+      observer?.dispose();
+      return current.clear();
+    },
     restartSaved(noticeSignal: AbortSignal) {
       if (preview || detached || noticeSignal.aborted || !active()) return;
       closed = true;

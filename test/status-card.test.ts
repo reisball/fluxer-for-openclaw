@@ -58,7 +58,7 @@ function fixture(opts: {
     kind: "tool", name: id, itemId: "tool:" + id, toolCallId: id,
     phase: status === "running" ? "start" : "end", status, ...extra,
   });
-  return { ...card, start, tool, end, operations, controller, errors };
+  return Object.assign(card, { start, tool, end, operations, controller, errors });
 }
 
 function mockClock(t: TestContext) {
@@ -1734,4 +1734,51 @@ test("only an open queued follow-up can transfer its own confirmed draft", async
   await setImmediate();
   assert.deepEqual(c.operations.map(x => x.method), ["POST","DELETE"]);
   assert.equal(c.handlers.size, 0);
+});
+
+test("observed delivery stops foreground progress before cleanup but never substitutes for the run outcome", async () => {
+  for (const outcome of ["completed", "failed", "aborted"] as const) {
+    const create = Promise.withResolvers<void>();
+    const card = fixture({ summary: true, recap: true, deferCreate: create.promise });
+    await card.retireProgress(); // no prepared run yet
+    card.start();
+    card.tool("read", "running");
+    await setImmediate();
+    const clearing = card.retireProgress();
+    card.tool("late", "running");
+    card.options.onPlanUpdate({ steps: [{ step: "Late", status: "in_progress" }] });
+    card.end(outcome);
+    assert.equal(card.terminalOutcome, outcome);
+    const repeated = card.retireProgress();
+    const close = card.close(outcome === "aborted" ? { id: "300" } : undefined);
+    await setImmediate();
+    assert.deepEqual(card.operations.map(o => o.method), ["POST"]);
+    create.resolve();
+    await Promise.all([clearing, repeated, close]);
+    await card.retireProgress();
+    assert.deepEqual(card.operations.map(o => o.method), ["POST", "DELETE"]);
+    assert.equal(card.operations[1].id, "99");
+  }
+});
+
+test("a source observation cannot clear a queued, adopted or answer preview draft", async () => {
+  for (const scope of ["queued", "adopted", "partial", "block"]) {
+    const preview = scope === "partial" || scope === "block";
+    const card = fixture(preview ? { behavior: { streaming: { mode: scope, preview: { toolProgress: true } } } } : {});
+    card.start();
+    if (scope === "queued") await card.options.onQueuedFollowupAdmitted();
+    card.tool("read", "running");
+    await setImmediate();
+    let owner: Parameters<Parameters<typeof card.adopt>[0]>[0] | undefined;
+    if (scope === "adopted") assert.ok(await card.adopt(d => { owner = d; return true; }));
+    await card.retireProgress();
+    assert.deepEqual(card.operations.map(o => o.method), ["POST"], scope);
+    await card.close();
+    if (owner) {
+      assert.equal(card.operations.length, 1);
+      owner.retire();
+      await setImmediate();
+    }
+    assert.deepEqual(card.operations.map(o => o.method), ["POST", "DELETE"], scope);
+  }
 });
