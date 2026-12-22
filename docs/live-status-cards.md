@@ -19,6 +19,10 @@ Set `behavior.streaming.mode` on the bot or a [more specific scope](behavior.md#
 
 All fields are optional and [inherit independently](behavior.md#behavior-precedence), including nested fields. For example, a room can set `statusCard.summary.placement` to `reply` without changing the inherited `statusCard.summary.enabled`. Use the root `behavior` block for shared defaults across named bots.
 
+**When answer text can appear.** In `partial` and `block` modes, Fluxer waits for the final delivery decision if OpenClaw has any `reply_payload_sending` or `message_sending` hook. A filter can change or cancel the answer. Only approved text can replace the activity display or become a new post. With no such hooks, eligible replies still stream as described below.
+
+Full plugin registration includes Fluxer's own routing hook for direct messages and link preview settings. OpenClaw reports these hooks globally, even when they only add routing information. **In a normal full installation, expect activity followed by the approved answer, not growing answer text.** With `streaming.preview.toolProgress: false`, expect no preview in that case. Other channels that check for the same hooks can also withhold previews. This does not change `progress` cards or link embeds.
+
 ## Partial answers
 
 The same message first shows activity, then the growing answer, and finally the confirmed text. The initial preview is silent: editing it does not send a new notification.
@@ -74,7 +78,6 @@ Set `behavior.streaming.mode` to `progress` for one temporary message that OpenC
         "commandText": "status",
         "commentary": true,
         "narration": false,
-        "maxLines": 8,
         "maxLineChars": 120
       }
     },
@@ -125,6 +128,17 @@ To keep tool activity visible and hide the checklist and its explanation, use th
 
 The card shows a checklist only when OpenClaw supplies structured steps through `onPlanUpdate`. A Markdown-only `progress_card` update can supply an explanation without steps. The setting affects the card in both layouts and leaves standalone tool messages unchanged.
 
+Both layouts use static markers for completed (✅), in-progress (🔄) and pending (⬜) steps. The automatic `progress_card` count belongs to the checklist, not the headline or status list. For example:
+
+```text
+📋 Plan · 1/3
+✅ Inspect
+🔄 Verify
+⬜ Report
+```
+
+Fluxer moves only an OpenClaw plan update whose unformatted explanation exactly matches the completed and total step counts. The title updates with the steps and disappears when the plan clears. If OpenClaw already condensed the checklist, the title replaces its count instead of showing it twice. With a very small shared limit an approval can leave room for the title but no steps. Notes such as “2/4 files checked”, plain-text explanations and plans from other or unknown sources keep their usual placement.
+
 | Setting under `streaming.progress` | Default | Behavior |
 | --- | --- | --- |
 | `toolProgress` | unset | Omit for current activity, which can include a tool name. Set to `true` for a rolling list of tool calls. With explicit `false`, OpenClaw 2026.12.16 hides tool and task names in the activity rows; older SDKs such as 2026.12.14 can still show the current operation. |
@@ -132,7 +146,14 @@ The card shows a checklist only when OpenClaw supplies structured steps through 
 | `commentary` | `false` | A complete assistant preamble can become the current headline. Set to `true` to interleave notes with progress rows. |
 | `narration` | `false` | Request generated progress updates for visible cards. OpenClaw can make additional model calls and incur usage costs. |
 | `label`, `labels` | SDK defaults | Set a fixed label, use `false` to hide the label or supply a list of alternative labels. |
-| `maxLines`, `maxLineChars` | `5`, `120` | Set the SDK's row and line length limits with positive integers. The complete message still has a 3,900-character limit. |
+| `maxLines` | unset | In `progress` mode, allow up to five activity rows and five checklist rows separately. Set a positive integer to use a shared limit instead. |
+| `maxLineChars` | `120` | Set the SDK's per-line character limit with a positive integer. |
+
+With `toolProgress: true` and no `maxLines`, a three-step plan leaves room for five tool groups in either layout. Repeated calls such as **Exec ×3** use one row. Pending approvals take priority within the activity rows. For longer plans, OpenClaw uses one checklist row for the completion count and keeps the current step visible. The [rolling status list](#rolling-status-list) has its own limit.
+
+An explicit or inherited `streaming.progress.maxLines` keeps its previous meaning. For example, `5` allows two activity rows alongside three plan steps. Omit the setting at all applicable scopes for independent limits. Answer preview modes still use a shared limit.
+
+The entire card must fit in one 3,900-character message. Older status-list notes give way first. If a card with independent sections is still too long, Fluxer shortens individual lines so the bottom of the checklist is not cut off. The final summary still counts calls beyond the visible rows.
 
 In the default `headline` layout, `narration: true` does not always mean “only when the assistant is silent”:
 
