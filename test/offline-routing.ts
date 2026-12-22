@@ -37,6 +37,10 @@ try {
           export const isReplyPayloadTerminalContent = payload => Boolean(payload.text);
         `,
         "openclaw/plugin-sdk/channel-outbound": `
+          // Peerless tests only observe the initial signal. SDK jobs exercise real timers.
+          export function createTypingKeepaliveLoop({ onTick }) {
+            return { tick: onTick, start() {}, stop() {} };
+          }
           export function createMessageReceiptFromOutboundResults({ results, kind, replyToId, threadId }) {
             const parts = results.map(({messageId}) => ({platformMessageId: messageId, kind, replyToId, threadId}));
             return { parts, replyToId, threadId };

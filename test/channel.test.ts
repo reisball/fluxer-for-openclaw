@@ -449,6 +449,69 @@ try {
   hasProgressSdk = false;
 }
 
+test("typing starts immediately, skips busy ticks and stops per conversation", { skip: !hasProgressSdk }, async t => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const slow = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const failures: unknown[][] = [];
+  const send = t.mock.fn();
+  const typing = async (target: string) => {
+    calls.push(target);
+    if (target === "22") await slow.promise;
+    else if (calls.filter(id => id === "23").length <= 3) throw new Error("private response");
+  };
+  const run = async (channelId: string) => {
+    const controller = new AbortController();
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    t.after(() => finish.resolve());
+    const ctx = {
+      account: { ...account, channelIds: undefined }, cfg: config,
+      channelRuntime: {
+        routing: { resolveAgentRoute: () => ({ agentId: account.agentId, matchedBy: "binding.peer", sessionKey: "fixture:" + channelId }) },
+        inbound: {
+          buildContext: (facts: unknown) => facts,
+          async dispatch() {
+            entered.resolve();
+            await finish.promise;
+            return { dispatchResult: { deliberateSilentTerminalReply: true } };
+          },
+        },
+      },
+    };
+    const done = dispatchInbound(ctx, { signal: controller.signal, botId: "44", typing, send } as any,
+      { ...message, channelId }, (...args) => { if (args[1] === "typing_failed") failures.push(args); });
+    await Promise.race([entered.promise, done.then(() => assert.fail("dispatch not reached"))]);
+    return { controller, finish, done };
+  };
+  const advance = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await setImmediate();
+  };
+  const first = await run("22");
+  const second = await run("23");
+  assert.deepEqual(calls, ["22", "23"]);
+  await advance(6999);
+  assert.deepEqual(calls, ["22", "23"]);
+  await advance(1);
+  assert.deepEqual(calls, ["22", "23", "23"]);
+  await advance(1000);
+  slow.resolve();
+  await setImmediate();
+  await advance(6000);
+  assert.deepEqual(calls, ["22", "23", "23", "22", "23"]);
+  assert.deepEqual(failures, Array(3).fill(["debug", "typing_failed"]));
+  first.controller.abort();
+  await advance(7000);
+  assert.deepEqual(calls.slice(5), ["23"]);
+  first.finish.resolve();
+  second.finish.resolve();
+  await Promise.all([first.done, second.done]);
+  await advance(14000);
+  assert.deepEqual(calls.slice(5), ["23"]);
+  assert.equal(send.mock.callCount(), 0);
+});
+
 test("inbound status writes stay bound to their own destination and never block ordinary replies on failure", { skip: !hasProgressSdk, timeout: 30000 }, async t => {
   const sent: string[][] = [];
   const deleted: string[][] = [];

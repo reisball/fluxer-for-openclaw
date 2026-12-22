@@ -179,7 +179,7 @@ The [usual reply rules](#reply-links-and-quoted-text) apply to automatic text, f
 
 ## Reply links and quoted text
 
-Every setting in this section is a [behavior field](#chat-behavior-and-replies). Put these settings under `behavior.messages`. [Live status cards](live-status-cards.md) use behavior scopes only. Typing indicators run during dispatch independently of cards. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.
+Every setting in this section is a [behavior field](#chat-behavior-and-replies). Put these settings under `behavior.messages`. [Live status cards](live-status-cards.md) use behavior scopes only. Typing indicators run independently of cards. The bot signals once when dispatch starts, then every seven seconds until dispatch ends or is cancelled. It skips a refresh if the previous request is still in progress. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.
 
 If a final text reply stops between chunks, Fluxer reports the confirmed message IDs to OpenClaw as a partial delivery. This also applies to DMs with cards off. Missing chunks are not automatically resent.
 
