@@ -2,9 +2,32 @@
 
 ## Unreleased
 
+## 0.5.6 — 2026-12-22
+
 ### Fixed
 
-- OpenClaw can deliver background results, including generated images, to [established human DMs](docs/direct-messages.md#return-to-an-existing-dm) after a turn and to the [original active public thread](docs/accounts.md#public-threads). Core authorizes the send; the plugin checks the exact conversation and current access. This also permits other Core sends on that route, not only generated images. It does not open new DMs or redirect to a parent channel (#399, #401).
+- **Direct messages:** OpenClaw can now deliver text and attachments, including images generated in the background, to an [established one-to-one DM](docs/direct-messages.md#return-to-an-existing-dm) after the original turn ends. Fluxer checks the bot account, agent binding, participant, exact session and current DM access, including pairing where required. This does not start new DMs or extend delivery to bot DMs ([#399](https://github.com/reisball/fluxer-for-openclaw/issues/399)).
+- **Public threads:** Background results now go to the [original active public thread](docs/accounts.md#public-threads), not the parent channel. Fluxer checks the thread identity, parent access and bot permissions before each post. If the thread is locked, archived or no longer matches, delivery stops without falling back to the parent. Explicitly choosing an allowed channel, including the parent, still works as a separate send ([#401](https://github.com/reisball/fluxer-for-openclaw/issues/401)).
+
+### Changed
+
+- [Typing indicators](docs/behavior.md#reply-links-and-quoted-text) now use OpenClaw’s built-in timer. The behavior stays the same: an immediate signal, then a refresh every seven seconds until completion or cancellation. A slow request skips overlapping refreshes without blocking other conversations ([#386](https://github.com/reisball/fluxer-for-openclaw/issues/386)).
+
+### Upgrading
+
+- **Review who can schedule sends in OpenClaw.** No configuration migration is required. OpenClaw authorizes the send; Fluxer verifies the destination rather than requiring a separate grant for each background job. Other authorized sends, including scheduled messages, can use the same route. For threads, sender access is checked when the request arrives; OpenClaw does not provide an authenticated sender for a later background post.
+- **Overlapping DM requests:** While another turn is active in the same DM, only that turn’s authorized reply can be sent. A background delivery can be blocked or stop between parts. Check what arrived before retrying.
+
+### Known Issues
+
+- **Image progress:** The working card can disappear while an image is still being generated in a DM. Its disappearance does not confirm success or failure (observed with 0.5.5 on OpenClaw 2026.12.18; [#400](https://github.com/reisball/fluxer-for-openclaw/issues/400)).
+- **Attachments on OpenClaw 2026.11.34:** The first post of a queued reply can lack its reply link even when the files arrive (observed with 0.5.5). Check the conversation before resending.
+- **Expired exec approvals:** On OpenClaw 2026.12.17, a timeout can also appear as a denial (observed with 0.5.3). This does not prove that someone rejected the request ([#335](https://github.com/reisball/fluxer-for-openclaw/issues/335#issuecomment-7910561807)).
+- **Waiting cards:** A plugin can return a background result without identifying the original run. The card may still say “Waiting” after the work finishes (observed with 0.5.3; [#347](https://github.com/reisball/fluxer-for-openclaw/issues/347)).
+- **Background summaries:** After a wait, a separate run can deliver the answer without a summary or tool recap if Fluxer cannot link the final message to that run ([#365](https://github.com/reisball/fluxer-for-openclaw/issues/365)).
+- **Explicit replies:** A reply sent with the message tool can close the working card without a summary if the delivery notification does not identify the final message ([#387](https://github.com/reisball/fluxer-for-openclaw/issues/387)).
+
+See [Known issues](docs/known-issues.md) for affected versions, evidence and what to check.
 
 ## 0.5.5 — 2026-12-22
 

@@ -1,5 +1,13 @@
 # Known issues
 
+## A working card disappears during image generation in a DM
+
+**Observed with Fluxer for OpenClaw 0.5.5 on OpenClaw 2026.12.18.** The initial turn can end while the image is still being generated. The [working card](live-status-cards.md#progress-cards) can disappear before the result arrives. If delivery fails later, the chat may not show a failure notice.
+
+Version 0.5.6 changes [delivery to an existing DM](direct-messages.md#return-to-an-existing-dm), not the lifetime of the card. Check the original DM and the generation status before asking for another image. A missing card alone does not mean the job stopped.
+
+[Track image progress in #400](https://github.com/reisball/fluxer-for-openclaw/issues/400)
+
 ## Attachments may arrive without a reply link on OpenClaw 2026.11.34
 
 When OpenClaw routes a queued reply with attachments, the first post may lack the link to the original message in a community channel or one-to-one DM. Check the conversation before resending: a missing reply link alone does not mean the upload failed.
