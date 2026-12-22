@@ -2,27 +2,39 @@
 
 ## Unreleased
 
+## 0.5.5 — 2026-12-22
+
 ### Added
 
-- [Read recent messages or one message by ID](docs/messaging.md#read-messages) in the current community text channel or one-to-one DM. The existing poll lookup remains the default (#295).
-- [Public threads](docs/accounts.md#public-threads) under text channels get separate conversations and in-thread replies. OpenClaw can start each conversation from the parent session at first use (#157).
+- [Read recent messages or one message by ID](docs/messaging.md#read-messages) in the current community text channel or one-to-one DM. With the `read` action, set `fluxerReadMode` to `history` for the latest messages (10 by default, up to 20) or `message` for one ID. Omitting the mode still reads poll results. Community history requires full history access for both the requester and the bot (#295).
+- [Active public threads](docs/accounts.md#public-threads) under allowed community text channels get separate conversations and automatic replies in the thread. When the same agent and account handle both conversations, OpenClaw can start with a snapshot of the parent at first use, not at the selected message. A community history cutoff prevents copying parent context (#157).
 
 ### Changed
 
-- Explicit and scheduled text now follow the destination’s [link preview settings](docs/behavior.md#what-behavior-settings-do-not-change). An account-wide outbound opt-out still wins (#375).
-- [Working cards](docs/live-status-cards.md#progress-cards) show the automatic OpenClaw progress count above the checklist instead of among assistant notes or in the headline. Steps use ✅ for completed, 🔄 for in progress and ⬜ for pending (#333).
-- [OpenClaw change results](docs/approvals.md) now show one line in DMs and community channels. The pending request still shows the full description (#361).
-- [Voice note transcripts](docs/media.md#use-voice-notes-and-transcripts) now appear in chat when OpenClaw enables `tools.media.audio.echoTranscript`. Set `behavior.voiceNote.showTranscript: false` to opt out (#377).
-- After accepting a reaction or reply, the bot now tries to remove its [question prompt](docs/reactions.md#agent-questions) from the community channel or one-to-one DM (#372).
-- Threads previously treated as ordinary channels now use new session keys without migrating old thread histories. Private and announcement threads are ignored. Explicit sends to thread channels are rejected; use automatic replies in eligible public threads. In-thread approvals are unsupported (#157).
+- [Working cards](docs/live-status-cards.md#progress-cards) show the automatic plan count above the checklist, not among assistant notes or in the headline. Steps use ✅ for completed, 🔄 for in progress and ⬜ for pending (#333).
+- Explicit and scheduled text now follow the destination’s [link preview settings](docs/behavior.md#what-behavior-settings-do-not-change). An account-wide outbound opt-out still wins. Polls still use only the outbound setting (#375).
+- [Voice note transcripts](docs/media.md#use-voice-notes-and-transcripts) inherit OpenClaw’s `tools.media.audio.echoTranscript` when no Fluxer override applies. Display remains off if neither is set. This does not change live calls (#377).
+- After OpenClaw accepts a selection or text reply through the bot, the bot tries to remove all confirmed parts of the [question prompt](docs/reactions.md#agent-questions) from the community channel or one-to-one DM (#372).
+- [System approval results](docs/approvals.md) use one line in DMs and community channels. Pending requests still show the full description. Approval alone does not confirm that a change was applied (#361).
 
 ### Fixed
 
-- [Progress cards](docs/live-status-cards.md) now stop updating when OpenClaw reports an answer delivered to the original chat, even if the run continues. Explicit replies without a confirmed summary target still get no summary (#387).
-- [Answer previews](docs/live-status-cards.md) wait for the final text when OpenClaw has outbound reply or message hooks. This includes Fluxer's own routing hook in full installations. Activity can still appear in `partial` and `block` modes (#383).
-- [Working cards](docs/live-status-cards.md) now show waiting and continuation in the existing heading instead of adding a second status above it. The elapsed time stays visible when enabled (#363).
-- In [progress cards](docs/live-status-cards.md#progress-cards), the plan no longer displaces activity rows by default. Explicit `streaming.progress.maxLines` values still limit both sections together (#381).
+- [Answer previews](docs/live-status-cards.md) wait for the final delivery decision when OpenClaw has outbound reply or message hooks. This prevents a preview from exposing text that a filter rewrites or cancels (#383).
+- [Progress cards](docs/live-status-cards.md#progress-cards) now allow up to five activity rows and five checklist rows separately by default. Explicit `streaming.progress.maxLines` values still limit both sections together (#381).
+- Waiting and continuation now update the existing progress heading instead of adding a second status above it. Elapsed time stays visible when enabled (#363).
+- Foreground progress cards stop updating when OpenClaw confirms an answer to the original chat, even if the run continues. Explicit replies still need a confirmed target for a summary (#387).
 - [Automatic reply receipts](docs/diagnostics.md#trace-a-missing-reply) now identify each text, file or voice post and preserve its reply link and public thread ID when present (#385).
+
+### Upgrading
+
+- **Transcript visibility:** If global transcript echo is enabled, everyone in the conversation may now see voice note transcripts. Set `behavior.voiceNote.showTranscript: false` to keep them out of chat. More specific Fluxer settings still win.
+- **Streaming:** Full installations register Fluxer’s own routing hook. In `partial` and `block` modes, expect activity followed by the approved answer rather than growing answer text. With preview activity disabled, no draft appears. Eligible replies still stream when no such hooks are registered.
+- **Threads:** Previous channel sessions are not imported into thread sessions. Private, announcement, archived and locked threads are excluded. Use automatic replies: explicit message actions and in-thread approvals are not supported. Start work that requires approval in a regular channel or DM.
+
+### Delivery notes
+
+- [File limits](docs/media.md#send-and-receive-files) apply per upload. An intact payload can group files, but separate media calls create separate posts. A later failure does not undo an accepted post. This documents existing behavior (#384).
+- A [background continuation](docs/live-status-cards.md) dispatched separately can still finish without a summary or tool recap if its final receipt cannot be linked to the run (#365).
 
 ## 0.5.4 — 2026-12-21
 
