@@ -1962,6 +1962,14 @@ async function dispatchInboundTurn(
         replyOptions: {
           ...observations?.options,
           ...card?.options, ...reactions?.options, abortSignal,
+          // A source delivery observation can stop progress, but contains no
+          // final post receipt. Keep summary eligibility on the settled path.
+          ...(card && mode === "progress" && !live && !expected && {
+            onObservedReplyDelivery() {
+              observations?.observe();
+              return card.retireProgress();
+            },
+          }),
           // A transport resolver disables Core's generic queued-message fallback.
           // Let Core match the source, exclude notices and consume the first link.
           ...(!live && !expected && account.replyToMode !== "off" && {

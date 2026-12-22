@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- [Progress cards](docs/live-status-cards.md) now stop updating when OpenClaw reports an answer delivered to the original chat, even if the run continues. Explicit replies without a confirmed summary target still get no summary (#387).
 - [Answer previews](docs/live-status-cards.md) wait for the final text when OpenClaw has outbound reply or message hooks. This includes Fluxer's own routing hook in full installations. Activity can still appear in `partial` and `block` modes (#383).
 - [Working cards](docs/live-status-cards.md) now show waiting and continuation in the existing heading instead of adding a second status above it. The elapsed time stays visible when enabled (#363).
 - In [progress cards](docs/live-status-cards.md#progress-cards), the plan no longer displaces activity rows by default. Explicit `streaming.progress.maxLines` values still limit both sections together (#381).
