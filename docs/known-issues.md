@@ -1,5 +1,11 @@
 # Known issues
 
+## Attachments may arrive without a reply link on OpenClaw 2026.11.34
+
+**Observed in compatibility tests with Fluxer for OpenClaw 0.5.5.** When OpenClaw routes a queued reply with attachments, the first post may lack the link to the original message in a community channel or one-to-one DM. The files were grouped as expected. Check the destination before resending: a missing reply link alone does not mean the upload failed.
+
+The [routed attachment checks](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51104904569/job/157809599736) passed on OpenClaw 2026.12.17. This does not establish a regression from 2026.11.33: the tests already expect no implicit link on that build.
+
 ## An expired approval also appears as denied
 
 **OpenClaw 2026.12.17 · Fluxer for OpenClaw 0.5.3.** When an [exec approval](approvals.md#pending-requests-and-cleanup) times out, you may see both “Exec approval expired” and “Exec approval denied” for the same request ID. In some cases, only the denial appears.
