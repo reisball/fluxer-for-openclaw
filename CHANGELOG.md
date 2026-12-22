@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- OpenClaw can deliver background results, including generated images, to [established human DMs](docs/direct-messages.md#return-to-an-existing-dm) after a turn and to the [original active public thread](docs/accounts.md#public-threads). Core authorizes the send; the plugin checks the exact conversation and current access. This also permits other Core sends on that route, not only generated images. It does not open new DMs or redirect to a parent channel (#399, #401).
+
 ## 0.5.5 — 2026-12-22
 
 ### Added

@@ -428,7 +428,9 @@ function start(accountId, accountConfig = cfg, check = checkDm, expectedId = "10
 function postsSince(count) {
   return posts.slice(count).map(p => [p.accountId, p.target, p.fields.content, p.fields.message_reference?.message_id]);
 }
+let dmContext;
 async function checkDm(input, options) {
+  dmContext = input.ctxPayload;
   assert.equal(options?.queuedOriginReply, undefined, "DM off has no queued target");
   const p = input.ctxPayload;
   assert.equal(p.ChatType, "direct");
@@ -640,6 +642,75 @@ async function routeFinal(cfg, sessionKey, accountId) {
     channel, to: channel + ":22", accountId, mirror: false, assertCurrent() {}, beforeDeliver: async () => {} });
 }
 
+// Mirror the generated-media batch, not a prepared reply or a live image job.
+// Only hosts shipping that producer are a useful check of its private entry point.
+const backgroundBatch = version.localeCompare("2026.12.18", "en", { numeric: true }) >= 0
+  ? await bind("send", "sendDurableMessageBatchCore") : undefined;
+async function checkCoreDelivery(config, p, mutate) {
+  const count = posts.length;
+  const dir = join(stateDir, "media", "tool-image-generation");
+  await mkdir(dir, { recursive: true });
+  const image = join(dir, "check.png");
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+  await writeFile(image, png);
+  const target = p.NativeChannelId;
+  const route = { cfg: config, accountId: p.AccountId, to: p.OriginatingTo, threadId: p.MessageThreadId };
+  const ctx = { ...route, sessionKey: p.SessionKey, text: "Core text", assertDirectAdapterHandoff() {} };
+  const denied = { name: "PlatformMessageNotDispatchedError", retryable: false };
+  for (const change of [
+    { sessionKey: undefined }, { sessionKey: "agent:fixture:main" },
+    { sessionKey: p.SessionKey.replace("fixture", "other") }, { threadId: "71" },
+    { sessionKey: p.SessionKey.replace(p.MessageThreadId ? "-70-" : ":40", p.MessageThreadId ? "-71-" : ":41") },
+    ...(p.MessageThreadId ? [{ to: channel + ":20" }] : [{ replyToId: "101" }]),
+  ]) await assert.rejects(plugin.outbound.sendText({ ...ctx, ...change }), denied);
+  await assert.rejects(plugin.outbound.sendText({ ...ctx, accountId: "beta" }));
+  await assert.rejects(plugin.outbound.sendText({ ...ctx, assertDirectAdapterHandoff() { throw Error("Host denied"); } }), /Host denied/);
+  const revoke = (change) => async () => {
+    const current = structuredClone(config);
+    change(current);
+    setRuntimeConfigSnapshot(current);
+  };
+  for (const change of [
+    current => { current.bindings = []; },
+    current => {
+      const account = current.channels[channel].accounts.alpha;
+      if (p.MessageThreadId) account.access.channelIds = ["21"];
+      else account.dm.allowFrom = ["41"];
+    },
+  ]) {
+    try {
+      await assert.rejects(plugin.outbound.sendText({ ...ctx, onPlatformSendDispatch: revoke(change) }), denied);
+    } finally { setRuntimeConfigSnapshot(config); }
+  }
+  for (const invalidate of mutate) {
+    let restore;
+    try {
+      await assert.rejects(plugin.outbound.sendText({ ...ctx, onPlatformSendDispatch() { restore = invalidate(); } }), denied);
+      assert.ok(restore);
+    } finally { restore?.(); }
+  }
+  assert.equal(posts.length, count);
+  if (backgroundBatch) {
+    const send = (payload, id) => backgroundBatch({
+      ...route, channel, payloads: [payload], session: { key: p.SessionKey, agentId: "fixture" },
+      durability: "required", deliveryIntentId: "fixture:" + id + ":" + target, reusePendingDeliveryIntent: true,
+      completionRetention: { idPrefix: "fixture:", maxAgeMs: 86400000, maxEntries: 100 },
+    });
+    const first = await send({ mediaUrls: [image] }, "image");
+    assert.equal(first.status, "sent", first.error?.message);
+    await send({ mediaUrls: [image] }, "image");
+    assert.equal(posts.length, count + 1, "completed Core intent must not post again");
+    const text = await send({ text: ctx.text }, "text");
+    assert.equal(text.status, "sent", text.error?.message);
+  } else {
+    await plugin.outbound.sendMedia({ ...ctx, mediaUrl: image, text: "", mediaLocalRoots: [dir] });
+    await plugin.outbound.sendText(ctx);
+  }
+  assert.deepEqual(posts.slice(count).map(row => [row.accountId, row.target]), [[p.AccountId, target], [p.AccountId, target]]);
+  assert.deepEqual(posts[count].bytes, png);
+  assert.equal(posts[count + 1].fields.content, ctx.text);
+}
+
 const alphaRun = start("alpha");
 const betaRun = start("beta");
 async function waitFor(predicate) {
@@ -687,6 +758,11 @@ try {
     assert.deepEqual(postsSince(count), [["alpha", "22", "Deferred final", undefined],
       ["alpha", "22", "Explicit final", undefined]]);
   }
+  await checkCoreDelivery(cfg, dmContext, [() => {
+    const saved = dmChannel;
+    dmChannel = { ...saved, recipients: [{ id: "41" }] };
+    return () => { dmChannel = saved; };
+  }]);
   let count = posts.length;
   await assert.rejects(searchAfterTurn(), /requires an authorized current conversation/);
   await finishDelayedSearch();
@@ -1349,6 +1425,9 @@ console.log("Native community message-tool reply modes and account fallback pass
 {
   const config = structuredClone(cfg);
   config.bindings = [{ agentId: "fixture", match: { channel, accountId: "alpha", peer: { kind: "channel", id: "20" } } }];
+  let threadContext;
+  let threadPatch = {};
+  let guildPatch = {};
   setActivePluginRegistry(registry, "fluxer-thread-fixture");
   setRuntimeConfigSnapshot(config);
   const prior = globalThis.fetch;
@@ -1363,12 +1442,15 @@ console.log("Native community message-tool reply modes and account fallback pass
       "/api/v1/guilds/30/members/@me": { user: { id: "90" }, roles: [] },
       "/api/v1/guilds/30/members/40": { user: { id: "40" }, roles: [] },
     };
+    Object.assign(rows["/api/v1/channels/70"], threadPatch);
+    Object.assign(rows["/api/v1/guilds/30"], guildPatch);
     if (init.method === "GET" && Object.hasOwn(rows, pathname)) return Response.json(rows[pathname]);
     return prior(url, init);
   };
   done = false;
   const count = posts.length;
   const run = start("alpha", config, async ({ ctxPayload: p }) => {
+    threadContext = p;
     assert.equal(p.ParentSessionKey, "agent:fixture:fluxer-for-openclaw:channel:alpha-20");
     assert.equal(p.SessionKey, "agent:fixture:fluxer-for-openclaw:channel:alpha-70-created-" + Date.parse("2026-10-10T12:00:00Z"));
     assert.equal(p.MessageThreadId, "70");
@@ -1383,6 +1465,34 @@ console.log("Native community message-tool reply modes and account fallback pass
     } });
     await waitFor(() => done);
     assert.deepEqual(postsSince(count), [["alpha", "70", "Automatic DM reply", "501"]]);
+    const metadata = { archived: false, locked: false, create_timestamp: "2026-10-10T12:00:00Z" };
+    await checkCoreDelivery(config, threadContext, [
+      { type: 12 }, { type: 10 },
+      ...[{ archived: true }, { locked: true }, { create_timestamp: "2026-10-11T12:00:00Z" }]
+        .map(fields => ({ thread_metadata: { ...metadata, ...fields } })),
+    ].map(patch => () => {
+      threadPatch = patch;
+      return () => { threadPatch = {}; };
+    }));
+    const ctx = { cfg: config, accountId: "alpha", to: "70", sessionKey: threadContext.SessionKey,
+      assertDirectAdapterHandoff() {}, text: "Direct thread address" };
+    await plugin.outbound.sendText(ctx);
+    assert.deepEqual(postsSince(count + 3), [["alpha", "70", ctx.text, undefined]]);
+    const denied = { name: "PlatformMessageNotDispatchedError", retryable: false };
+    await assert.rejects(plugin.outbound.sendText({ ...ctx, to: "20" }), denied);
+    guildPatch = { message_history_cutoff: "2026-01-01T10:00:00Z" };
+    await assert.rejects(plugin.outbound.sendText(ctx), denied);
+    guildPatch = {};
+    let dispatches = 0;
+    const beforeSplit = posts.length;
+    await assert.rejects(plugin.outbound.sendPayload({
+      ...ctx, payload: { text: "X".repeat(4200) },
+      onPlatformSendDispatch() {
+        if (++dispatches === 2) guildPatch = { roles: [{ id: "30", permissions: "66560" }] };
+      },
+    }));
+    assert.equal(dispatches, 2);
+    assert.deepEqual(posts.slice(beforeSplit).map(row => row.target), ["70"]);
     assert.deepEqual(unexpected, []);
   } finally {
     run.abort.abort();

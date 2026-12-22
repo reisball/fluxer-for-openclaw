@@ -1,7 +1,8 @@
 import { ChannelType, MessageType, PermissionFlags, Routes } from "@fluxerjs/core";
+import { channel } from "./identity.ts";
 import { channelPermissions } from "./channel-permissions.ts";
 import { record, type FluxerMessage, type Transport } from "./transport.ts";
-import { acceptsChannel, acceptsCommunitySender, isId, type Account } from "./channel.ts";
+import { acceptsAgentBinding, acceptsChannel, acceptsCommunity, acceptsCommunitySender, accountConversationSessionKey, configurationError, isId, resolveChannelAccount, type Account } from "./channel.ts";
 
 export type ThreadIdentity = { parentId: string; created: number; cutoff?: number };
 type Read = (path: string) => Promise<unknown>;
@@ -11,11 +12,18 @@ type Read = (path: string) => Promise<unknown>;
 const sendInThreads = 1n << 38n;
 
 export async function inspectThread(message: FluxerMessage, botId: string, read: Read) {
-  const { channelId, guildId, senderId, thread } = message;
-  if (!message.publicThread || !guildId) return;
+  if (!message.publicThread || !message.guildId) return;
+  return (await inspectPublicThread(message.channelId, botId, read, message))?.thread;
+}
+
+// Core's outbound context does not carry an authenticated author. Verify bot
+// permissions for delivery; inbound admission still requires both members.
+export async function inspectPublicThread(channelId: string, botId: string, read: Read, message?: FluxerMessage) {
+  const thread = message?.thread;
   const room = record(await read(Routes.channel(channelId)));
+  const guildId = room?.guild_id;
   const meta = record(room?.thread_metadata);
-  if (!room || room.id !== channelId || room.guild_id !== guildId || room.type !== ChannelType.PublicThread ||
+  if (!room || room.id !== channelId || !isId(guildId) || (message && message.guildId !== guildId) || room.type !== ChannelType.PublicThread ||
       !isId(room.parent_id) || room.parent_id === channelId || meta?.archived !== false ||
       meta.locked !== false || typeof meta.create_timestamp !== "string") return;
   const parentId = room.parent_id;
@@ -24,7 +32,7 @@ export async function inspectThread(message: FluxerMessage, botId: string, read:
   const parent = record(await read(Routes.channel(parentId)));
   if (!parent || parent.id !== parentId || parent.guild_id !== guildId || parent.type !== ChannelType.GuildText) return;
   const [guildData, bot, author] = await Promise.all([
-    read(Routes.guild(guildId)), read(Routes.guildMemberMe(guildId)), read(Routes.guildMember(guildId, senderId)),
+    read(Routes.guild(guildId)), read(Routes.guildMemberMe(guildId)), message && read(Routes.guildMember(guildId, message.senderId)),
   ]);
   const guild = record(guildData);
   if (!guild || guild.id !== guildId) return;
@@ -34,12 +42,38 @@ export async function inspectThread(message: FluxerMessage, botId: string, read:
     typeof guild.message_history_cutoff === "string" ? Date.parse(guild.message_history_cutoff) : NaN;
   if ((cutoff !== undefined && !Number.isFinite(cutoff)) || (thread && thread.cutoff !== cutoff)) return;
   if (guild.roles === undefined) guild.roles = await read(Routes.guildRoles(guildId));
-  for (const [id, member] of [[botId, bot], [senderId, author]] as const) {
+  const members: [string, unknown][] = [[botId, bot]];
+  if (message) members.push([message.senderId, author]);
+  for (const [id, member] of members) {
     const access = channelPermissions(guildId, id, guild, member)?.(parent);
     if (!access || access.muted ||
         !access.permissions.has(PermissionFlags.ViewChannel | PermissionFlags.ReadMessageHistory | sendInThreads)) return;
   }
-  return { parentId, created, ...(cutoff !== undefined ? { cutoff } : {}) };
+  return { guildId, thread: { parentId, created, ...(cutoff !== undefined ? { cutoff } : {}) } };
+}
+
+export function threadPeerId(id: string, thread: ThreadIdentity) {
+  return id + "-created-" + thread.created + (thread.cutoff !== undefined ? "-cutoff-" + thread.cutoff : "");
+}
+
+export const isThreadSession = (key?: string) =>
+  typeof key === "string" && key.includes(":" + channel + ":channel:") && /-created--?\d+(?:-cutoff--?\d+)?$/.test(key);
+
+type Config = Parameters<typeof accountConversationSessionKey>[0];
+
+export async function checkThreadRoute(cfg: Config, account: Account, transport: Transport, target: string, sessionKey: string) {
+  const destination = await transport.inspectOutboundThread?.(target);
+  if (!destination) return;
+  const { guildId, thread } = destination;
+  const current = resolveChannelAccount(cfg, account.accountId);
+  if (!current.enabled || configurationError(current) || current.origin !== account.origin || current.token !== account.token ||
+      !acceptsCommunity(current, guildId) || !acceptsChannel(current, thread.parentId)) return;
+  const { resolveAgentRoute } = await import("openclaw/plugin-sdk/routing");
+  const route = resolveAgentRoute({ cfg, channel, accountId: account.accountId, guildId,
+    peer: { kind: "channel", id: target }, parentPeer: { kind: "channel", id: thread.parentId } });
+  if (!acceptsAgentBinding(current, route) ||
+      sessionKey !== await accountConversationSessionKey(cfg, current, route.agentId, threadPeerId(target, thread))) return;
+  return destination;
 }
 
 export async function readThreadStarter(message: FluxerMessage, account: Account, botId: string, read: Read) {
