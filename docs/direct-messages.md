@@ -43,13 +43,15 @@ Before approving a DM-only user, set [`commands.ownerAllowFrom`](commands.md) to
 | Reply during an admitted turn | Automatic replies stay in the DM. The `message` tool can send text or attachments through the same bot. Only the triggering message ID is valid as an explicit `replyTo`. Omit it to use [automatic reply links](behavior.md#customize-one-to-one-dms). |
 | Send later to an established human DM | Use `fluxer-for-openclaw:<dm-channel-id>` on the same account. An admitted inbound human DM must have established the conversation first. A session, pairing approval or allowlist entry alone is insufficient. |
 | Answer a queued DM | On hosts supporting queued origin preparation, automatic links use the incoming DM that was queued. With `first`, only the first part links back; with `all`, every part does. Do not supply an explicit reply ID. |
-| Return a deferred final answer | The producing session must identify the same bot and participant. Omit the reply reference. A destination session alone, shared identity alias or cross-channel peer key cannot authorize it. |
+| Return a deferred final answer | The producing session must identify the same bot and participant. Omit the reply reference. A shared identity alias or cross-channel peer key cannot identify that conversation. |
 
 The plugin remembers established human conversations across restarts. If the plugin has no record of an existing conversation, the user must send an admitted DM first. Bot DMs permit replies during the turn only. Channel-ID sends never create DMs.
 
 **Upgrading existing DM records.** Keep the original `origin` spelling for the first start after upgrading. Fluxer moves the old directory to the normalized scope for the same account and bot if that destination does not exist. Hostname case, a trailing slash and an explicit default port then share the same records. Distinct origins, accounts and bots stay separate. If both directories exist, Fluxer uses the normalized one, leaves the old one untouched and logs `established_dm_migration_skipped`. If a move fails or the old spelling is unknown, have the person send another admitted DM to re-establish a missing conversation.
 
 Later delivery requires a current matching binding, DM policy (including any pairing approval) and verified participant. A `message` tool request must come from the participant’s own DM on the same account, agent and scoped session. Host-native actions without a tool or requester context can also deliver. A deferred final answer needs an account-and-peer session.
+
+**Core delivery after a turn.** OpenClaw can deliver text or attachments, including a background-generated image, without a separate Fluxer reply grant. This requires the native pre-send check, the explicit account, the exact account-and-peer session and an established human DM. No unbound reply reference is accepted. The session identifies the destination, not the job that produced the content. Another OpenClaw-authorized delivery using the same route, such as a scheduled send, can also post there. Restrict who can arrange sends in OpenClaw.
 
 During an active DM turn, only its authorized reply can be prepared. An overlapping send may stop between parts. Already delivered parts remain visible.
 

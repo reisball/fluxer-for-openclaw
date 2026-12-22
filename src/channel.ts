@@ -1,4 +1,4 @@
-import { acceptsThreadParent, threadDelivery } from "./threads.ts";
+import { acceptsThreadParent, threadDelivery, threadPeerId } from "./threads.ts";
 import { createDispatchBudget, type DispatchLease } from "./dispatch-budget.ts";
 import { failureReason, failureSource, type FailureReason } from "./failure.ts";
 import { bindingDigest, plainText, resolveRecovery, type IngressRecovery } from "./ingress-recovery.ts";
@@ -692,8 +692,7 @@ async function resolveInboundRoute(
   }
   if (peer.kind !== "direct") return { ...route,
     sessionKey: await accountConversationSessionKey(cfg, account, route.agentId,
-      message.thread ? `${peer.id}-created-${message.thread.created}` +
-        (message.thread.cutoff !== undefined ? "-cutoff-" + message.thread.cutoff : "") : peer.id),
+      message.thread ? threadPeerId(peer.id, message.thread) : peer.id),
   };
   return scopeDirectRoute(cfg, account, route, peer);
 }

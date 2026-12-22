@@ -1,4 +1,4 @@
-import { buildAgentSessionKey } from "openclaw/plugin-sdk/routing";
+import { buildAgentSessionKey, parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { randomBytes } from "node:crypto";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { copyReplyPayloadMetadata, isReplyPayloadTerminalContent } from "openclaw/plugin-sdk/reply-payload";
@@ -197,8 +197,7 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     return { payload, settle };
   }
 
-  // Only called by the native final-reply producer hook. Adapter sessionKey
-  // can instead describe the destination transcript and is never authority.
+  // A routed final carries its producing session and can also bind queued reply links.
   async function prepareFinal(cfg: Config, target: string, sessionKey: string, payload: ReplyPayload) {
     const senderId = established.participant(target);
     if (!resolveIngress || signal.aborted || !senderId || activeFor(target) || payload.replyToId) return;
@@ -228,7 +227,8 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     return sessionKey === buildAgentSessionKey({ ...rawPeer, dmScope: "per-account-channel-peer" });
   }
 
-  function resolveSend(config: Config, target: string, replyToId: string | null | undefined, payload?: ReplyPayload, implicit = false) {
+  function resolveSend(config: Config, target: string, replyToId: string | null | undefined, payload?: ReplyPayload, implicit = false,
+    coreSession?: string) {
     const key = payload?.channelData?.[proofKey];
     if (!resolveIngress) return;
     const resolve = resolveIngress;
@@ -236,10 +236,19 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     const proof = typeof key === "string" ? proofs.get(key) : undefined;
     if (marked && (!proof || proof.sourceOnly)) throw dmSendDenied();
     if (!proof) {
-      // Core can skip action preparation for forced/persistent sends. This
-      // adapter has no trusted origin in that case: never promote a bare call.
-      if (activeFor(target) || established.participant(target)) throw dmSendDenied();
-      return;
+      // Core owns the send, including background batches without a final
+      // hook. Match the destination, not a purported job ID or file path.
+      const senderId = established.participant(target);
+      if (!senderId && !activeFor(target)) return;
+      const agentId = coreSession && parseAgentSessionKey(coreSession)?.agentId;
+      if (!senderId || !agentId || !coreSession || replyToId != null) throw dmSendDenied();
+      // Keep the existing turn-specific action checks while a DM is active.
+      return {
+        ...policyGuard(config, { target, senderId, agentId, sessionKey: coreSession, final: true }, () => {
+          if (signal.aborted || activeFor(target)) throw dmSendDenied();
+        }, resolve),
+        continuationReplyToId: undefined,
+      };
     }
     const { turn } = proof;
     const assertProof = () => {

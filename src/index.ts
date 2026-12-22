@@ -1,3 +1,4 @@
+import { checkThreadRoute, isThreadSessionFor } from "./threads.ts";
 import { failureReason, tagFailure } from "./failure.ts";
 import { openIngressRecovery, type IngressState } from "./ingress-recovery.ts";
 import { callSettings } from "./share-call.ts";
@@ -800,7 +801,7 @@ export const plugin = {
 
 // Only outbound text needs preview metadata. Resolve it once per payload,
 // after authorization, using the destination rather than the calling turn.
-async function suppressTextPreview({ account, transport, target, verifiedGuildId: guildId }:
+async function suppressTextPreview({ account, transport, target, verifiedGuildId: guildId, parentId }:
   Awaited<ReturnType<typeof resolveOutboundTarget>>) {
   if (!account.linkPreview) return true;
   const config = account.behaviorConfig;
@@ -812,8 +813,8 @@ async function suppressTextPreview({ account, transport, target, verifiedGuildId
     community?.channelTypes?.text?.behavior?.messages?.linkPreview !== undefined;
   const metadata = classify || community?.channelTypes?.voice?.behavior?.messages?.linkPreview !== undefined ||
     Object.values(community?.categories ?? {}).some(scope => scope.behavior?.messages?.linkPreview !== undefined)
-    ? await transport.resolveCommunityChannelMetadata?.(target, guildId, classify) : undefined;
-  return behaviorOverrides(config, { guildId, channelId: target, metadata }).linkPreview === false;
+    ? await transport.resolveCommunityChannelMetadata?.(parentId ?? target, guildId, classify) : undefined;
+  return behaviorOverrides(config, { guildId, channelId: target, parentId, metadata }).linkPreview === false;
 }
 
 async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof resolveOutboundTarget>>,
@@ -973,7 +974,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
     const singleAttempt: Transport = { ...transport!, send: (id, text, replyTo, options) =>
       transport!.send(id, text, replyTo, { ...options, singleAttempt: true }) };
     return {
-      continuationReplyToId: undefined, account,
+      continuationReplyToId: undefined, parentId: undefined, account,
       transport: singleAttempt, target: channelId, verifiedGuildId: undefined, outboundAttachmentSettings: account.outboundAttachmentSettings,
       voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds, assertConnected,
       beforeSend: async () => {
@@ -983,12 +984,24 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
       },
     };
   }
-  const dm = live?.dmReplies?.resolveSend(ctx.cfg, target, ctx.replyToId, ctx.payload, ctx.replyToIdSource === "implicit");
+  // Only extend the SDK's fenced Core path. The fence is checked again
+  // immediately before each post; it does not attest who requested a job.
+  const coreSession = ctx.accountId === account.accountId && typeof ctx.sessionKey === "string" &&
+    typeof ctx.assertDirectAdapterHandoff === "function"
+    ? ctx.sessionKey : undefined;
+  const thread = ctx.threadId != null || isThreadSessionFor(coreSession, target);
+  const denyThread = () => new PlatformMessageNotDispatchedError("Fluxer public thread is not available for this session",
+    { retryable: false, cause: undefined });
+  if (thread && (!allowInitiation || !coreSession || (ctx.threadId != null && String(ctx.threadId) !== target) ||
+      ctx.payload?.channelData?.[mentionIntent])) throw denyThread();
+  const dm = live?.dmReplies?.resolveSend(ctx.cfg, target, ctx.replyToId, ctx.payload, ctx.replyToIdSource === "implicit",
+    thread ? undefined : coreSession);
+  if (thread && dm) throw denyThread();
   if (dm && textOnly) throw dmSendDenied();
   if (dm && ctx.payload?.channelData?.[mentionIntent]) throw new Error("Fluxer mentions require a community channel");
   if (!dm) {
     assertNoDmReplyMarker(ctx.payload);
-    if (!acceptsChannel(account, target)) throw new Error("Fluxer target outside configured channel");
+    if (!thread && !acceptsChannel(account, target)) throw new Error("Fluxer target outside configured channel");
   }
   // A reconnect can restore readiness, but cannot restore an in-flight community action.
   const readinessGeneration = live?.readinessGeneration;
@@ -1007,7 +1020,20 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
     }
   };
   let verifiedGuildId: string | undefined;
-  if (dm) {
+  let parentId: string | undefined;
+  const readConfig = () => getRuntimeConfigSnapshot() ?? ctx.cfg;
+  let checked: ReturnType<typeof readConfig> | undefined;
+  const checkThread = async () => {
+    const cfg = readConfig();
+    const room = await checkThreadRoute(cfg, account, transport!, target, coreSession);
+    if (!room || (verifiedGuildId && (verifiedGuildId !== room.guildId || parentId !== room.thread.parentId))) throw denyThread();
+    verifiedGuildId = room.guildId;
+    parentId = room.thread.parentId;
+    checked = cfg;
+  };
+  if (thread) {
+    await checkThread();
+  } else if (dm) {
     await dm.checkPolicy();
     await checkDirectParticipant();
   } else {
@@ -1023,16 +1049,20 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
   assertConnected();
   return {
     transport: transport!, account,
-    target, dm, verifiedGuildId, outboundAttachmentSettings: account.outboundAttachmentSettings,
+    target, dm, verifiedGuildId, parentId, outboundAttachmentSettings: account.outboundAttachmentSettings,
     voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds,
     continuationReplyToId: dm?.continuationReplyToId,
-    beforeSend: dm ? async () => {
+    beforeSend: thread ? async () => {
+      await ctx.onPlatformSendDispatch?.();
+      await checkThread();
+    } : dm ? async () => {
       await ctx.onPlatformSendDispatch?.();
       if (dm.established) await checkDirectParticipant();
       await dm.checkPolicy();
     } : ctx.onPlatformSendDispatch,
     assertConnected: () => {
       assertConnected();
+      if (thread && (checked !== readConfig() || accountRuns.get(account.accountId) !== live)) throw denyThread();
       dm?.assertCurrent();
       if (textOnly) {
         const current = resolveChannelAccount(getRuntimeConfigSnapshot() ?? ctx.cfg, account.accountId);

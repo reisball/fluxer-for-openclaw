@@ -80,6 +80,7 @@ export type CommunityJoin = {
 };
 
 export interface Transport {
+  inspectOutboundThread?(id: string): Promise<{ guildId: string; thread: import("./threads.ts").ThreadIdentity } | undefined>;
   inspectThread?(message: FluxerMessage): Promise<import("./threads.ts").ThreadIdentity | undefined>;
   threadStarter?(message: FluxerMessage, account: import("./channel.ts").Account): Promise<string | undefined>;
   greetingRead?(guildId: string, resource: "guild" | "member" | "channels", signal: AbortSignal): Promise<unknown>;
@@ -815,6 +816,10 @@ export async function createTransport({
         if (channel.type !== ChannelType.DM && channel.type !== ChannelType.GroupDM && snowflake(channel.guild_id)) {
           return { kind: "community", guildId: channel.guild_id };
         }
+      },
+      async inspectOutboundThread(target) {
+        const { inspectPublicThread } = await import("./threads.ts");
+        return inspectPublicThread(target, id, threadReader()).catch(() => undefined);
       },
       async inspectThread(message) {
         const { inspectThread } = await import("./threads.ts");
