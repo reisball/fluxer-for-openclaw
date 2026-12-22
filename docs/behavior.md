@@ -33,7 +33,7 @@ Only `privateText` is available at account level. A community can set [all three
 | `streaming.mode`, `streaming.toolProgressMessages` | `off`, automatic | [Live previews and progress](live-status-cards.md) |
 | `statusCard` | Plan and appended summary on when applicable; other details opt-in | [Card layout](live-status-cards.md#fluxer-options) |
 | `reactionMenus.enabled`, `reactionMenus.timeoutSeconds` | `true`, `120` | [Command choices](commands.md#reaction-menus) |
-| `voiceNote` | Transcript, reply link and additional final text off; style `quote` | [Voice notes](media.md#use-voice-notes-and-transcripts) |
+| `voiceNote` | Transcript inherits `tools.media.audio.echoTranscript` (otherwise off); reply link and additional final text off; style `quote` | [Voice notes](media.md#use-voice-notes-and-transcripts) |
 | `voiceCall` | Stop sharing after 10 seconds alone; stay connected | **Experimental.** [Empty calls](media.md#when-the-last-person-leaves) |
 | `voiceCall.input` | 1500 ms end silence; transcript off; style `quote` | **Experimental.** [Microphone transcripts](media.md#live-transcripts) |
 | `voiceCall.output` | `text`; for playback, `pause`, 1500 ms quiet and 15 seconds timeout | **Experimental.** [Live replies](media.md#replies-to-live-speech) |

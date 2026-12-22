@@ -87,7 +87,15 @@ export function createStatusCard(params: SummaryOptions & {
   });
   let compaction: { id: string; startedAt: number } | undefined;
   let sequence = 0;
-  const draftOptions = { ...params, minimal, toolStatusIcons: showDetails && behavior?.fluxer?.toolStatusIcons === true, status: showDetails ? behavior?.fluxer?.status : undefined, clock: !minimal && behavior?.fluxer?.clock === true };
+  // An explicit maxLines (even 5) remains a combined SDK limit.
+  const independentPlan = mode === "progress" && showDetails && behavior?.fluxer?.plan !== false &&
+    behavior?.streaming?.progress?.maxLines === undefined;
+  const draftOptions = {
+    ...params, minimal, independentPlan,
+    toolStatusIcons: showDetails && behavior?.fluxer?.toolStatusIcons === true,
+    status: showDetails ? behavior?.fluxer?.status : undefined,
+    clock: !minimal && behavior?.fluxer?.clock === true,
+  };
   let current = createProgressDraft(sdk, draftOptions, progress);
   const track = showDetails && progress.toolProgress === true && behavior?.fluxer?.patchSummary === true;
   let patches = track ? trackPatches(current) : undefined;
@@ -225,7 +233,13 @@ export function createStatusCard(params: SummaryOptions & {
             SILENT_REPLY_TOKEN.startsWith(payload.text.trim().toUpperCase()) ||
             isReasoningReplyPayload(payload) || !isReplyPayloadTerminalContent(payload)) return false;
         const chunker = chunking ? new (await import("openclaw/plugin-sdk/agent-runtime")).EmbeddedBlockChunker(chunking) : undefined;
-        if (!active() || current !== draft) return false;
+        // Only Core can settle a rewrite or cancellation. Check each snapshot,
+        // including queued turns, without suppressing status-only activity.
+        // Hook counts cannot establish ownership, even for our own routing hook.
+        const { getGlobalHookRunner } = await import("openclaw/plugin-sdk/plugin-runtime");
+        const runner = getGlobalHookRunner();
+        if (!active() || current !== draft || runner?.hasHooks("reply_payload_sending") ||
+            runner?.hasHooks("message_sending")) return false;
         return draft.answer(payload.text, chunker);
       },
     }),
@@ -267,13 +281,10 @@ export function createStatusCard(params: SummaryOptions & {
       }
       return eligible && current.enqueue(c => c.pushItemEvent(item));
     },
-    onPlanUpdate({ phase, steps, explanation, explanationFormat }) {
+    onPlanUpdate(update) {
+      const { phase } = update;
       if (!showDetails || behavior?.fluxer?.plan === false || !active() || (phase && phase !== "update")) return false;
-      if (current.list) {
-        current.list.status("plan", explanation, explanationFormat);
-        return current.enqueue(c => c.pushPlanProgress(steps));
-      }
-      return current.enqueue(c => c.pushPlanProgress(steps, { explanation, explanationFormat }));
+      return current.plan(update);
     },
     onApprovalEvent(payload) {
       if (!active() || (payload.approvalId && tracked.has(payload.approvalId))) return false;

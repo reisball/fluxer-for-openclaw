@@ -1,4 +1,5 @@
 import type { ChannelProgressDraftCompositorSnapshot, ChannelStreamingProgressConfig } from "openclaw/plugin-sdk/channel-outbound";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { clipLiteral, formatElapsed, type SummaryOptions } from "./status-summary.ts";
 import { withToolStatusIcons } from "./tool-status-icons.ts";
 import { createStatusList, type StatusOptions } from "./status-list.ts";
@@ -14,13 +15,15 @@ export type AdoptDraft = (draft: { push: (item: Item) => void; retire: () => voi
 function separatePlan(text: string) {
   const boundary = text.lastIndexOf("\n\n");
   const start = boundary < 0 ? 0 : boundary + 2;
-  const firstStep = text.slice(start).search(/^[✅▸▢] /mu);
+  const firstStep = text.slice(start).search(/^[✅▸▢](?: |…$)/mu);
   if (firstStep <= 0) return text;
   return text.slice(0, start + firstStep) + "\n" + text.slice(start + firstStep);
 }
 
-export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & { clock: boolean; minimal: boolean; toolStatusIcons?: boolean; status?: StatusOptions }, progress: ChannelStreamingProgressConfig) {
-  const { target, transport, replyTo } = params;
+export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
+  clock: boolean; minimal: boolean; independentPlan: boolean; toolStatusIcons?: boolean; status?: StatusOptions;
+}, progress: ChannelStreamingProgressConfig) {
+  const { target, transport, replyTo, independentPlan } = params;
   const startedAt = performance.now();
   const list = params.status?.mode === "list" && !params.minimal
     ? createStatusList(sdk, params.status, progress, target, startedAt) : undefined;
@@ -33,6 +36,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   let retained = false;
   let model = "";
   let delegation = "";
+  let planTitle = "";
   let latest = "";
   let answering = false;
   let backgroundBody: { prefix: string; content: string } | undefined;
@@ -121,6 +125,30 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     warn: () => { if (!transport.signal.aborted) params.onError("status_card_delete_failed"); },
   });
 
+  // Both layouts put the SDK checklist in its own final block. Only
+  // decorate verified checklist rows, never commentary or step text.
+  function renderPlan(text: string) {
+    const steps = compositor.getSnapshot().plan;
+    if (!steps?.length) return text;
+    const boundary = text.lastIndexOf("\n\n");
+    const start = boundary < 0 ? 0 : boundary + 2;
+    const block = text.slice(start);
+    const maxLines = block.split("\n").length;
+    const maxLineChars = sdk.resolveChannelProgressDraftMaxLineChars({ streaming: { mode: "progress", progress } });
+    const rows = sdk.formatPlanChecklistLines(steps, { maxLines, maxLineChars });
+    // With a tight shared limit, priority activity can occupy every row.
+    const checklist = rows.join("\n");
+    if (block !== checklist && !block.startsWith(checklist + "\n")) {
+      return planTitle ? text + "\n\n" + planTitle : text;
+    }
+    if (planTitle) {
+      if (sdk.selectPlanChecklistSteps(steps, { maxLines }).summary) rows.shift();
+      rows.unshift(planTitle);
+    }
+    const plan = rows.join("\n").replace(/^[▸▢]/gmu, marker => marker === "▸" ? "🔄" : "⬜");
+    return text.slice(0, start) + plan + block.slice(checklist.length);
+  }
+
   function renderBody(text: string, budget: number) {
     if (!list) return withClock(text);
     const heading = withClock(list.title).trimEnd();
@@ -141,17 +169,48 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     void events.then(() => {
       if (answering || ended || unavailable() || revision !== version || !hasActivity()) return;
       const prefix = model ? "Model: " + model + "\n" : "";
-      const body = renderBody([text, delegation].filter(Boolean).join("\n"), messageTextLimit - prefix.length);
+      const budget = messageTextLimit - prefix.length;
+      let body = renderBody([renderPlan(text), delegation].filter(Boolean).join("\n"), budget);
+      if (independentPlan && compositor.hasPlanProgress && body.length > budget) {
+        // After dropping notes, shorten individual lines rather than losing
+        // the approval or current step at the end of an oversized card.
+        const rows = body.split("\n");
+        const limit = Math.floor((budget - rows.length + 1) / rows.length);
+        body = rows.map(row => clipLiteral(row, limit)).join("\n");
+      }
       draft.update(clipLiteral(prefix + body, messageTextLimit));
     }).catch(failed);
   }
 
   function compose(initialSnapshot?: ChannelProgressDraftCompositorSnapshot) {
     const entry = { streaming: { mode: "progress" as const, progress: list ? { ...progress, label: false as const } : progress } };
+    function formatSections(snapshot: ChannelProgressDraftCompositorSnapshot) {
+      // Render a read-only snapshot with the SDK's streaming priorities. The
+      // generic text formatter moves failed tool items behind newer calls.
+      const hasPlan = !!snapshot.plan?.length;
+      const activity = sdk.createChannelProgressDraftCompositor({
+        entry, mode: "progress", active: false, seed: target,
+        initialSnapshot: hasPlan ? { lines: snapshot.lines, diffStat: snapshot.diffStat } : snapshot,
+      }).getText();
+      const tools = params.toolStatusIcons ? withToolStatusIcons(sdk, progress, activity, snapshot.lines) : activity;
+      if (!snapshot.plan?.length) return tools;
+
+      const heading = sdk.formatChannelProgressDraftText({
+        entry: { streaming: { mode: "progress", progress: { ...progress, label: snapshot.label ?? false } } },
+        seed: target, lines: [], narration: snapshot.statusHeadline, narrationFormat: snapshot.statusHeadlineFormat,
+      });
+      const plan = sdk.formatPlanChecklistLines(snapshot.plan, {
+        maxLines: sdk.resolveChannelProgressDraftMaxLines(entry),
+        maxLineChars: sdk.resolveChannelProgressDraftMaxLineChars(entry),
+      });
+      return [heading, tools, plan.join("\n")].filter(Boolean).join("\n\n");
+    }
+
     return sdk.createChannelProgressDraftCompositor({
       entry,
+      rendersRollingLinesNatively: independentPlan,
+      updateOnLineChange: independentPlan || params.toolStatusIcons,
       ...(params.toolStatusIcons && {
-        updateOnLineChange: true,
         // Missing outcomes must not join an SDK run inferred to be completed.
         buildProgressEventLine: (input, options) => sdk.buildChannelProgressDraftLineForEntry(entry,
           input.event === "item" && input.itemKind === "tool" && !input.status
@@ -163,8 +222,15 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
       commentaryItalics: false, reasoningGate: false,
       shouldStartNow: line => (typeof line === "object" && !!line.toolName && line.kind !== "operation-status"),
       update: (text, update) => {
+        const snapshot = update?.snapshot;
+        // The SDK omits rolling rows for both plans and standalone headlines
+        // when the channel renders them. Keep all other layouts native.
+        if (independentPlan && snapshot && (snapshot.plan?.length || snapshot.statusHeadline)) {
+          publish(formatSections(snapshot));
+          return;
+        }
         const body = params.toolStatusIcons && update?.lines ? withToolStatusIcons(sdk, progress, text, update.lines) : text;
-        publish(update?.snapshot?.plan?.length ? separatePlan(body) : body);
+        publish(snapshot?.plan?.length ? separatePlan(body) : body);
       },
       deleteCurrent: clearActivity,
     });
@@ -211,6 +277,21 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   transport.signal.addEventListener("abort", stop, { once: true });
   return {
     enqueue,
+    plan({ steps, explanation, explanationFormat, source, phase }: Parameters<NonNullable<GetReplyOptions["onPlanUpdate"]>>[0]) {
+      return enqueue(async current => {
+        // OpenClaw projects progress_card as an unformatted N/M complete
+        // explanation. Only move that exact projection of these steps.
+        const count = source === "openclaw" && phase === "update" && !explanationFormat && steps?.length
+          ? `${steps.filter(s => s.status === "completed").length}/${steps.length}` : "";
+        const previous = planTitle;
+        planTitle = count && explanation === count + " complete" ? "📋 Plan · " + count : "";
+        const note = planTitle ? undefined : explanation;
+        list?.status("plan", note, explanationFormat);
+        await current.pushPlanProgress(steps, list ? undefined : { explanation: note, explanationFormat });
+        // A change of note or title alone need not trigger an SDK update.
+        if (list || previous !== planTitle) await refreshList();
+      });
+    },
     async showBackgroundStatus(icon: string, label: string) {
       // Freeze progress before editing the same confirmed post. A late draft
       // write must not overwrite the notice or race with retirement.
