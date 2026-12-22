@@ -1,4 +1,4 @@
-import { checkThreadRoute, isThreadSession } from "./threads.ts";
+import { checkThreadRoute, isThreadSessionFor } from "./threads.ts";
 import { failureReason, tagFailure } from "./failure.ts";
 import { openIngressRecovery, type IngressState } from "./ingress-recovery.ts";
 import { callSettings } from "./share-call.ts";
@@ -989,7 +989,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
   const coreSession = ctx.accountId === account.accountId && typeof ctx.sessionKey === "string" &&
     typeof ctx.assertDirectAdapterHandoff === "function"
     ? ctx.sessionKey : undefined;
-  const thread = ctx.threadId != null || isThreadSession(coreSession);
+  const thread = ctx.threadId != null || isThreadSessionFor(coreSession, target);
   const denyThread = () => new PlatformMessageNotDispatchedError("Fluxer public thread is not available for this session",
     { retryable: false, cause: undefined });
   if (thread && (!allowInitiation || !coreSession || (ctx.threadId != null && String(ctx.threadId) !== target) ||

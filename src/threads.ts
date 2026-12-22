@@ -56,8 +56,11 @@ export function threadPeerId(id: string, thread: ThreadIdentity) {
   return id + "-created-" + thread.created + (thread.cutoff !== undefined ? "-cutoff-" + thread.cutoff : "");
 }
 
-export const isThreadSession = (key?: string) =>
-  typeof key === "string" && key.includes(":" + channel + ":channel:") && /-created--?\d+(?:-cutoff--?\d+)?$/.test(key);
+// A message action can carry the calling thread's session even when it
+// explicitly addresses another channel. Only infer the matching destination.
+export const isThreadSessionFor = (key: string | undefined, target: string) =>
+  typeof key === "string" && key.includes(":" + channel + ":channel:") &&
+  /-([1-9]\d{0,19})-created--?\d+(?:-cutoff--?\d+)?$/.exec(key)?.[1] === target;
 
 type Config = Parameters<typeof accountConversationSessionKey>[0];
 
@@ -69,7 +72,8 @@ export async function checkThreadRoute(cfg: Config, account: Account, transport:
   if (!current.enabled || configurationError(current) || current.origin !== account.origin || current.token !== account.token ||
       !acceptsCommunity(current, guildId) || !acceptsChannel(current, thread.parentId)) return;
   const { resolveAgentRoute } = await import("openclaw/plugin-sdk/routing");
-  const route = resolveAgentRoute({ cfg, channel, accountId: account.accountId, guildId,
+  // As for DMs, make unbound lookups deterministic; a default is not a binding.
+  const route = resolveAgentRoute({ cfg, channel, accountId: account.accountId, guildId, defaultAgentId: current.agentId ?? "main",
     peer: { kind: "channel", id: target }, parentPeer: { kind: "channel", id: thread.parentId } });
   if (!acceptsAgentBinding(current, route) ||
       sessionKey !== await accountConversationSessionKey(cfg, current, route.agentId, threadPeerId(target, thread))) return;
