@@ -9,13 +9,17 @@
 
 ### Changed
 
+- [Working cards](docs/live-status-cards.md#progress-cards) show the automatic OpenClaw progress count above the checklist instead of among assistant notes or in the headline. Steps use ✅ for completed, 🔄 for in progress and ⬜ for pending (#333).
 - [OpenClaw change results](docs/approvals.md) now show one line in DMs and community channels. The pending request still shows the full description (#361).
+- [Voice note transcripts](docs/media.md#use-voice-notes-and-transcripts) now appear in chat when OpenClaw enables `tools.media.audio.echoTranscript`. Set `behavior.voiceNote.showTranscript: false` to opt out (#377).
 - After accepting a reaction or reply, the bot now tries to remove its [question prompt](docs/reactions.md#agent-questions) from the community channel or one-to-one DM (#372).
 - Threads previously treated as ordinary channels now use new session keys without migrating old thread histories. Private and announcement threads are ignored. Explicit sends to thread channels are rejected; use automatic replies in eligible public threads. In-thread approvals are unsupported (#157).
 
 ### Fixed
 
+- [Answer previews](docs/live-status-cards.md) wait for the final text when OpenClaw has outbound reply or message hooks. This includes Fluxer's own routing hook in full installations. Activity can still appear in `partial` and `block` modes (#383).
 - [Working cards](docs/live-status-cards.md) now show waiting and continuation in the existing heading instead of adding a second status above it. The elapsed time stays visible when enabled (#363).
+- In [progress cards](docs/live-status-cards.md#progress-cards), the plan no longer displaces activity rows by default. Explicit `streaming.progress.maxLines` values still limit both sections together (#381).
 - [Automatic reply receipts](docs/diagnostics.md#trace-a-missing-reply) now identify each text, file or voice post and preserve its reply link and public thread ID when present (#385).
 
 ## 0.5.4 — 2026-12-21

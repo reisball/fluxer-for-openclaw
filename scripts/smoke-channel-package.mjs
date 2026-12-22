@@ -1464,13 +1464,18 @@ try {
     referenced_message: { id: "10", channel_id: "20", author: { id: "99", bot: true } } };
   const beforeTranscript = posts.length;
   const agentVoiceBody = "[Fluxer voice message; untrusted transcript]\n" + voiceTranscript;
+  // Refresh the account after enabling the global echo, with an explicit Fluxer opt-out first.
+  const hidden = structuredClone(cfg);
+  hidden.channels[channel].accounts.primary.behavior = { voiceNote: { showTranscript: false } };
+  const hiddenAccount = plugin.config.resolveAccount(hidden);
+  assert.equal(hiddenAccount.showVoiceTranscript, false);
+  resolved.behaviorConfig.account = hiddenAccount.behaviorConfig.account;
+  resolved.showVoiceTranscript = hiddenAccount.showVoiceTranscript;
   socket.message("191", voiceFields);
   await waitFor(() => voiceTurns.has("191"));
   assert.equal(voiceTurns.get("191"), agentVoiceBody);
-  assert.equal(posts.length, beforeTranscript, "Display defaults to off regardless of tools.media.audio.echoTranscript");
-  const transcriptCfg = structuredClone(cfg);
-  transcriptCfg.channels[channel].accounts.primary.behavior = { voiceNote: { showTranscript: true } };
-  const transcriptAccount = plugin.config.resolveAccount(transcriptCfg);
+  assert.equal(posts.length, beforeTranscript, "Explicit Fluxer suppression wins over global echo");
+  const transcriptAccount = plugin.config.resolveAccount(cfg);
   assert.equal(transcriptAccount.showVoiceTranscript, true);
   resolved.behaviorConfig.account = transcriptAccount.behaviorConfig.account;
   resolved.showVoiceTranscript = transcriptAccount.showVoiceTranscript;

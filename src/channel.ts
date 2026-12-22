@@ -374,7 +374,7 @@ export function resolveAccount(cfg: any, _env = process.env, id = defaultAccount
     outboundAttachmentSettings: resolveOutboundAttachmentSettings(raw?.attachments?.outbound),
     voiceMediaLoadTimeoutSeconds: resolveVoiceMediaLoadTimeoutSeconds(raw?.attachments?.voice?.loadTimeoutSeconds),
     captionedFinalText: base.captionedFinalText ?? false,
-    showVoiceTranscript: base.showVoiceTranscript ?? false,
+    showVoiceTranscript: base.showVoiceTranscript ?? (cfg?.tools?.media?.audio?.echoTranscript === true),
     showLiveTranscript: base.showLiveTranscript ?? false,
     voiceTranscriptReply: base.voiceTranscriptReply ?? false,
     liveVoiceOutput: base.liveVoiceOutput ?? "text",

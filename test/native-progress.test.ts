@@ -290,4 +290,121 @@ test("native progress dispatch keeps cards separate from source reply delivery",
       assert.deepEqual(deletes, [[channelId, "201"]]);
     });
   }
+
+  // Exercise the real inbound dispatcher, including the two modifying hooks.
+  // Inspect *every* provider write, not just the message left after cleanup.
+  const { initializeGlobalHookRunner, resetGlobalHookRunner } = await import("openclaw/plugin-sdk/hook-runtime");
+  const { default: entry } = await import("../src/index.ts");
+  t.after(() => resetGlobalHookRunner());
+  const ownHooks: any[] = [];
+  entry.register({ registrationMode: "full", runtime: { version }, config: {}, registerChannel() {},
+    registerTool() {}, on(hookName, handler) { ownHooks.push({ pluginId: channel, hookName, handler }); } });
+  assert.ok(ownHooks.some(h => h.hookName === "reply_payload_sending"));
+  let nextId = 400;
+  for (const direct of [true, false]) for (const mode of ["partial", "block", "progress", "off"]) {
+    for (const [hook, decision, full] of [
+      ["none", "allow", false],
+      ["none", "allow", true],
+      ...["reply_payload_sending", "message_sending"].flatMap(hook =>
+        ["allow", "rewrite", "cancel"].map(decision => [hook, decision, true] as const)),
+      ["reply_payload_sending", "rewrite", false],
+      ["message_sending", "activity", true],
+    ] as const) {
+      await t.test([direct ? "DM" : "community", mode, hook, decision, full ? "full" : "channel"].join(" "), async () => {
+        const id = String(nextId++);
+        const channelId = direct ? "22" : "20";
+        const activity = decision === "activity";
+        const cfg = {
+          channels: { [channel]: {
+            behavior: { requireMention: false, messages: { replyToMode: "first" },
+              streaming: { mode, progress: { toolProgress: true }, preview: { toolProgress: activity, chunk: { minChars: 1, maxChars: 6 } } },
+              statusCard: { summary: { enabled: false } } },
+            accounts: { fixture: { enabled: true, origin: "https://fixture.fluxer.invalid", token: "fixture-token",
+              access: { communityIds: ["30"] }, dm: { policy: "allowlist", allowFrom: ["40"] } } },
+          } },
+          messages: { visibleReplies: "automatic" },
+          agents: { list: [{ id: "fixture", default: true, workspace: stateDir }] },
+          bindings: [{ agentId: "fixture", match: { channel, accountId: "fixture" } }],
+          logging: { level: "silent", file: join(stateDir, "fixture.log") },
+        };
+        await writeFile(env.OPENCLAW_CONFIG_PATH, JSON.stringify(cfg));
+        setRuntimeConfigSnapshot(cfg);
+        const trace: string[] = [];
+        const original = "Before filter";
+        const typedHooks = full ? [...ownHooks] : [];
+        if (hook !== "none") typedHooks.push({
+          pluginId: "filter", hookName: hook,
+          async handler(event: any) {
+            await setImmediate();
+            // Core may try a separate no-answer fallback after cancellation.
+            if ((event.payload?.text ?? event.content) === original) trace.push("filter");
+            if (decision === "cancel") return { cancel: true };
+            if (decision === "rewrite" || activity) return hook === "message_sending"
+              ? { content: "After" } : { payload: { ...event.payload, text: "After" } };
+          },
+        });
+        initializeGlobalHookRunner({ ...registry, typedHooks });
+        const refs: (string | undefined)[] = [];
+        const transport = {
+          botId: "90", signal: new AbortController().signal, async typing() {},
+          async send(target: string, text: string, ref?: string) {
+            trace.push("post:" + text);
+            refs.push(ref);
+            assert.equal(target, channelId);
+            return "201";
+          },
+          async editText(_target: string, _receipt: string, text: string) { trace.push("edit:" + text); },
+          async deleteMessage() { trace.push("delete"); },
+        };
+        await dispatchInbound({
+          cfg, account: resolveAccount(cfg, {}, "fixture"),
+          channelRuntime: { routing: { resolveAgentRoute }, text: { chunkText },
+            inbound: {
+              ingress: { resolveStable: async () => ({ ingress: { admission: "dispatch" } }) },
+              buildContext: buildChannelInboundEventContext,
+              dispatch: (input: Parameters<typeof dispatchChannelInboundTurn>[0]) => dispatchChannelInboundTurn({
+                ...input,
+                async replyResolver(_ctx, options) {
+                  await options?.onPreparedAgentRunStart?.({ runId: id });
+                  if (activity) {
+                    await options?.onItemEvent?.({
+                      itemId: "tool:probe", toolCallId: "probe", kind: "tool", name: "read",
+                      phase: "start", status: "running",
+                    });
+                    await setImmediate();
+                  }
+                  await options?.onPartialReply?.({ text: original });
+                  await setImmediate();
+                  trace.push("final");
+                  return { text: original };
+                },
+              }),
+            },
+          },
+        }, transport as unknown as Parameters<typeof dispatchInbound>[1], {
+          id, channelId, senderId: "40", senderIsBot: false,
+          ...(direct ? { scope: "direct" as const, text: "Please reply", mentionedIds: [] }
+            : { guildId: "30", text: "<@90> Please reply", mentionedIds: ["90"] }),
+        }, () => {}, undefined, undefined, name => ({ label: name }));
+        if (activity && mode !== "off") {
+          assert.match(trace[0], /^post:.*read/is);
+          assert.doesNotMatch(trace[0], /Before/);
+          assert.deepEqual(trace.slice(1), mode === "progress"
+            ? ["final", "filter", "post:After", "delete"]
+            : ["final", "filter", "edit:After"]);
+          if (mode === "progress") {
+            assert.deepEqual(refs, [undefined, id]);
+            return;
+          }
+        } else if (!typedHooks.length && (mode === "partial" || mode === "block")) {
+          assert.deepEqual(trace, mode === "partial" ? ["post:" + original, "final"]
+            : ["post:Before", "final", "edit:" + original]);
+        } else {
+          assert.deepEqual(trace, ["final", ...(hook === "none" ? [] : ["filter"]),
+            ...(decision === "cancel" ? [] : ["post:" + (decision === "rewrite" || activity ? "After" : original)])]);
+        }
+        assert.deepEqual(refs, decision === "cancel" ? [] : [id]);
+      });
+    }
+  }
 });
