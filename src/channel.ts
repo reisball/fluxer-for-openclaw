@@ -615,24 +615,24 @@ export function createQueue<T extends { id: string } = FluxerMessage>(
   };
 }
 
-const typingEveryMs = 7000;
-export function startTyping(transport: Transport, target: string, log: ReturnType<typeof createLogger>) {
-  let pending = false;
-  const emit = async () => {
-    if (pending) return;
-    pending = true;
-    try {
-      await transport.typing(target);
-    } catch {
-      log("debug", "typing_failed");
-    } finally {
-      pending = false;
-    }
-  };
-  void emit();
-  const timer = setInterval(emit, typingEveryMs);
-  timer.unref?.();
-  return () => clearInterval(timer);
+function startTyping(
+  sdk: typeof import("openclaw/plugin-sdk/channel-outbound"),
+  transport: Transport, target: string, log: ReturnType<typeof createLogger>,
+) {
+  const loop = sdk.createTypingKeepaliveLoop({
+    intervalMs: 7000,
+    async onTick() {
+      try {
+        await transport.typing(target);
+      } catch {
+        log("debug", "typing_failed");
+      }
+    },
+  });
+  // start() only schedules renewals. Share the in-flight guard from the first signal.
+  void loop.tick();
+  loop.start();
+  return loop.stop;
 }
 
 async function resolveAutomaticReplyPlan(account: Account, startId: string) {
@@ -1595,8 +1595,8 @@ async function dispatchInboundTurn(
     const summary = extensions?.summary?.enabled ?? true;
     const summaryPlacement = extensions?.summary?.placement ?? "append";
     const recap = extensions?.recap === true;
-    const sdk = toolPresentation && (mode === "progress" || answerPreview)
-      ? await import("openclaw/plugin-sdk/channel-outbound") : undefined;
+    const outbound = await import("openclaw/plugin-sdk/channel-outbound");
+    const sdk = toolPresentation && (mode === "progress" || answerPreview) ? outbound : undefined;
     const output = live ? account.liveVoiceOutput : undefined;
     const captionFinal = !live && account.captionedFinalText === true;
     const holdFinalText = (live && output !== "text") || captionFinal && !command &&
@@ -1627,7 +1627,7 @@ async function dispatchInboundTurn(
       replyTo: answerPreview ? (replyPlan ? replyPlan.peek() : anchor) : extensions?.reply ? anchor : undefined,
       onError: event => log("warn", event),
     }) : undefined;
-    const stopTyping = startTyping(transport, message.channelId, log);
+    const stopTyping = startTyping(outbound, transport, message.channelId, log);
     const observations = trace ? createDeliveryObservations(trace) : undefined;
     const wantsRecap = !!card && (summary || recap);
     const appendSummary = !!card && summary && summaryPlacement === "append";
@@ -1743,7 +1743,7 @@ async function dispatchInboundTurn(
               !payload.isError && !payload.channelData.execApproval && !payload.channelData.execApprovalUnavailable
               ? deps?.questions : undefined;
             const track = finalReply || answerPreview || peer.kind === "channel" || voice || sources.length > 0 || !!questions;
-            const receiptSdk = track ? sdk ?? await import("openclaw/plugin-sdk/channel-outbound") : undefined;
+            const receiptSdk = track ? outbound : undefined;
             // Do not supply an aggregate reply target: unlinked continuations
             // must stay unlinked. The first nested receipt sets the aggregate.
             const delivery = receiptSdk?.createChannelDeliveryAccumulator();
