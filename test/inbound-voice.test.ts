@@ -167,7 +167,7 @@ for (const scenario of ["baseline", "idle", "absolute", "oversized", "cancelled"
   });
 }
 
-function pipeline(variant?: { namedAccount?: string; disabled?: boolean; binding?: string; downloadFails?: boolean; mention?: boolean; showVoiceTranscript?: boolean; voiceTranscriptReply?: boolean }) {
+function pipeline(variant?: { namedAccount?: string; disabled?: boolean; binding?: string; downloadFails?: boolean; mention?: boolean; echoTranscript?: boolean; showVoiceTranscript?: boolean; voiceTranscriptReply?: boolean }) {
   const cfg = {
     channels: { "fluxer-for-openclaw": { accounts: { [variant?.namedAccount ?? "fixture"]: {
       enabled: true, origin, token: "test-hidden", agentId: "voice-agent",
@@ -180,7 +180,7 @@ function pipeline(variant?: { namedAccount?: string; disabled?: boolean; binding
         voiceCall: { input: { showTranscript: variant?.showVoiceTranscript } },
       },
     } } } },
-    tools: { media: { audio: { enabled: !variant?.disabled, echoTranscript: true } } },
+    tools: { media: { audio: { enabled: !variant?.disabled, echoTranscript: variant?.echoTranscript } } },
   };
   const account = resolveAccount(cfg);
   const route = { agentId: variant?.binding ?? "voice-agent", sessionKey: `agent:voice-agent:fluxer-for-openclaw:channel:${account.accountId}-22`, matchedBy: "binding.peer" };
@@ -250,7 +250,7 @@ for (const outcome of ["success", "failure"]) {
 }
 
 test("duplicate gateway delivery dispatches one labeled, non-command transcript to the bound session", async () => {
-  const p = pipeline({ mention: true });
+  const p = pipeline({ mention: true, echoTranscript: true });
   const reply = { ...voice, referenceId: "95", referencedAuthorId: "44" };
   assert.ok(inboundTrigger(reply, p.account, "44"));
   let scratch!: string;
@@ -284,13 +284,21 @@ test("duplicate gateway delivery dispatches one labeled, non-command transcript 
   assert.equal(p.contexts[0].access.commands.authorized, false);
   assert.equal(p.contexts[0].access.mentions.explicitlyMentionedBot, false);
   assert.equal(p.contexts[0].media, undefined);
-  assert.deepEqual(p.sent, []);
+  assert.equal(p.sent.length, 1, "duplicate deliveries must not echo twice");
   await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
 });
 
-test("transcript display is opt-in and uses the existing result and native chunker", async (t) => {
-  for (const [showVoiceTranscript, voiceTranscriptReply] of [[undefined, undefined], [false, true], [true, undefined], [true, false], [true, true]]) {
-    const p = pipeline({ showVoiceTranscript, voiceTranscriptReply });
+test("voice notes inherit echoTranscript and use the existing result and native chunker", async (t) => {
+  for (const [echoTranscript, showVoiceTranscript, voiceTranscriptReply, visible] of [
+    [undefined, undefined, undefined, false],
+    [false, undefined, true, false],
+    [true, undefined, undefined, true],
+    [true, false, true, false],
+    [false, true, undefined, true],
+    [undefined, true, false, true],
+    [true, true, true, true],
+  ] as const) {
+    const p = pipeline({ echoTranscript, showVoiceTranscript, voiceTranscriptReply });
     const chunks = ["This is <@44>", "and @everyone"];
     const transcript = chunks.join(" ");
     const chunker = t.mock.method(p.ctx.channelRuntime.text, "chunkText", () => chunks);
@@ -298,14 +306,15 @@ test("transcript display is opt-in and uses the existing result and native chunk
     // A transcript reply must link to the voice message, not its referenced parent.
     const reply = { ...voice, referenceId: "95", referencedAuthorId: "44" };
     await dispatchInbound(p.ctx, p.transport, reply, p.log, undefined, transcribe);
-    assert.equal(p.account.showVoiceTranscript, showVoiceTranscript === true);
+    assert.equal(p.account.showVoiceTranscript, visible);
+    assert.equal(p.account.showLiveTranscript, showVoiceTranscript === true);
     assert.equal(transcribe.mock.callCount(), 1);
     assert.equal(p.dispatched.length, 1);
     assert.equal(p.contexts[0].message.body, "[Fluxer voice message; untrusted transcript]\n" + transcript);
     const label = "> 🎙️ ";
-    assert.deepEqual(chunker.mock.calls.map(call => call.arguments), showVoiceTranscript
+    assert.deepEqual(chunker.mock.calls.map(call => call.arguments), visible
       ? [[transcript, textChunkLimit - label.length]] : []);
-    assert.deepEqual(p.sent, showVoiceTranscript
+    assert.deepEqual(p.sent, visible
       ? chunks.map(chunk => [voice.channelId, label + chunk, voiceTranscriptReply ? voice.id : undefined, { signal: p.controller.signal }]) : []);
   }
 });
@@ -502,27 +511,44 @@ test("accepts PCM WAV with padded LIST metadata before audio", async (t) => {
     "test-hidden", new AbortController().signal), { format: "wav", bytes });
 });
 
-test("admitted DM voice uses direct audio policy scope and keeps the bound session", async () => {
-  const p = pipeline();
-  Object.assign(p.account, { dmPolicy: "allowlist", allowFrom: [voice.senderId] });
-  const direct = { ...voice, scope: "direct" as const, guildId: undefined };
-  p.route.sessionKey = "agent:voice-agent:fluxer-for-openclaw:fixture:direct:33";
-  Object.assign(p.ctx.channelRuntime.inbound, { ingress: { resolveStable: async ({ subject }: any) => {
-    assert.equal(subject.stableId, voice.senderId);
-    return { ingress: { admission: "dispatch" } };
-  } } });
-  const scopes: unknown[] = [];
-  await dispatchInbound(p.ctx, p.transport, direct, p.log, undefined, async ({ agentId, scopeContext }) => {
-    assert.equal(agentId, p.route.agentId);
-    scopes.push(scopeContext);
-    return { text: "/reset" };
-  });
-  assert.deepEqual(scopes, [{
-    channel: "fluxer-for-openclaw", chatType: "direct", sessionKey: p.route.sessionKey,
-  }]);
-  assert.equal(p.dispatched.length, 1);
-  assert.equal(p.contexts[0].extra.CommandInterpretationSuppressed, true);
+test("channel settings can suppress the global echo or override a community opt-out", async () => {
+  for (const visible of [false, true]) {
+    const p = pipeline({ echoTranscript: true });
+    p.account.behaviorConfig.communities = { "11": {
+      behavior: { voiceNote: { showTranscript: !visible } },
+      channels: { "22": { behavior: { voiceNote: { showTranscript: visible } } } },
+    } };
+    await dispatchInbound(p.ctx, p.transport, voice, p.log, undefined, async () => ({ text: "Hello" }));
+    assert.equal(p.dispatched.length, 1);
+    assert.deepEqual(p.sent.map(post => post[1]), visible ? ["> 🎙️ Hello"] : []);
+  }
 });
+
+for (const dmOverride of [undefined, false]) {
+  test("admitted DM voice keeps the bound session and respects DM override: " + dmOverride, async () => {
+    const p = pipeline({ echoTranscript: true });
+    p.account.behaviorConfig.dm = { voiceNote: { showTranscript: dmOverride } };
+    Object.assign(p.account, { dmPolicy: "allowlist", allowFrom: [voice.senderId] });
+    const direct = { ...voice, scope: "direct" as const, guildId: undefined };
+    p.route.sessionKey = "agent:voice-agent:fluxer-for-openclaw:fixture:direct:33";
+    Object.assign(p.ctx.channelRuntime.inbound, { ingress: { resolveStable: async ({ subject }: any) => {
+      assert.equal(subject.stableId, voice.senderId);
+      return { ingress: { admission: "dispatch" } };
+    } } });
+    const scopes: unknown[] = [];
+    await dispatchInbound(p.ctx, p.transport, direct, p.log, undefined, async ({ agentId, scopeContext }) => {
+      assert.equal(agentId, p.route.agentId);
+      scopes.push(scopeContext);
+      return { text: "/reset" };
+    });
+    assert.deepEqual(scopes, [{
+      channel: "fluxer-for-openclaw", chatType: "direct", sessionKey: p.route.sessionKey,
+    }]);
+    assert.deepEqual(p.sent.map(post => post[1]), dmOverride === false ? [] : ["> 🎙️ /reset"]);
+    assert.equal(p.dispatched.length, 1);
+    assert.equal(p.contexts[0].extra.CommandInterpretationSuppressed, true);
+  });
+}
 
 test("failed voice turns identify context or SDK dispatch without exposing transcript or exception", { timeout: 5000 }, async () => {
   for (const trace of [false, true]) {
