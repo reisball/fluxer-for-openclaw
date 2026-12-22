@@ -124,6 +124,17 @@ To keep tool activity visible and hide the checklist and its explanation, use th
 
 The card shows a checklist only when OpenClaw supplies structured steps through `onPlanUpdate`. A Markdown-only `progress_card` update can supply an explanation without steps. The setting affects the card in both layouts and leaves standalone tool messages unchanged.
 
+Both layouts use static markers for completed (✅), in-progress (🔄) and pending (⬜) steps. The automatic `progress_card` count belongs to the checklist, not the headline or status list. For example:
+
+```text
+📋 Plan · 1/3
+✅ Inspect
+🔄 Verify
+⬜ Report
+```
+
+Fluxer moves only an OpenClaw plan update whose unformatted explanation exactly matches the completed and total step counts. The title updates with the steps and disappears when the plan clears. If OpenClaw already condensed the checklist, the title replaces its count instead of showing it twice. With a very small shared limit an approval can leave room for the title but no steps. Notes such as “2/4 files checked”, plain-text explanations and plans from other or unknown sources keep their usual placement.
+
 | Setting under `streaming.progress` | Default | Behavior |
 | --- | --- | --- |
 | `toolProgress` | unset | Omit for current activity, which can include a tool name. Set to `true` for a rolling list of tool calls. With explicit `false`, OpenClaw 2026.12.16 hides tool and task names in the activity rows; older SDKs such as 2026.12.14 can still show the current operation. |
