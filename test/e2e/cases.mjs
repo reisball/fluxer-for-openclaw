@@ -91,7 +91,7 @@ async function preview(env, mode) {
     qaStep = 'author-and-id';
     assert.ok(turn.frames.every(f => f.author === env.bot.id && f.id === turn.reply.id));
     qaStep = 'preview-evidence';
-    const { prefixes } = verifyPreview(mode, nonce, turn.frames, turn.reply.text);
+    const { prefixes } = verifyPreview(mode, nonce, turn.frames, turn.reply.text, env.previewExpectation);
     return { ...evidence(turn), prefixes };
   }
   catch (error) {

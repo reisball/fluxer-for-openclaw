@@ -33,13 +33,15 @@ export async function run(env, suite, record, checks = cases) {
         result = status;
       }
       const safe = missing ? { step: "tool-evidence" } : {};
+      if (suite === "preview" && ["gated", "growing"].includes(env.previewExpectation))
+        safe.expectation = env.previewExpectation;
       if (missing && name === "off" && /^QA[0-9a-f]{12}$/.test(data.nonce)) safe.nonce = data.nonce;
       for (const key of ["input", "reply", "confirmation", "prefixes"]) {
         if (/^\d{1,20}$/.test(String(data?.[key]))) safe[key] = String(data[key]);
       }
       if (["send-reload", "reply-target", "author-and-id", "preview-evidence", "fixture-count",
         "fixture-marker", "fixture-text", "preview-prefix", "preview-tool", "preview-final",
-        "preview-growth", "partial-boundary", "block-boundary"].includes(step)) safe.step = step;
+        "preview-growth", "preview-early-text", "partial-boundary", "block-boundary"].includes(step)) safe.step = step;
       if (Number.isInteger(paragraph) && paragraph >= 1 && paragraph <= 8) safe.paragraph = paragraph;
       await record({ name, status, ms: Date.now() - start, ...safe });
       if (status !== "PASS" && !missing && !invalidSample) break;

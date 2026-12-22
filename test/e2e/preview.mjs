@@ -57,8 +57,17 @@ function paragraphRanges(nonce, finalText) {
   });
 }
 
+// The synthetic turn only requests Session Status. Do not treat arbitrary
+// non-prefix text (for example a rewritten answer) as a progress card.
+function activityOnly(text) {
+  const title = /^(?:⏳\s*)?(?:(?:\d+:)?\d\d:\d\d(?:\s*·\s*Working)?|Working)$/u;
+  const status = /^(?:(?:📊|🛠️|⏳|✅)\s*)*Session[ _]Status(?: ×[1-3])?(?:: (?:running|completed))?$/iu;
+  return text.split("\n").every(row => !row.trim() || title.test(row.trim()) || status.test(row.trim()));
+}
+
 // Ordered visible message bodies without reply quotes, including the final edit.
-export function verifyPreview(mode, nonce, frames, finalText) {
+export function verifyPreview(mode, nonce, frames, finalText, expectation = "growing") {
+  check(expectation === "gated" || expectation === "growing");
   checkNonce(nonce);
   check(mode === "partial" || mode === "block");
   const ranges = paragraphRanges(nonce, finalText);
@@ -73,6 +82,11 @@ export function verifyPreview(mode, nonce, frames, finalText) {
     check(frame?.id === id && typeof frame.text === "string");
     const text = frame.text.replace(/\s*\(bearbeitet\)\s*$/, "").trim();
     check(text);
+    if (expectation === "gated" && text !== finalText) {
+      check(!length && activityOnly(text), "preview-early-text");
+      if (tool.test(text)) sawTool = true;
+      continue;
+    }
     if (!length && !finalText.startsWith(text)) {
       // The clock may render before the first tool row. Never strip a card from an answer.
       check(!text.includes(nonce) && !/\bA[1-8]:/.test(text), "preview-prefix");
@@ -89,6 +103,7 @@ export function verifyPreview(mode, nonce, frames, finalText) {
     if (ranges.some(range => length > range.bodyStart && length < range.boundary)) unfinished = true;
   }
   check(length === finalText.length, "preview-final");
+  if (expectation === "gated") return { prefixes };
   check(prefixes >= 2, "preview-growth");
   check(mode === "block" || unfinished, "partial-boundary");
   return { prefixes };
