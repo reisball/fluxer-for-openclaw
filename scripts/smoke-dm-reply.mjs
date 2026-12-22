@@ -45,7 +45,8 @@ const origin = "https://dm.fluxer.invalid";
 const nextOrigin = "https://next.fluxer.invalid";
 const gatewayFor = origin => origin.replace(/^https:/, "wss:") + "/ws";
 const alpha = {
-  enabled: true, origin, token: "fixture-alpha", dm: { policy: "allowlist", allowFrom: ["40"] },
+  enabled: true, origin, token: "fixture-alpha",
+  dm: { policy: "allowlist", allowFrom: ["40"], behavior: { messages: { linkPreview: false } } },
   access: { channelIds: ["20"] }, // Deliberately excludes all DM targets.
   behavior: { requireMention: false, messages: { replyToMode: "all" } },
 };
@@ -260,7 +261,7 @@ globalThis.fetch = async (url, init) => {
     acknowledgements.push([accountId, ack[1], ack[2], init.method, decodeURIComponent(ack[3])]);
     return new Response(null, { status: 204 });
   }
-  const match = /^\/api\/v1\/channels\/(20|22|23|24|25|70)(?:\/(messages|typing))?$/.exec(pathname);
+  const match = /^\/api\/v1\/channels\/(20|22|23|24|25|26|27|28|70)(?:\/(messages|typing))?$/.exec(pathname);
   if (!match) {
     unexpected.push(pathname);
     assert.fail("Unexpected fixture API request");
@@ -268,6 +269,9 @@ globalThis.fetch = async (url, init) => {
   const [, target, operation] = match;
   if (init.method === "GET" && !operation) {
     lookups.push({ accountId, target });
+    if (target === "26") return Response.json({ id: target, type: 0, guild_id: "31" });
+    if (target === "27") return Response.json({ id: target, type: 0, guild_id: "30", parent_id: "80" });
+    if (target === "28") return Response.json({ id: target, type: 2, guild_id: "30" });
     if (target === "22" && dmLookupFailure) return dmLookupFailure(init.signal);
     if (target === "24" && onInitiatedLookup) return Response.json(onInitiatedLookup());
     return Response.json(target === "22" ? dmChannel : initiatedChannel(accountId, target) ?? { id: target, type: target === "23" ? 3 : 0, guild_id: "30" });
@@ -465,6 +469,7 @@ async function checkDm(input, options) {
     let count = posts.length;
     const nativeText = await message.execute("fixture-message-dm-text", { ...send, message: "Tool DM reply", replyTo: "101" });
     assert.deepEqual(postsSince(count), [["alpha", "22", "Tool DM reply", "101"]]);
+    assert.equal(posts.at(-1).fields.flags & 4, 4, "tool reply inherits DM preview suppression");
     assert.ok(!JSON.stringify(nativeText).includes("fluxerCurrentDmReply"), "never expose the capability key to the model");
     assert.ok(!JSON.stringify(nativeText).includes(replay.payload.channelData.fluxerCurrentDmReply),
       "never expose the capability value to the model");
@@ -654,6 +659,7 @@ try {
     "Only the admitted DM gets the receiving bot's static acknowledgement");
   assert.equal(posts.at(-1).fields.content, "Automatic DM reply");
   assert.equal(posts.at(-1).fields.message_reference, undefined, "DM off overrides bot all");
+  assert.equal(posts.at(-1).fields.flags & 4, 4, "automatic DM reply uses the same preview setting");
   if (finalRouting) {
     const { deliverAgentCommandResult } = await hostModule("delivery.runtime.js");
     const key = observed[0].sessionKey;
@@ -1006,7 +1012,8 @@ try {
 // not become channel IDs. The receiving bot uses ordinary inbound DM admission.
 const initiationCfg = structuredClone(cfg);
 Object.assign(initiationCfg.channels[channel].accounts.alpha, {
-  directory: { dms: true }, dm: { outboundRecipients: ["91", "42"], policy: "open", allowFrom: ["*"] },
+  directory: { dms: true }, dm: { outboundRecipients: ["91", "42"], policy: "open", allowFrom: ["*"],
+    behavior: { messages: { linkPreview: false } } },
 });
 initiationCfg.channels[channel].accounts.beta.dm.allowFrom = ["90"];
 initiationCfg.channels[channel].accounts.beta.access = { bots: { allowFrom: ["90"] } };
@@ -1043,6 +1050,7 @@ try {
   const first = await send("user:91", "Hello from alpha");
   assert.equal(first.sendResult.result.messageId, firstMessageId);
   assert.equal(first.sendResult.result.chatId, "24");
+  assert.equal(posts.at(-1).fields.flags & 4, 4, "new user-targeted DMs inherit DM previews");
   const second = await send("user:42", "Different recipient");
   assert.equal(second.sendResult.result.chatId, "25");
   const nativeMessage = createOpenClawTools({
@@ -1103,7 +1111,15 @@ for (const [index, [base, override]] of [
   if (override) account.communities = { "30": { channels: {
     "20": { behavior: { messages: { replyToMode: override } } },
   } } };
-  if (index === 0) account.communities = { "30": { behavior: { messages: { linkPreview: false } } } };
+  if (index === 0) {
+    config.channels[channel].accounts.beta.behavior = { requireMention: false };
+    account.access.channelIds.push("26", "27", "28");
+    account.communities = { "30": {
+      behavior: { messages: { linkPreview: false } },
+      categories: { "80": { behavior: { messages: { linkPreview: true } } } },
+      channelTypes: { voice: { behavior: { messages: { linkPreview: true } } } },
+    } };
+  }
   if (index === 1) {
     account.communities["30"].behavior = { messages: { linkPreview: false } };
     account.communities["30"].channels["20"].behavior.messages.linkPreview = true;
@@ -1190,7 +1206,7 @@ for (const [index, [base, override]] of [
         });
         const count = posts.length;
         await send("Implicit");
-        if (index === 0) assert.equal(posts.at(-1).fields.flags & 4, 0, "explicit sends retain account previews");
+        assert.equal(posts.at(-1).fields.flags & 4, index === 0 ? 4 : 0, "tool sends inherit community and channel previews");
         assert.deepEqual(postsSince(count), [["alpha", "20", "Implicit", anchor === id && expected !== "off" ? id : undefined]]);
         assert.equal(p.ReplyToMode, expected);
         if (anchor === id && (expected === "first" || expected === "all")) {
@@ -1206,13 +1222,50 @@ for (const [index, [base, override]] of [
       } finally { if (token) revoke(token); }
     }
   }, id);
+  const other = index === 0 ? start("beta", config, async () => {}, "399") : undefined;
   try {
-    await waitFor(run.connected);
+    await waitFor(() => run.connected() && (!other || other.connected()));
     sockets.get("alpha").frame({ op: 0, t: "MESSAGE_CREATE", s: Number(id), d: {
       id, guild_id: "30", channel_id: "20", channel_type: 0, type: 0,
       author: { id: "40" }, content: "Hello in channel", mentions: [],
     } });
     await waitFor(() => done);
+    assert.equal(posts.at(-1).fields.flags & 4, index === 0 ? 4 : 0, "automatic reply follows the same scope");
+    if (index === 0) {
+      const text = "Visit https://example.org/";
+      const post = async (accountId, target, expectedFlag, cfg = config) => {
+        await plugin.outbound.sendText({ cfg, accountId, to: channel + ":" + target, text, sessionKey: communityKey });
+        const last = posts.at(-1);
+        assert.deepEqual([last.accountId, last.target, last.fields.content, last.fields.flags & 4],
+          [accountId, target, text, expectedFlag]);
+      };
+      await post("alpha", "20", 4);
+      await post("alpha", "26", 0); // Same session, different community.
+      await post("alpha", "27", 0); // Category opt-in.
+      await post("alpha", "28", 0); // Voice chat opt-in.
+      await post("beta", "20", 0); // Same destination, different bot.
+      const veto = structuredClone(config);
+      veto.channels[channel].accounts.alpha.outbound = { linkPreview: false };
+      await post("alpha", "27", 4, veto);
+      await assert.rejects(post("alpha", "29", 0), /outside configured channel/);
+      const fetchChannel = globalThis.fetch;
+      let reads = 0;
+      globalThis.fetch = (url, init) => {
+        if (new URL(url).pathname === "/api/v1/channels/27" && ++reads === 2) {
+          return new Response(null, { status: 503 }); // Optional metadata, not authorization.
+        }
+        return fetchChannel(url, init);
+      };
+      try { await post("alpha", "27", 4); } finally { globalThis.fetch = fetchChannel; }
+      done = false;
+      sockets.get("beta").frame({ op: 0, t: "MESSAGE_CREATE", s: 399, d: {
+        id: "399", guild_id: "30", channel_id: "20", channel_type: 0, type: 0,
+        author: { id: "40" }, content: "Hello beta", mentions: [],
+      } });
+      await waitFor(() => done);
+      assert.equal(posts.at(-1).accountId, "beta");
+      assert.equal(posts.at(-1).fields.flags & 4, 0, "another bot's automatic reply is unaffected");
+    }
     if (finalRouting && index <= 2) {
       const routePreparedReply = await bind("route-reply", "routePreparedReply");
       const { createStructuredOutboundPayloadPlan } = await sdk("channel-outbound");
@@ -1255,6 +1308,33 @@ for (const [index, [base, override]] of [
       await finishDelayedSearch();
     }
     assert.deepEqual(unexpected, []);
+  } finally {
+    run.abort.abort();
+    other?.abort.abort();
+    await Promise.all([run.task, other?.task]);
+    clearRuntimeConfigSnapshot();
+    setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-community-reset");
+  }
+}
+// A different destination on the same account must not inherit community 30.
+{
+  const config = structuredClone(cfg);
+  const account = config.channels[channel].accounts.alpha;
+  account.access.channelIds.push("26");
+  account.communities = { "30": { behavior: { messages: { linkPreview: false } } } };
+  setActivePluginRegistry(registry, "fluxer-community-scope");
+  setRuntimeConfigSnapshot(config);
+  done = false;
+  const run = start("alpha", config, async () => {}, "400");
+  try {
+    await waitFor(run.connected);
+    sockets.get("alpha").frame({ op: 0, t: "MESSAGE_CREATE", s: 400, d: {
+      id: "400", guild_id: "31", channel_id: "26", channel_type: 0, type: 0,
+      author: { id: "40" }, content: "Hello in another community", mentions: [],
+    } });
+    await waitFor(() => done);
+    assert.equal(posts.at(-1).target, "26");
+    assert.equal(posts.at(-1).fields.flags & 4, 0, "automatic replies in other communities are unaffected");
   } finally {
     run.abort.abort();
     await run.task;

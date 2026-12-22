@@ -798,6 +798,24 @@ export const plugin = {
   },
 };
 
+// Only outbound text needs preview metadata. Resolve it once per payload,
+// after authorization, using the destination rather than the calling turn.
+async function suppressTextPreview({ account, transport, target, verifiedGuildId: guildId }:
+  Awaited<ReturnType<typeof resolveOutboundTarget>>) {
+  if (!account.linkPreview) return true;
+  const config = account.behaviorConfig;
+  if (!guildId) return behaviorOverrides(config, { direct: true, channelId: target }).linkPreview === false;
+
+  const community = behaviorCommunity(config, guildId);
+  const classify = config.channelTypes?.privateText?.behavior?.messages?.linkPreview !== undefined ||
+    community?.channelTypes?.privateText?.behavior?.messages?.linkPreview !== undefined ||
+    community?.channelTypes?.text?.behavior?.messages?.linkPreview !== undefined;
+  const metadata = classify || community?.channelTypes?.voice?.behavior?.messages?.linkPreview !== undefined ||
+    Object.values(community?.categories ?? {}).some(scope => scope.behavior?.messages?.linkPreview !== undefined)
+    ? await transport.resolveCommunityChannelMetadata?.(target, guildId, classify) : undefined;
+  return behaviorOverrides(config, { guildId, channelId: target, metadata }).linkPreview === false;
+}
+
 async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof resolveOutboundTarget>>,
   onPromptPart?: (id: string) => void) {
   const { transport, target, assertConnected, beforeSend } = outbound;
@@ -812,13 +830,14 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
     // Never replay a prepared ping. A new explicit send must prepare a new intent.
     mentionProofs.delete(key);
   }
+  const suppressPreview = await suppressTextPreview(outbound);
   const send = async (text: string, replyId?: string) => {
     await beforeSend?.();
     ctx.assertDirectAdapterHandoff?.();
     ctx.signal?.throwIfAborted();
     assertConnected();
     const messageId = await transport.send(target, text, replyId, { signal: ctx.signal, silent: ctx.silent, mentionUsers: proof?.users,
-      ...(outbound.suppressPreview ? { linkPreview: false } : {}) });
+      ...(suppressPreview ? { linkPreview: false } : {}) });
     onPromptPart?.(messageId);
     return { channel, messageId, chatId: target };
   };
@@ -954,7 +973,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
     const singleAttempt: Transport = { ...transport!, send: (id, text, replyTo, options) =>
       transport!.send(id, text, replyTo, { ...options, singleAttempt: true }) };
     return {
-      continuationReplyToId: undefined, suppressPreview: false,
+      continuationReplyToId: undefined, account,
       transport: singleAttempt, target: channelId, verifiedGuildId: undefined, outboundAttachmentSettings: account.outboundAttachmentSettings,
       voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds, assertConnected,
       beforeSend: async () => {
@@ -988,7 +1007,6 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
     }
   };
   let verifiedGuildId: string | undefined;
-  let suppressPreview = false;
   if (dm) {
     await dm.checkPolicy();
     await checkDirectParticipant();
@@ -1001,21 +1019,10 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
       throw new Error("Fluxer target is not an accessible allowed community channel");
     }
     verifiedGuildId = destination.guildId;
-    if (ctx.payload?.channelData?.[routedFinal] === target && account.linkPreview) {
-      const config = account.behaviorConfig;
-      const community = behaviorCommunity(config, verifiedGuildId);
-      const classify = config.channelTypes?.privateText?.behavior?.messages?.linkPreview !== undefined ||
-        community?.channelTypes?.privateText?.behavior?.messages?.linkPreview !== undefined ||
-        community?.channelTypes?.text?.behavior?.messages?.linkPreview !== undefined;
-      const metadata = classify || community?.channelTypes?.voice?.behavior?.messages?.linkPreview !== undefined ||
-        Object.values(community?.categories ?? {}).some(scope => scope.behavior?.messages?.linkPreview !== undefined)
-        ? await transport!.resolveCommunityChannelMetadata?.(target, verifiedGuildId, classify) : undefined;
-      suppressPreview = behaviorOverrides(config, { guildId: verifiedGuildId, channelId: target, metadata }).linkPreview === false;
-    }
   }
   assertConnected();
   return {
-    transport: transport!, suppressPreview,
+    transport: transport!, account,
     target, dm, verifiedGuildId, outboundAttachmentSettings: account.outboundAttachmentSettings,
     voiceMediaLoadTimeoutSeconds: account.voiceMediaLoadTimeoutSeconds,
     continuationReplyToId: dm?.continuationReplyToId,

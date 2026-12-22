@@ -9,6 +9,7 @@
 
 ### Changed
 
+- Explicit and scheduled text now follow the destination’s [link preview settings](docs/behavior.md#what-behavior-settings-do-not-change). An account-wide outbound opt-out still wins (#375).
 - [Working cards](docs/live-status-cards.md#progress-cards) show the automatic OpenClaw progress count above the checklist instead of among assistant notes or in the headline. Steps use ✅ for completed, 🔄 for in progress and ⬜ for pending (#333).
 - [OpenClaw change results](docs/approvals.md) now show one line in DMs and community channels. The pending request still shows the full description (#361).
 - [Voice note transcripts](docs/media.md#use-voice-notes-and-transcripts) now appear in chat when OpenClaw enables `tools.media.audio.echoTranscript`. Set `behavior.voiceNote.showTranscript: false` to opt out (#377).
