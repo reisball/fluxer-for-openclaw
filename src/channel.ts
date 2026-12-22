@@ -1620,6 +1620,7 @@ async function dispatchInboundTurn(
       : { onModelSelected: undefined, responsePrefix: undefined };
     const card = sdk && toolPresentation ? createStatusCard({
       sdk, behavior, signal: abortSignal,
+      scope: !live && !expected ? { accountId, sessionKey: route.sessionKey, agentId: route.agentId } : undefined,
       waiting: !live && !expected && deps?.waiting ? { ...deps.waiting, agentId: route.agentId, sessionKey: route.sessionKey } : undefined,
       summary, summaryPlacement, recap, transport,
       target: message.channelId, toolPresentation,

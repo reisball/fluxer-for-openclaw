@@ -206,3 +206,23 @@ Leave `behavior.statusCard.status.mode` unset or choose `headline` for the exist
 - `status.maxLines` is 1–10 (default 3), separate from `streaming.progress.maxLines`. Older notes give way to newer notes and to native details at the message limit. Each note uses the SDK's configured character limit for its text.
 - `status.icon` accepts an emoji (default 💬) or `false`. Set `status.timestamp` to `off` (default), `elapsed` since the draft started or `time` for the gateway's local 24-hour time.
 - Completed assistant notes go to the list instead of the headline or tool rows. Plan explanations and enabled narration update their own entries. This option does not enable narration. The list survives a successful card handoff, not a new queued turn. Minimal mode and disabled activity previews take precedence; answer text replaces the list in partial and block modes.
+
+### Card-only progress
+
+For a short, public update that should disappear with the working card, use
+`fluxer_status({ text: "Checking the results." })` when offered. Use it **instead of**
+a separate chat post, not in addition to one. Ordinary assistant notes still use
+the native commentary path. Explicit sends (including non-final sends) are regular
+messages: use them for answers, questions and anything that must stay in the chat.
+
+The tool takes only plain text (up to 500 characters), never a destination.
+It requires progress mode with a non-minimal rolling list and a unique active
+run in the current account, conversation, agent and session. Tool availability
+also depends on OpenClaw's tool policy and the supplied run context. The first
+eligible update can start the card. Later ones use the same list limits and edit
+cycle. The status operation does not consume an extra tool row or summary count.
+
+A staged update is not a delivery receipt. Only a matching successful, visible
+tool completion can add the note. Missing or suppressed events, ambiguous runs
+and closed cards do not trigger a fallback chat post. This does not change plan
+counters, checklist space, final reply routing or background resumptions.

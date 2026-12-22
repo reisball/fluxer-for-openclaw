@@ -1,3 +1,4 @@
+import { bindCard, statusTool, type CardScope } from "./card-status-tool.ts";
 import { observeWait, type ProgressWait } from "./waiting-progress.ts";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
@@ -55,6 +56,7 @@ function trackPatches(draft: ReturnType<typeof createProgressDraft>) {
 
 export function createStatusCard(params: SummaryOptions & {
   sdk: ProgressSdk;
+  scope?: CardScope;
   waiting?: ProgressWait;
   behavior?: Behavior;
   signal: AbortSignal;
@@ -92,6 +94,7 @@ export function createStatusCard(params: SummaryOptions & {
   const track = showDetails && progress.toolProgress === true && behavior?.fluxer?.patchSummary === true;
   let patches = track ? trackPatches(current) : undefined;
   let runId: string | undefined;
+  let binding: ReturnType<typeof bindCard> | undefined;
   let observer: ReturnType<typeof observeWait>;
   let endedAt: number | undefined;
   let terminalOutcome: Parameters<NonNullable<GetReplyOptions["onAgentRunTerminalOutcome"]>>[0] | undefined;
@@ -105,7 +108,12 @@ export function createStatusCard(params: SummaryOptions & {
   const active = () => !closed && !signal.aborted && !current.retained && endedAt === undefined &&
     (queued || (!!runId && !detached));
 
+  function unbind() {
+    binding?.release();
+    binding = undefined;
+  }
   function end() {
+    unbind();
     if (endedAt !== undefined || current.retained) return;
     narrator?.stopTurn();
     endedAt = performance.now();
@@ -164,6 +172,9 @@ export function createStatusCard(params: SummaryOptions & {
         observer = observeWait(params.waiting, start.runId, signal);
       }
       runId ??= start.runId;
+      if (!binding && params.scope && mode === "progress" && current.list && !queued && active()) {
+        binding = bindCard(params.scope, params.target, runId, () => active() && !params.transport.signal.aborted);
+      }
     },
     onAgentRunTerminalOutcome(outcome) {
       if (!active()) return;
@@ -241,6 +252,22 @@ export function createStatusCard(params: SummaryOptions & {
     onItemEvent(item) {
       if (!active()) return false;
       const id = item.toolCallId || (item.itemId?.startsWith("tool:") ? item.itemId.slice(5) : undefined);
+      if ((item.kind === "tool" && item.name === statusTool) || (id && binding?.owns(id))) {
+        if (!binding || !id || !current.list) return false;
+        const key = "fluxer:status:" + id;
+        if (item.hideFromChannelProgress || item.suppressChannelProgress) {
+          binding.take(id);
+          if (item.hideFromChannelProgress) {
+            hidden.add(key);
+            return current.list.status(key, undefined);
+          }
+          return false;
+        }
+        if (item.phase !== "end") return false;
+        const text = binding.take(id);
+        if (!text || hidden.has(key) || item.kind !== "tool" || item.name !== statusTool || item.status !== "completed") return false;
+        return current.list.status(key, text, "plain");
+      }
       const itemId = id && (item.kind === "tool" || item.hideFromChannelProgress) ? "tool:" + id : item.itemId;
       if (id && (item.hideFromChannelProgress || (item.kind === "tool" && item.suppressChannelProgress))) {
         patches?.exclude(id);
@@ -336,6 +363,7 @@ export function createStatusCard(params: SummaryOptions & {
     close(confirmedFinal?: ConfirmedFinalReply, failedWithoutReply = false, allowWait = true) {
       if (closing) return closing;
       closed = true;
+      unbind();
       signal.removeEventListener("abort", end);
       if (endedAt === undefined) narrator?.stopTurn();
       closing = (async () => {

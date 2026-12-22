@@ -5,6 +5,7 @@ import { createCommunityGreetings } from "./community-greetings.ts";
 import type { CommunityJoin } from "./transport.ts";
 import { waitingSupport, type ProgressEvents } from "./waiting-progress.ts";
 import { liveIngress } from "./live-ingress.ts";
+import { registerCardStatus, usesStatusList } from "./card-status-tool.ts";
 import { registerBrowserShare, type ActiveShare } from "./share-tool.ts";
 import { createReactionEngine, type ReactionEngine } from "./reaction-engine.ts";
 import { createQuestionReactions } from "./question-reactions.ts";
@@ -1049,6 +1050,9 @@ export default defineChannelPluginEntry({
   },
   registerFull(api) {
     registerBrowserShare(api, id => accountRuns.get(id));
+    if (listAccountIds(api.config).some(id => usesStatusList(resolveChannelAccount(api.config, id).behaviorConfig))) {
+      registerCardStatus(api);
+    }
     api.on("reply_payload_sending", async (event, ctx) => {
       if (event.kind !== "final" || event.channel !== channel || ctx.channelId !== channel ||
           !ctx.accountId || !event.sessionKey || event.sessionKey !== ctx.sessionKey) return;

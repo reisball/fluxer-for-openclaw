@@ -73,7 +73,11 @@ test("native progress dispatch keeps cards separate from source reply delivery",
     setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-progress-reset");
   });
 
-  for (const [index, [scope, delivery, scenario, placement]] of ([
+  for (const [index, [scope, delivery, scenario, placement, note]] of ([
+    ["DM", "automatic", "progress", undefined, "card-note"],
+    ["community", "message_tool_only", "progress", undefined, "card-note"],
+    ["DM", "message_tool_only", "denied", undefined, "card-note"],
+    ["community", "message_tool_only", "optional", undefined, "card-note"],
     ["DM", "automatic", "progress"],
     ["DM", "message_tool_only", "progress"],
     ["community", "automatic", "progress"],
@@ -98,7 +102,7 @@ test("native progress dispatch keeps cards separate from source reply delivery",
           [scope, "message_tool_only", "unbound", placement],
         ] as const))),
   ] as const).entries()) {
-    await t.test([scope, delivery, scenario, placement].filter(Boolean).join(" "), async () => {
+    await t.test([scope, delivery, scenario, placement, note].filter(Boolean).join(" "), async () => {
       const id = String(101 + index);
       const direct = scope === "DM";
       const explicit = delivery === "message_tool_only";
@@ -111,7 +115,7 @@ test("native progress dispatch keeps cards separate from source reply delivery",
           behavior: {
             requireMention: false,
             streaming: { mode: "progress", progress: { toolProgress: true, commentary: true } },
-            statusCard: { summary: placement ? { enabled: true, placement } : { enabled: false } },
+            statusCard: { ...(note && { status: { mode: "list" } }), summary: placement ? { enabled: true, placement } : { enabled: false } },
           },
           dm: { behavior: { messages: { replyToMode: "off" } } },
           accounts: { fixture: {
@@ -161,6 +165,18 @@ test("native progress dispatch keeps cards separate from source reply delivery",
         },
         async deleteMessage(target: string, receipt: string) { deletes.push([target, receipt]); },
       };
+      // Feed a host-bound invocation and its item through the real reply
+      // callback gates, including the denied and optional-reply cases.
+      let createNote;
+      if (note) {
+        const { default: entry } = await import("../src/index.ts");
+        entry.register({ registrationMode: "full", config: cfg, registerChannel() {}, on() {},
+          registerTool(tool, options) {
+            if (options.name === "fluxer_status") createNote = tool.create;
+          },
+        });
+        assert.ok(createNote);
+      }
       const modes: unknown[] = [];
       let live = 0;
       await dispatchInbound({
@@ -184,6 +200,19 @@ test("native progress dispatch keeps cards separate from source reply delivery",
                   phase: "start", status: "running",
                 });
                 await setImmediate();
+                if (note) {
+                  const tool = createNote({ messageChannel: channel, runId: id, sessionKey: _ctx.SessionKey,
+                    agentId: "fixture", nativeChannelId: _ctx.NativeChannelId, agentAccountId: _ctx.AccountId,
+                    assertInvocationCurrent() {} });
+                  assert.ok(tool);
+                  await tool.execute("note", { text: "Checking details" });
+                  await options?.onItemEvent?.({ itemId: "tool:note", toolCallId: "note",
+                    kind: "tool", name: tool.name, phase: "end", status: "completed" });
+                }
+                if (note && !silent) {
+                  await new Promise(resolve => setTimeout(resolve, 1500));
+                  assert.match(edits.at(-1), /Checking details.*Read/is);
+                }
                 live = posts.length;
                 // Stand in for a send by the message tool. The resolver's
                 // return value must not also be delivered to this chat.
