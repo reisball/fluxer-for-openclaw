@@ -995,10 +995,11 @@ test("queued and fresh community messages follow the current binding without res
 test("plain text reports confirmed chunks through native delivery receipts with cards off", {
   skip: !sdkRoot && "Requires a pinned SDK",
 }, async t => {
-  const url = pathToFileURL(join(sdkRoot!, "dist", "plugin-sdk", "channel-inbound.js")).href;
-  const { isChannelPartialDeliveryError } = await import(url);
+  const sdkUrl = (module: string) => pathToFileURL(join(sdkRoot!, "dist", "plugin-sdk", module + ".js")).href;
+  const { isChannelPartialDeliveryError } = await import(sdkUrl("channel-inbound"));
   const hooks = registerHooks({ resolve(specifier, context, next) {
-    return specifier === "openclaw/plugin-sdk/channel-inbound" ? { url, shortCircuit: true } : next(specifier, context);
+    return specifier === "openclaw/plugin-sdk/channel-outbound"
+      ? { url: sdkUrl("channel-outbound"), shortCircuit: true } : next(specifier, context);
   } });
   t.after(() => hooks.deregister());
   for (const direct of [false, true]) for (const outcome of ["success", "first chunk fails", "second chunk fails", "cancel after first chunk"]) {
@@ -1047,8 +1048,10 @@ test("plain text reports confirmed chunks through native delivery receipts with 
       assert.deepEqual(sent, outcome === "success" ? ["a".repeat(3900), "b"] : ["a".repeat(3900)]);
       assert.equal(result.visibleReplySent, true);
       assert.deepEqual(result.messageIds, ids);
-      assert.deepEqual(result.receipt.parts.map((p: any) => [p.platformMessageId, p.replyToId]),
-        ids.map((id, i) => [id, direct && i > 0 ? undefined : message.id]));
+      assert.equal(result.content, sent.join("\n"));
+      assert.deepEqual(result.receipt.sourceResults.map((p: any) => p.messageId), ids);
+      assert.deepEqual(result.receipt.parts.map((p: any) => [p.platformMessageId, p.kind, p.index, p.replyToId, p.threadId]),
+        ids.map((id, i) => [id, "text", i, direct && i > 0 ? undefined : message.id, undefined]));
     });
   }
 });

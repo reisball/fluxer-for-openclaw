@@ -21,6 +21,7 @@
 - [Answer previews](docs/live-status-cards.md) wait for the final text when OpenClaw has outbound reply or message hooks. This includes Fluxer's own routing hook in full installations. Activity can still appear in `partial` and `block` modes (#383).
 - [Working cards](docs/live-status-cards.md) now show waiting and continuation in the existing heading instead of adding a second status above it. The elapsed time stays visible when enabled (#363).
 - In [progress cards](docs/live-status-cards.md#progress-cards), the plan no longer displaces activity rows by default. Explicit `streaming.progress.maxLines` values still limit both sections together (#381).
+- [Automatic reply receipts](docs/diagnostics.md#trace-a-missing-reply) now identify each text, file or voice post and preserve its reply link and public thread ID when present (#385).
 
 ## 0.5.4 — 2026-12-21
 
