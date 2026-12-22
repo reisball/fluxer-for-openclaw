@@ -34,7 +34,7 @@ When available, `source` identifies the component associated with the error cate
 
 | Source | Example reasons | What to check |
 | --- | --- | --- |
-| `openclaw` | `runtime_inactive` (the host reports an inactive or retiring Fluxer instance), `plugin_unavailable`, `inventory_retired`, `database_reference_released` | Check Gateway lifecycle events and the session around the failure. See [missing DM replies after reload](known-issues.md#missing-dm-replies-after-a-plugin-reload). |
+| `openclaw` | `runtime_inactive` (the host reports an inactive or retiring Fluxer instance), `plugin_unavailable`, `inventory_retired`, `database_reference_released` | Check Gateway lifecycle events and the session around the failure. After a reload, send a harmless test message and confirm a reply. A connected status alone does not confirm delivery. |
 | `fluxer` | `authentication`, `forbidden`, `not_found`, `too_large`, `rate_limited`, `service_error` | Check credentials, destination, permissions or instance limits. For rate limits, wait before retrying. |
 | `plugin` | `invalid_target`, `invalid_token`, `config_changed` | Check the account and destination configuration. |
 | `transport` | `unconfirmed`, `request_failed`, `startup_failed` | Check connectivity and actual delivery before resending. |
