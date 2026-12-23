@@ -179,8 +179,8 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
 
   function compose(initialSnapshot?: ChannelProgressDraftCompositorSnapshot) {
     const entry = { streaming: { mode: "progress" as const, progress: list ? { ...progress, label: false as const } : progress } };
-    function activityRows(text: string, lines: ChannelProgressDraftCompositorSnapshot["lines"]) {
-      list?.observe(text, lines);
+    function activityRows(text: string, lines: ChannelProgressDraftCompositorSnapshot["lines"], headline: boolean) {
+      list?.observe(text, lines, headline);
       return params.toolStatusIcons ? withToolStatusIcons(sdk, progress, text, lines) : text;
     }
     function formatSections(snapshot: ChannelProgressDraftCompositorSnapshot) {
@@ -191,8 +191,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
         entry, mode: "progress", active: false, seed: target,
         initialSnapshot: hasPlan ? { lines: snapshot.lines, diffStat: snapshot.diffStat } : snapshot,
       }).getText();
-      const tools = activityRows(activity, snapshot.lines);
-      if (!snapshot.plan?.length) return tools;
+      if (!snapshot.plan?.length) return activityRows(activity, snapshot.lines, !!snapshot.statusHeadline);
 
       const heading = sdk.formatChannelProgressDraftText({
         entry: { streaming: { mode: "progress", progress: { ...progress, label: snapshot.label ?? false } } },
@@ -202,6 +201,8 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
         maxLines: sdk.resolveChannelProgressDraftMaxLines(entry),
         maxLineChars: sdk.resolveChannelProgressDraftMaxLineChars(entry),
       });
+      list?.observe([heading, activity].filter(Boolean).join("\n\n"), snapshot.lines, !!heading);
+      const tools = params.toolStatusIcons ? withToolStatusIcons(sdk, progress, activity, snapshot.lines) : activity;
       return [heading, tools, plan.join("\n")].filter(Boolean).join("\n\n");
     }
 
@@ -228,7 +229,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
           publish(formatSections(snapshot));
           return;
         }
-        const body = activityRows(text, update?.lines ?? []);
+        const body = activityRows(text, update?.lines ?? [], !!snapshot?.statusHeadline);
         publish(snapshot?.plan?.length ? separatePlan(body) : body);
       },
       deleteCurrent: clearActivity,
@@ -250,7 +251,9 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     if (answering) return false;
     const current = compositor;
     events = events.then(async () => {
-      if (!answering && !unavailable() && current === compositor) await work(current);
+      if (answering || unavailable() || current !== compositor) return;
+      await work(current);
+      if (list && !current.hasStarted) list.record(current.getSnapshot().lines);
     }).catch(failed);
     // Staging a preview isn't a channel delivery receipt.
     return false;

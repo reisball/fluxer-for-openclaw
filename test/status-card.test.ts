@@ -1180,6 +1180,69 @@ test("list pins one note and merges earlier notes with grouped activity in rever
   await c.close();
 });
 
+for (const layout of ["native", "shared plan", "independent plan"]) {
+  test("list keeps model waits separate from mixed history: " + layout, async t => {
+    const tick = mockClock(t);
+    const c = fixture({ behavior: {
+      streaming: { mode: "progress", progress: { toolProgress: true, maxLines: layout === "shared plan" ? 5 : undefined } },
+      fluxer: { status: { mode: "list" }, toolStatusIcons: true },
+    } });
+    c.start();
+    if (layout !== "native") c.options.onPlanUpdate({ steps: [{ step: "Build", status: "in_progress" }] });
+    c.tool("read", "running");
+    c.options.onItemEvent({ kind: "preamble", itemId: "a", progressText: "Earlier", phase: "end" });
+    c.tool("exec", "completed");
+    c.options.onItemEvent({ kind: "preamble", itemId: "b", progressText: "Now", phase: "end" });
+    c.options.onItemEvent({ kind: "model-wait", phase: "start", progressText: "Waiting" });
+    await setImmediate();
+    const history = "🛠️ ✅ Exec\n💬 ✅ Earlier\n📖 ⏳ Read" + (layout === "native" ? "" : "\n\n🔄 Build");
+    assert.equal(c.operations.at(-1)?.text, "Working\n\n💬 Now\n\nWaiting\n\n" + history);
+    tick(1500);
+    c.options.onItemEvent({ kind: "model-wait", phase: "end" });
+    await setImmediate();
+    assert.equal(c.operations.at(-1)?.text, "Working\n\n💬 Now\n\n" + history);
+    await c.close();
+  });
+}
+
+test("list advances a detailed tool when only its status changes", async t => {
+  const tick = mockClock(t);
+  const c = fixture({ behavior: {
+    streaming: { mode: "progress", progress: { toolProgress: true, commandText: "raw" } },
+    fluxer: { status: { mode: "list" }, toolStatusIcons: true },
+  } });
+  c.start();
+  c.tool("exec", "running", { meta: "echo hello" });
+  c.options.onItemEvent({ kind: "preamble", itemId: "a", progressText: "Earlier", phase: "end" });
+  c.options.onItemEvent({ kind: "preamble", itemId: "b", progressText: "Now", phase: "end" });
+  await setImmediate();
+  assert.match(c.operations.at(-1)!.text!, /💬 ✅ Earlier\n🛠️ ⏳ .*echo hello/);
+  tick(1500);
+  c.tool("exec", "completed", { meta: "echo hello" });
+  await setImmediate();
+  assert.match(c.operations.at(-1)!.text!, /🛠️ ✅ .*echo hello\n💬 ✅ Earlier$/);
+  await c.close();
+});
+
+test("list orders buffered work at arrival without bypassing the SDK gate", async t => {
+  const tick = mockClock(t);
+  const c = fixture({ behavior: {
+    streaming: { mode: "progress" }, fluxer: { status: { mode: "list" }, toolStatusIcons: true },
+  } });
+  c.start();
+  const note = (itemId: string) => c.options.onItemEvent({ kind: "preamble", phase: "end", itemId, progressText: itemId });
+  note("First");
+  c.tool("read", "running");
+  note("Second");
+  note("Third");
+  await setImmediate();
+  assert.equal(c.operations.at(-1)?.text, "Working\n\n💬 Third\n\n💬 ✅ Second\n💬 ✅ First");
+  tick(1600);
+  await setImmediate();
+  assert.equal(c.operations.at(-1)?.text, "Working\n\n💬 Third\n\n💬 ✅ Second\n📖 ⏳ Read\n💬 ✅ First");
+  await c.close();
+});
+
 test("list clips the original note separately for current and past display, independently of tools", async t => {
   const tick = mockClock(t);
   for (const [currentMaxChars, historyMaxChars, maxLineChars] of [

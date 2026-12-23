@@ -26,28 +26,40 @@ export function createStatusList(sdk: ProgressSdk, options: NonNullable<StatusOp
   // One monotonic order per draft, independent of clock resolution and edit throttling.
   let sequence = 0;
   const rows = new Map<string, { text: string; stamp: string; order: number }>();
-  let activity = new Map<string, { text: string; order: number }>();
+  type Activity = { text: string; status?: string; order: number };
+  let activity = new Map<string, Activity>();
   let visible: number[] = [];
+  let hasHeadline = false;
 
-  // Use only the SDK-selected rows, not every candidate in the snapshot. Match
-  // before tool badges are added; a shared checklist can hide older candidates.
-  function observe(text: string, lines: Lines) {
-    const next = new Map<string, { text: string; order: number }>();
-    const orders = new Map<string, number[]>();
+  // A work row can be buffered before the first SDK update. Date it at
+  // arrival without exposing it until the SDK actually displays it.
+  function record(lines: Lines) {
+    const next = new Map<string, Activity>();
     for (const line of lines) {
-      const row = sdk.formatChannelProgressDraftText({ entry: activityEntry, lines: [line] });
-      const key = typeof line === "string" ? line : line.id ?? row;
+      const text = sdk.formatChannelProgressDraftText({ entry: activityEntry, lines: [line] });
+      const key = typeof line === "string" ? line : line.id ?? text;
+      const status = typeof line === "string" ? undefined : line.status;
       const previous = activity.get(key);
-      const order = previous?.text === row ? previous.order : ++sequence;
-      next.set(key, { text: row, order });
-      const matches = orders.get(row) ?? [];
-      matches.push(order);
-      orders.set(row, matches);
+      const order = previous?.text === text && previous.status === status ? previous.order : ++sequence;
+      next.set(key, { text, status, order });
     }
     activity = next;
+  }
+
+  // Match only the SDK-selected rows, before badges. A model wait can
+  // precede the activity block, and a shared plan can hide older rows.
+  function observe(text: string, lines: Lines, headline = false) {
+    record(lines);
+    hasHeadline = headline;
+    const orders = new Map<string, number[]>();
+    for (const row of activity.values()) {
+      const matches = orders.get(row.text) ?? [];
+      matches.push(row.order);
+      orders.set(row.text, matches);
+    }
     visible = [];
     // When identical rows compete for space, the SDK keeps the tail.
-    const shown = text.split("\n");
+    const shown = text.split("\n").slice(hasHeadline ? 2 : 0);
     const count = shown.findIndex(row => !orders.has(row));
     for (const row of shown.slice(0, count < 0 ? shown.length : count).reverse()) {
       const order = orders.get(row)?.pop();
@@ -59,6 +71,8 @@ export function createStatusList(sdk: ProgressSdk, options: NonNullable<StatusOp
   function render(heading: string, text: string, budget: number) {
     const retained = [...rows.values()];
     const lines = text.split("\n");
+    const wait = hasHeadline ? lines.shift() : undefined;
+    if (wait && lines[0] === "") lines.shift();
     const tools = visible.map(order => ({ order, line: lines.shift()! }));
     const rest = lines.join("\n").trimStart();
     const format = (note: typeof retained[number], current: boolean) =>
@@ -68,7 +82,7 @@ export function createStatusList(sdk: ProgressSdk, options: NonNullable<StatusOp
       const current = retained.at(-1);
       const history = retained.slice(0, -1).map(note => ({ order: note.order, line: format(note, false) }));
       const body = [...tools, ...history].sort((a, b) => b.order - a.order).map(row => row.line).join("\n");
-      return [heading, current && format(current, true), body, rest].filter(Boolean).join("\n\n");
+      return [heading, current && format(current, true), wait, body, rest].filter(Boolean).join("\n\n");
     };
     // Preserve native activity, approvals and checklist before optional notes.
     while (retained.length && (text || retained.length > 1) && layout().length > budget) retained.shift();
@@ -94,7 +108,7 @@ export function createStatusList(sdk: ProgressSdk, options: NonNullable<StatusOp
   return {
     title,
     get size() { return rows.size; },
-    observe, render,
+    record, observe, render,
     status,
     async preamble(item: Item) {
       const before = notes.getSnapshot().lines;
