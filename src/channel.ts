@@ -779,6 +779,43 @@ function inboundSnapshotContext(ctx: any, cfg: RoutingConfig, recheckAccount = f
   return { ...ctx, cfg, account };
 }
 
+// A routed question has no live inbound turn. Match the Core requester to
+// this account's native identity, then pin the same session generation as a
+// foreground question. Never derive the requester from the room or a click.
+export async function prepareRoutedQuestionTurn(ctx: any, transport: Transport, channelId: string,
+  guildId: string, senderId: string, sessionKey: string, signal: AbortSignal) {
+  const { getRuntimeConfigSnapshot } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
+  const config = () => getRuntimeConfigSnapshot() ?? ctx.cfg;
+  const cfg = config();
+  const current = inboundSnapshotContext(ctx, cfg, true);
+  if (!current || signal.aborted) return;
+  const { account } = current;
+  const scope = accountCommandScope(cfg, account);
+  const prefix = scope === "qualified" ? account.accountId + ":" : "";
+  if (!scope || !senderId.startsWith(prefix)) return;
+  const userId = senderId.slice(prefix.length);
+  if (!isId(userId) || !acceptsCommunity(account, guildId) || !acceptsChannel(account, channelId) ||
+      !acceptsCommunitySender(account, channelId, userId)) return;
+  const message: FluxerMessage = {
+    id: "", channelId, guildId, senderId: userId, senderIsBot: false, text: "", mentionedIds: [],
+  };
+  const route = await resolveInboundRoute(current, resolveInboundPeer(message), message, () => {});
+  if (!route || route.sessionKey !== sessionKey || signal.aborted) return;
+  const entry = await readFluxerCommandSession(current, route);
+  if (!entry?.sessionId || !await transport.isHumanReviewer(channelId, guildId, userId) ||
+      signal.aborted || cfg !== config()) return;
+  const { sessionId, lifecycleRevision } = entry;
+  return {
+    cfg, accountId: account.accountId, senderId, sessionKey, message, signal,
+    async authorize() {
+      if (cfg !== config() || signal.aborted) return false;
+      const latest = await readFluxerCommandSession(current, route);
+      return latest?.sessionId === sessionId && latest.lifecycleRevision === lifecycleRevision &&
+        cfg === config() && !signal.aborted;
+    },
+  };
+}
+
 // Reuse text command admission without manufacturing an inbound chat turn.
 // The delivery receipt fixes the conversation, never the reacting identity.
 export async function prepareApprovalActor(ctx: any, cfg: RoutingConfig, transport: Transport,

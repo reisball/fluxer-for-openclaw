@@ -76,6 +76,8 @@ const registryChecks = [];
 const lookups = [];
 const posts = [];
 const reactions = [];
+const questionEmoji = [];
+const deletedQuestions = [];
 const acknowledgements = [];
 let rateLimitChannelLookup = false;
 let stickerStatus = 200;
@@ -153,6 +155,15 @@ globalThis.fetch = async (url, init) => {
     return Response.json({ url: gateway, shards: accountId === "alpha" ? 2 : 1 });
   }
   const ack = /^\/api\/v1\/channels\/(\d+)\/messages\/(\d+)\/reactions\/([^/]+)\/@me$/.exec(pathname);
+  if (pathname === "/api/v1/guilds/30/members/40") return Response.json({ user: { id: "40" } });
+  if (ack && ack[1] === "20" && Number(ack[2]) > 1000 && init.method === "PUT") {
+    questionEmoji.push([accountId, ack[2], decodeURIComponent(ack[3])]);
+    return new Response(null, { status: 204 });
+  }
+  if (init.method === "DELETE" && /^\/api\/v1\/channels\/20\/messages\/\d+$/.test(pathname)) {
+    deletedQuestions.push(pathname.split("/").at(-1));
+    return new Response(null, { status: 204 });
+  }
   if (ack && ["🌌", "👀"].includes(decodeURIComponent(ack[3]))) {
     acknowledgements.push([accountId, ack[1], ack[2], decodeURIComponent(ack[3]), init.method]);
     return new Response(null, { status: ack[2] === "102" ? 403 : 204 });
@@ -870,6 +881,96 @@ try {
         } finally {
           clearRuntimeConfigSnapshot();
         }
+      }
+      // The queued origin bypasses inbound delivery. Exercise the real tool, hook,
+      // fallback renderer and outbound adapter with only the Gateway RPCs stubbed.
+      if (!/^2026\.(11\.|12\.(?:[1-9]|1[0-3])(?:$|-))/.test(version)) {
+        const { default: entry } = await import(pathToFileURL(join(staged, "dist/index.js")));
+        entry.register({ registrationMode: "full", runtime: { version }, config: cfg, registerChannel() {}, registerTool() {},
+          on(hookName, handler) { registry.typedHooks.push({ pluginId: channel, hookName, handler }); } });
+        (await sdk("hook-runtime")).initializeGlobalHookRunner(registry);
+        const createAskUserTool = await bind("ask-user-tool", "createAskUserTool");
+        const routeReply = await bind("route-reply", "routeReply");
+        const requested = await bind("question-channel-runtime", "handleQuestionChannelRequested");
+        const resolved = await bind("question-channel-runtime", "handleQuestionChannelResolved");
+        const { questionGatewayRuntime: questions } = await sdk("question-gateway-runtime");
+        const { resolveOption } = questions;
+        const answers = [];
+        const sessionKey = dispatched.get("102");
+        try {
+          questions.resolveOption = async params => {
+            answers.push({ caller: params.caller, option: params.optionValue, authorized: await params.authorize() });
+            return { status: "answered" };
+          };
+          for (const mode of ["missing sender", "wrong session", "cancelled", "expired", "click", "reset"]) {
+            const waiting = Promise.withResolvers();
+            const tool = createAskUserTool({ sessionKey, agentId: "fixture", runId: "queued-" + mode,
+              async gatewayCall(method, _options, p) {
+                if (method === "question.request") {
+                  requested(p, { schedule() { return { cancel() {} }; } });
+                  return p;
+                }
+                if (method === "question.waitAnswer") return waiting.promise;
+                if (method === "question.resolve") return {};
+                assert.fail(method);
+              },
+              questionPrompt: { messageChannel: channel, async send(payload) {
+                const before = posts.length;
+                const start = questionEmoji.length;
+                const sent = await routeReply({ cfg, agentId: "fixture", accountId: "beta", channel,
+                  to: channel + ":channel:20", replyKind: "tool", mirror: false, payload,
+                  sessionKey: mode === "wrong session" ? dispatched.get("101") : sessionKey,
+                  requesterSenderId: mode === "missing sender" ? undefined : "40" });
+                assert.ok(sent.delivered, sent.error);
+                assert.equal(posts.length, before + 1);
+                const { fields } = posts.at(-1);
+                assert.ok(fields.content.startsWith(payload.text));
+                const id = payload.channelData.askUser.questionId;
+                const close = status => { resolved({ id, status }); waiting.resolve({ status }); };
+                if (mode === "missing sender" || mode === "wrong session") {
+                  assert.equal(fields.content, payload.text);
+                  assert.equal(questionEmoji.length, start);
+                  return close("expired");
+                }
+                assert.match(fields.content, /Tap 1️⃣ 2️⃣ below or use Reply/);
+                await waitFor(() => questionEmoji.length >= start + 2, "Queued question reactions");
+                assert.deepEqual(questionEmoji.slice(start), ["1️⃣", "2️⃣"].map(emoji => ["beta", sent.messageId, emoji]));
+                const click = (user, room = "20") => betaSocket.frame({ op: 0, t: "MESSAGE_REACTION_ADD", s: 200 + before,
+                  d: { message_id: sent.messageId, channel_id: room, guild_id: guildId, user_id: user, emoji: { name: "2️⃣" } } });
+                if (mode === "reset") {
+                  const sessions = await sdk("session-store-runtime");
+                  const key = { agentId: "fixture", storePath: sessions.resolveStorePath(undefined, { agentId: "fixture" }),
+                    sessionKey, readConsistency: "latest" };
+                  assert.ok((await sessions.getSessionEntryAsync(key))?.sessionId);
+                  await sessions.deleteSessionEntry(key);
+                  assert.ok(!await sessions.getSessionEntryAsync(key));
+                } else if (mode !== "click") close(mode);
+                const previous = answers.length;
+                click("41");
+                click("40", "21");
+                await sleep(0);
+                assert.equal(answers.length, previous);
+                click("40");
+                click("40");
+                if (mode === "click") {
+                  await waitFor(() => deletedQuestions.length, "Question cleanup");
+                  assert.deepEqual(deletedQuestions, [sent.messageId]);
+                  assert.deepEqual(answers, [{ caller: { channelId: channel, accountId: "beta", senderId: "40" },
+                    option: "Only describe the changes", authorized: true }]);
+                  close("expired");
+                } else {
+                  await sleep(0);
+                  assert.equal(answers.length, previous);
+                  if (mode === "reset") close("expired");
+                }
+              } },
+            });
+            await tool.execute("question-" + mode, { questions: [{ id: "choice", header: "Next step",
+              question: "Update the draft?", options: [{ label: "Update the draft (Recommended)" }, { label: "Only describe the changes" }] }] });
+          }
+          assert.equal(answers.length, 1);
+          console.log("OpenClaw " + version + " routed ask_user preserved a single requester-bound interactive prompt");
+        } finally { questions.resolveOption = resolveOption; }
       }
     } finally {
       setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-fixture-reset");

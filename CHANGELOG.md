@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **[Agent questions](docs/reactions.md#agent-questions):** Single-choice `ask_user` prompts routed back to a community text channel from a queued follow-up now keep their tap hint and numbered reactions when OpenClaw supplies the requester, session and choices ([#406](https://github.com/reisball/fluxer-for-openclaw/issues/406)).
+
 ## 0.5.6 — 2026-12-22
 
 ### Fixed
