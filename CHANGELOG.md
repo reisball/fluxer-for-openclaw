@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.7 — 2026-12-23
+
 ### Fixed
 
 - **[Reaction menus](docs/commands.md#reaction-menus):** In a new community text channel, authorized users can open `/model`, `/think`, `/reasoning` or `/verbose` before sending a regular message. A model chosen this way applies to the first chat turn ([#404](https://github.com/reisball/fluxer-for-openclaw/issues/404)).
@@ -9,8 +11,16 @@
 
 ### Changed
 
-- **[Working cards](docs/live-status-cards.md#rolling-status-list):** List mode pins the current note above a newest-first history of tools and checked notes. Current and past notes have separate configurable text limits (300 and 120 by default). Explicit shared limits still apply unless overridden ([#411](https://github.com/reisball/fluxer-for-openclaw/issues/411)).
+- **[Working cards](docs/live-status-cards.md#rolling-status-list):** List mode pins the current note above a newest-first history of tools and checked notes. By default, the current note gets 300 characters, earlier notes and tool rows 120 each. An explicit shared limit still applies unless overridden for notes ([#411](https://github.com/reisball/fluxer-for-openclaw/issues/411)).
 - **[Message search](docs/messaging.md#search-messages):** Agent hints now distinguish text search, recent history, individual messages and poll results, explain pagination and treat indexing as pending rather than an empty result ([#405](https://github.com/reisball/fluxer-for-openclaw/issues/405)).
+
+### Upgrading
+
+No configuration migration is required. The new card layout applies to `list` mode only. The default `headline` mode is unchanged.
+
+### Known Issues
+
+See [Known issues](docs/known-issues.md) for affected versions, evidence and what to check.
 
 ## 0.5.6 — 2026-12-22
 
