@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.7 — 2026-12-23
+
 ### Fixed
 
 - **[Reaction menus](docs/commands.md#reaction-menus):** In a new community text channel, authorized users can open `/model`, `/think`, `/reasoning` or `/verbose` before sending a regular message. A model chosen this way applies to the first chat turn ([#404](https://github.com/reisball/fluxer-for-openclaw/issues/404)).
@@ -9,8 +11,27 @@
 
 ### Changed
 
-- **[Working cards](docs/live-status-cards.md#rolling-status-list):** List mode pins the current note above a newest-first history of tools and checked notes. Current and past notes have separate configurable text limits (300 and 120 by default). Explicit shared limits still apply unless overridden ([#411](https://github.com/reisball/fluxer-for-openclaw/issues/411)).
+- **[Working cards](docs/live-status-cards.md#rolling-status-list):** List mode pins the current note above a newest-first history of tools and checked notes. By default, the current note gets 300 characters, earlier notes and tool rows 120 each. An explicit shared limit still applies unless overridden for notes ([#411](https://github.com/reisball/fluxer-for-openclaw/issues/411)).
 - **[Message search](docs/messaging.md#search-messages):** Agent hints now distinguish text search, recent history, individual messages and poll results, explain pagination and treat indexing as pending rather than an empty result ([#405](https://github.com/reisball/fluxer-for-openclaw/issues/405)).
+
+### Upgrading
+
+No configuration migration is required. The new card layout applies to `list` mode only. The default `headline` mode is unchanged.
+
+### Known Issues
+
+- **Native Codex:** In tests on OpenClaw 2026.12.18, the model received the tools but not Fluxer’s usage hints, including the new search guidance ([#409](https://github.com/reisball/fluxer-for-openclaw/issues/409)).
+- **Private channels:** With `requireMention: false`, an unmentioned message can reach the agent without a visible reply. Try an explicit mention (observed with 0.5.6 on OpenClaw 2026.12.18; [#410](https://github.com/reisball/fluxer-for-openclaw/issues/410)).
+- **Progress updates:** Messages sent separately to the chat can still appear outside the working card. The new list layout does not change delivery ([#380](https://github.com/reisball/fluxer-for-openclaw/issues/380)).
+- **Gateway permissions:** On third-party installations, channel owner status alone may not grant operator access (observed with 0.5.3 on OpenClaw 2026.12.16; [#369](https://github.com/reisball/fluxer-for-openclaw/issues/369)).
+- **Image progress:** The working card can disappear while an image is still being generated in a DM. Its disappearance does not confirm success or failure (observed with 0.5.5 on OpenClaw 2026.12.18; [#400](https://github.com/reisball/fluxer-for-openclaw/issues/400)).
+- **Attachments on OpenClaw 2026.11.34:** The first post of a queued reply can lack its reply link even when the files arrive (observed with 0.5.5 and 0.5.6). Check the conversation before resending.
+- **Expired exec approvals:** On OpenClaw 2026.12.17, a timeout can also appear as a denial (observed with 0.5.3). This does not prove that someone rejected the request ([#335](https://github.com/reisball/fluxer-for-openclaw/issues/335#issuecomment-7910561807)).
+- **Waiting cards:** A plugin can return a background result without identifying the original run. The card may still say “Waiting” after the work finishes (observed with 0.5.3; [#347](https://github.com/reisball/fluxer-for-openclaw/issues/347)).
+- **Background summaries:** After a wait, a separate run can deliver the answer without a summary or tool recap if Fluxer cannot link the final message to that run ([#365](https://github.com/reisball/fluxer-for-openclaw/issues/365)).
+- **Explicit replies:** A reply sent with the message tool can close the working card without a summary if the delivery notification does not identify the final message ([#387](https://github.com/reisball/fluxer-for-openclaw/issues/387)).
+
+See [Known issues](docs/known-issues.md) for affected versions, evidence and what to check.
 
 ## 0.5.6 — 2026-12-22
 
