@@ -191,7 +191,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
         entry, mode: "progress", active: false, seed: target,
         initialSnapshot: hasPlan ? { lines: snapshot.lines, diffStat: snapshot.diffStat } : snapshot,
       }).getText();
-      if (!snapshot.plan?.length) return activityRows(activity, snapshot.lines, !!snapshot.statusHeadline);
+      if (!snapshot.plan?.length) return activityRows(activity, snapshot.lines, !!snapshot.statusHeadline?.trim());
 
       const heading = sdk.formatChannelProgressDraftText({
         entry: { streaming: { mode: "progress", progress: { ...progress, label: snapshot.label ?? false } } },
@@ -229,7 +229,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
           publish(formatSections(snapshot));
           return;
         }
-        const body = activityRows(text, update?.lines ?? [], !!snapshot?.statusHeadline);
+        const body = activityRows(text, update?.lines ?? [], !!snapshot?.statusHeadline?.trim());
         publish(snapshot?.plan?.length ? separatePlan(body) : body);
       },
       deleteCurrent: clearActivity,

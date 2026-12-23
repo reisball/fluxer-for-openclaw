@@ -1205,6 +1205,45 @@ for (const layout of ["native", "shared plan", "independent plan"]) {
   });
 }
 
+test("list keeps separate positions for repeated commands without row IDs", async t => {
+  mockClock(t);
+  const c = fixture({ behavior: {
+    streaming: { mode: "progress", progress: { toolProgress: true, maxLines: 5 } },
+    fluxer: { status: { mode: "list" } },
+  } });
+  c.start();
+  const command = (toolCallId: string) => c.options.onItemEvent({
+    kind: "command", toolCallId, phase: "end", status: "completed",
+  });
+  command("c1");
+  c.options.onItemEvent({ kind: "preamble", itemId: "a", progressText: "First", phase: "end" });
+  c.tool("read", "running");
+  c.options.onItemEvent({ kind: "preamble", itemId: "b", progressText: "Now", phase: "end" });
+  command("c2");
+  await setImmediate();
+  assert.equal(c.operations.at(-1)?.text, "Working\n\n💬 Now\n\n🛠️ Exec\n📖 Read: running\n💬 ✅ First\n🛠️ Exec");
+  await c.close();
+});
+
+for (const maxLines of [undefined, 5]) {
+  test("list ignores whitespace-only model waits with maxLines " + maxLines, async t => {
+    mockClock(t);
+    const c = fixture({ behavior: {
+      streaming: { mode: "progress", progress: { toolProgress: true, maxLines } },
+      fluxer: { status: { mode: "list" }, toolStatusIcons: true },
+    } });
+    c.start();
+    c.tool("read", "running");
+    c.options.onItemEvent({ kind: "preamble", itemId: "a", progressText: "First", phase: "end" });
+    c.tool("exec", "completed");
+    c.options.onItemEvent({ kind: "model-wait", phase: "start", progressText: "   " });
+    c.options.onItemEvent({ kind: "preamble", itemId: "b", progressText: "Now", phase: "end" });
+    await setImmediate();
+    assert.equal(c.operations.at(-1)?.text, "Working\n\n💬 Now\n\n🛠️ ✅ Exec\n💬 ✅ First\n📖 ⏳ Read");
+    await c.close();
+  });
+}
+
 test("list advances a detailed tool when only its status changes", async t => {
   const tick = mockClock(t);
   const c = fixture({ behavior: {

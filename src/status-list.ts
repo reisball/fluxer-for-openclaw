@@ -27,17 +27,27 @@ export function createStatusList(sdk: ProgressSdk, options: NonNullable<StatusOp
   let sequence = 0;
   const rows = new Map<string, { text: string; stamp: string; order: number }>();
   type Activity = { text: string; status?: string; order: number };
-  let activity = new Map<string, Activity>();
+  let activity = new Map<Lines[number], Activity>();
   let visible: number[] = [];
   let hasHeadline = false;
 
   // A work row can be buffered before the first SDK update. Date it at
   // arrival without exposing it until the SDK actually displays it.
   function record(lines: Lines) {
-    const next = new Map<string, Activity>();
+    const next = new Map<Lines[number], Activity>();
+    const occurrences = new Map<string, number>();
     for (const line of lines) {
       const text = sdk.formatChannelProgressDraftText({ entry: activityEntry, lines: [line] });
-      const key = typeof line === "string" ? line : line.id ?? text;
+      // The SDK retains id-less objects across snapshots. Their rendered
+      // labels can repeat, so only bare strings need an occurrence number.
+      let key: Lines[number];
+      if (typeof line === "string") {
+        const index = occurrences.get(line) ?? 0;
+        occurrences.set(line, index + 1);
+        key = `text:${index}:${line}`;
+      } else {
+        key = line.id == null ? line : "id:" + line.id;
+      }
       const status = typeof line === "string" ? undefined : line.status;
       const previous = activity.get(key);
       const order = previous?.text === text && previous.status === status ? previous.order : ++sequence;
@@ -51,21 +61,22 @@ export function createStatusList(sdk: ProgressSdk, options: NonNullable<StatusOp
   function observe(text: string, lines: Lines, headline = false) {
     record(lines);
     hasHeadline = headline;
-    const orders = new Map<string, number[]>();
+    const orders = new Map<string, { values: number[]; used: number }>();
     for (const row of activity.values()) {
-      const matches = orders.get(row.text) ?? [];
-      matches.push(row.order);
+      const matches = orders.get(row.text) ?? { values: [], used: 0 };
+      matches.values.push(row.order);
       orders.set(row.text, matches);
     }
-    visible = [];
-    // When identical rows compete for space, the SDK keeps the tail.
-    const shown = text.split("\n").slice(hasHeadline ? 2 : 0);
-    const count = shown.findIndex(row => !orders.has(row));
-    for (const row of shown.slice(0, count < 0 ? shown.length : count).reverse()) {
-      const order = orders.get(row)?.pop();
-      if (order !== undefined) visible.push(order);
+    // Consume only an exact activity prefix, never a plan or other suffix.
+    const prefix = [];
+    for (const row of text.split("\n").slice(hasHeadline ? 2 : 0)) {
+      const matches = orders.get(row);
+      if (!matches || matches.used === matches.values.length) break;
+      matches.used++;
+      prefix.push(matches);
     }
-    visible.reverse();
+    // When identical rows compete for space, the SDK keeps the tail.
+    visible = prefix.map(matches => matches.values[matches.values.length - matches.used--]);
   }
 
   function render(heading: string, text: string, budget: number) {
