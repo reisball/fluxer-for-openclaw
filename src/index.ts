@@ -614,7 +614,7 @@ export const plugin = {
         const interactive = supportsApprovalReactions(runtimeVersion);
         state.reactions = createApprovalReactions(ctx, run, engine, current, () => log("warn", "approval_cleanup_failed"), interactive);
         state.questions = createQuestionReactions(engine, runtimeVersion, current);
-        state.questionTurn = (...args) => prepareRoutedQuestionTurn(ctx, run, ...args);
+        state.questionTurn = (...args) => prepareRoutedQuestionTurn(ctx, run, log, ...args);
         enqueue = createInboundQueue({ ...ctx, isDiagnosticFlagEnabled }, run, log, isStop, allowBot, statusToolPresentation, {
           watchApprovals: state.reactions.watch,
           waiting,

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { copyReplyPayloadMetadata, type ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
+import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/account-core";
 import { channel } from "./identity.ts";
 import { isId } from "./channel.ts";
@@ -40,6 +40,7 @@ export function createQuestionReactions(engine: ReactionEngine, version: string,
     if (!current() || !payload.text?.trim() || payload.presentationTextMode !== "fallback" ||
         payload.isError || payload.channelData?.execApproval || payload.channelData?.execApprovalUnavailable) return;
     const { questionGatewayRuntime: sdk } = await import("openclaw/plugin-sdk/question-gateway-runtime");
+    const { copyReplyPayloadMetadata } = await import("openclaw/plugin-sdk/reply-payload");
     const prepared = sdk.prepareReactionPayloadForDelivery({ payload });
     const binding = prepared && sdk.readReactionBinding(prepared);
     if (!binding || !/^ask_[a-f0-9]{32}$/.test(binding.questionId) || !current() || routes.size >= 256) return;

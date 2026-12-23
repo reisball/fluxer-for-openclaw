@@ -782,8 +782,8 @@ function inboundSnapshotContext(ctx: any, cfg: RoutingConfig, recheckAccount = f
 // A routed question has no live inbound turn. Match the Core requester to
 // this account's native identity, then pin the same session generation as a
 // foreground question. Never derive the requester from the room or a click.
-export async function prepareRoutedQuestionTurn(ctx: any, transport: Transport, channelId: string,
-  guildId: string, senderId: string, sessionKey: string, signal: AbortSignal) {
+export async function prepareRoutedQuestionTurn(ctx: any, transport: Transport, log: ReturnType<typeof createLogger>,
+  channelId: string, guildId: string, senderId: string, sessionKey: string, signal: AbortSignal) {
   const { getRuntimeConfigSnapshot } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
   const config = () => getRuntimeConfigSnapshot() ?? ctx.cfg;
   const cfg = config();
@@ -808,10 +808,14 @@ export async function prepareRoutedQuestionTurn(ctx: any, transport: Transport, 
   return {
     cfg, accountId: account.accountId, senderId, sessionKey, message, signal,
     async authorize() {
-      if (cfg !== config() || signal.aborted) return false;
-      const latest = await readFluxerCommandSession(current, route);
-      return latest?.sessionId === sessionId && latest.lifecycleRevision === lifecycleRevision &&
-        cfg === config() && !signal.aborted;
+      if (signal.aborted) return false;
+      const latest = cfg === config() ? await readFluxerCommandSession(current, route) : undefined;
+      if (signal.aborted) return false;
+      if (latest?.sessionId !== sessionId || latest.lifecycleRevision !== lifecycleRevision || cfg !== config()) {
+        log("warn", "question_session_changed");
+        return false;
+      }
+      return true;
     },
   };
 }

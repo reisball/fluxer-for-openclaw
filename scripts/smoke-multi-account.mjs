@@ -902,7 +902,7 @@ try {
             answers.push({ caller: params.caller, option: params.optionValue, authorized: await params.authorize() });
             return { status: "answered" };
           };
-          for (const mode of ["missing sender", "wrong session", "cancelled", "expired", "click", "reset"]) {
+          for (const mode of ["missing sender", "wrong session", "cancelled", "expired", "click", "reload", "reset"]) {
             const waiting = Promise.withResolvers();
             const tool = createAskUserTool({ sessionKey, agentId: "fixture", runId: "queued-" + mode,
               async gatewayCall(method, _options, p) {
@@ -935,8 +935,23 @@ try {
                 assert.match(fields.content, /Tap 1️⃣ 2️⃣ below or use Reply/);
                 await waitFor(() => questionEmoji.length >= start + 2, "Queued question reactions");
                 assert.deepEqual(questionEmoji.slice(start), ["1️⃣", "2️⃣"].map(emoji => ["beta", sent.messageId, emoji]));
-                const click = (user, room = "20") => betaSocket.frame({ op: 0, t: "MESSAGE_REACTION_ADD", s: 200 + before,
-                  d: { message_id: sent.messageId, channel_id: room, guild_id: guildId, user_id: user, emoji: { name: "2️⃣" } } });
+                const click = (user, room = "20", name = "2️⃣") => betaSocket.frame({ op: 0, t: "MESSAGE_REACTION_ADD", s: 200 + before,
+                  d: { message_id: sent.messageId, channel_id: room, guild_id: guildId, user_id: user, emoji: { name } } });
+                const warnings = runningBeta.warnings.length;
+                const stale = () => runningBeta.warnings.slice(warnings).includes("question_session_changed");
+                if (mode === "reload") {
+                  const config = await sdk("runtime-config-snapshot");
+                  config.setRuntimeConfigSnapshot({ ...cfg });
+                  try {
+                    const previous = answers.length;
+                    betaSocket.message("701", "20", { type: 19, content: "1",
+                      message_reference: { channel_id: "20", message_id: sent.messageId, guild_id: guildId },
+                      referenced_message: { id: sent.messageId, channel_id: "20", guild_id: guildId, author: { id: "91", bot: true } } });
+                    await waitFor(stale, "Stale question reply after reload");
+                    assert.equal(answers.length, previous);
+                  } finally { config.clearRuntimeConfigSnapshot(); }
+                  return close("expired");
+                }
                 if (mode === "reset") {
                   const sessions = await sdk("session-store-runtime");
                   const key = { agentId: "fixture", storePath: sessions.resolveStorePath(undefined, { agentId: "fixture" }),
@@ -946,8 +961,8 @@ try {
                   assert.ok(!await sessions.getSessionEntryAsync(key));
                 } else if (mode !== "click") close(mode);
                 const previous = answers.length;
-                click("41");
-                click("40", "21");
+                click("41", "20", "1️⃣");
+                click("40", "21", "1️⃣");
                 await sleep(0);
                 assert.equal(answers.length, previous);
                 click("40");
@@ -959,7 +974,8 @@ try {
                     option: "Only describe the changes", authorized: true }]);
                   close("expired");
                 } else {
-                  await sleep(0);
+                  if (mode === "reset") await waitFor(stale, "Stale question click after reset");
+                  else await sleep(0);
                   assert.equal(answers.length, previous);
                   if (mode === "reset") close("expired");
                 }
