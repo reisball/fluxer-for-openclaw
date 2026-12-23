@@ -10,17 +10,19 @@ In isolated community and DM tests on OpenClaw 2026.12.18 with Codex app-server 
 
 Setting `requireMention: false` lets an eligible message reach the agent. It does not turn a private community channel into a DM or guarantee a reply. With 0.5.6 on OpenClaw 2026.12.18, unmentioned greetings reached the agent without a visible reply. Addressing the agent by name worked in the same channel. The reason for the silent turns is unconfirmed.
 
+Try addressing the agent by name or using an explicit @mention. Support for treating these channels as direct conversations is deferred pending a better way to control group participation (see [OpenClaw #227668](https://github.com/openclaw/openclaw/issues/227668)).
+
 [Track private topic channels in #410](https://github.com/reisball/fluxer-for-openclaw/issues/410)
 
 ## Progress messages appear outside the working card
 
-The [rolling status list](live-status-cards.md#rolling-status-list) orders activity received by the card. An update sent as a separate chat message can appear below it instead. Not every non-final message is a progress note: it may be a reply to a question.
+The [rolling status list](live-status-cards.md#rolling-status-list) orders activity received by the card. It does not change message delivery. A separate chat update can appear before the card is created or below it later. Not every non-final message is a progress note: it may be a reply to a question.
 
 [Track progress message routing in #380](https://github.com/reisball/fluxer-for-openclaw/issues/380)
 
 ## A channel owner cannot run a Gateway operation
 
-A linked user can have [command access](commands.md) without the operator permissions needed for a Gateway action. This was observed in a community channel with 0.5.3 installed from an archive on OpenClaw 2026.12.16. Check the Gateway’s operator requirements separately from the channel allowlist.
+A linked user can have [command access](commands.md) without the operator permissions needed for a Gateway action. This was observed in a community channel on OpenClaw 2026.12.16 with 0.5.3 installed as a third-party plugin from an archive. Check the Gateway’s operator requirements separately from the channel allowlist.
 
 [Track operator identity in #369](https://github.com/reisball/fluxer-for-openclaw/issues/369)
 
@@ -28,7 +30,7 @@ A linked user can have [command access](commands.md) without the operator permis
 
 **Observed with Fluxer for OpenClaw 0.5.5 on OpenClaw 2026.12.18.** The initial turn can end while the image is still being generated. The [working card](live-status-cards.md#progress-cards) can disappear before the result arrives. If delivery fails later, the chat may not show a failure notice.
 
-Version 0.5.6 changes [delivery to an existing DM](direct-messages.md#return-to-an-existing-dm), not the lifetime of the card. Check the original DM and the generation status before asking for another image. A missing card alone does not mean the job stopped.
+Version 0.5.6 changes [delivery to an existing DM](direct-messages.md#return-to-an-existing-dm), not the lifetime of the card. Check the original DM and the generation status before asking for another image. A missing card alone does not tell you whether the job succeeded, failed or is still running.
 
 [Track image progress in #400](https://github.com/reisball/fluxer-for-openclaw/issues/400)
 
@@ -36,7 +38,7 @@ Version 0.5.6 changes [delivery to an existing DM](direct-messages.md#return-to-
 
 When OpenClaw routes a queued reply with attachments, the first post may lack the link to the original message in a community channel or one-to-one DM. Check the conversation before resending: a missing reply link alone does not mean the upload failed.
 
-In compatibility tests with Fluxer for OpenClaw 0.5.5, the files were grouped as expected but the implicit link was missing on [OpenClaw 2026.11.34](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51104904569/job/157809599736). The missing link was also observed with [0.5.6 on 2026.11.34](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51173912122/job/158050625823). The same cases passed with 0.5.5 on [2026.12.17](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51104904569/job/157809599714). This does not establish a regression from 2026.11.33: the tests already expect no implicit link on that build.
+In compatibility tests with Fluxer for OpenClaw 0.5.5, the files were grouped as expected but the implicit link was missing on [OpenClaw 2026.11.34](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51104904569/job/157809599736). The same link was missing on 2026.11.34 with [0.5.6](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51173912122/job/158050625823) and the [0.5.7 release candidate](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51384734481/job/158763437257). The same cases passed with 0.5.5 on [2026.12.17](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51104904569/job/157809599714). This does not establish a regression from 2026.11.33: the tests already expect no implicit link on that build.
 
 ## An expired approval also appears as denied
 
