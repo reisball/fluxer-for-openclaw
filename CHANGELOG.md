@@ -6,6 +6,10 @@
 
 - **[Agent questions](docs/reactions.md#agent-questions):** Single-choice `ask_user` prompts routed back to a community text channel from a queued follow-up now keep their tap hint and numbered reactions when OpenClaw supplies the requester, session and choices ([#406](https://github.com/reisball/fluxer-for-openclaw/issues/406)).
 
+### Changed
+
+- **[Message search](docs/messaging.md#search-messages):** Agent hints now distinguish text search, recent history, individual messages and poll results, explain pagination and treat indexing as pending rather than an empty result ([#405](https://github.com/reisball/fluxer-for-openclaw/issues/405)).
+
 ## 0.5.6 — 2026-12-22
 
 ### Fixed
