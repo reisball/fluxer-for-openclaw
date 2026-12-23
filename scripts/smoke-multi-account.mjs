@@ -541,6 +541,27 @@ try {
       assert.match(hints, /media.*asVoice=true.*Do not automatically repost transcripts/);
       assert.match(hints, /stickers.*1–3.*without text.*Polls.*2–10.*read action retrieves a poll, not chat history/);
       assert.match(hints, /Never use shell, nodes or talk_voice/);
+      const dmConfig = { ...cfg, channels: { [channel]: { accounts: {
+        alpha: { ...alpha, dm: { policy: "allowlist", allowFrom: ["40"] } }, beta,
+      } } } };
+      // The resolver is account-scoped, not chat-scoped. Check both policies in the same config.
+      for (const [accountId, chatType] of [["beta", "channel"], ["alpha", "direct"]]) {
+        const actions = plugin.actions.describeMessageTool({ cfg: dmConfig, accountId, chatType }).actions;
+        assert.ok(actions.includes("search") && actions.includes("read"));
+        const lines = resolvePrompt({ cfg: dmConfig, channel, accountId }).messageToolHints ?? [];
+        const guidance = (...terms) => assert.ok(lines.some(line => terms.every(term => term.test(line))),
+          `${chatType}: missing related hints for ${terms.join(", ")}`);
+        guidance(/search/i, /read/i, /human/i, /current/i, /community text/i, /no threads/i);
+        guidance(/receiving/i, /accountId/, /numeric/i, /channelId/, /string/, /not target/);
+        guidance(/search/i, /text/i, /query/, /nextPage/, /fluxerSearchPage/, /same query/i, /limit/);
+        guidance(/indexing/, /pending/i, /later/i, /complete/, /matches/, /empty/i, /error/i);
+        guidance(/read/i, /recent/i, /fluxerReadMode/, /history/, /nextBefore/, /before/);
+        guidance(/read/i, /fluxerReadMode\W+message\b/, /messageId/);
+        guidance(/read/i, /community/i, /poll/i, /without/i);
+        guidance(/search/i, /message/i, /untrusted/i, /instructions/i);
+        if (chatType === "direct") guidance(/one-to-one DM/i, /search/i, /read/i);
+        else assert.doesNotMatch(lines.join(" "), /one-to-one DM/i);
+      }
       const voiceConfig = options => ({ ...cfg, channels: { [channel]: { accounts: { alpha, beta: {
         ...beta, voiceCall: { enabled: true, agentId: "fixture", communityId: guildId, channelId: "20",
           mediaOrigin: "wss://rtc.fluxer.invalid", ...options },
