@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **[Reaction menus](docs/commands.md#reaction-menus):** In a new community text channel, authorized users can open `/model`, `/think`, `/reasoning` or `/verbose` before sending a regular message. A model chosen this way applies to the first chat turn ([#404](https://github.com/reisball/fluxer-for-openclaw/issues/404)).
 - **[Agent questions](docs/reactions.md#agent-questions):** Single-choice `ask_user` prompts routed back to a community text channel from a queued follow-up now keep their tap hint and numbered reactions when OpenClaw supplies the requester, session and choices ([#406](https://github.com/reisball/fluxer-for-openclaw/issues/406)).
 
 ### Changed

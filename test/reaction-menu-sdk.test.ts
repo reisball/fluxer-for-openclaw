@@ -14,7 +14,7 @@ const hook = registerHooks({
       "runtime-config-snapshot": ["getRuntimeConfigSnapshot", "createRuntimeConfigReader"],
       "command-auth-native": ["resolveCommandAuthorizationAsync", "findCommandByNativeName",
         "resolveCommandArgMenuAsync", "formatCommandArgMenuTitle"],
-      "session-store-runtime": ["getSessionEntryAsync", "resolveStorePath"],
+      "session-store-runtime": ["getSessionEntryAsync", "resolveStorePath", "recordSessionMetaFromInbound"],
       "models-provider-runtime": ["buildPreparedModelsProviderData"],
       "model-session-runtime": ["resolveSessionModelRef", "applySessionModelSelection"],
       "reply-chunking": ["chunkText"],
@@ -51,7 +51,7 @@ function fixture(replyToMode?: "off" | "first" | "all") {
   let unavailable = false;
   let rejected = false;
   let modelRef: { provider: string; model: string } | undefined;
-  (globalThis as any).__fluxerMenuSdk = {
+  const sdk = (globalThis as any).__fluxerMenuSdk = {
     getRuntimeConfigSnapshot: () => undefined,
     createRuntimeConfigReader: (cfg: unknown) => () => cfg,
     resolveCommandAuthorizationAsync: async () => ({
@@ -84,12 +84,13 @@ function fixture(replyToMode?: "off" | "first" | "all") {
     routing: { resolveAgentRoute: () => route },
   } }, transport, (_level: string, event: string) => log.push(event), engine);
   return {
-    notice, posts, links, requests, log, reactions, catalog, setUnavailable: () => { unavailable = true; },
+    sdk, notice, posts, links, requests, log, reactions, catalog, setUnavailable: () => { unavailable = true; },
     setRejected: () => { rejected = true; },
     setCurrent: (model: string) => { modelRef = { provider: "anthropic", model }; },
-    open: (name: "model" | "reasoning" | "verbose") => menus.onMenu({ replyToMode, timeoutSeconds: 120, name, route,
-      message: { id: "1", channelId: "20", guildId: "10", senderId: "30",
-        senderIsBot: false, text: "/" + name, mentionedIds: [] }, assertAuthorizedCurrent() {} }),
+    open: (name: "model" | "reasoning" | "verbose", assertAuthorizedCurrent = () => {}) =>
+      menus.onMenu({ replyToMode, timeoutSeconds: 120, name, route, commandSenderId: "fixture:30",
+        message: { id: "1", channelId: "20", guildId: "10", senderId: "30",
+          senderIsBot: false, text: "/" + name, mentionedIds: [] }, assertAuthorizedCurrent }),
     react: (messageId: string, emoji = "1️⃣") => engine.react({ messageId, emoji,
       channelId: "20", guildId: "10", userId: "30" }),
   };
@@ -175,4 +176,46 @@ test("model menu, submenu, confirmation and catalog errors share one command ref
     await retry.react("101");
     assert.deepEqual(retry.links, [first, later]);
   }
+});
+
+test("only an authorized opening can initialize a missing channel session", async () => {
+  const menu = fixture();
+  let current: { sessionId: string; lifecycleRevision: string } | undefined;
+  let writes = 0;
+  menu.sdk.getSessionEntryAsync = async () => current;
+  menu.sdk.recordSessionMetaFromInbound = async (input: any) => {
+    input.assertCommitAllowed();
+    writes++;
+    assert.equal(input.storePath, "/fixture/sessions.json");
+    assert.equal(input.sessionKey, "agent:fixture:fluxer-for-openclaw:channel:fixture-20");
+    assert.equal(input.ctx.AccountId, "fixture");
+    assert.equal(input.ctx.SenderId, "fixture:30");
+    assert.equal(input.ctx.NativeChannelId, "20");
+    assert.equal(input.ctx.ChatType, "channel");
+    current = { sessionId: "new", lifecycleRevision: "first" };
+    return current;
+  };
+  await assert.rejects(menu.open("model", () => { throw new Error("revoked"); }), /revoked/);
+  assert.equal(writes, 0);
+  assert.equal(await menu.open("model"), true);
+  await menu.react("101");
+  assert.match(menu.posts[1], /Choose a model/);
+  current = undefined;
+  await menu.react("102");
+  assert.equal(writes, 1);
+  assert.equal(menu.posts.length, 2);
+  assert.deepEqual(menu.requests, []);
+});
+
+test("a reset between first-command creation and readback cannot bind the replacement", async () => {
+  const menu = fixture();
+  let reset = false;
+  menu.sdk.getSessionEntryAsync = async () => reset ? { sessionId: "one", lifecycleRevision: "two" } : undefined;
+  menu.sdk.recordSessionMetaFromInbound = async () => {
+    reset = true;
+    return { sessionId: "one", lifecycleRevision: "one" };
+  };
+  assert.equal(await menu.open("model"), false);
+  assert.equal(reset, true);
+  assert.deepEqual(menu.posts, []);
 });

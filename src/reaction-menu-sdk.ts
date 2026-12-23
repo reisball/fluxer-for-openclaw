@@ -1,3 +1,4 @@
+import { channel, targetPrefix } from "./identity.ts";
 import type { ReactionEngine } from "./reaction-engine.ts";
 import {
   createLogger, dispatchFluxerMenuSelection, readFluxerCommandSession, recheckFluxerMenu, resolveAccount, textChunkLimit,
@@ -73,6 +74,33 @@ export function createFluxerReactionMenus(ctx: any, transport: Transport, log: R
     return { ...ctx, cfg, account };
   }
 
+  // Only an admitted opening command may initialize a channel. A click on a
+  // stale menu must never recreate its session. Let Core own session identity
+  // and merge metadata if another inbound turn won the race.
+  async function openChannelSession(active: NonNullable<Awaited<ReturnType<typeof currentContext>>>, request: FluxerMenuRequest) {
+    const { message, route, assertAuthorizedCurrent } = request;
+    if (!route.sessionKey || message.scope === "direct" || message.thread || transport.signal.aborted) return;
+    const { recordSessionMetaFromInbound, resolveStorePath } = await import("openclaw/plugin-sdk/session-store-runtime");
+    const address = targetPrefix + message.channelId;
+    const assertCommitAllowed = () => {
+      transport.signal.throwIfAborted();
+      assertAuthorizedCurrent();
+    };
+    assertCommitAllowed();
+    const recorded = await recordSessionMetaFromInbound({
+      storePath: resolveStorePath(active.cfg.session?.store, { agentId: route.agentId }),
+      sessionKey: route.sessionKey, createIfMissing: true, assertCommitAllowed,
+      ctx: {
+        Provider: channel, Surface: channel, OriginatingChannel: channel, AccountId: active.account.accountId,
+        ChatType: "channel", From: address, To: address, OriginatingTo: address,
+        SenderId: request.commandSenderId, NativeChannelId: message.channelId, GroupSpace: message.guildId,
+      },
+    });
+    if (!recorded?.sessionId || transport.signal.aborted) return;
+    const entry = await readFluxerCommandSession(active, route);
+    if (entry?.sessionId === recorded.sessionId && entry.lifecycleRevision === recorded.lifecycleRevision) return entry;
+  }
+
   async function authorizedTarget(source: MenuSource, stage: MenuStage, interaction: Interaction) {
     const active = await currentContext();
     if (!active || transport.signal.aborted) return;
@@ -84,7 +112,8 @@ export function createFluxerReactionMenus(ctx: any, transport: Transport, log: R
     }
     if (!prepared) return;
     const { route, assertAuthorizedCurrent } = prepared;
-    const entry = await readFluxerCommandSession(active, route);
+    let entry = await readFluxerCommandSession(active, route);
+    if (entry === undefined && "opening" in interaction) entry = await openChannelSession(active, interaction.opening);
     if (!entry?.sessionId || transport.signal.aborted) return;
     const owner = {
       scope: prepared.message.scope,
