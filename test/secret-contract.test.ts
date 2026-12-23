@@ -371,7 +371,7 @@ test("native progress settings agree with the SDK and nested streaming and statu
   const streaming = { mode: "block", preview, progress, toolProgressMessages: false };
   const statusCard = { minimal: true, showPlan: false, showSubagentCount: false, showModel: true,
     showClock: false, replyToMessage: true, showRecap: false, showToolStatusIcons: true, showPatchSummary: true,
-    status: { mode: "list", maxLines: 10, icon: "👩🏽‍💻", timestamp: "elapsed" },
+    status: { mode: "list", maxLines: 10, currentMaxChars: 400, historyMaxChars: 60, icon: "👩🏽‍💻", timestamp: "elapsed" },
     summary: { enabled: false, placement: "append" } };
   assert.ok(accepts(allScopes({ streaming, statusCard })));
   assert.ok(accepts({ behavior: { streaming: { mode: "off" }, statusCard: { summary: {} } } }));
@@ -391,6 +391,7 @@ test("native progress settings agree with the SDK and nested streaming and statu
   ];
   const invalidCard = [
     ...[false, { unknown: true }, { mode: "progress" }, { timestamp: true }, { timestamp: "always" },
+      { currentMaxChars: 0 }, { historyMaxChars: 1.5 }, { historyMaxChars: "120" },
       { maxLines: 0 }, { maxLines: 11 }, { maxLines: 1.5 }, { maxLines: "3" },
       { icon: true }, { icon: "" }, { icon: " " }, { icon: "text" }, { icon: "💬💬" }].map(status => ({ status })),
     { minimal: "false" }, { showPlan: "false" }, { showSubagentCount: 1 },

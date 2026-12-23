@@ -204,15 +204,18 @@ Summaries and recaps require a confirmed final reply in `progress`, `block` or `
 
 ## Rolling status list
 
-Leave `behavior.statusCard.status.mode` unset or choose `headline` for the existing SDK layout, including interleaved comments when enabled. Choose `list` to keep the title in place and show recent notes above the tools and checklist:
+Leave `behavior.statusCard.status.mode` unset or choose `headline` for the existing SDK layout, including interleaved comments when enabled. Choose `list` to keep the title in place and pin one current note below the title. Earlier notes appear alongside tool activity, newest first. A check on a note means it has been superseded, not that a tool succeeded. The checklist keeps its original order.
 
 ```json
 {
   "behavior": {
-    "streaming": { "mode": "progress", "progress": { "toolProgress": true, "commentary": true } },
+    "streaming": { "mode": "progress", "progress": { "toolProgress": true, "commentary": true, "maxLineChars": 120 } },
     "statusCard": {
       "showClock": true,
-      "status": { "mode": "list", "maxLines": 3, "icon": "💬", "timestamp": "elapsed" }
+      "status": {
+        "mode": "list", "maxLines": 3, "icon": "💬", "timestamp": "elapsed",
+        "currentMaxChars": 300, "historyMaxChars": 120
+      }
     }
   }
 }
@@ -221,13 +224,15 @@ Leave `behavior.statusCard.status.mode` unset or choose `headline` for the exist
 ```text
 ⏳ 00:42 · Working
 
-💬 00:04 · Checking the configuration.
 💬 00:38 · Running the tests.
 
 🛠️ Exec: running
+💬 ✅ 00:04 · Checking the configuration.
+📖 Read
 ```
 
 - `streaming.progress.label` and `labels` still select the native title. With `label: false`, an enabled clock stays on its own line. List timestamps work even without the clock.
-- `status.maxLines` is 1–10 (default 3), separate from `streaming.progress.maxLines`. Older notes give way to newer notes and to native details at the message limit. Each note uses the SDK's configured character limit for its text.
+- `status.maxLines` is 1–10 (default 3), separate from `streaming.progress.maxLines`. It counts the current note, so 1 hides past notes. Older notes give way to newer notes and to native details at the message limit.
+- `status.currentMaxChars` and `status.historyMaxChars` limit the text of the current and earlier notes respectively (positive integers). With no lengths set, the current note gets 300 characters, earlier notes 120 and tools 120. An explicit `streaming.progress.maxLineChars` still applies to all three unless overridden for notes. To change only the tool limit, set both note limits as in the example.
 - `status.icon` accepts an emoji (default 💬) or `false`. Set `status.timestamp` to `off` (default), `elapsed` since the draft started or `time` for the gateway's local 24-hour time.
 - Completed assistant notes go to the list instead of the headline or tool rows. Plan explanations and enabled narration update their own entries. This option does not enable narration. The list survives a successful card handoff, not a new queued turn. Minimal mode and disabled activity previews take precedence; answer text replaces the list in partial and block modes.
