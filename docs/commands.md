@@ -80,7 +80,7 @@ Set `behavior.reactionMenus.enabled` to `false` on the Fluxer account to turn of
 
 Each field inherits independently across [behavior scopes](behavior.md#behavior-precedence). The `model`, `think`, `reasoning` and `verbose` switches under `reactionMenus.commands` default to `true` and take effect only when `enabled` is `true`. For menus only in DMs, set `behavior.reactionMenus.enabled` to `false` on the account and `dm.behavior.reactionMenus.enabled` to `true`.
 
-1. Send `/model`, `/think`, `/reasoning` or `/verbose` without arguments.
+1. Send `/model`, `/think`, `/reasoning` or `/verbose` without arguments. In a new community text channel, this can be your first message. OpenClaw creates the session without calling a model, so you can pick one before your first chat message.
 2. Click or tap a number reaction under the menu to choose an item. The bot adds the numbers shown on each page, including the model list after you choose a provider. Use 1️⃣–8️⃣ for choices, 9️⃣ for the previous page and 🔟 for the next when shown.
 3. Each menu message accepts one selection from the requester. Each new page or submenu starts its own timer. Set `timeoutSeconds` from 1 to 3600 seconds. The default is 120.
 
@@ -90,7 +90,7 @@ Menus and [approval requests](approvals.md#respond-to-a-request) share reaction 
 
 Fluxer checks access and session state again on selection. In a DM, the requester still needs [DM access](direct-messages.md#incoming-dms) and command permission. A reaction never starts pairing.
 
-Available choices depend on OpenClaw and the selected model. A new session, locked model, missing catalog or unknown thinking levels can lead to a text response. Reopen the menu after a catalog change, configuration reload or reset. A reset during selection can apply the change to the new session.
+Available choices depend on OpenClaw and the selected model. A DM without a session, a locked model, a missing catalog or unknown thinking levels can lead to a text response. Reopen the menu after a catalog change, configuration reload or reset. A reset during selection can apply the change to the new session.
 
 ## Command reply links
 

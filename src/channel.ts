@@ -64,6 +64,7 @@ export type FluxerMenuRequest = {
   replyToMode?: MenuReply["mode"];
   timeoutSeconds: number;
   name: FluxerMenuCommand;
+  commandSenderId: string;
   message: FluxerMessage;
   route: CommandRoute;
   assertAuthorizedCurrent: () => void;
@@ -1224,7 +1225,8 @@ async function dispatchPreparedInbound(
       const menus = trigger.behavior?.fluxer?.reactionMenus ?? {};
       if (!message.thread && menus.enabled !== false && candidate.name !== "status" && candidate.name !== "approve" &&
           !candidate.hasArgs && menus[candidate.name] !== false && await commands?.onMenu?.({
-            name: candidate.name, message, route, assertAuthorizedCurrent, timeoutSeconds: menus.timeoutSeconds ?? 120,
+            name: candidate.name, commandSenderId: sender.id, message, route, assertAuthorizedCurrent,
+            timeoutSeconds: menus.timeoutSeconds ?? 120,
             replyToMode: trigger.behavior?.replyToMode ?? account.replyToMode,
           })) return;
     }
