@@ -8,6 +8,7 @@
 
 ### Changed
 
+- **[Working cards](docs/live-status-cards.md#rolling-status-list):** List mode pins the current note above a newest-first history of tools and checked notes. Current and past notes have separate configurable text limits (300 and 120 by default). Explicit shared limits still apply unless overridden ([#411](https://github.com/reisball/fluxer-for-openclaw/issues/411)).
 - **[Message search](docs/messaging.md#search-messages):** Agent hints now distinguish text search, recent history, individual messages and poll results, explain pagination and treat indexing as pending rather than an empty result ([#405](https://github.com/reisball/fluxer-for-openclaw/issues/405)).
 
 ## 0.5.6 — 2026-12-22

@@ -364,8 +364,8 @@ for (const mode of ["headline", "list"] as const) {
     assert.ok(text().startsWith(before), text());
     const tools = text().slice(before.length).split("\n");
     assert.equal(tools.length, 5);
-    assert.match(tools[0], /Read/);
-    assert.match(tools[4], /Exec ×3/);
+    assert.match(tools[0], mode === "list" ? /Exec ×3/ : /Read/);
+    assert.match(tools[4], mode === "list" ? /Read/ : /Exec ×3/);
     await update([...threeSteps]);
     assert.match(text(), /^00:01 · Checking\n\n(?:💬 )?Progress note\n\n/);
     assert.ok(text().endsWith(tools.join("\n") + "\n\n✅ Inspect\n🔄 Verify\n⬜ Report"), text());
@@ -400,14 +400,16 @@ for (const mode of ["headline", "list"] as const) {
     fiveGroups(c);
     c.options.onPlanUpdate({ source: "openclaw", phase: "update", steps: [...threeSteps], explanation: "1/3 complete" });
     await setImmediate();
-    assert.match(text(), /^00:00 · Checking\n\n📖 Read/);
-    assert.ok(text().endsWith("Exec ×3\n\n📋 Plan · 1/3\n✅ Inspect\n🔄 Verify\n⬜ Report"), text());
+    assert.match(text(), mode === "list" ? /^00:00 · Checking\n\n🛠️ Exec ×3/ : /^00:00 · Checking\n\n📖 Read/);
+    const lastTool = mode === "list" ? "📖 Read" : "Exec ×3";
+    assert.ok(text().endsWith(lastTool + "\n\n📋 Plan · 1/3\n✅ Inspect\n🔄 Verify\n⬜ Report"), text());
     assert.doesNotMatch(text(), /1\/3 complete/);
     tick(1300);
     c.options.onItemEvent({ kind: "preamble", itemId: "note", phase: "end", progressText: "2/4 files checked" });
     c.options.onPlanUpdate({ source: "openclaw", phase: "update", steps: [...threeSteps.slice(1)], explanation: "0/2 complete" });
     await setImmediate();
-    assert.match(text(), /2\/4 files checked[\s\S]+Exec ×3\n\n📋 Plan · 0\/2\n🔄 Verify/);
+    assert.match(text(), /2\/4 files checked/);
+    assert.ok(text().includes(lastTool + "\n\n📋 Plan · 0/2\n🔄 Verify"), text());
     assert.doesNotMatch(text(), /1\/3|0\/2 complete/);
     tick(1300);
     c.options.onPlanUpdate({ source: "openclaw", phase: "update", steps: [{ step: "Report", status: "completed" }], explanation: "1/1 complete" });
@@ -1152,6 +1154,78 @@ test("minimal uses only the latest public preamble, without model, clock, plan o
   assert.deepEqual(card.operations.map(o => o.method), ["POST", "PATCH", "DELETE"]);
 });
 
+test("list pins one note and merges earlier notes with grouped activity in reverse event order", async t => {
+  const tick = mockClock(t);
+  const c = fixture({ behavior: {
+    streaming: { mode: "progress", progress: { toolProgress: true } },
+    fluxer: { status: { mode: "list" }, toolStatusIcons: true },
+  } });
+  c.start();
+  const note = (itemId: string, progressText: string, hideFromChannelProgress = false) =>
+    c.options.onItemEvent({ kind: "preamble", itemId, progressText, phase: "end", hideFromChannelProgress });
+  note("first", "Inspect");
+  c.tool("read", "running");
+  note("second", "Testing");
+  c.tool("a", "completed", { name: "exec" });
+  c.tool("b", "completed", { name: "exec" });
+  note("third", "Report");
+  await setImmediate();
+  assert.equal(c.operations.at(-1)?.text,
+    "Working\n\n💬 Report\n\n🛠️ ✅ Exec ×2\n💬 ✅ Testing\n📖 ⏳ Read\n💬 ✅ Inspect");
+  tick(1500);
+  c.tool("read", "failed");
+  note("third", "", true);
+  await setImmediate();
+  assert.equal(c.operations.at(-1)?.text, "Working\n\n💬 Testing\n\n📖 ❌ Read\n🛠️ ✅ Exec ×2\n💬 ✅ Inspect");
+  await c.close();
+});
+
+test("list clips the original note separately for current and past display, independently of tools", async t => {
+  const tick = mockClock(t);
+  for (const [currentMaxChars, historyMaxChars, maxLineChars] of [
+    [undefined, undefined, undefined], [undefined, undefined, 60], [45, 80, 50], [360, 12, 81],
+  ]) {
+    const c = fixture({ behavior: {
+      streaming: { mode: "progress", progress: { toolProgress: true, maxLineChars } },
+      fluxer: { status: { mode: "list", currentMaxChars, historyMaxChars } },
+    } });
+    c.start();
+    const send = (itemId: string) => c.options.onItemEvent({
+      kind: "preamble", phase: "end", itemId, progressText: itemId.repeat(500),
+    });
+    send("A");
+    c.tool("web_fetch", "running", { phase: "update", progressText: "z".repeat(500) });
+    send("B");
+    tick(1500);
+    await setImmediate();
+    const [title, current, history] = c.operations.at(-1)!.text!.split("\n\n");
+    assert.equal(title, "Working");
+    assert.equal(current, "💬 " + "B".repeat((currentMaxChars ?? maxLineChars ?? 300) - 1) + "…");
+    const [tool, past] = history.split("\n");
+    assert.equal(Array.from(tool).length, maxLineChars ?? 120);
+    assert.equal(past, "💬 ✅ " + "A".repeat((historyMaxChars ?? maxLineChars ?? 120) - 1) + "…");
+    await c.close();
+  }
+});
+
+test("list uses the current note budget for plan and narration instead of the native headline cap", async t => {
+  const tick = mockClock(t);
+  const c = fixture({ behavior: {
+    streaming: { mode: "progress", progress: { narration: true } },
+    fluxer: { status: { mode: "list" } },
+  } });
+  c.start();
+  const long = "x".repeat(290);
+  c.options.onPlanUpdate({ steps: [], explanation: "*ok* " + long, explanationFormat: "plain" });
+  await setImmediate();
+  assert.equal(c.operations.at(-1)?.text, "Working\n\n💬 \\*ok\\* " + long);
+  tick(1500);
+  c.options.onNarrationUpdate!({ text: long });
+  await setImmediate();
+  assert.ok(c.operations.at(-1)?.text?.startsWith("Working\n\n💬 " + long + "\n\n💬 ✅ \\*ok\\* "));
+  await c.close();
+});
+
 test("list uses the native title independently of the clock and native tool budget", async t => {
   const tick = mockClock(t);
   for (const [label, heading] of [
@@ -1175,8 +1249,8 @@ test("list uses the native title independently of the clock and native tool budg
     tick(1250);
     await setImmediate();
     const text = card.operations.at(-1)!.text!;
-    assert.ok(text.startsWith(heading + "\n\n💬 00:02 · Note 2\n💬 00:03 · Note 3\n💬 00:04 · Note 4\n\n"), text);
-    assert.match(text, /Read.*\n.*Exec/);
+    assert.ok(text.startsWith(heading + "\n\n💬 00:04 · Note 4\n\n"), text);
+    assert.match(text, /Exec.*\n.*Read.*\n💬 ✅ 00:03 · Note 3\n💬 ✅ 00:02 · Note 2$/);
     assert.equal(card.operations.filter(o => o.method === "POST").length, 1);
     await card.close();
   }
@@ -1200,7 +1274,7 @@ test("list applies SDK visibility, edits and withdrawals even with no title or c
   note("d", "Revised\ntext");
   note("e", "Two");
   await setImmediate();
-  assert.equal(card.operations[0].text, "Revised text\nTwo");
+  assert.equal(card.operations[0].text, "Two\n\n✅ Revised text");
   tick(1300);
   note("d", "secret", { hideFromChannelProgress: true });
   await setImmediate();
@@ -1223,8 +1297,9 @@ test("list preserves native plans and approvals; narration and history are scope
   o.onApprovalEvent({ phase: "requested", approvalId: "a" });
   await setImmediate();
   const text = card.operations.at(-1)!.text!;
-  assert.ok(text.startsWith("Working\n\n💡 " + stamp + " · Planning\n💡 " + stamp + " · Narration\n\n"), text);
-  assert.match(text, /Approval[\s\S]*Build/);
+  assert.ok(text.startsWith("Working\n\n💡 " + stamp + " · Narration\n\n"), text);
+  assert.ok(text.includes("💡 ✅ " + stamp + " · Planning\n\n🔄 Build"), text);
+  assert.match(text, /Approval[^\n]*\n💡 ✅/);
   tick(1300);
   o.onNarrationUpdate!({ text: "" });
   await setImmediate();
@@ -1312,8 +1387,8 @@ test("changed narration moves to the newest position before list eviction", asyn
   const next = card.operations.at(-1)?.text;
   await card.close();
   assert.deepEqual([updated, next], [
-    "Working\n\n💬 00:02 · Checking config\n💬 00:04 · Running tests",
-    "Working\n\n💬 00:04 · Running tests\n💬 00:06 · Next note",
+    "Working\n\n💬 00:04 · Running tests\n\n💬 ✅ 00:02 · Checking config",
+    "Working\n\n💬 00:06 · Next note\n\n💬 ✅ 00:04 · Running tests",
   ]);
 });
 
@@ -1357,7 +1432,7 @@ test("edited preambles survive SDK rollover and can still be withdrawn", async t
   await note("p2", "Two");
   await note("p1", "One revised");
   await note("p3", "Three");
-  assert.equal(card.operations.at(-1)?.text, "Working\n\n💬 00:04 · One revised\n💬 00:06 · Three");
+  assert.equal(card.operations.at(-1)?.text, "Working\n\n💬 00:06 · Three\n\n💬 ✅ 00:04 · One revised");
   await note("p1", "", true);
   assert.equal(card.operations.at(-1)?.text, "Working\n\n💬 00:06 · Three");
   await card.close();
@@ -1409,7 +1484,7 @@ for (const mode of ["headline", "list"] as const) {
     const first = card.operations[0].text!;
     assert.match(first, mode === "headline"
       ? /^Narrator\n\n📖 Read: running\n💬 Assistant$/
-      : /^Working\n\n💬 Assistant\n💬 Narrator\n\n📖 Read: running$/);
+      : /^Working\n\n💬 Narrator\n\n💬 ✅ Assistant\n📖 Read: running$/);
     tick(1300);
     card.options.onNarrationUpdate!({ text: "" });
     await setImmediate();

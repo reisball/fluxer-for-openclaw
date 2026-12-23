@@ -151,12 +151,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
 
   function renderBody(text: string, budget: number) {
     if (!list) return withClock(text);
-    const heading = withClock(list.title).trimEnd();
-    const rows = list.lines();
-    // Drop oldest notes first rather than displacing native details.
-    const render = () => [heading, rows.join("\n"), text].filter(Boolean).join("\n\n");
-    while (rows.length && (text || rows.length > 1) && render().length > budget) rows.shift();
-    return render();
+    return list.render(withClock(list.title).trimEnd(), text, budget);
   }
 
   // Several notes can change while the native body stays the same. Only
@@ -184,6 +179,10 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
 
   function compose(initialSnapshot?: ChannelProgressDraftCompositorSnapshot) {
     const entry = { streaming: { mode: "progress" as const, progress: list ? { ...progress, label: false as const } : progress } };
+    function activityRows(text: string, lines: ChannelProgressDraftCompositorSnapshot["lines"]) {
+      list?.observe(text, lines);
+      return params.toolStatusIcons ? withToolStatusIcons(sdk, progress, text, lines) : text;
+    }
     function formatSections(snapshot: ChannelProgressDraftCompositorSnapshot) {
       // Render a read-only snapshot with the SDK's streaming priorities. The
       // generic text formatter moves failed tool items behind newer calls.
@@ -192,7 +191,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
         entry, mode: "progress", active: false, seed: target,
         initialSnapshot: hasPlan ? { lines: snapshot.lines, diffStat: snapshot.diffStat } : snapshot,
       }).getText();
-      const tools = params.toolStatusIcons ? withToolStatusIcons(sdk, progress, activity, snapshot.lines) : activity;
+      const tools = activityRows(activity, snapshot.lines);
       if (!snapshot.plan?.length) return tools;
 
       const heading = sdk.formatChannelProgressDraftText({
@@ -209,7 +208,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     return sdk.createChannelProgressDraftCompositor({
       entry,
       rendersRollingLinesNatively: independentPlan,
-      updateOnLineChange: independentPlan || params.toolStatusIcons,
+      updateOnLineChange: !!list || independentPlan || params.toolStatusIcons,
       ...(params.toolStatusIcons && {
         // Missing outcomes must not join an SDK run inferred to be completed.
         buildProgressEventLine: (input, options) => sdk.buildChannelProgressDraftLineForEntry(entry,
@@ -229,7 +228,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
           publish(formatSections(snapshot));
           return;
         }
-        const body = params.toolStatusIcons && update?.lines ? withToolStatusIcons(sdk, progress, text, update.lines) : text;
+        const body = activityRows(text, update?.lines ?? []);
         publish(snapshot?.plan?.length ? separatePlan(body) : body);
       },
       deleteCurrent: clearActivity,
@@ -238,6 +237,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
 
   async function clearActivity() {
     if (answering) return;
+    list?.observe("", []);
     if (delegation || list?.size) return publish("");
     revision++;
     latest = "";

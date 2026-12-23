@@ -1,9 +1,10 @@
-import type { ChannelStreamingProgressConfig } from "openclaw/plugin-sdk/channel-outbound";
+import type { ChannelProgressDraftCompositorSnapshot, ChannelStreamingProgressConfig } from "openclaw/plugin-sdk/channel-outbound";
 import type { Behavior } from "./behavior.ts";
 import type { ProgressSdk } from "./progress-draft.ts";
 import { clipLiteral, formatElapsed } from "./status-summary.ts";
 
 export type StatusOptions = NonNullable<Behavior["fluxer"]>["status"];
+type Lines = ChannelProgressDraftCompositorSnapshot["lines"];
 type Item = Parameters<ReturnType<ProgressSdk["createChannelProgressDraftCompositor"]>["pushItemEvent"]>[0];
 
 // One list per editable draft. The SDK owns preamble completion, directive
@@ -13,34 +14,87 @@ export function createStatusList(sdk: ProgressSdk, options: NonNullable<StatusOp
   const { maxLines = 3, icon = "💬", timestamp = "off" } = options;
   const entry = { streaming: { mode: "progress" as const, progress } };
   const title = sdk.formatChannelProgressDraftText({ entry, seed, lines: [] });
-  const limit = sdk.resolveChannelProgressDraftMaxLineChars(entry);
+  const currentLimit = options.currentMaxChars ?? progress.maxLineChars ?? 300;
+  const historyLimit = options.historyMaxChars ?? sdk.resolveChannelProgressDraftMaxLineChars(entry);
+  const activityEntry = { streaming: { mode: "progress" as const, progress: { ...progress, label: false as const, labels: [] } } };
   const notesEntry = { streaming: { mode: "progress" as const,
     progress: { ...progress, label: false as const, commentary: true, maxLines } } };
   const notes = sdk.createChannelProgressDraftCompositor({
     entry: notesEntry, mode: "progress", active: true, seed, preparedItems: true,
     commentaryItalics: false, commentaryLinePrefix: "", update: () => {},
   });
-  const rows = new Map<string, { text: string; line: string }>();
+  // One monotonic order per draft, independent of clock resolution and edit throttling.
+  let sequence = 0;
+  const rows = new Map<string, { text: string; stamp: string; order: number }>();
+  let activity = new Map<string, { text: string; order: number }>();
+  let visible: number[] = [];
+
+  // Use only the SDK-selected rows, not every candidate in the snapshot. Match
+  // before tool badges are added; a shared checklist can hide older candidates.
+  function observe(text: string, lines: Lines) {
+    const next = new Map<string, { text: string; order: number }>();
+    const orders = new Map<string, number[]>();
+    for (const line of lines) {
+      const row = sdk.formatChannelProgressDraftText({ entry: activityEntry, lines: [line] });
+      const key = typeof line === "string" ? line : line.id ?? row;
+      const previous = activity.get(key);
+      const order = previous?.text === row ? previous.order : ++sequence;
+      next.set(key, { text: row, order });
+      const matches = orders.get(row) ?? [];
+      matches.push(order);
+      orders.set(row, matches);
+    }
+    activity = next;
+    visible = [];
+    // When identical rows compete for space, the SDK keeps the tail.
+    const shown = text.split("\n");
+    const count = shown.findIndex(row => !orders.has(row));
+    for (const row of shown.slice(0, count < 0 ? shown.length : count).reverse()) {
+      const order = orders.get(row)?.pop();
+      if (order !== undefined) visible.push(order);
+    }
+    visible.reverse();
+  }
+
+  function render(heading: string, text: string, budget: number) {
+    const retained = [...rows.values()];
+    const lines = text.split("\n");
+    const tools = visible.map(order => ({ order, line: lines.shift()! }));
+    const rest = lines.join("\n").trimStart();
+    const format = (note: typeof retained[number], current: boolean) =>
+      (icon ? icon + " " : "") + (current ? "" : "✅ ") + note.stamp +
+      clipLiteral(note.text, current ? currentLimit : historyLimit);
+    const layout = () => {
+      const current = retained.at(-1);
+      const history = retained.slice(0, -1).map(note => ({ order: note.order, line: format(note, false) }));
+      const body = [...tools, ...history].sort((a, b) => b.order - a.order).map(row => row.line).join("\n");
+      return [heading, current && format(current, true), body, rest].filter(Boolean).join("\n\n");
+    };
+    // Preserve native activity, approvals and checklist before optional notes.
+    while (retained.length && (text || retained.length > 1) && layout().length > budget) retained.shift();
+    return layout();
+  }
+
   function put(id: string, value?: string) {
     const text = value?.replace(/\s+/gu, " ").trim();
     if (!text) return rows.delete(id);
     if (rows.get(id)?.text === text) return;
     const time = timestamp === "elapsed" ? formatElapsed(performance.now() - startedAt) :
       timestamp === "time" ? new Date().toTimeString().slice(0, 5) : "";
-    const line = (icon ? icon + " " : "") + (time ? time + " · " : "") + clipLiteral(text, limit);
+    const stamp = time ? time + " · " : "";
     rows.delete(id); // Reinsert changed notes in timestamp order; Map.set alone keeps the old position.
-    rows.set(id, { text, line });
+    rows.set(id, { text, stamp, order: ++sequence });
     if (rows.size > maxLines) rows.delete(rows.keys().next().value!);
   }
   function status(id: string, text?: string, format?: "plain" | "markdown") {
-    put(id, text && sdk.formatChannelProgressDraftText({
-      entry: notesEntry, lines: [], narration: text, narrationFormat: format === "plain" ? format : undefined,
-    }));
+    // The SDK headline formatter clips narration at 280 before we can apply
+    // either list budget. Escape plain Markdown punctuation without that cap.
+    put(id, format === "plain" ? text?.replace(/[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/g, "\\$&") : text);
   }
   return {
     title,
     get size() { return rows.size; },
-    lines: () => Array.from(rows.values(), row => row.line),
+    observe, render,
     status,
     async preamble(item: Item) {
       const before = notes.getSnapshot().lines;

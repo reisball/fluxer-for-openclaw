@@ -177,6 +177,8 @@
                     "properties": {
                       "mode": { "type": "string", "enum": ["headline","list"] },
                       "maxLines": { "type": "integer", "minimum": 1, "maximum": 10 },
+                      "currentMaxChars": { "type": "integer", "minimum": 1 },
+                      "historyMaxChars": { "type": "integer", "minimum": 1 },
                       "icon": {
                         "anyOf": [{"type":"string","pattern":"^(?:\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?(?:\\u200D\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?)*|\\p{Regional_Indicator}{2}|[0-9#*]\\uFE0F?\\u20E3|\\u{1F3F4}[\\u{E0061}-\\u{E007A}]+\\u{E007F})$"},{"const":false}]
                       },
@@ -374,6 +376,8 @@
                         "properties": {
                           "mode": { "type": "string", "enum": ["headline","list"] },
                           "maxLines": { "type": "integer", "minimum": 1, "maximum": 10 },
+                          "currentMaxChars": { "type": "integer", "minimum": 1 },
+                          "historyMaxChars": { "type": "integer", "minimum": 1 },
                           "icon": {
                             "anyOf": [{"type":"string","pattern":"^(?:\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?(?:\\u200D\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?)*|\\p{Regional_Indicator}{2}|[0-9#*]\\uFE0F?\\u20E3|\\u{1F3F4}[\\u{E0061}-\\u{E007A}]+\\u{E007F})$"},{"const":false}]
                           },
@@ -660,6 +664,8 @@
                               "properties": {
                                 "mode": { "type": "string", "enum": ["headline","list"] },
                                 "maxLines": { "type": "integer", "minimum": 1, "maximum": 10 },
+                                "currentMaxChars": { "type": "integer", "minimum": 1 },
+                                "historyMaxChars": { "type": "integer", "minimum": 1 },
                                 "icon": {
                                   "anyOf": [{"type":"string","pattern":"^(?:\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?(?:\\u200D\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?)*|\\p{Regional_Indicator}{2}|[0-9#*]\\uFE0F?\\u20E3|\\u{1F3F4}[\\u{E0061}-\\u{E007A}]+\\u{E007F})$"},{"const":false}]
                                 },
@@ -966,6 +972,8 @@
                           "properties": {
                             "mode": { "type": "string", "enum": ["headline","list"] },
                             "maxLines": { "type": "integer", "minimum": 1, "maximum": 10 },
+                            "currentMaxChars": { "type": "integer", "minimum": 1 },
+                            "historyMaxChars": { "type": "integer", "minimum": 1 },
                             "icon": {
                               "anyOf": [{"type":"string","pattern":"^(?:\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?(?:\\u200D\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?)*|\\p{Regional_Indicator}{2}|[0-9#*]\\uFE0F?\\u20E3|\\u{1F3F4}[\\u{E0061}-\\u{E007A}]+\\u{E007F})$"},{"const":false}]
                             },
@@ -1168,6 +1176,8 @@
                                   "properties": {
                                     "mode": { "type": "string", "enum": ["headline","list"] },
                                     "maxLines": { "type": "integer", "minimum": 1, "maximum": 10 },
+                                    "currentMaxChars": { "type": "integer", "minimum": 1 },
+                                    "historyMaxChars": { "type": "integer", "minimum": 1 },
                                     "icon": {
                                       "anyOf": [{"type":"string","pattern":"^(?:\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?(?:\\u200D\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?)*|\\p{Regional_Indicator}{2}|[0-9#*]\\uFE0F?\\u20E3|\\u{1F3F4}[\\u{E0061}-\\u{E007A}]+\\u{E007F})$"},{"const":false}]
                                     },
@@ -1460,6 +1470,8 @@
                                 "properties": {
                                   "mode": { "type": "string", "enum": ["headline","list"] },
                                   "maxLines": { "type": "integer", "minimum": 1, "maximum": 10 },
+                                  "currentMaxChars": { "type": "integer", "minimum": 1 },
+                                  "historyMaxChars": { "type": "integer", "minimum": 1 },
                                   "icon": {
                                     "anyOf": [{"type":"string","pattern":"^(?:\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?(?:\\u200D\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?)*|\\p{Regional_Indicator}{2}|[0-9#*]\\uFE0F?\\u20E3|\\u{1F3F4}[\\u{E0061}-\\u{E007A}]+\\u{E007F})$"},{"const":false}]
                                   },
@@ -1662,6 +1674,8 @@
                                         "properties": {
                                           "mode": { "type": "string", "enum": ["headline","list"] },
                                           "maxLines": { "type": "integer", "minimum": 1, "maximum": 10 },
+                                          "currentMaxChars": { "type": "integer", "minimum": 1 },
+                                          "historyMaxChars": { "type": "integer", "minimum": 1 },
                                           "icon": {
                                             "anyOf": [{"type":"string","pattern":"^(?:\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?(?:\\u200D\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?)*|\\p{Regional_Indicator}{2}|[0-9#*]\\uFE0F?\\u20E3|\\u{1F3F4}[\\u{E0061}-\\u{E007A}]+\\u{E007F})$"},{"const":false}]
                                           },
@@ -1862,6 +1876,8 @@
                                         "properties": {
                                           "mode": { "type": "string", "enum": ["headline","list"] },
                                           "maxLines": { "type": "integer", "minimum": 1, "maximum": 10 },
+                                          "currentMaxChars": { "type": "integer", "minimum": 1 },
+                                          "historyMaxChars": { "type": "integer", "minimum": 1 },
                                           "icon": {
                                             "anyOf": [{"type":"string","pattern":"^(?:\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?(?:\\u200D\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?)*|\\p{Regional_Indicator}{2}|[0-9#*]\\uFE0F?\\u20E3|\\u{1F3F4}[\\u{E0061}-\\u{E007A}]+\\u{E007F})$"},{"const":false}]
                                           },
@@ -2062,6 +2078,8 @@
                                         "properties": {
                                           "mode": { "type": "string", "enum": ["headline","list"] },
                                           "maxLines": { "type": "integer", "minimum": 1, "maximum": 10 },
+                                          "currentMaxChars": { "type": "integer", "minimum": 1 },
+                                          "historyMaxChars": { "type": "integer", "minimum": 1 },
                                           "icon": {
                                             "anyOf": [{"type":"string","pattern":"^(?:\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?(?:\\u200D\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?)*|\\p{Regional_Indicator}{2}|[0-9#*]\\uFE0F?\\u20E3|\\u{1F3F4}[\\u{E0061}-\\u{E007A}]+\\u{E007F})$"},{"const":false}]
                                           },
@@ -2268,6 +2286,8 @@
                                       "properties": {
                                         "mode": { "type": "string", "enum": ["headline","list"] },
                                         "maxLines": { "type": "integer", "minimum": 1, "maximum": 10 },
+                                        "currentMaxChars": { "type": "integer", "minimum": 1 },
+                                        "historyMaxChars": { "type": "integer", "minimum": 1 },
                                         "icon": {
                                           "anyOf": [{"type":"string","pattern":"^(?:\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?(?:\\u200D\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?)*|\\p{Regional_Indicator}{2}|[0-9#*]\\uFE0F?\\u20E3|\\u{1F3F4}[\\u{E0061}-\\u{E007A}]+\\u{E007F})$"},{"const":false}]
                                         },
@@ -2473,6 +2493,8 @@
                                       "properties": {
                                         "mode": { "type": "string", "enum": ["headline","list"] },
                                         "maxLines": { "type": "integer", "minimum": 1, "maximum": 10 },
+                                        "currentMaxChars": { "type": "integer", "minimum": 1 },
+                                        "historyMaxChars": { "type": "integer", "minimum": 1 },
                                         "icon": {
                                           "anyOf": [{"type":"string","pattern":"^(?:\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?(?:\\u200D\\p{Extended_Pictographic}\\uFE0F?\\p{Emoji_Modifier}?)*|\\p{Regional_Indicator}{2}|[0-9#*]\\uFE0F?\\u20E3|\\u{1F3F4}[\\u{E0061}-\\u{E007A}]+\\u{E007F})$"},{"const":false}]
                                         },
@@ -2683,8 +2705,10 @@
         "behavior.reactionMenus.timeoutSeconds": { "label": "Reaction menu timeout", "help": "Allow 1–3600 seconds to select an option (default 120)." },
         "behavior.statusCard.showModel": { "label": "Show selected model", "help": "Include the short model name on the live card (off by default)." },
         "behavior.streaming.toolProgressMessages": { "label": "Separate tool messages", "help": "Allow separate tool messages. By default these are suppressed while a card is enabled." },
-        "behavior.statusCard.status.mode": { "label": "Status layout", "help": "Keep the native headline (default) or show a rolling list above tools and plan steps." },
+        "behavior.statusCard.status.mode": { "label": "Status layout", "help": "Keep the native headline (default) or pin the latest note above a newest-first history of activity and checked notes." },
         "behavior.statusCard.status.maxLines": { "label": "Status list length", "help": "Show 1–10 recent notes (default 3) independently of the tool row limit." },
+        "behavior.statusCard.status.currentMaxChars": { "label": "Current note length", "help": "Maximum characters in the pinned note (default 300, or an explicit streaming.progress.maxLineChars)." },
+        "behavior.statusCard.status.historyMaxChars": { "label": "Past note length", "help": "Maximum characters per earlier note (defaults to streaming.progress.maxLineChars, normally 120)." },
         "behavior.statusCard.status.icon": { "label": "Status list emoji", "help": "Prefix each note with an emoji (default 💬) or use false to hide the icon." },
         "behavior.statusCard.status.timestamp": { "label": "Status list timestamps", "help": "Use off (default), elapsed since the card started, or time for the gateway's local clock." },
         "behavior.statusCard.showClock": { "label": "Live elapsed time", "help": "Refresh the elapsed time on visible cards every ten seconds. Off by default." },

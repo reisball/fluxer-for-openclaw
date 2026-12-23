@@ -48,6 +48,8 @@ export type Behavior = InterruptionSettings & {
     status?: {
       mode?: "headline" | "list";
       maxLines?: number;
+      currentMaxChars?: number;
+      historyMaxChars?: number;
       icon?: string | false;
       timestamp?: "off" | "elapsed" | "time";
     };

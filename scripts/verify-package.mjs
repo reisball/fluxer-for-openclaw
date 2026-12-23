@@ -155,6 +155,8 @@ try {
       status: { type: "object", additionalProperties: false, properties: {
         mode: { type: "string", enum: ["headline", "list"] },
         maxLines: { type: "integer", minimum: 1, maximum: 10 },
+        currentMaxChars: { type: "integer", minimum: 1 },
+        historyMaxChars: { type: "integer", minimum: 1 },
         icon: { anyOf: [{ type: "string", pattern: iconPattern }, { const: false }] },
         timestamp: { type: "string", enum: ["off", "elapsed", "time"] },
       } },
@@ -191,6 +193,7 @@ try {
     "statusCard.showSubagentCount", "streaming.progress.commandText", "statusCard.showClock", "statusCard.showModel",
     "statusCard.showPlan", "statusCard.showPatchSummary", "statusCard.replyToMessage", "statusCard.showRecap",
     "statusCard.showToolStatusIcons", "statusCard.status.mode", "statusCard.status.maxLines", "statusCard.status.icon",
+    "statusCard.status.currentMaxChars", "statusCard.status.historyMaxChars",
     "statusCard.status.timestamp", "reactionMenus.enabled", "reactionMenus.commands.model", "reactionMenus.commands.think",
     "reactionMenus.commands.reasoning", "reactionMenus.commands.verbose", "reactionMenus.timeoutSeconds",
     "streaming.toolProgressMessages", "statusCard.summary.enabled", "statusCard.summary.placement",
