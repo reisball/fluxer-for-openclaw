@@ -46,7 +46,7 @@ import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import {
   acceptsAgentBinding, acceptsChannel, acceptsCommunity, acceptsCommunitySender, accountCommandScope, accountConversationSessionKey, defaultAccountId, configurationError, createLogger,
-  createInboundQueue, boundDirectRoute, isId, listAccountIds, loadFluxerStopDetector, normalizeTarget, resolveChannelAccount, textChunkLimit, type Account, type FluxerCommandIngress,
+  createInboundQueue, boundDirectRoute, isId, listAccountIds, loadFluxerStopDetector, normalizeTarget, prepareRoutedQuestionTurn, resolveChannelAccount, textChunkLimit, type Account, type FluxerCommandIngress,
 } from "./channel.ts";
 
 // The public SDK formatter can include sensitive argument-derived details.
@@ -79,6 +79,9 @@ type AccountRun = {
   log: ReturnType<typeof createLogger>;
   share?: ActiveShare;
   reactions?: ReturnType<typeof createApprovalReactions>;
+  questions?: ReturnType<typeof createQuestionReactions>;
+  questionTurn?: (target: string, guild: string, sender: string, session: string, signal: AbortSignal) =>
+    ReturnType<typeof prepareRoutedQuestionTurn>;
   account: Account;
   transport?: Transport;
   ready: boolean;
@@ -610,10 +613,12 @@ export const plugin = {
         if (ctx.abortSignal.aborted) return;
         const interactive = supportsApprovalReactions(runtimeVersion);
         state.reactions = createApprovalReactions(ctx, run, engine, current, () => log("warn", "approval_cleanup_failed"), interactive);
+        state.questions = createQuestionReactions(engine, runtimeVersion, current);
+        state.questionTurn = (...args) => prepareRoutedQuestionTurn(ctx, run, log, ...args);
         enqueue = createInboundQueue({ ...ctx, isDiagnosticFlagEnabled }, run, log, isStop, allowBot, statusToolPresentation, {
           watchApprovals: state.reactions.watch,
           waiting,
-          ...menus, questions: createQuestionReactions(engine, runtimeVersion, current),
+          ...menus, questions: state.questions,
           onAdmittedDmDispatch: dmReplies.beginTurn,
           prepareQueuedDm(source, payload) {
             if (refs?.hasExplicitReplyTarget?.(payload) || ("isHostNoticePayload" in replies &&
@@ -771,6 +776,26 @@ export const plugin = {
         const outbound = await resolveOutboundTarget(ctx);
         if (!voice && !sources.length) {
           const live = accountRuns.get(ctx.accountId ?? defaultAccountId(ctx.cfg));
+          if (live?.questions && live.transport === outbound.transport && outbound.verifiedGuildId && !outbound.parentId &&
+              ctx.accountId && ctx.sessionKey && ctx.assertDirectAdapterHandoff && payload.channelData?.fluxerQuestionRoute) {
+            const source = await live.questions.claimRoute(payload, outbound.target, ctx.sessionKey);
+            const signal = ctx.signal ? AbortSignal.any([ctx.signal, outbound.transport.signal]) : outbound.transport.signal;
+            const turn = source && await live.questionTurn?.(outbound.target, outbound.verifiedGuildId,
+              source.senderId, source.sessionKey, signal).catch(() => { live.log("warn", "question_session_unavailable"); });
+            if (source && turn) {
+              const ids: string[] = [];
+              let result: Awaited<ReturnType<typeof sendOutboundText>> | undefined;
+              await live.questions.deliver(source.payload, { ...turn, onAnswered() {
+                for (const id of ids) {
+                  void outbound.transport.deleteMessage(outbound.target, id).catch(() => live.log("warn", "question_cleanup_failed"));
+                }
+              } }, async text => {
+                result = await sendOutboundText({ ...ctx, text }, outbound, id => ids.push(id));
+                return ids.at(-1);
+              });
+              if (result) return result;
+            }
+          }
           const prompt = live && live.transport === outbound.transport
             ? live.reactions?.claim(payload, outbound.target, outbound.verifiedGuildId) : undefined;
           const sent = await sendOutboundText({ ...ctx, text: payload.text ?? "" }, outbound, prompt?.receipt)
@@ -1087,11 +1112,17 @@ export default defineChannelPluginEntry({
   registerFull(api) {
     registerBrowserShare(api, id => accountRuns.get(id));
     api.on("reply_payload_sending", async (event, ctx) => {
-      if (event.kind !== "final" || event.channel !== channel || ctx.channelId !== channel ||
+      if (event.channel !== channel || ctx.channelId !== channel ||
           !ctx.accountId || !event.sessionKey || event.sessionKey !== ctx.sessionKey) return;
       const target = normalizeTarget(ctx.conversationId);
       if (!target) return;
       const run = accountRuns.get(ctx.accountId);
+      if (event.kind === "tool" && event.payload.channelData?.askUser && isId(target) &&
+          "senderId" in ctx && typeof ctx.senderId === "string" && !("messageId" in ctx && ctx.messageId)) {
+        const payload = await run?.questions?.prepareRoute(event.payload, target, event.sessionKey, ctx.senderId);
+        if (payload) return { payload };
+      }
+      if (event.kind !== "final") return;
       const payload = await run?.dmReplies?.prepareFinal(
         getRuntimeConfigSnapshot() ?? api.config, target, event.sessionKey, event.payload);
       if (payload) return { payload };

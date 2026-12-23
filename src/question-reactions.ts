@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/account-core";
 import { channel } from "./identity.ts";
@@ -28,6 +29,41 @@ export function createQuestionReactions(engine: ReactionEngine, version: string,
     reply(message: FluxerMessage, body: string): Promise<void> | undefined;
     close(): void;
   }>();
+
+  // The queued origin goes through reply_payload_sending, then through Core's
+  // text fallback renderer. The latter drops the buttons and the adapter has
+  // no requester. Keep that pairing local to this account and this delivery.
+  const routes = new Map<string, {
+    target: string; sessionKey: string; senderId: string; payload: ReplyPayload; questionId: string;
+  }>();
+  async function prepareRoute(payload: ReplyPayload, target: string, sessionKey: string, senderId: string) {
+    if (!current() || !payload.text?.trim() || payload.presentationTextMode !== "fallback" ||
+        payload.isError || payload.channelData?.execApproval || payload.channelData?.execApprovalUnavailable) return;
+    const { questionGatewayRuntime: sdk } = await import("openclaw/plugin-sdk/question-gateway-runtime");
+    const { copyReplyPayloadMetadata } = await import("openclaw/plugin-sdk/reply-payload");
+    const prepared = sdk.prepareReactionPayloadForDelivery({ payload });
+    const binding = prepared && sdk.readReactionBinding(prepared);
+    if (!binding || !/^ask_[a-f0-9]{32}$/.test(binding.questionId) || !current() || routes.size >= 256) return;
+    const key = randomUUID();
+    const { questionId } = binding;
+    routes.set(key, { target, sessionKey, senderId, payload, questionId });
+    sdk.registerChannelDelivery({ questionId, deliveryId: channel + ":route:" + key, finalize: () => { routes.delete(key); } });
+    return copyReplyPayloadMetadata(payload, {
+      ...payload, channelData: { ...payload.channelData, fluxerQuestionRoute: key },
+    });
+  }
+
+  async function claimRoute(payload: ReplyPayload, target: string, sessionKey: string) {
+    const key = payload.channelData?.fluxerQuestionRoute;
+    if (typeof key !== "string" || !current()) return;
+    const source = routes.get(key);
+    if (!source || source.target !== target || source.sessionKey !== sessionKey ||
+        source.payload.text !== payload.text || payload.isError || payload.channelData?.execApproval ||
+        payload.channelData?.execApprovalUnavailable) return;
+    const { questionGatewayRuntime: sdk } = await import("openclaw/plugin-sdk/question-gateway-runtime");
+    if (sdk.readAskUserQuestionId(payload) !== source.questionId || !routes.delete(key)) return;
+    return source;
+  }
 
   async function deliver(payload: ReplyPayload, turn: Turn, send: (text: string) => Promise<string | undefined>) {
     const { questionGatewayRuntime: sdk } = await import("openclaw/plugin-sdk/question-gateway-runtime");
@@ -121,7 +157,7 @@ export function createQuestionReactions(engine: ReactionEngine, version: string,
   }
 
   return {
-    deliver,
+    deliver, prepareRoute, claimRoute,
     reply(message: FluxerMessage, body: string) {
       for (const prompt of pending.values()) {
         const answer = prompt.reply(message, body);

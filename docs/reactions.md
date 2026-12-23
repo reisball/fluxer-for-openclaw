@@ -8,6 +8,8 @@
 
 When an agent uses OpenClaw’s `ask_user` for one single-choice question with up to four options, the bot adds the numbers directly below the question in a community channel or one-to-one DM. For three options, tap 1️⃣, 2️⃣ or 3️⃣. Tapping 2️⃣ sends the second option to the waiting agent. No menu setting is required.
 
+Queued follow-up questions in a community text channel also support numbered reactions when OpenClaw passes along the original requester, session and choices. Without that context, follow the text instructions in the prompt. A numbered list on its own is not an interactive question.
+
 Only the person who started the turn can answer in that conversation. A selection applies once to the open question. Clicks after expiry, cancellation or a session reset are ignored.
 
 After OpenClaw accepts a numbered selection or a reply to the question through this bot, the bot tries to delete its question, including all confirmed parts of a long prompt. Your reply, other messages and the agent’s answer stay in the chat. Expiry, cancellation or an answer outside this interaction does not trigger deletion. If deletion fails, the question can remain visible but the answer is not submitted again.
