@@ -80,7 +80,7 @@ test("explicit finals: native message tool through the Fluxer gateway with simul
     setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-final-reset");
   });
 
-  const createOpenClawTools = await bind("openclaw-tools", "createOpenClawTools");
+  const createOpenClawToolsAsync = await bind("openclaw-tools", "createOpenClawToolsAsync");
   const mint = await bind("message-action-turn-capability", "mintMessageActionTurnCapability");
   const revoke = await bind("message-action-turn-capability", "revokeMessageActionTurnCapability");
   const writes: { target: string; method: string; id: string; text?: string; rejected: boolean }[] = [];
@@ -174,7 +174,7 @@ test("explicit finals: native message tool through the Fluxer gateway with simul
                 await setImmediate();
                 assert.match(local()[0].text!, /read/i);
                 card = local()[0].id;
-                const message = createOpenClawTools({
+                const message = (await createOpenClawToolsAsync({
                   config: cfg, disablePluginTools: true, workspaceDir: state, runId, sessionId,
                   agentSessionKey: p.SessionKey, runSessionKey: p.SessionKey, requesterAgentIdOverride: agentId,
                   agentChannel: channel, agentAccountId: p.AccountId, agentTo: p.OriginatingTo,
@@ -182,7 +182,7 @@ test("explicit finals: native message tool through the Fluxer gateway with simul
                   currentChannelId: toolContext.currentChannelId, currentMessageId: toolContext.currentMessageId,
                   currentChatType: p.ChatType, requesterSenderId: p.SenderId, messageActionTurnCapability: token,
                   sourceReplyDeliveryMode: options.sourceReplyDeliveryMode,
-                }).find(tool => tool.name === "message");
+                })).find(tool => tool.name === "message");
                 const send = (to: string, text: string, final = true) => message.execute(runId + "-" + final,
                   { action: "send", channel, target: channel + ":" + to, message: text, final });
                 if (scenario === "parallel") {

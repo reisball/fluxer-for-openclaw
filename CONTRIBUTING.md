@@ -100,6 +100,10 @@ When updating the SDK, check these boundaries, including dynamic imports and cal
 - **Configuration:** [Outbound delivery](src/index.ts) reads the prepared `getRuntimeConfigSnapshot`
   rather than cold-loading configuration with `getRuntimeConfig`.
 
+The explicit-final test and the DM and multi-account package checks also construct native tools.
+Use `await createOpenClawToolsAsync(...)` there. The legacy factory can emit auth-store and
+sandbox warnings before the message tool runs. This test-only binding is not a plugin import.
+
 For each tested version, check test and package logs for synchronous SQLite warnings.
 Repeat the checks on the first build without the legacy APIs. A green run before removal
 does not establish compatibility after removal. Track version-specific evidence and live

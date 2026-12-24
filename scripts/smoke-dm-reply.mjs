@@ -25,7 +25,7 @@ const routesQueuedOrigin = version !== "2026.11.33";
 const setActivePluginRegistry = await bind("runtime", "setActivePluginRegistry");
 const createEmptyPluginRegistry = await bind("registry-empty", "createEmptyPluginRegistry");
 const runMessageAction = await bind("message-action-runner", "runMessageAction");
-const createOpenClawTools = await bind("openclaw-tools", "createOpenClawTools");
+const createOpenClawToolsAsync = await bind("openclaw-tools", "createOpenClawToolsAsync");
 const mint = await bind("message-action-turn-capability", "mintMessageActionTurnCapability");
 const revoke = await bind("message-action-turn-capability", "revokeMessageActionTurnCapability");
 const resolveReplyToMode = await bind("reply-threading", "resolveReplyToMode");
@@ -450,14 +450,14 @@ async function checkDm(input, options) {
     requesterAccountId: p.AccountId, requesterSenderId: p.SenderId, toolContext };
   const token = mint(source);
   const send = { action: "send", channel, target: channel + ":22" };
-  const message = createOpenClawTools({
+  const message = (await createOpenClawToolsAsync({
     config: cfg, disablePluginTools: true, workspaceDir: stateDir, runId, sessionId,
     agentSessionKey: p.SessionKey, runSessionKey: p.SessionKey, requesterAgentIdOverride: "fixture",
     agentChannel: channel, agentAccountId: p.AccountId, agentTo: p.OriginatingTo,
     replyToMode: toolContext.replyToMode,
     currentChannelId: toolContext.currentChannelId, currentMessageId: toolContext.currentMessageId,
     currentChatType: p.ChatType, requesterSenderId: p.SenderId, messageActionTurnCapability: token,
-  }).find(tool => tool.name === "message");
+  })).find(tool => tool.name === "message");
   assert.ok(message, "native message tool is available");
   function nativeSend(params = {}, options = {}) {
     return runMessageAction({ cfg, ...source, actionOrigin: "message-tool", action: "send",
@@ -951,13 +951,13 @@ for (const { session, binding, base, expected } of [
       requesterAccountId: p.AccountId, requesterSenderId: p.SenderId, toolContext,
     });
     try {
-      const message = createOpenClawTools({
+      const message = (await createOpenClawToolsAsync({
         config: soloCfg, disablePluginTools: true, workspaceDir: stateDir, runId, sessionId,
         agentSessionKey: policyKey, runSessionKey: p.SessionKey, requesterAgentIdOverride: "fixture",
         agentChannel: channel, agentAccountId: p.AccountId, agentTo: p.OriginatingTo,
         currentChannelId: toolContext.currentChannelId, currentMessageId: toolContext.currentMessageId,
         currentChatType: p.ChatType, requesterSenderId: p.SenderId, messageActionTurnCapability: capability,
-      }).find(tool => tool.name === "message");
+      })).find(tool => tool.name === "message");
       const count = posts.length;
       await message.execute("fixture-solo-dm-text", {
         action: "send", channel, target: channel + ":22", message: "Solo tool DM reply", replyTo: "101",
@@ -1129,9 +1129,9 @@ try {
   assert.equal(posts.at(-1).fields.flags & 4, 4, "new user-targeted DMs inherit DM previews");
   const second = await send("user:42", "Different recipient");
   assert.equal(second.sendResult.result.chatId, "25");
-  const nativeMessage = createOpenClawTools({
+  const nativeMessage = (await createOpenClawToolsAsync({
     config: initiationCfg, workspaceDir: stateDir, disablePluginTools: true, agentAccountId: "alpha",
-  }).find(tool => tool.name === "message");
+  })).find(tool => tool.name === "message");
   assert.ok(nativeMessage);
   await nativeMessage.execute("fixture-initiate-dm", {
     action: "send", channel, target: "user:91", accountId: "alpha", message: "Same conversation",
@@ -1268,14 +1268,14 @@ for (const [index, [base, override]] of [
         requesterAccountId: p.AccountId, requesterSenderId: p.SenderId,
         toolContext: { ...context, currentChatType: p.ChatType } }) : undefined;
       try {
-        const tool = createOpenClawTools({
+        const tool = (await createOpenClawToolsAsync({
           config, disablePluginTools: true, workspaceDir: stateDir, runId, sessionId,
           agentSessionKey: p.SessionKey, runSessionKey: p.SessionKey, requesterAgentIdOverride: "fixture",
           agentChannel: channel, agentAccountId: p.AccountId, agentTo: p.OriginatingTo,
           currentChannelId: context.currentChannelId, currentMessageId: context.currentMessageId,
           replyToMode: context.replyToMode, hasRepliedRef: context.hasRepliedRef,
           currentChatType: p.ChatType, requesterSenderId: p.SenderId, messageActionTurnCapability: token,
-        }).find(tool => tool.name === "message");
+        })).find(tool => tool.name === "message");
         if (anchor === id && index === 0) await checkSearch(tool, "20", config, p, context);
         const send = (message, replyTo) => tool.execute(runId + message, {
           action: "send", message, ...(replyTo && { replyTo }),
@@ -1499,14 +1499,14 @@ console.log("Native community message-tool reply modes and account fallback pass
     // destination. An explicitly addressed channel is not a thread reply.
     const source = threadContext;
     const context = buildThreadingToolContext({ config, sessionCtx: source, hasRepliedRef: { value: false } });
-    const tool = createOpenClawTools({
+    const tool = (await createOpenClawToolsAsync({
       config, disablePluginTools: true, workspaceDir: stateDir, runId: "thread-cross", sessionId: "thread-session",
       agentSessionKey: source.SessionKey, runSessionKey: source.SessionKey, requesterAgentIdOverride: "fixture",
       agentChannel: channel, agentAccountId: source.AccountId, agentTo: source.OriginatingTo,
       currentChannelId: context.currentChannelId, currentMessageId: context.currentMessageId,
       currentThreadTs: context.currentThreadTs, replyToMode: context.replyToMode, hasRepliedRef: context.hasRepliedRef,
       currentChatType: source.ChatType, requesterSenderId: source.SenderId,
-    }).find(tool => tool.name === "message");
+    })).find(tool => tool.name === "message");
     const startPosts = posts.length;
     const send = { action: "send", channel, accountId: "alpha" };
     await tool.execute("explicit-cross-channel", { ...send, target: channel + ":27", message: "Other allowed channel" });
