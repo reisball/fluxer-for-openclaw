@@ -21,7 +21,7 @@ jobs:
     uses: ./.github/workflows/sdk.yml
     with:
       sdk: ${{ matrix.sdk }}
-      typecheck: ${{ matrix.sdk == 'latest' }}
+      typecheck: ${{ matrix.sdk == 'latest' || matrix.sdk == 'beta' }}
 
   audio:
     uses: ./.github/workflows/sdk.yml

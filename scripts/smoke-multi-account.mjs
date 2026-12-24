@@ -785,14 +785,14 @@ try {
       await checkNativeStop();
       await checkNativeDelivery();
       {
-        const createOpenClawTools = await bind("openclaw-tools", "createOpenClawTools");
+        const createOpenClawToolsAsync = await bind("openclaw-tools", "createOpenClawToolsAsync");
         const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } = await sdk("runtime-config-snapshot");
         setRuntimeConfigSnapshot(cfg);
         try {
-          const message = createOpenClawTools({
+          const message = (await createOpenClawToolsAsync({
             config: cfg, disablePluginTools: true, workspaceDir: stateDir,
             agentChannel: channel, agentAccountId: "beta", currentChannelId: "20",
-          }).find(tool => tool.name === "message");
+          })).find(tool => tool.name === "message");
           assert.ok(message, "Native message tool should be available");
           for (const key of ["channelId", "userId", "roleId", "status", "activityState"]) {
             assert.ok(message.parameters.properties[key], "Missing message tool field " + key);
@@ -869,13 +869,13 @@ try {
             ["20", { currentChannelProvider: "other" }], ["20", { currentChatType: undefined }],
             ["20", { currentMessagingTarget: channel + ":21" }],
           ]) assert.equal(match(target, changes), false);
-          const sourceTool = createOpenClawTools({
+          const sourceTool = (await createOpenClawToolsAsync({
             config: cfg, disablePluginTools: true, workspaceDir: stateDir,
             agentChannel: source.currentChannelProvider, agentAccountId: source.agentAccountId,
             currentChannelId: source.currentChannelId, currentChatType: source.chatType,
             currentMessageId: source.currentMessageId, replyToMode: source.replyToMode,
             hasRepliedRef: source.hasRepliedRef,
-          }).find(tool => tool.name === "message");
+          })).find(tool => tool.name === "message");
           for (const [label, opts, reply] of [
             ["top", { topLevel: true }, undefined],
             ["first", { media: wav, asVoice: true }, "110"],
