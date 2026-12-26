@@ -4,11 +4,11 @@
 
 [Partial answers](#partial-answers) · [Block previews](#block-previews) · [Progress cards](#progress-cards) · [Fluxer options](#fluxer-options) · [Rolling status list](#rolling-status-list)
 
-While the bot works, it can show a live status card or an editable preview of its answer in chat.
+When you ask your agent a question, the bot shows no card or preview by default. With live updates enabled, the bot can edit a single message in chat to show progress or preview the answer.
 
 Upgrading from an earlier release? [Check the steps for your version](migration.md#which-version-are-you-coming-from) before moving card settings.
 
-Set `behavior.streaming.mode` on the bot or a [more specific scope](behavior.md#behavior-precedence). Put layout options in `behavior.statusCard`. It does not activate streaming.
+**Bot configuration.** Set `behavior.streaming.mode` on the bot or at a [more specific scope](behavior.md#behavior-precedence). Put layout options in `behavior.statusCard`. Layout settings alone do not activate streaming.
 
 | Mode | What appears in chat |
 | --- | --- |
@@ -25,7 +25,7 @@ Full plugin registration includes Fluxer's own routing hook for direct messages 
 
 ## Partial answers
 
-The same message first shows activity, then the growing answer, and finally the confirmed text. The initial preview is silent: editing it does not send a new notification.
+When you ask a question, a bot using `partial` mode can show activity and then update the same message with the answer. If OpenClaw allows text to stream, you can watch the answer grow before the final text appears. Otherwise, only activity can appear before the final delivery decision. The initial preview is silent, and edits do not send new notifications.
 
 ```json
 {
@@ -40,11 +40,13 @@ The same message first shows activity, then the growing answer, and finally the 
 
 Both `partial` and `block` use `streaming.preview`. Set `toolProgress` to `false` for text only (default: `true`). With activity enabled, `commandText` shows command status by default (`status`). Choose `raw` to include command text supplied by OpenClaw. Everyone who can read the conversation can see that text. The preview never inherits `streaming.progress.commandText`: even if progress cards use `raw`, previews use `status` unless a behavior scope sets `streaming.preview.commandText` explicitly.
 
-The preview uses the normal reply reference, not `statusCard.replyToMessage`, because Fluxer cannot change it later. The clock, model and activity rows disappear when text takes over. Long replies reuse the preview for the first chunk and post the remaining chunks normally. Media, errors and replies without a usable preview use normal delivery. If another part of the reply has already been posted, the older preview is retired and the next part is posted in order. A preview is not a delivery receipt. A missing preview receipt or failed cleanup can leave a stale fragment visible. If the fragment differs from the final chunk, the plugin still sends the complete answer normally. This also applies when Fluxer explicitly rejects the final edit (for example, HTTP 403 or 429). If the same final text may already have landed and removal cannot be confirmed, the plugin reports a delivery failure rather than posting a duplicate. Summary and recap settings still apply after confirmed delivery.
+The preview uses the normal reply reference, not `statusCard.replyToMessage`, because Fluxer cannot change it later. The clock, model and activity rows disappear when text takes over. Long replies reuse the preview for the first chunk and post the remaining chunks normally. Media, errors and replies without a usable preview use normal delivery. If another part of the reply has already been posted, the older preview is retired and the next part is posted in order.
+
+**If a preview gets stuck.** A preview is not a delivery receipt. A missing preview receipt or failed cleanup can leave a stale fragment visible. If the fragment differs from the final chunk, the plugin still sends the complete answer normally. This also applies when Fluxer explicitly rejects the final edit (for example, HTTP 403 or 429). If the same final text may already have landed and removal cannot be confirmed, the plugin reports a delivery failure rather than posting a duplicate. Summary and recap settings still apply after confirmed delivery.
 
 ## Block previews
 
-In `block` mode the bot updates one editable preview at text boundaries.
+If you ask for a longer answer, `block` mode lets the bot update one preview at text boundaries, such as the end of a paragraph. The same restrictions on streaming answer text apply as in `partial` mode.
 
 ```json
 {
@@ -65,7 +67,9 @@ Use `streaming.preview.chunk` to tune block updates. The default targets for `mi
 
 ## Progress cards
 
-Set `behavior.streaming.mode` to `progress` for one temporary message that OpenClaw updates as the agent works. Start with this example on your Fluxer bot to see tool activity, plans and assistant notes.
+If you ask your agent to work through several steps, the bot can show its plan, tool activity and notes in one temporary message. OpenClaw updates the card as your agent works. The answer arrives separately.
+
+To enable these cards, set `behavior.streaming.mode` to `progress` on your Fluxer bot:
 
 ```json
 {
@@ -90,11 +94,11 @@ Set `behavior.streaming.mode` to `progress` for one temporary message that OpenC
 }
 ```
 
-For example, set `"streaming": { "progress": { "commandText": "raw" } }` in `dm.behavior` to show command text on progress cards in DMs only. Set `"streaming": { "mode": "off" }` in a room's behavior to disable its card and summary.
+For example, set `"streaming": { "progress": { "commandText": "raw" } }` in `dm.behavior` to show command text on progress cards in DMs only. Everyone who can read the conversation can see raw command text. Set `"streaming": { "mode": "off" }` in a room's behavior to disable its card and summary.
 
-In DMs and community channels, progress cards can appear when OpenClaw requires a reply, even if the agent must send it with the message tool. The card does not replace that send or enable automatic delivery of the final answer. Optional turns, ambient room events and turns blocked by send policy stay card-free.
+In DMs and community channels, you can see a progress card when OpenClaw requires a reply, even if your agent must send it with the `message` tool. The card does not replace that send or enable automatic delivery of the final answer. Optional turns, ambient room events and turns blocked by send policy stay card-free.
 
-OpenClaw formats the card from structured events. Depending on the runtime, it can show plan steps, pending approvals, subagent activity, successful file change statistics and context compaction. Approval prompts remain actionable separately. The final answer arrives normally. Fluxer normally removes the temporary message at the end of the turn. Short turns may finish before a card appears.
+OpenClaw formats the card from structured events. Depending on the runtime, it can show plan steps, pending approvals, subagent activity, successful file change statistics and context compaction. Approval prompts stay separate so you can respond to them directly. Fluxer normally removes the temporary message at the end of the turn. Short turns may finish before a card appears.
 
 If OpenClaw confirms that the original run failed and no reply was delivered, Fluxer tries to replace the existing progress card with **❌ Run failed.** It never posts a separate failure message or includes error details in the card. Answer previews, stopped runs, queued follow-ups and uncertain deliveries are excluded.
 
@@ -167,15 +171,17 @@ If OpenClaw hands a waiting turn to a subagent, Fluxer can keep editing the conf
 
 In `progress` mode, when OpenClaw confirms a paused wait without a final post, an existing activity card can show **⏳ Waiting for background work…** even without a waiting reply. A matching execution continuation changes the same post to **▶️ Continuing background work…**. Both states replace the normal heading, including a custom title. With `showClock` enabled, the elapsed time updates at each transition, for example `⏳ 03:24 · Waiting for background work…` and `▶️ 03:37 · Continuing background work…`. Without the clock, only the icon and status appear in the heading. If it pauses again, the card returns to waiting. Completion or cancellation retires the card. A lifecycle event alone is not proof of answer delivery and does not trigger a recap.
 
-**Explicit replies in the same chat:** In `progress` mode, Fluxer stops updates and removes the current foreground card when OpenClaw reports a delivered source reply. In message-tool-only mode this can happen before the run ends. In automatic mode the notification can arrive later or not at all; ordinary turn cleanup still applies. An intermediate `message` send (`final: false`) stays visible and does not by itself end the card.
+**Explicit replies in the same chat:** If your agent sends an answer directly to the chat where you asked, Fluxer stops updating the current foreground `progress` card and removes it when OpenClaw confirms delivery of that reply. In message-tool-only mode this can happen before the run ends. In automatic mode the notification can arrive later or not at all; ordinary turn cleanup still applies. An intermediate `message` send (`final: false`) stays visible and does not by itself end the card.
 
-**Missing summary on an explicit reply:** That notification does not identify a message to edit or quote. Fluxer still needs a terminal reply with a settled, complete delivery receipt for this turn and destination. It will not pick the latest post, edit a media caption or send the answer again. Choosing `summary.placement: "reply"` also requires a confirmed target. [Track the receipt requirement in #387](https://github.com/reisball/fluxer-for-openclaw/issues/387).
+**Missing summary on an explicit reply:** The delivery notification does not identify a message to edit or quote. Fluxer still needs a terminal reply with a settled, complete delivery receipt for this turn and destination. It will not pick the latest post, edit a media caption or send the answer again. Choosing `summary.placement: "reply"` also requires a confirmed target. [Track the receipt requirement in #387](https://github.com/reisball/fluxer-for-openclaw/issues/387).
 
 **Missing summary after a wait:** If OpenClaw sends the answer from a separate background run, the card can resume and disappear normally without a time summary or tool recap. Fluxer needs a confirmed final message ID linked to that run. It cannot safely edit or reply to the latest message in the chat. Changing `summary.placement` does not restore that link. A final answer confirmed in the original dispatch still gets the configured summary. [Track this limitation in #365](https://github.com/reisball/fluxer-for-openclaw/issues/365).
 
 Waiting without a final post requires OpenClaw 2026.12.12 (starting with beta.1) or newer, its lifecycle helper and in-process events. The session alone is not enough: only a trusted execution source run ID can resume the card. Other background callbacks without that reference cannot claim it. Retention is in memory for up to 15 minutes from the original pause, including any continuations. Cleanup is best effort; after a disconnect or restart the bot may no longer be able to remove the post. Older hosts without the required signals keep their normal cleanup. No extra card is posted.
 
 ## Fluxer options
+
+To change what people see on the card or after the final reply, set these options under `behavior.statusCard`.
 
 | Setting under `behavior.statusCard` | Default | Behavior |
 | --- | --- | --- |
@@ -204,7 +210,11 @@ Summaries and recaps require a confirmed final reply in `progress`, `block` or `
 
 ## Rolling status list
 
-Leave `behavior.statusCard.status.mode` unset or choose `headline` for the existing SDK layout, including interleaved comments when enabled. Choose `list` to keep the title in place and pin one current note below the title. The current note never takes a history slot. Earlier notes and tool groups share five slots by default, newest first. When a note is replaced, it joins the history in its original position. The oldest entry drops out first, whether it is a note or a tool group. Text wrapping does not use extra slots. A check on a note means it has been superseded, not that a tool succeeded. The checklist keeps its original order.
+As your agent works, the bot can pin the latest note below the card title and show earlier notes alongside tool activity. A check on a note means a newer note replaced it, not that a tool succeeded.
+
+To use this layout, set `behavior.statusCard.status.mode` to `list`. Leave it unset or choose `headline` for the default SDK layout, including interleaved comments when enabled.
+
+In `list` mode, the title stays in place. The current note never takes a history slot. Earlier notes and tool groups share five slots by default, newest first. When a note is replaced, it joins the history in its original position. The oldest entry drops out first, whether it is a note or a tool group. Text wrapping does not use extra slots. The checklist keeps its original order.
 
 ```json
 {

@@ -6,9 +6,19 @@
 
 ## Send and receive files
 
-Use `message` with `media` and an optional caption, or return an attachment in an automatic reply. OpenClaw media access rules and [Fluxer upload limits](https://fluxer.com/plutonium) still apply. Filenames may be sanitized.
+Attach files to your Fluxer message and tell your agent what to do with them.
+To get a file back, ask your agent to send it. The bot can include it in an
+automatic reply or send it separately using OpenClaw’s `message` tool with
+`media` and an optional caption. OpenClaw media access rules and
+[Fluxer upload limits](https://fluxer.com/plutonium) still apply. The plugin
+may sanitize filenames.
 
-Set `attachments.inbound` and `attachments.outbound` separately on the account. For example, `"attachments": {"inbound": {"maxCount": 4, "maxFileBytes": 8388608}}` accepts up to four files of 8 MiB each. All limits are inclusive integers. Keep `maxFileBytes` at or below `maxTotalBytes`, including omitted defaults. Native voice has [separate limits](#use-voice-notes-and-transcripts).
+**Account settings.** Set `attachments.inbound` for files the bot receives
+and `attachments.outbound` for files it sends. For example,
+`"attachments": {"inbound": {"maxCount": 4, "maxFileBytes": 8388608}}`
+accepts up to four files of 8 MiB each. All limits are inclusive integers.
+Keep `maxFileBytes` at or below `maxTotalBytes`, even when one uses its default.
+Native voice notes have [separate limits](#use-voice-notes-and-transcripts).
 
 | Setting | Default | Range |
 | --- | ---: | ---: |
@@ -19,19 +29,33 @@ Set `attachments.inbound` and `attachments.outbound` separately on the account. 
 | `uploadBaseTimeoutSeconds` (outbound only) | 30 | 1–2,147,483 |
 | `assumedUploadBitsPerSecond` (outbound only) | 2,000,000 | 1–9,007,199,254,740,991 |
 
-**Incoming files.** If the message exceeds a byte or count limit, the bot sends a notice and skips the turn. Otherwise, files in one message download sequentially. If individual files fail, usable files and the caption can still reach the agent. After one file timeout the next file gets a fresh attempt with its own deadline. After two file timeouts the bot skips remaining files. DM access is checked again before agent handoff.
+**Incoming files.** If your message exceeds a byte or count limit, the bot
+sends a notice and skips the entire turn. Otherwise, it downloads the files
+one at a time. If any files fail, the bot sends one notice. Your agent can
+still receive the completed files and your caption. In a DM, the bot checks
+access again before passing them on.
 
-**Transfer deadlines.** Incoming files and native voice downloads get 10 seconds plus the declared size at 2 Mbit/s, rounded up to milliseconds (210 seconds for 50 MB). Progress does not reset this deadline. A separate 10-second idle limit covers the wait through headers to the first byte and each subsequent wait for data, excluding local processing.
+**Transfer deadlines.** Each incoming file or native voice note gets 10 seconds
+plus the time to download its declared size at 2 Mbit/s, rounded up to
+milliseconds (210 seconds for 50 MB). Progress does not reset this deadline.
+A separate 10-second idle limit covers the wait for the first byte, including
+headers, and each subsequent wait for data, excluding local processing.
 
-Incoming files do not share a time limit. If files fail, the bot sends one notice and keeps completed files and the caption for the agent. An authorized `/stop` during preparation instead discards all files not yet handed off, with no attachment notice or agent turn. Late writer results are discarded after a timeout or cancellation.
+Files in one message do not share a deadline. After one timeout, the next
+file gets its own full deadline. After two timeouts, the bot skips the
+remaining files. An authorized `/stop` during preparation discards all files
+not yet passed to the agent, with no attachment notice or agent turn.
+The plugin discards the results of file writes that finish after a timeout
+or cancellation.
 
 **Outgoing files.** The upload timeout is the base plus total bytes × 8 ÷ assumed bits/s, capped at 2,147,483,647 milliseconds. Lowering the assumed rate gives slow connections more time without throttling the upload.
 
 ### When files arrive together
 
-One ordinary file takes one upload. With several files, the boundary is the
-list that reaches the plugin, not the entire turn. For example, two files
-and a short caption can arrive as follows:
+If you ask for several files, you may get one post or several. A single
+ordinary file takes one upload. For multiple files, grouping depends on
+which files OpenClaw passes to the plugin together, not how many the agent
+sends in one turn. Here’s how two files and a short caption can arrive:
 
 | Send | Community channel | Authorized one-to-one DM |
 | --- | --- | --- |
@@ -40,10 +64,11 @@ and a short caption can arrive as follows:
 | Final reply routed by OpenClaw with ordinary media | Two posts, one file each | One post with both files on hosts that can authorize the final |
 | Structured payload delivered intact by OpenClaw | One post with both files | One post with both files |
 
-OpenClaw decides whether to pass a complete payload (`sendPayload`) or call
-`sendMedia` for each file. For example, a routed final with `channelData`
-uses the complete payload. On an explicit community action, raw `channelData`
-alone does not force grouping: the ordinary action path can discard it.
+**Delivery details.** OpenClaw decides whether to pass a complete payload
+(`sendPayload`) or call `sendMedia` for each file. For example, a final reply
+routed with `channelData` uses the complete payload. For an explicit
+`message` action in a community, raw `channelData` alone does not force
+grouping: OpenClaw can discard it on the ordinary action path.
 An authorized existing DM carries the plugin's own delivery context. This
 does not authorize new destinations or bypass [DM checks](direct-messages.md).
 The plugin does not opt into durable delivery to force grouping.
@@ -64,9 +89,31 @@ files arrived before retrying; do not resend a confirmed post.
 
 ## Use voice notes and transcripts
 
-**Receive a note.** Configure audio transcription in OpenClaw. Native WAV/M4A recordings must declare 1 byte to 10 MiB and download completely at that exact size before transcription. The plugin keeps up to 16,000 transcript characters. Ordinary audio attachments follow the file rules. Each account transcribes one recording at a time. A note from another chat waits for the current transcription, not for the agent’s reply. If the provider is still busy after `/stop` or the 60-second timeout, the bot asks the next sender to resend later or use text. It neither queues that recording nor dispatches a late transcript.
+**Send a voice note to your agent.** Record a native voice note in Fluxer.
+After access and mention checks, OpenClaw transcribes the recording and
+your agent receives the transcript as your message. Posting the transcript
+in chat is optional. If you attach an audio file instead, the ordinary
+file rules apply.
 
-**Send a note.** Use `message` with audio `media` and `asVoice: true`. Compatible 16-bit PCM WAV passes through. Other supported WAV, Ogg/Opus, WebM/Opus, MP3 and AAC (raw or M4A) need `ffmpeg` and `ffprobe` on the Gateway. Raw PCM and video are unsupported. Preparation failure prevents upload.
+**Transcription setup and limits.** Configure audio transcription in OpenClaw.
+Native WAV/M4A recordings must declare a size from 1 byte to 10 MiB and
+download completely at that exact size before transcription. The plugin keeps
+up to 16,000 transcript characters. Each account transcribes one recording at
+a time. A note from another chat waits for the current transcription, not for
+the agent’s reply. If the provider is still busy after `/stop` or the 60-second
+timeout, the bot asks the next sender to resend later or use text. It neither
+queues that recording nor passes a late transcript to the agent.
+
+**Get a voice note from your agent.** Ask your agent to send a voice note.
+Transcribing your message does not by itself enable spoken replies. For an
+explicit send, the agent uses the `message` tool with one audio source in
+`media` and `asVoice: true`. For automatic spoken replies, configure speech
+synthesis in OpenClaw. Native voice notes cannot carry captions.
+
+**Outgoing audio formats.** Compatible 16-bit PCM WAV passes through unchanged.
+Other supported WAV, Ogg/Opus, WebM/Opus, MP3 and AAC (raw or M4A) need
+`ffmpeg` and `ffprobe` on the Gateway. Raw PCM and video are unsupported.
+If preparation fails, the bot does not upload the recording.
 
 Both source audio and final WAV must fit 10 MiB, and the final WAV must fit 1,200 seconds. Instance limits can lower these caps. A native upload gets 10 seconds plus the final WAV size at 2 Mbit/s (at most 51.944 seconds). Fluxer may display [0:00 until playback](https://github.com/reisball/fluxer-for-openclaw/issues/62).
 
@@ -79,16 +126,62 @@ The first four settings are [behavior fields](behavior.md) and can vary by scope
 | `behavior.voiceNote.showTranscript` | OpenClaw `tools.media.audio.echoTranscript` (otherwise `false`) | After access and mention checks, post the transcript with 🎙️ and no ping. Everyone in the conversation can read it. Posting failure on an active channel still allows delivery to the agent. |
 | `behavior.voiceNote.transcriptStyle` | `quote` | Format voice note transcripts as a block quote (`quote`), a teal card (`embed`) or a regular chat message (`text`). All use 🎙️. Independent of `behavior.voiceCall.input.transcriptStyle`. |
 | `behavior.voiceNote.transcriptReply` | `false` | Link a visible transcript to the recording. Otherwise it appears as a standalone post. |
-| `behavior.voiceNote.includeFinalText` | `false` | Post final text separately after an automatic spoken reply. Native voice cannot carry a caption. Send text alone if no voice is produced or preparation fails. Excludes explicit sends, transcripts and ACP streaming/order. |
+| `behavior.voiceNote.includeFinalText` | `false` | The bot posts the agent’s final text separately after an automatic spoken reply. If no voice is produced or preparation fails, it posts text alone. This does not affect explicit sends, transcripts or ACP streaming/order. |
 | `attachments.voice.loadTimeoutSeconds` | `15` | Source audio read/download deadline for explicit and automatic voice (integer, 1–2,147,483). Independent of synthesis, conversion, upload and ordinary attachments. |
 
 ## Share a new browser tab in a voice channel
 
 > **Experimental:** Screen sharing is off by default. It is separate from voice notes and text streaming.
 
-Set one `voiceCall` destination on the account. Calls, screen sharing and microphone input are **three separate switches**, all off by default. For calls, set `voiceCall.enabled` and specify one existing `voiceCall.agentId` consistent with the optional account `agentId` and [bindings](accounts.md#binding-precedence). Set `communityId`, a regular voice `channelId` there and the trusted LiveKit `mediaOrigin` (canonical WSS origin with a lowercase host, no default port, path or trailing slash). The destination must pass both `access.communityIds` and `access.channelIds` when set. An agent or access conflict blocks the call, not the bot’s text channels. No filter is extended automatically.
+If you’re an authorized owner, send `@Bot /share` in Fluxer. Your agent
+shares a **new, blank tab in OpenClaw’s managed browser** with the configured
+voice channel, not your screen or an existing tab. The stream is video only:
+no tab audio, desktop, microphone, camera or remote control.
 
-Grant **View Channel** and **Connect** to the bot and **Stream** for sharing. Use a dedicated bot with a single gateway shard and no other voice client. To share, also set `voiceCall.screenShare.enabled`. Merge this fragment into the channel configuration for an existing, bound account, replacing the example values:
+Once the bot confirms sharing, ask your agent to open a public page in that
+tab. Everyone watching, including people who join later, can see the tab and
+any subsequent navigation. Never open sensitive pages. A new tab still uses
+the browser profile’s cookies, so use a dedicated profile without private logins.
+
+**Call controls.** Only an authorized owner can use these Fluxer-only OpenClaw
+text commands. Use an unsandboxed session with host browser control allowed.
+Stay in the same chat and use the same bot account: only the session that
+started the call can control it. Mention the bot if required (for example,
+`@Bot /join`). The commands take no arguments, URLs or destination overrides.
+They run without model generation. The bot does not retry denied or
+unconfirmed actions through the agent.
+
+| Command | Effect |
+| --- | --- |
+| `/join` | The bot joins the configured voice channel muted, without sharing or subscribing to incoming tracks. |
+| `/share` | The bot joins if needed and shares a new blank managed tab. |
+| `/unshare` | The bot stops the video but stays in the call. |
+| `/leave` | The bot ends the call, including any active video. |
+
+**Ending a share.** Stopping video does not close the tab. Ask your agent
+to close it when you’re done. Closing the tab **while sharing** ends the
+call. The call also ends if capture fails, the connection drops, the bot
+loses Stream permission or the call reaches 30 minutes. The bot does not
+rejoin automatically. If it cannot confirm departure, check the voice channel.
+
+**Account setup.** Calls, screen sharing and microphone input are **three
+separate switches**, all off by default. Configure one `voiceCall` destination
+per account:
+
+- Set `voiceCall.enabled` to `true`. Choose one existing `voiceCall.agentId`
+  consistent with the optional account `agentId` and [bindings](accounts.md#binding-precedence).
+- Set `communityId`, the `channelId` of a regular voice channel in that
+  community and the trusted LiveKit `mediaOrigin` (canonical WSS origin
+  with a lowercase host, no default port, path or trailing slash).
+- Check that the destination passes both `access.communityIds` and
+  `access.channelIds` when set. An agent or access conflict blocks the
+  call, not the bot’s text channels. The plugin never extends filters automatically.
+- Use a dedicated bot with a single gateway shard and no other voice client.
+  Grant it **View Channel** and **Connect**. For sharing, also grant **Stream**
+  and set `voiceCall.screenShare.enabled` to `true`.
+
+Merge this fragment into the channel configuration for an existing, bound
+account, replacing the example values:
 
 ```json
 {
@@ -107,47 +200,34 @@ Grant **View Channel** and **Connect** to the bot and **Stream** for sharing. Us
 }
 ```
 
-Allow the optional `fluxer_browser_share` tool in OpenClaw's tool policy only for
-trusted operators. The tool uses OpenClaw's native `callGatewayTool` to open the tab
-and request the [browser stream](https://docs.openclaw.ai/tools/browser-control#screencast-stream).
-The Gateway must authorize `browser.request` (`operator.admin`) in the tool context.
+**Gateway and browser requirements.** Allow the optional `fluxer_browser_share`
+tool in OpenClaw’s tool policy only for trusted operators. The local Gateway
+must authorize `tools.invoke` for the text commands and `browser.request`
+for sharing. Both require `operator.admin` in the relevant context. Reload
+the plugin after enabling calls to register the text commands.
+
+The tool uses OpenClaw’s native `callGatewayTool` to open the tab and request
+the [browser stream](https://docs.openclaw.ai/tools/browser-control#screencast-stream).
 The plugin does not pair a device or start a separate operator client.
 It requires a local, non-TLS loopback Gateway without an
 `OPENCLAW_GATEWAY_URL` override. The viewer uses the SDK-resolved Gateway port,
-including `OPENCLAW_GATEWAY_PORT`. It also requires
-the managed host profile `openclaw` with Chromium and Playwright, and native
-LiveKit and Sharp support. Node-routed browsers,
-existing-session profiles, peer-to-peer calls and encrypted grants are not supported.
-Use a dedicated profile without private logins: a new tab still shares profile cookies.
+including `OPENCLAW_GATEWAY_PORT`. Sharing also requires the managed host
+profile `openclaw` with Chromium and Playwright, and native LiveKit and Sharp
+support. Node-routed browsers, existing-session profiles, peer-to-peer calls
+and encrypted grants are not supported.
 
-With calls enabled, reload the plugin to use the Fluxer-only OpenClaw
-text commands. Mention the bot if required (for example, `@Bot /join`). Use the
-same chat and account for the whole call. No arguments, destination overrides or
-model generation are needed. Only an authorized owner may use these commands.
-The local Gateway must authorize `tools.invoke` for the configured optional tool.
-A denied or unconfirmed action is not retried through the agent.
+**Agent tool reference.** You can also explicitly ask your agent to control
+the call. The same owner and session restrictions apply.
 
-| Command | Effect |
-| --- | --- |
-| `/join` | Join the configured voice channel silently, without sharing. |
-| `/share` | Join if needed and share a new blank managed tab, not an existing page. |
-| `/unshare` | Stop the video but stay connected. |
-| `/leave` | End the call, including any active video. |
-
-- Ask as an owner in an unsandboxed session. Use `accountId` if multiple accounts qualify.
-  From Fluxer, use the originating account. Only the starting session controls the call.
-  The tool offers `start` and `stop` only if an eligible account supports screen sharing.
-  When several accounts qualify, its description lists which ones can share.
-- `join` connects muted without subscribing to incoming tracks. `start` also joins if
-  needed and shares a new blank tab. Use the regular browser tool with the returned
-  `targetId`, host and profile `openclaw` to navigate. Everyone watching, including
-  late joiners, can see the tab and subsequent navigation. Never open sensitive pages.
-  Screen sharing itself sends no desktop, microphone, camera, audio track or remote control.
-- `status` reports local state, not viewer reception. `stop` ends video but stays in
-  the call. `leave` ends both. Close the dedicated tab when done; stopping does not
-  close browser work. Closing the tab during sharing ends the call. So do capture
-  failure, loss of the connection or stream permission, and a 30-minute call limit.
-  There is no automatic rejoin. If departure is unconfirmed, check the voice channel.
+- If several accounts qualify, the agent must specify `accountId`. In Fluxer,
+  only the originating account qualifies. The tool lists which accounts can
+  share and offers `start` and `stop` only if an eligible account supports sharing.
+- `join` connects silently. `start` joins if needed and shares a fresh blank tab.
+  To navigate, the agent uses the regular browser tool with the returned
+  `targetId`, target `host` and profile `openclaw`.
+- `status` reports local state, including the `targetId` while sharing,
+  not whether viewers receive the stream.
+  `stop` ends video without leaving. `leave` ends both video and the call.
 
 ### When the last person leaves
 
@@ -194,12 +274,24 @@ Example: leave after 30 seconds in the configured room, but only stop video else
 
 ## Experimental live microphone input (one speaker)
 
-Disabled by default. Configure OpenClaw audio transcription as for incoming voice
-notes. Set `voiceCall.microphone.enabled` and list exactly one consenting human’s Fluxer user ID in `voiceCall.microphone.allowFrom`. This authorizes personal opt-in only, not recording on join. Use the same [call destination, tool policy and owner-only join](#share-a-new-browser-tab-in-a-voice-channel); screen sharing is not required. The speaker still needs access and a matching agent binding in the voice chat.
-The bot joins muted and does not
-publish audio by default. Only use in a dedicated room with informed participants. A microphone
-can pick up other voices. Consider the transcription provider, chat visibility
-and the agent's tool privileges before enabling it.
+If you’re the configured speaker, wait for an owner to bring the bot into
+the call. Send `@Bot /listen` in the voice room’s chat to speak to your
+agent. The bot transcribes your microphone input and passes the text to
+the agent. By default, the bot answers in the room chat, not aloud.
+
+**Setup and consent.** Live input is off by default. Configure OpenClaw audio
+transcription as for incoming voice notes. Set `voiceCall.microphone.enabled`
+to `true` and list exactly one consenting human’s Fluxer user ID in
+`voiceCall.microphone.allowFrom`. This lets that person opt in; it does not
+start recording when the bot joins. Use the same
+[call destination, tool policy and owner-only join](#share-a-new-browser-tab-in-a-voice-channel);
+screen sharing is not required. The speaker still needs access and a matching
+agent binding in the voice chat.
+
+The bot joins muted and publishes no audio by default. Use a dedicated room
+with informed participants. A microphone can pick up other voices. Consider
+the transcription provider, chat visibility and the agent’s tool privileges
+before enabling live input.
 
 This example connects one bot to an existing agent. Replace all IDs and origins, configure the token reference and grant the owner [command access](commands.md). Channel 222 is for text and 333 is the voice destination. Both transcripts are visible by explicit choice. Screen sharing, other bots and DMs stay off.
 
@@ -237,28 +329,36 @@ This example connects one bot to an existing agent. Replace all IDs and origins,
 }
 ```
 
-1. An owner uses `@Bot /join`. Join the same voice room on one device.
-2. In **that voice room's chat**, the configured person sends `@Bot /listen`
-   with a real bot mention. Only their current connection is eligible. The bot
-   can wait for its microphone publication; the notice alone does not prove
-   audio reception. Speak after enabling the microphone.
-3. Speak a short sentence, pause, and verify the response in the room. Speech
-   turns use the opt-in mention and sender, not automatic command interpretation.
-   Visible live transcripts are standalone posts labeled with the speaker.
-   Automatic replies follow the room's reply mode and target the first published
-   transcript part. Without a visible transcript they have no reply reference.
-   Neither the transcript nor the answer links to the opt-in command.
-4. Send `@Bot /unlisten` to revoke without ending video or the call. Owner
-   `/leave` ends both. Leaving, losing or replacing the track, or reconnecting requires
-   a new opt-in. Pending audio is discarded; prior processing cannot be undone.
+1. An authorized owner sends `@Bot /join`. If you’re the configured speaker,
+   join the same voice room on one device.
+2. In **that voice room’s chat**, send `@Bot /listen` with a real bot mention.
+   Only your current connection qualifies. The bot can wait for your device
+   to publish its microphone track. The confirmation alone does not prove
+   the bot is receiving audio.
+3. Enable your microphone, speak a short sentence, pause and check for the
+   reply. The bot uses your identity and the mention from `/listen` for each
+   turn. It does not automatically interpret speech as commands.
+4. Send `@Bot /unlisten` to revoke consent without ending video or the call.
+   Only the configured speaker can opt in or revoke consent. An owner can
+   end both video and the call with `/leave`. If you leave, reconnect, lose
+   your microphone track or replace it, you must opt in again. The bot
+   discards pending audio but cannot undo processing that has already occurred.
+
+Visible live transcripts are standalone posts labeled with the speaker.
+Automatic chat replies follow the room’s reply mode and target the first
+published transcript part. Without a visible transcript they have no reply
+reference. Neither the transcript nor the answer links to the opt-in command.
 
 ### Replies to live speech
 
 > **Experimental:** The bot can answer live speech aloud in the call. Everyone in the call can hear it.
 
-Set `behavior.voiceCall.output.mode` directly on the account, or override it in the configured destination’s [behavior scope](behavior.md#behavior-precedence).
-Only ordinary final answers to live microphone turns use this setting.
-It does not reroute voice notes, explicit attachments, commands or tools.
+When you speak after opting in, the bot can post your agent’s answer in chat,
+play it in the call or do both. Set `behavior.voiceCall.output.mode` directly
+on the account, or override it in the configured destination’s
+[behavior scope](behavior.md#behavior-precedence). This setting applies only
+to ordinary final answers to live microphone input. It does not reroute
+voice notes, explicit attachments, commands or tools.
 
 - `text` (default): post the answer in the room chat.
 - `voiceNote`: send one native voice note in the room chat.
@@ -285,8 +385,10 @@ finish before starting or stopping a screen share.
 
 > **Experimental:** The bot can pause, resume or cancel a spoken reply when someone talks.
 
-These settings under `behavior` apply to room playback (`call` and `textAndCall`).
-They do not retract a text answer, change voice notes or undo agent actions.
+If someone speaks while the bot is answering aloud, the bot pauses by default
+and resumes after the room goes quiet. The following settings under `behavior`
+apply to room playback (`call` and `textAndCall`). They do not retract a text
+answer, change voice notes or undo agent actions.
 
 - `voiceCall.output.interruption`: `pause` (default) yields to remote speakers and
   resumes the same audio near the point of interruption. `cancel` waits to
@@ -313,7 +415,9 @@ A new clip still follows normal dispatch, including short interjections.
 
 > **Experimental:** This section covers live microphone input, not transcription of ordinary voice notes.
 
-To show live transcripts, enable `behavior.voiceCall.input.showTranscript` (default `false`), independently of `behavior.voiceNote.showTranscript`. Set
+To let everyone in the room chat read what you say, enable
+`behavior.voiceCall.input.showTranscript` (default `false`). The bot posts
+live transcripts independently of `behavior.voiceNote.showTranscript`. Set
 `behavior.voiceCall.input.transcriptStyle` to `quote` (default, a Markdown block quote),
 `embed` (a teal card) or `text` (a regular chat message). All three start with 🎙️ **Speaker:** and the first words
 on the same line. Provider line breaks are preserved; the client wraps text
@@ -332,9 +436,11 @@ inherits down to the room and is resolved at `/listen`. It does not change
 `behavior.voiceCall.output.resumeSilenceMs`: in pause mode playback waits for both quiet and any
 pending clip/question check, not the sum of the two timers.
 
-Continuous speech splits at 60 seconds;
-at most three waiting clips are retained before reception stops. The ordinary
-voice path uses a temporary WAV for OpenClaw. No audio is uploaded to Fluxer.
-Check first/last syllables, a bystander's silence in the bot's input, and that
-a new connection needs fresh consent. This prototype does not mix speakers
-or support simultaneous capture.
+The bot splits continuous speech into 60-second clips and keeps at most
+three waiting clips before it stops receiving audio. The plugin passes each
+clip through the voice note transcription process as a temporary WAV for
+OpenClaw. It does not upload the microphone recording to Fluxer.
+
+Check that the first and last syllables come through, the bot does not
+receive a bystander’s microphone track and a new connection requires fresh
+consent. This prototype does not mix speakers or support simultaneous capture.

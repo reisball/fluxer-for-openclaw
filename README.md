@@ -2,7 +2,7 @@
 
 
 <p align="center">
-  Connect a Fluxer bot to an OpenClaw agent in community channels and one-to-one DMs.<br>
+  Chat with your OpenClaw agent through a Fluxer bot in community channels and one-to-one DMs.<br>
   A single Gateway can run several bots across Fluxer Cloud and self-hosted instances.
 </p>
 
@@ -25,20 +25,20 @@
 
 ## ✨ Features
 
-- **[Accounts and routing](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/accounts.md)** — Assign agents by bot, community or channel. Keep conversations separate across accounts and [public threads](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/accounts.md#public-threads).
-- **[Access control](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/access-control.md)** — Limit communities, channels and senders. Require mentions, enable DM pairing or allow specific users.
-- **[Join greetings](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/behavior.md#community-join-greetings)** — Welcome new community members in a channel, by DM or both, with or without a model.
-- **[Replies and progress](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/behavior.md)** — Link replies, include quoted messages and show live progress while an agent works.
-- **[Commands](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/commands.md)** — Start a new session, stop a turn, check status or switch models. [Reaction menus](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/commands.md#reaction-menus) are on by default in community channels and one-to-one DMs, but unavailable in threads.
-- **[Files and voice](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/media.md)** — Exchange attachments, transcribe voice notes and reply with voice notes.
-- **[Message history](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/messaging.md#read-messages)** — Read recent messages or look up one message by ID in the current community text channel or one-to-one DM.
-- **[Community tools](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/messaging.md)** — Mention users, react, send stickers, manage pins and create or read polls. Inspect channels, members, roles and bot permissions, or set the bot’s public status.
+- **[Accounts and routing](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/accounts.md)** — Choose which agent answers for each bot, community or channel. Keep conversations separate across accounts and [public threads](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/accounts.md#public-threads).
+- **[Access control](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/access-control.md)** — Choose who can reach your agent and in which communities and channels. Require mentions, enable DM pairing or allow specific users.
+- **[Join greetings](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/behavior.md#community-join-greetings)** — Have your bot welcome new members in a channel, by DM or both. Use a fixed message or let your agent write the greeting.
+- **[Replies and progress](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/behavior.md)** — Follow your agent’s progress in a live card. Choose when the bot links replies to the original message and whether your agent sees quoted text.
+- **[Commands](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/commands.md)** — Start a new session, request a stop with `/stop`, check the session status or switch models. [Reaction menus](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/commands.md#reaction-menus) are on by default in community channels and one-to-one DMs, but unavailable in threads.
+- **[Files and voice](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/media.md)** — Exchange files with your agent. With transcription enabled, your agent can read what you say in a voice note. You can also receive voice replies.
+- **[Message history](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/messaging.md#read-messages)** — Ask your agent to read recent messages, look up a message by ID or search for text in your current community text channel or one-to-one DM.
+- **[Community tools](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/messaging.md)** — Ask your agent to mention people, react to messages, send stickers, manage pins or create and read polls. It can also look up channels, members, roles and bot permissions, or change the bot’s public status.
 
-*These three experimental features are off by default.*
+**Experimental features** (off by default)
 
-- **[Screen sharing](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/media.md#share-a-new-browser-tab-in-a-voice-channel) (Experimental)** — Share a dedicated browser tab in a voice channel without streaming tab audio.
-- **[Live microphone input](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/media.md#experimental-live-microphone-input-one-speaker) (Experimental)** — Let one authorized speaker talk to the agent using `/listen` and stop with `/unlisten`.
-- **[Spoken replies](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/media.md#replies-to-live-speech) (Experimental)** — Hear the agent answer in the voice channel. By default, playback pauses when someone speaks.
+- **[Screen sharing](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/media.md#share-a-new-browser-tab-in-a-voice-channel)** — Let your agent share a new browser tab in a voice channel. Viewers see only that tab, not your desktop. The stream has no tab audio.
+- **[Live microphone input](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/media.md#experimental-live-microphone-input-one-speaker)** — Once the bot joins the call, the designated speaker can send `@Bot /listen` in the voice channel’s chat. The bot transcribes their speech for the agent. `@Bot /unlisten` stops microphone input without ending the call.
+- **[Spoken replies](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/media.md#replies-to-live-speech)** — Let your agent answer live speech aloud. Everyone in the voice channel can hear the reply. By default, playback pauses when someone speaks.
 
 <a name="requirements"></a>
 
@@ -70,7 +70,8 @@ If OpenClaw asks for capability consent, review the requested capabilities. If y
 
 1. [Create and invite the bot](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/setup.md#1-create-and-invite-the-bot). Give it **View Channel** and **Send Messages** in one trusted channel.
 2. Set `FLUXER_BOT_TOKEN` in the Gateway environment. [Reference the token and bind the named account to your agent](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/setup.md#2-connect-it-to-an-agent).
-3. Run `openclaw config validate`, then start or restart the Gateway and check `openclaw channels status`. Once connected, mention the bot in the test channel. With the example settings it answers a mention or direct reply and ignores a new message without a mention. DMs stay off.
+3. Run `openclaw config validate`, then start or restart the Gateway and check `openclaw channels status`.
+4. In the test channel, select the bot from the mention picker and send **@Bot Hello!** With the example settings, your agent receives mentions and direct replies to the bot. A new message without a mention is ignored. DMs stay off.
 
 <a name="documentation"></a>
 

@@ -4,11 +4,13 @@
 
 [Precedence](#behavior-precedence) · [Join greetings](#community-join-greetings) · [DM overrides](#customize-one-to-one-dms) · [Reply links](#reply-links-and-quoted-text) · [Community example](#example-project-community)
 
-Behavior settings decide how the bot handles a message that has already passed Fluxer permissions, routing and access filters. Set a default once, then override only what differs in one-to-one DMs, a community, a kind of channel, a category or a single channel.
+When you ask your agent a question in Fluxer, you might need to mention the bot in a community channel but not in a one-to-one DM. The bot can also show progress or link its answer to your question.
+
+**Bot configuration.** Behavior settings apply only after Fluxer permissions, routing and access checks. Set a default once, then override only what differs in one-to-one DMs, a community, a channel type, a category or a single channel.
 
 ## Behavior precedence
 
-For community messages, apply the following scopes in order. **The last explicit value wins for each field**, even inside nested objects. Omitted fields inherit, arrays replace rather than append, and `false`, `0` and `"off"` override earlier values. Built-in defaults apply only after merging. For example, a category can turn off status cards while retaining the channel type’s mention rule.
+For community messages, the plugin applies these settings in order. **The last explicit value wins for each field**, even inside nested objects. Omitted fields inherit, arrays replace rather than append, and `false`, `0` and `"off"` override earlier values. Built-in defaults apply only after merging. For example, a category can turn off status cards while retaining the channel type’s mention rule.
 
 | Order | Scope | Path under `channels.fluxer-for-openclaw` |
 | ---: | --- | --- |
@@ -40,7 +42,9 @@ Only `privateText` is available at account level. A community can set [all three
 
 ## Community join greetings
 
-Welcome a new member with a text post, a one-to-one DM or both. **Off by default** (`enabled: false`): no message and no model call. Only human joins count. The running account remembers the latest join for up to 10,000 community/member pairs; replay protection and rotation positions reset on account restart. Loading the member list, joining a text channel or voice room, reconnecting and replaying the same join do not trigger another greeting.
+When someone joins your community, the bot can welcome them in a text channel, in a one-to-one DM or both. **Off by default** (`enabled: false`): no message and no model call.
+
+Only human joins count. Loading the member list, joining a text channel or voice room, reconnecting and replaying the same join do not trigger another greeting. The running account remembers the latest join for up to 10,000 community/member pairs. Restarting the account resets replay protection and the position in each greeting rotation.
 
 For a fixed channel greeting without a model, merge this fragment into the **community entry** under `channels.fluxer-for-openclaw.accounts.<id>.communities.<community-id>`:
 
@@ -63,10 +67,10 @@ Set `behavior.greetings.communityJoin` at **only three scopes**: shared defaults
 
 | `delivery` | Message source and recipients |
 | --- | --- |
-| `channel` (default) | Post `channel.message` in the community text channel only. |
-| `dm` | Send `dm.message` only to the joining member. |
-| `both` | Prepare `channel.message` once. Both destinations get identical text, including the same placeholder values, pool choice or model output. Ignore `dm.message`. |
-| `separate` | Prepare `channel.message` and `dm.message` independently. Use this for private onboarding instructions. |
+| `channel` (default) | The bot posts `channel.message` in the community text channel only. |
+| `dm` | Only the joining member receives `dm.message`. |
+| `both` | The bot prepares `channel.message` once and ignores `dm.message`. Both destinations get identical text, including the same placeholder values, pool choice or model output. |
+| `separate` | The bot prepares `channel.message` and `dm.message` independently. Use this for private onboarding instructions. |
 
 - **Channel:** Set `channel.channelId` to a text channel ID in the community. If omitted, exactly one text channel must match either `general` or `Allgemein` (case-insensitive). If both exist, set the ID. A missing, ambiguous, invalid or inaccessible target produces a diagnostic and no post. The bot never substitutes another channel.
 - **DM:** The member must already be eligible for an [outbound DM by user ID](direct-messages.md#start-a-dm-by-user-id) on this bot (`dm.outboundRecipients`, default `[]`). Joining does not grant permission.
@@ -74,7 +78,7 @@ Set `behavior.greetings.communityJoin` at **only three scopes**: shared defaults
 
 ### Write the message
 
-Both message sources accept the same `mode`. Only `agent` needs a model.
+For either destination, you can write a fixed greeting, give the bot a pool to choose from or ask your agent to write one. Only `mode: "agent"` needs a model.
 
 - **`template` (default):** Supply fixed `text`, optionally with placeholders.
 - **`pool`:** Supply `items`, each with its own `text` and optional placeholders. Set `selection` to `random` (default), `roundRobin` (rotate in list order) or `timeOfDay` (first matching local time window). For `timeOfDay`, give each item a `from` (inclusive) and `until` (exclusive) in 24-hour `HH:mm`. Windows can cross midnight.
@@ -92,7 +96,7 @@ Use placeholders in templates and pool entries, or use their names **without bra
 
 ### One shared greeting
 
-Merge this alternative into the community entry. At exactly 18:00 local time, both destinations switch to the overnight text. Use only wording suitable for the channel.
+In this example, the new member gets the same greeting by DM that the bot posts in the channel. At exactly 18:00 local time, both destinations switch to the overnight text. Use only wording suitable for the channel. Merge this alternative into the community entry.
 
 ```json
 {
@@ -120,7 +124,7 @@ Merge this alternative into the community entry. At exactly 18:00 local time, bo
 
 ### Two different greetings
 
-In this community entry, the channel alternates between two greetings. Only the joining member receives the generated tip. Replace the channel ID with your own.
+In this example, the bot alternates between two greetings in the channel. Only the joining member receives the tip your agent writes. Replace the channel ID in this community entry with your own.
 
 ```json
 {
@@ -156,7 +160,9 @@ In this community entry, the channel alternates between two greetings. Only the 
 
 ## Customize one-to-one DMs
 
-To turn off automatic reply links in DMs without changing community replies, merge this fragment into `channels.fluxer-for-openclaw`. The named bot `support` is an example of an exception: it links only its first successful automatic post and inherits the shared DM settings for link previews and cards.
+In this example, when you message a bot directly, it shows progress cards but omits link previews and automatic reply links. The `support` bot is an exception: it links only its first successful automatic post and inherits the shared DM settings for link previews and cards.
+
+To apply these settings without changing community replies, merge this fragment into `channels.fluxer-for-openclaw`.
 
 ```json
 {
@@ -179,9 +185,13 @@ The [usual reply rules](#reply-links-and-quoted-text) apply to automatic text, f
 
 ## Reply links and quoted text
 
-Every setting in this section is a [behavior field](#chat-behavior-and-replies). Put these settings under `behavior.messages`. [Live status cards](live-status-cards.md) use behavior scopes only. Typing indicators run independently of cards. The bot signals once when dispatch starts, then every seven seconds until dispatch ends or is cancelled. It skips a refresh if the previous request is still in progress. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.
+When you ask a question, the bot can link its answer to your message. If you reply to an earlier post and ask about it, your agent gets the quoted text only if `includeReplyContext` is enabled and the quote passes validation. A reply link alone does not share the quoted text.
+
+**While you wait.** [Live status cards](live-status-cards.md) use behavior scopes only. Typing indicators run independently of cards. The bot signals once when dispatch starts, then every seven seconds until dispatch ends or is cancelled. It skips a refresh if the previous request is still in progress. The plugin splits long replies into chunks of up to 3,900 characters and keeps Markdown tables together when they fit.
 
 If a final text reply stops between chunks, Fluxer reports the confirmed message IDs to OpenClaw as a partial delivery. This also applies to DMs with cards off. Missing chunks are not automatically resent.
+
+**Bot configuration.** Set each [behavior field](#chat-behavior-and-replies) in the table under `behavior.messages`.
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
@@ -191,17 +201,19 @@ If a final text reply stops between chunks, Fluxer reports the confirmed message
 
 In DMs and community channels, `replyToMode` also controls [immediate `/stop` acknowledgements and menu replies](commands.md#command-reply-links). Each menu shares one reply setting across all its pages and the selection result.
 
-The same mode applies when the agent uses the message tool to send to the current DM or community channel without specifying a reply target. With `off`, the message stands alone. An explicit `replyTo` still needs a valid Fluxer message ID. Internal session events do not supply a Fluxer message to link to. Their implicit replies are standalone even with `first` or `all`. If a continuation has lost its inbound mode, OpenClaw can request the account default (including DM settings for direct chats), but cannot reconstruct a channel override from the account and chat type alone.
+**Message tool.** The same mode applies when your agent uses the `message` tool to post in the current DM or community channel without specifying a reply target. With `off`, the message stands alone. To link a post explicitly, the agent supplies the original message’s valid Fluxer ID as `replyTo`, [including for voice](https://github.com/reisball/fluxer-for-openclaw/issues/67).
 
-On hosts supporting `queuedOriginReply`, Fluxer passes the triggering message and effective mode to OpenClaw for queued answers. This keeps the link on the queued message, not the earlier turn. With `off`, Fluxer supplies no implicit target. OpenClaw 2026.11.33 (Extended Stable) does not apply the queued origin when routing a final answer. On that host, a queued answer without an explicit reference is sent as a standalone message even for `first` or `all`.
+Internal session events do not supply a Fluxer message to link to. Their implicit replies are standalone even with `first` or `all`. If a continuation has lost its inbound mode, OpenClaw can request the account default (including DM settings for direct chats), but cannot reconstruct a channel override from the account and chat type alone.
 
-Cards, summaries, transcripts, error notices and explicit sends do not consume the first automatic reply slot. For an explicit `message` send, pass the original message ID as `replyTo`, [including for voice](https://github.com/reisball/fluxer-for-openclaw/issues/67).
+**Queued questions.** If you send another question while your agent is busy and OpenClaw queues it, the bot can link the answer to that question rather than the earlier one. On hosts supporting `queuedOriginReply`, Fluxer passes the triggering message and effective mode to OpenClaw. With `off`, Fluxer supplies no implicit target. OpenClaw 2026.11.33 (Extended Stable) does not apply the queued origin when routing a final answer. On that host, a queued answer without an explicit reference is sent as a standalone message even for `first` or `all`.
 
-Sender filters check the triggering sender. Quoted humans may therefore be outside the sender list. Quotes from unlisted bots are omitted except for the connected bot itself. Quote inclusion has no effect on mention detection.
+Cards, summaries, transcripts, error notices and explicit sends do not consume the first automatic reply slot.
+
+**Quoted text.** When you reply to a post, sender filters check you, not the person you quoted. Quoted humans may therefore be outside the sender list. Quotes from unlisted bots are omitted except for the connected bot itself. Quote inclusion has no effect on mention detection.
 
 ## How channels are classified
 
-Channel types and categories depend on channel data. The plugin looks it up when needed for `channelTypes` or `categories`, including account-wide `privateText`. Results are not cached, so permission changes apply to the next message. Queued messages are checked again before dispatch.
+When you post in a community, the bot can follow different rules in public text channels, private text channels and voice channel chats. The plugin looks up channel data when needed for `channelTypes` or `categories`, including account-wide `privateText`. Results are not cached, so permission changes apply to the next message. Queued messages are checked again before dispatch.
 
 | Class | Matches |
 | --- | --- |
@@ -219,12 +231,14 @@ Channel types and categories depend on channel data. The plugin looks it up when
 
 - **Access.** Keys under `communities`, `categories` and `channels` never admit a community, channel or sender. `requireMention: false` only removes the human mention requirement after [account access checks](access-control.md). For example, a channel override cannot bypass `access.channelIds`.
 - **Routing.** [Bindings](accounts.md#binding-precedence) select the agent. Behavior has no agent setting.
-- **Outbound controls.** Text sent with `message`, scheduled text and background text sent through the outbound adapter use the sending bot’s settings for the verified **destination**, not the calling conversation. DMs use the DM hierarchy. If optional channel metadata is unavailable, skip unknown types and categories, but keep known bot, community and channel settings. A failed authorization check still blocks delivery.
+- **Outbound controls.** Text sent with `message`, scheduled text and background text sent through the outbound adapter use the sending bot’s settings for the verified **destination**, not the calling conversation. DMs use the DM hierarchy. If optional channel metadata is unavailable, the plugin skips unknown types and categories but keeps known bot, community and channel settings. A failed authorization check still blocks delivery.
 - **Account-wide opt-out.** `accounts.<bot>.outbound.linkPreview: false` disables previews on that outbound path even when a channel opts in. Leave it unset (default `true`) for destination rules alone. A value of `true` does not force previews. Ordinary automatic replies use behavior alone. Polls still use only the outbound switch. Media handling is unchanged.
 
 ## Example project community
 
-This example runs one named bot, `project`, in an open-source community. Set `FLUXER_PROJECT_TOKEN` in the Gateway’s protected environment. Replace `project-agent` and `triage-agent` with two existing OpenClaw agent IDs. Replace the Fluxer IDs and origin, then merge the example into your configuration.
+In this open-source community, members usually mention the `project` bot to ask `project-agent` a question. In the triage channel, either of two listed maintainers can ask `triage-agent` without a mention. The same bot handles both conversations.
+
+Set `FLUXER_PROJECT_TOKEN` in the Gateway’s protected environment. Replace `project-agent` and `triage-agent` with two existing OpenClaw agent IDs. Replace the Fluxer IDs and origin, then merge the example into your configuration.
 
 ```json
 {

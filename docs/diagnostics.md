@@ -2,6 +2,10 @@
 
 [Documentation](README.md)
 
+**No reply in Fluxer?** Check that you mentioned the right bot or replied directly to it, and that you’re in the intended channel or thread. If the problem persists, tell the bot operator which bot you contacted, where and when.
+
+**If you run the Gateway**, check the bot’s connection and posting permissions first, then [check the Gateway log](#identify-a-failed-message) or [trace the missing reply](#trace-a-missing-reply).
+
 ## Account status and permissions
 
 Run `openclaw channels status` to check enabled bots. For each bot with a configuration error, Fluxer reports the first problem and suggests a fix. Every enabled account needs its own resolved `accounts.<id>.token`. Check the SecretRef provider and the Gateway environment. Disabled bots produce no configuration warnings. This local check makes no requests to Fluxer and cannot tell whether the server will accept a token.

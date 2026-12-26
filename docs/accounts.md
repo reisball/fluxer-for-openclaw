@@ -2,7 +2,7 @@
 
 [Documentation](README.md)
 
-A reply needs a bot that can post, a matching agent binding and a sender who passes the access and mention checks.
+When you message a bot in a community, Fluxer controls where the bot can read and post. Your Gateway settings determine which agent receives the message and who can reach it.
 
 | Decision | Who controls it | What to check |
 | --- | --- | --- |
@@ -110,7 +110,9 @@ For explicit and scheduled sends, set `accountId` to the intended bot, especiall
 
 ## Public threads
 
-In an active public thread under a community text channel, the bot replies in the thread. Ordinary replies in the parent stay in the parent. OpenClaw checks an explicit thread channel binding before the parent binding. Use the actual Fluxer IDs for bindings. The parent must be an allowed channel. Sender restrictions on both parent and thread apply. Channel behavior inherits from the parent, with a more specific thread override if configured.
+To keep a discussion in an active public thread, mention the bot **inside the thread**. Its reply stays there. If you reply to a message in the parent text channel instead, the conversation stays in that channel.
+
+**For operators:** OpenClaw checks an explicit thread channel binding before the parent binding. Use the actual Fluxer IDs for bindings. The parent must be an allowed channel. Sender restrictions on both parent and thread apply. Channel behavior inherits from the parent, with a more specific thread override if configured.
 
 On the first turn, if the same agent and bot account handle both conversations, the plugin asks OpenClaw to fork the parent session. This is a snapshot **when the thread is first processed**, not a cut at the selected message. The bot may therefore know about later parent messages. A readable starter message can also be supplied as context. OpenClaw may skip copying a missing or oversized parent. With a guild history cutoff, the thread starts without parent context. The plugin does not fetch a replacement history. Later turns use the separate thread session. Recreating a thread with a different creation timestamp starts a new session.
 

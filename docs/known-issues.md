@@ -2,13 +2,15 @@
 
 ## Background work may continue after `/stop`
 
-Fluxer can signal the active request in the current conversation. A [stop acknowledgement](commands.md#command-reply-links) does not confirm that all work has ended. Separate background jobs can still finish and trigger another reply. Check the original job before starting it again.
+Fluxer can signal the active request in the current conversation. A [stop acknowledgement](commands.md#stopping-a-request) does not confirm that all work has ended. Separate background jobs can still finish and trigger another reply. Check the original job before starting it again.
 
 [Track background cancellation in #421](https://github.com/reisball/fluxer-for-openclaw/issues/421)
 
 ## Native Codex may omit Fluxer tool guidance
 
-In isolated community and DM tests on OpenClaw 2026.12.18 with Codex app-server 0.179.0, the message and question tools were available, but the model request omitted the Fluxer instructions. The embedded runtime included them. This was observed with 0.5.6 and after the [search guidance](messaging.md#search-messages) update. It does not show that the tools themselves failed.
+If your agent uses native Codex, it may have access to the message and question tools without receiving the Fluxer instructions for using them.
+
+On OpenClaw 2026.12.18 with Codex app-server 0.179.0, isolated channel and DM checks found the instructions missing in native Codex but present in the embedded runtime. This occurred with plugin 0.5.6 and again after the [search guidance](messaging.md#search-messages) update. The checks did not establish a tool failure.
 
 [Track native Codex guidance in #409](https://github.com/reisball/fluxer-for-openclaw/issues/409)
 

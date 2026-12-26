@@ -2,6 +2,10 @@
 
 [Documentation](README.md)
 
+When your agent needs permission, review the **original approval message** in Fluxer. If you’re authorized, [respond there](#respond-to-a-request), not on the working card. Approving an action gives it permission to run; it doesn’t tell you whether it succeeded.
+
+If you manage the Gateway, configure forwarding separately for [exec requests](#exec-approvals) and [plugin requests](#plugin-approvals).
+
 ## Which requests support reactions?
 
 - **Exec:** forwarded session requests on OpenClaw 2026.12.7 or later. See the example below.
@@ -20,7 +24,7 @@ Adapter tests use simulated Fluxer delivery. The native system route and plugin 
 
 ## Pending requests and cleanup
 
-In the originating conversation a tracked request shows a relative deadline. Keep using the actual prompt for reactions or commands. An active working card shows **🔐 ⏳ Waiting for approval · 01:42** with remaining time refreshed about every five seconds. The row changes to the decision and elapsed wait, for example **🔐 ✅ Approved (00:18)**, while the card remains active. When the host cannot distinguish a cancellation from an anonymous denial, the row says **Not approved**. A decision does not imply that a command succeeded or a change was applied.
+In the originating conversation a tracked request shows a relative deadline. Use the prompt for decisions. The working card only shows progress. An active working card shows **🔐 ⏳ Waiting for approval · 01:42** with remaining time refreshed about every five seconds. The row changes to the decision and elapsed wait, for example **🔐 ✅ Approved (00:18)**, while the card remains active. When the host cannot distinguish a cancellation from an anonymous denial, the row says **Not approved**. A decision does not imply that a command succeeded or a change was applied.
 
 On resolution, cancellation or expiry the connected account attempts to delete only its confirmed prompt messages, including all confirmed parts of a long request. This does not remove independent results, warnings, or unrelated messages. The deadline is not extended. Cleanup is best effort: a disconnect, restart, missing permission or missing delivery receipt can leave a stale message. Copies at additional forwarding destinations and standalone tool output without a tracked origin are not managed by this lifecycle.
 
@@ -79,7 +83,7 @@ If reactions are unavailable or you prefer text:
 
 1. Copy the request ID from the original message.
 2. Send one of the offered decisions as its own message, such as `/approve <id> allow-once` or `/approve <id> deny`. Mention or reply to the bot where required.
-3. Wait for confirmation. It means OpenClaw accepted the decision. Command execution can still fail. Sending `/stop` cancels the waiting turn.
+3. Wait for confirmation. It means OpenClaw accepted the decision. Command execution can still fail. To refuse the action, choose **Deny**. [`/stop`](commands.md#stopping-a-request) requests an interruption of the active turn; it is not an approval decision.
 
 Only use `allow-always` when OpenClaw offers it and you intend to persist the grant. OpenClaw handles expiry and rejects repeated decisions.
 

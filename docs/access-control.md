@@ -64,6 +64,8 @@ Mention the connected bot or reply directly to one of its messages. For a reply 
 | Listed bot in a community | `access.bots.requireMention` defaults to `true` and is independent of every human setting, including behavior blocks. |
 | Human in a community | The `requireMention` value [resolved for that channel](behavior.md#behavior-precedence). If no scope sets it, the default is **`true`**. |
 
+If you turn off the mention requirement, your agent can receive a message without being addressed. It may still [choose not to reply](known-issues.md#a-private-channel-admits-a-message-but-the-agent-stays-silent). Try mentioning the bot directly if you need an answer.
+
 To drop the mention only in private text channels, set `channelTypes.privateText.behavior.requireMention` to `false` for the community, as in the [complete example](behavior.md#example-project-community). For all communities use the same path directly on the account.
 
 ## Bot loop limits

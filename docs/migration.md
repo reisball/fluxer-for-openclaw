@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [New setup](setup.md) · [Configuration reference](configuration.md)
 
-**Upgrading to v0.5.0 from any earlier release?** Migrate your configuration manually, even for one bot. The plugin rejects obsolete paths. It does not convert them or provide aliases. For a new installation, use [the setup guide](setup.md) instead.
+**Upgrading from a version before v0.5.0 to v0.5.0 or later?** Migrate your configuration manually, even for one bot. The plugin rejects obsolete paths. It does not convert them or provide aliases. For a new installation, use [the setup guide](setup.md) instead.
 
 [Upgrade steps](#upgrade-steps) · [One bot before and after](#one-bot-before-and-after) · [Field reference](#name-every-account) · [Verification](#verify-before-switching) · [Rollback](#rollback)
 

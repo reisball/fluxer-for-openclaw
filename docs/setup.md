@@ -50,7 +50,7 @@ Set `FLUXER_BOT_TOKEN` to the saved bot token in the Gateway’s protected envir
 }
 ```
 
-The binding routes the `lab` account to the agent. Its optional `agentId` rejects a different selection. `access.channelIds` limits the bot to one channel. By default humans must mention the bot or reply directly, regardless of the number of channels. `FLUXER_BOT_TOKEN` works here because `token` explicitly references it.
+The binding routes messages for the `lab` bot to `example-agent`. The optional `agentId` on **the bot account** checks that the binding selected that agent. It does not replace the binding. `access.channelIds` limits the bot to one channel. By default humans must mention the bot or reply directly, regardless of the number of channels. `FLUXER_BOT_TOKEN` works here because `token` explicitly references it.
 
 ## 3. Check the first reply
 
