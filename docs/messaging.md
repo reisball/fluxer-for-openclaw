@@ -15,7 +15,7 @@ The separate queues for access checks and control commands remain bounded.
 A message whose
 reserved destination changes while waiting is not forwarded to a different
 agent or session. Send it again after changing the binding. An authorized
-`/stop` targets only the turn active in that chat when the command arrived.
+[`/stop`](commands.md#command-reply-links) targets only the turn active in that chat when the command arrived.
 
 ## Read messages
 
