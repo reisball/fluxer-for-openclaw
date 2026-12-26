@@ -1180,6 +1180,86 @@ test("list pins one note and merges earlier notes with grouped activity in rever
   await c.close();
 });
 
+for (const maxLines of [undefined, 1, 7]) {
+  test("list shares history slots below the current note: " + (maxLines ?? "default"), async t => {
+    const tick = mockClock(t);
+    const card = fixture({ behavior: {
+      streaming: { mode: "progress", progress: { toolProgress: true, ...(maxLines && { maxLines }) } },
+      fluxer: { status: { mode: "list" }, toolStatusIcons: true },
+    } });
+    card.start();
+    const note = (itemId: string) => card.options.onItemEvent({
+      kind: "preamble", itemId, progressText: itemId, phase: "end",
+    });
+    const text = () => card.operations.at(-1)!.text!;
+    note("First");
+    card.tool("read", "completed");
+    card.tool("write", "completed");
+    note("Second");
+    card.tool("edit", "failed");
+    card.tool("web_search", "completed");
+    for (const id of ["a", "b", "c"]) card.tool(id, "completed", { name: "exec" });
+    note("Current");
+    await setImmediate();
+    const history = ["🛠️ ✅ Exec ×3", "🔎 ✅ Web Search", "📝 ❌ Edit", "💬 ✅ Second", "✍️ ✅ Write", "📖 ✅ Read", "💬 ✅ First"];
+    assert.equal(text(), "Working\n\n💬 Current\n\n" + history.slice(0, maxLines ?? 5).join("\n"));
+    tick(1500);
+    note("Next");
+    await setImmediate();
+    assert.equal(text(), "Working\n\n💬 Next\n\n" + ["💬 ✅ Current", ...history].slice(0, maxLines ?? 5).join("\n"));
+    await card.close();
+  });
+}
+
+test("list uses all five default history slots without a current note", async t => {
+  mockClock(t);
+  const card = fixture({ behavior: {
+    streaming: { mode: "progress", progress: { toolProgress: true } },
+    fluxer: { status: { mode: "list" } },
+  } });
+  card.start();
+  fiveGroups(card);
+  await setImmediate();
+  assert.match(card.operations.at(-1)!.text!, /^Working\n\n.*Exec ×3\n.*Web Search\n.*Edit\n.*Write\n.*Read$/);
+  await card.close();
+});
+
+test("list can fill history with notes; explicit note limits only narrow the selection", async t => {
+  mockClock(t);
+  for (const maxLines of [undefined, 1, 3, 10]) {
+    const card = fixture({ behavior: {
+      streaming: { mode: "progress" }, fluxer: { status: { mode: "list", maxLines } },
+    } });
+    card.start();
+    for (let i = 1; i <= 8; i++) {
+      card.options.onItemEvent({ kind: "preamble", itemId: String(i), phase: "end", progressText: "Note " + i });
+    }
+    await setImmediate();
+    const earlier = [7, 6, 5, 4, 3].slice(0, (maxLines ?? 6) - 1).map(n => "💬 ✅ Note " + n);
+    assert.equal(card.operations.at(-1)?.text, ["Working", "💬 Note 8", earlier.join("\n")].filter(Boolean).join("\n\n"));
+    await card.close();
+  }
+});
+
+test("list preserves SDK approval priority and a shared checklist under history pressure", async t => {
+  mockClock(t);
+  const card = fixture({ behavior: {
+    streaming: { mode: "progress", progress: { toolProgress: true, maxLines: 5 } },
+    fluxer: { status: { mode: "list" } },
+  } });
+  card.start();
+  card.options.onApprovalEvent({ phase: "requested", approvalId: "pending" });
+  card.tool("read", "running");
+  card.options.onPlanUpdate({ steps: [...threeSteps] });
+  for (const itemId of ["First", "Second", "Current"]) {
+    card.options.onItemEvent({ kind: "preamble", itemId, progressText: itemId, phase: "end" });
+  }
+  await setImmediate();
+  assert.match(card.operations.at(-1)!.text!,
+    /^Working\n\n💬 Current\n\n💬 ✅ Second\n.*Approval.*\n\n✅ Inspect\n🔄 Verify\n⬜ Report$/);
+  await card.close();
+});
+
 for (const layout of ["native", "shared plan", "independent plan"]) {
   test("list keeps model waits separate from mixed history: " + layout, async t => {
     const tick = mockClock(t);
@@ -1328,7 +1408,7 @@ test("list uses the current note budget for plan and narration instead of the na
   await c.close();
 });
 
-test("list uses the native title independently of the clock and native tool budget", async t => {
+test("list uses the native title independently of the clock and shared history limit", async t => {
   const tick = mockClock(t);
   for (const [label, heading] of [
     [undefined, "⏳ 00:04 · Working"], ["🌌 Testing", "00:04 · 🌌 Testing"],
@@ -1345,14 +1425,19 @@ test("list uses the native title independently of the clock and native tool budg
       card.options.onItemEvent({ kind: "preamble", itemId: String(i), phase: "end", progressText: "Note " + i });
       await setImmediate();
     }
+    tick(1250);
+    await setImmediate();
+    const before = card.operations.at(-1)!.text!;
+    assert.ok(before.startsWith(heading + "\n\n💬 00:04 · Note 4\n\n"), before);
+    assert.match(before, /💬 ✅ 00:03 · Note 3\n💬 ✅ 00:02 · Note 2$/);
     card.tool("read", "running");
     card.tool("exec", "running");
     await setImmediate();
     tick(1250);
     await setImmediate();
     const text = card.operations.at(-1)!.text!;
-    assert.ok(text.startsWith(heading + "\n\n💬 00:04 · Note 4\n\n"), text);
-    assert.match(text, /Exec.*\n.*Read.*\n💬 ✅ 00:03 · Note 3\n💬 ✅ 00:02 · Note 2$/);
+    assert.ok(text.startsWith(heading.replace("00:04", "00:05") + "\n\n💬 00:04 · Note 4\n\n"), text);
+    assert.match(text, /Note 4\n\n.*Exec.*\n.*Read[^\n]*$/);
     assert.equal(card.operations.filter(o => o.method === "POST").length, 1);
     await card.close();
   }
