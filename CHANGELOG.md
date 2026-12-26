@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **[Working cards](docs/live-status-cards.md#rolling-status-list):** Earlier notes and tool groups now share five history entries by default. The current note stays pinned above them. Set `streaming.progress.maxLines` to change the limit ([#416](https://github.com/reisball/fluxer-for-openclaw/issues/416)).
+
 ## 0.5.7 — 2026-12-23
 
 ### Fixed

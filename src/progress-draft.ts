@@ -179,8 +179,8 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
 
   function compose(initialSnapshot?: ChannelProgressDraftCompositorSnapshot) {
     const entry = { streaming: { mode: "progress" as const, progress: list ? { ...progress, label: false as const } : progress } };
-    function activityRows(text: string, lines: ChannelProgressDraftCompositorSnapshot["lines"], headline: boolean) {
-      list?.observe(text, lines, headline);
+    function activityRows(text: string, lines: ChannelProgressDraftCompositorSnapshot["lines"], headline: boolean, sharedPlanSteps = 0) {
+      list?.observe(text, lines, headline, sharedPlanSteps);
       return params.toolStatusIcons ? withToolStatusIcons(sdk, progress, text, lines) : text;
     }
     function formatSections(snapshot: ChannelProgressDraftCompositorSnapshot) {
@@ -229,7 +229,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
           publish(formatSections(snapshot));
           return;
         }
-        const body = activityRows(text, update?.lines ?? [], !!snapshot?.statusHeadline?.trim());
+        const body = activityRows(text, update?.lines ?? [], !!snapshot?.statusHeadline?.trim(), snapshot?.plan?.length);
         publish(snapshot?.plan?.length ? separatePlan(body) : body);
       },
       deleteCurrent: clearActivity,

@@ -149,7 +149,7 @@ Fluxer moves only an OpenClaw plan update whose unformatted explanation exactly 
 | `maxLines` | unset | In `progress` mode, allow up to five activity rows and five checklist rows separately. Set a positive integer to use a shared limit instead. |
 | `maxLineChars` | `120` | Set the SDK's per-line character limit with a positive integer. |
 
-With `toolProgress: true` and no `maxLines`, a three-step plan leaves room for five tool groups in either layout. Repeated calls such as **Exec ×3** use one row. Pending approvals take priority within the activity rows. For longer plans, OpenClaw uses one checklist row for the completion count and keeps the current step visible. The [rolling status list](#rolling-status-list) has its own limit.
+With `toolProgress: true` and no `maxLines`, a three-step plan leaves room for five activity rows in either layout. In the [rolling status list](#rolling-status-list), earlier notes share these rows with tools. Repeated calls such as **Exec ×3** use one row. Pending approvals take priority within the activity rows. For longer plans, OpenClaw uses one checklist row for the completion count and keeps the current step visible.
 
 An explicit or inherited `streaming.progress.maxLines` keeps its previous meaning. For example, `5` allows two activity rows alongside three plan steps. Omit the setting at all applicable scopes for independent limits. Answer preview modes still use a shared limit.
 
@@ -204,7 +204,7 @@ Summaries and recaps require a confirmed final reply in `progress`, `block` or `
 
 ## Rolling status list
 
-Leave `behavior.statusCard.status.mode` unset or choose `headline` for the existing SDK layout, including interleaved comments when enabled. Choose `list` to keep the title in place and pin one current note below the title. Earlier notes appear alongside tool activity, newest first. A check on a note means it has been superseded, not that a tool succeeded. The checklist keeps its original order.
+Leave `behavior.statusCard.status.mode` unset or choose `headline` for the existing SDK layout, including interleaved comments when enabled. Choose `list` to keep the title in place and pin one current note below the title. The current note never takes a history slot. Earlier notes and tool groups share five slots by default, newest first. When a note is replaced, it joins the history in its original position. The oldest entry drops out first, whether it is a note or a tool group. Text wrapping does not use extra slots. A check on a note means it has been superseded, not that a tool succeeded. The checklist keeps its original order.
 
 ```json
 {
@@ -232,7 +232,8 @@ Leave `behavior.statusCard.status.mode` unset or choose `headline` for the exist
 ```
 
 - `streaming.progress.label` and `labels` still select the native title. With `label: false`, an enabled clock stays on its own line. List timestamps work even without the clock.
-- `status.maxLines` is 1–10 (default 3), separate from `streaming.progress.maxLines`. It counts the current note, so 1 hides past notes. Older notes give way to newer notes and to native details at the message limit.
+- `streaming.progress.maxLines` sets the shared limit. With no plan, `1` allows one history entry below the optional current note and `7` allows seven. The checklist rules still apply: an explicit limit also includes plan steps, while the default in progress mode keeps the plan separate. Pending approvals keep priority.
+- `behavior.statusCard.status.maxLines` optionally limits how many notes to retain, including the current note (1–10). In the example, at most two earlier notes can occupy the five history slots. Set it to `1` to show only the current note alongside tool history. Omit it to let notes fill the entire history. It never adds slots.
 - `status.currentMaxChars` and `status.historyMaxChars` limit the text of the current and earlier notes respectively (positive integers). With no lengths set, the current note gets 300 characters, earlier notes 120 and tools 120. An explicit `streaming.progress.maxLineChars` still applies to all three unless overridden for notes. To change only the tool limit, set both note limits as in the example.
 - `status.icon` accepts an emoji (default 💬) or `false`. Set `status.timestamp` to `off` (default), `elapsed` since the draft started or `time` for the gateway's local 24-hour time.
 - Completed assistant notes go to the list instead of the headline or tool rows. Plan explanations and enabled narration update their own entries. This option does not enable narration. The list survives a successful card handoff, not a new queued turn. Minimal mode and disabled activity previews take precedence; answer text replaces the list in partial and block modes.
