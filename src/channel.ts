@@ -1015,10 +1015,7 @@ export function createInboundQueue(
   }
   refill();
   // Cancel this dispatch through its own SDK signal, never through a host-wide session stop.
-  async function stopTurn(message: FluxerMessage, target: ActiveTurn) {
-    const matches = () => active.get(conversationKey(message)) === target &&
-      target.message.channelId === message.channelId && target.message.scope === message.scope;
-    if (!matches()) return;
+  async function stopTurn(message: FluxerMessage, target?: ActiveTurn) {
     const sender = await prepareInboundSender(ctx, message.senderId, commands);
     if (!sender || transport.signal.aborted) return;
     // Recheck the selected account before allowing a stop.
@@ -1038,15 +1035,20 @@ export function createInboundQueue(
     const admission = await authorizeTextCommand(current, message, candidate, sender, commands?.authorize,
       message.scope === "direct" ? "direct" : "channel");
     if (!admission || transport.signal.aborted) return;
-    if (!matches() || target.route.sessionKey !== route.sessionKey || target.route.agentId !== route.agentId) return;
     admission.assertAuthorizedCurrent();
     // DM admission and command authorization can yield after the first token check.
     if (message.scope === "direct" && !inboundSnapshotContext(ctx, sender.cfg, true)) return;
-    if (!target.stop()) return;
+    // Never acquire a new target after admission. The original turn may have
+    // finished (or never existed), even if work is running in this chat now.
+    const matches = target && active.get(conversationKey(message)) === target &&
+      target.message.channelId === message.channelId && target.message.scope === message.scope &&
+      sameRoute(target.route, route);
+    const feedback = !matches ? "No matching active Fluxer request to stop here. Background work may still be running." :
+      target.stop() ? "Stop requested." : "Stop already requested.";
     try {
       // A stop has one acknowledgement, so first and all both link it.
       const mode = trigger.behavior?.replyToMode ?? current.account.replyToMode;
-      await (message.thread ? threadDelivery(transport, message) : transport).send(message.channelId, "Stop requested.", mode === "off" ? undefined : message.id,
+      await (message.thread ? threadDelivery(transport, message) : transport).send(message.channelId, feedback, mode === "off" ? undefined : message.id,
         { signal: transport.signal });
     } catch (error) {
       if (!transport.signal.aborted) log("warn", "stop_acknowledgment_failed", { reason: failureReason(error) });
@@ -1056,7 +1058,6 @@ export function createInboundQueue(
     id: string; message: FluxerMessage; target?: ActiveTurn;
   }, diagnostic) => {
     diagnostic.begin(message, "stop");
-    if (!target) return;
     const { enqueueKeyedTask } = await import("openclaw/plugin-sdk/keyed-async-queue");
     await enqueueKeyedTask({
       tails, keys: ["stop:" + conversationKey(message)], signal: transport.signal,
@@ -1104,14 +1105,16 @@ export function createInboundQueue(
   }, (level, _event, details) => log(level, level === "warn" ? "dm_admission_queue_full" : "dm_admission_failed", details));
   // Unverified chatter must never consume the queue reserved for admitted
   // messages. Reuse the bounded admission pattern without caching permissions.
-  const admitPrivate = createQueue(transport.signal, async (message, diagnostic) => {
+  const admitPrivate = createQueue(transport.signal, async ({ message, target }: {
+    id: string; message: FluxerMessage; target?: ActiveTurn;
+  }, diagnostic) => {
     diagnostic.begin(message, "admission");
     const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
     if (!current) return;
     const trigger = await resolveInboundTrigger(message, current.account, transport);
     if (trigger && message.thread && !message.senderIsBot && !message.voiceMessage && !message.inboundAttachments &&
         isStop(trigger.body, current.cfg, resolveBaseInboundRoute(current, resolveInboundPeer(message), message), true)) {
-      stop({ id: message.id, message, target: active.get(conversationKey(message)) });
+      stop({ id: message.id, message, target });
       return;
     }
     if (trigger && enqueueAdmitted(message, current.cfg, trigger.body) === "full") return "retry";
@@ -1125,7 +1128,10 @@ export function createInboundQueue(
     const inbound = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
     if (!inbound) return;
     if (message.publicThread) {
-      if (triggerCandidate(message, inbound.account, transport.botId, "pending")) admitPrivate(message);
+      // Thread inspection can outlast the turn that was active on receipt.
+      if (triggerCandidate(message, inbound.account, transport.botId, "pending")) {
+        admitPrivate({ id: message.id, message, target: active.get(conversationKey(message)) });
+      }
       return;
     }
     const trigger = inboundTrigger(message, inbound.account, transport.botId, "pending");
@@ -1139,7 +1145,7 @@ export function createInboundQueue(
       }
     }
     if (message.scope === "direct") admitDirect(message);
-    else if (trigger.needsPrivateVisibility) admitPrivate(message);
+    else if (trigger.needsPrivateVisibility) admitPrivate({ id: message.id, message });
     else enqueueAdmitted(message, inbound.cfg, trigger.body);
   };
 }
