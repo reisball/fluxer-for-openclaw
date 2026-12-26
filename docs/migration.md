@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [New setup](setup.md) · [Configuration reference](configuration.md)
 
-**Upgrading to v0.5.0 from any earlier release?** Migrate your configuration manually, even for one bot. The plugin rejects obsolete paths. It does not convert them or provide aliases. For a new installation, use [the setup guide](setup.md) instead.
+**Upgrading from a version before v0.5.0 to v0.5.0 or later?** Migrate your configuration manually, even for one bot. The plugin rejects obsolete paths. It does not convert them or provide aliases. For a new installation, use [the setup guide](setup.md) instead.
 
 [Upgrade steps](#upgrade-steps) · [One bot before and after](#one-bot-before-and-after) · [Field reference](#name-every-account) · [Verification](#verify-before-switching) · [Rollback](#rollback)
 
@@ -10,7 +10,7 @@
 
 1. **Back up the working installation.** Record the plugin version and installation source. Keep a protected copy of the complete configuration and a way to restore the matching plugin. Check the [runtime requirements](../README.md#requirements), especially if you still use Node.js 22.
 2. **Record what each bot does now.** Note its agent, allowed communities, channels and senders, mention rules, DMs and command permissions. Include defaults you rely on, not just settings written in the file.
-3. **Prepare V2 on a copy.** Start with the [example](#one-bot-before-and-after) or the [field reference](#name-every-account). Update bindings and scheduled deliveries too. Keep unrelated OpenClaw settings and other bots intact.
+3. **Prepare the plugin’s V2 configuration on a copy.** Start with the [example](#one-bot-before-and-after) or the [field reference](#name-every-account). Update bindings and scheduled deliveries too. Keep unrelated OpenClaw settings and other bots intact.
 4. **Switch the plugin and configuration together.** Pause scheduled sends and stop the Gateway before replacing the active files. Update the plugin using your existing installation method and put the migrated configuration in place. Do not start the Gateway with mismatched versions.
 5. **Validate before starting.** Run `openclaw config validate` with the new plugin installed. Resolve any errors, then start the Gateway and run `openclaw channels status --probe`. [Check routing and access](#verify-before-switching) before resuming scheduled sends. If the checks fail, [roll back](#rollback).
 
@@ -100,7 +100,7 @@ The channel root is `channels.fluxer-for-openclaw`. Keep only `enabled`, `accoun
 1. Keep all existing named IDs. Move an actual root bot (formerly `default`) to a **new, unused** `accounts.<id>`. Stop on collisions; never merge bots. The names `default`, `constructor` and `prototype` are reserved. Do not invent a bot for root defaults alone.
 2. Copy each bot’s `origin`, `enabled`, `logLevel`, `directory`, existing `agentId` restriction and `token` to its account. For the former root bot, explicitly reference the previous credential, for example `"token": {"source":"env","provider":"default","id":"FLUXER_BOT_TOKEN"}`. Setting an environment variable alone no longer selects it. The SecretRef provider named `default` is not an account ID.
 3. Choose root `enabled` separately. It gates **all** accounts, not just the former root bot. Preserve each bot’s intended activation, including any previously disabled by the master switch. No configured account means no bot.
-4. Update every affected top-level [binding](accounts.md#binding-precedence) with the new `match.accountId`. Preserve OpenClaw’s native `match.guildId` and `peer` format. A bot’s `agentId` only constrains the selection; it cannot replace a binding. Update account-qualified [command and owner grants](commands.md), including global fallbacks, and verify who still has elevated access.
+4. Update every affected top-level [binding](accounts.md#binding-precedence) with the new `match.accountId`. Preserve OpenClaw’s native `match.guildId` and `peer` format. The plugin checks the bot’s `agentId` against the agent OpenClaw selected. It cannot replace a binding. Update account-qualified [command and owner grants](commands.md), including global fallbacks, and verify who still has elevated access.
 5. Update explicit sends, scheduled jobs and all other addressed deliveries. Set `accountId` explicitly with multiple bots. Only a sole configured ID is inferred by the plugin. OpenClaw can choose a session account or the agent’s first bound account before invoking the plugin. Older sessions carrying `default` can fail with `channel=last`. Specify the channel, destination and new account rather than relying on binding order or old session state.
 6. A new ID is a **new identity**. Reapprove pairings for it or explicitly allow individually reviewed IDs under an appropriate policy. Start new sessions and have contacts send a fresh admitted message to re-establish [human DMs](direct-messages.md#return-to-an-existing-dm). Do not assume old history is copied or deleted.
 
@@ -166,7 +166,7 @@ Move these v0.4.0 behavior settings in **every** scope, including DMs. `streamin
 | `toolStatusIcons`, `patchSummary` | `statusCard.showToolStatusIcons`, `statusCard.showPatchSummary` |
 | `status`, `summary` | `statusCard.status`, `statusCard.summary`, retaining their nested fields |
 
-Review [preview visibility](live-status-cards.md): native activity rows may include paths or search terms even with `commandText: "status"`. For answer-only previews choose `partial` with `streaming.preview.toolProgress: false`; choose `off` for no preview.
+Review [preview visibility](live-status-cards.md): activity rows from OpenClaw may include paths or search terms even with `commandText: "status"`. For answer-only previews choose `partial` with `streaming.preview.toolProgress: false`; choose `off` for no preview.
 
 ## Reaction menus
 

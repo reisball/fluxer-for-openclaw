@@ -2,7 +2,7 @@
 
 # Configuration reference
 
-Browse the [documentation index](README.md) or jump directly to a setting below.
+OpenClaw uses `bindings` to select an agent. The plugin reads its account and behavior settings from `channels.fluxer-for-openclaw`. For examples of what to ask your agent in Fluxer, start with the [documentation index](README.md).
 
 ## Accounts and agent bindings
 
@@ -42,8 +42,9 @@ Browse the [documentation index](README.md) or jump directly to a setting below.
 
 ## Commands and reaction menus
 
-- <a name="grant-commands-and-use-reaction-menus"></a>[Grant commands and use reaction menus](commands.md)
+- <a name="grant-commands-and-use-reaction-menus"></a>[Grant command access to trusted users](commands.md)
 - [Reaction menus in channels and DMs](commands.md#reaction-menus)
+- [What happens when you send `/stop`](commands.md#stopping-a-request)
 - [Command reply links](commands.md#command-reply-links)
 
 <a name="exec-approvals"></a>
@@ -55,13 +56,13 @@ Browse the [documentation index](README.md) or jump directly to a setting below.
 
 ## Direct messages
 
-- <a name="admit-one-to-one-dms"></a>[Admit one-to-one DMs](direct-messages.md#incoming-dms)
-- <a name="return-to-an-existing-dm"></a>[Return to an existing DM](direct-messages.md#return-to-an-existing-dm)
-- <a name="start-a-dm-by-user-id"></a>[Start a DM by user ID](direct-messages.md#start-a-dm-by-user-id)
+- <a name="admit-one-to-one-dms"></a>[Choose who can message your bot](direct-messages.md#incoming-dms)
+- <a name="return-to-an-existing-dm"></a>[Let your agent return to an existing DM](direct-messages.md#return-to-an-existing-dm)
+- <a name="start-a-dm-by-user-id"></a>[Choose whom your agent can contact by user ID](direct-messages.md#start-a-dm-by-user-id)
 
 ## Community messages and actions
 
-- <a name="send-to-a-community-channel"></a>[Send to a community channel](messaging.md#send-to-a-community-channel)
+- <a name="send-to-a-community-channel"></a>[How your agent sends to a community channel](messaging.md#send-to-a-community-channel)
 - <a name="explicit-outbound-user-mentions"></a>[Explicit outbound user mentions](messaging.md#explicit-outbound-user-mentions)
 - <a name="find-a-destination-by-name"></a>[Find a destination by name](messaging.md#find-a-destination-by-name)
 - <a name="send-and-receive-community-stickers"></a>[Send and receive community stickers](messaging.md#send-and-receive-community-stickers)
@@ -71,9 +72,9 @@ Browse the [documentation index](README.md) or jump directly to a setting below.
 ## Files and voice notes
 
 - <a name="send-and-receive-files"></a>[Send and receive files](media.md#send-and-receive-files)
-- <a name="use-voice-notes-and-transcripts"></a>[Use voice notes and transcripts](media.md#use-voice-notes-and-transcripts)
+- <a name="use-voice-notes-and-transcripts"></a>[Voice notes and OpenClaw transcription](media.md#use-voice-notes-and-transcripts)
 
-- **Experimental:** [Voice calls and screen sharing](media.md#share-a-new-browser-tab-in-a-voice-channel), [microphone permissions](media.md#experimental-live-microphone-input-one-speaker) and [spoken replies](media.md#replies-to-live-speech)
+- **Experimental:** [Voice calls and sharing an OpenClaw browser tab](media.md#share-a-new-browser-tab-in-a-voice-channel), [microphone permissions](media.md#experimental-live-microphone-input-one-speaker) and [spoken replies](media.md#replies-to-live-speech)
 
 ## Message reactions
 

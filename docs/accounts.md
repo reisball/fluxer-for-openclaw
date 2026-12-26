@@ -2,14 +2,14 @@
 
 [Documentation](README.md)
 
-A reply needs a bot that can post, a matching agent binding and a sender who passes the access and mention checks.
+When you message a bot in a community, Fluxer controls where the bot can read and post. Your Gateway settings determine which agent receives the message and who can reach it.
 
 | Decision | Who controls it | What to check |
 | --- | --- | --- |
 | Can the bot read and post here? | Fluxer | Invite each bot to the community. Check **View Channel** and **Send Messages** in the destination. Outgoing files and voice need **Attach Files**. [Reactions](reactions.md#react-to-a-community-message) have additional requirements. |
-| Which agent handles the message? | Top-level OpenClaw `bindings` | Match the plugin, bot account and optional community or peer. A missing binding or mismatched agent blocks the turn. |
-| May this message trigger that agent? | [Per-bot access rules](access-control.md) | Check the community, channel and sender filters, then the mention rule. [Commands](commands.md) also require OpenClaw authorization. |
-| How does the bot respond? | [Behavior settings](behavior.md) | Mention rule, reply links, link previews, quoted context, status cards and voice transcripts. Set them once and override them per community, channel type, category or channel. |
+| Which agent handles the message? | Top-level OpenClaw `bindings` | Match the plugin, bot account and optional community or peer. The plugin requires a matching binding and checks it against the account’s `agentId` if set. |
+| May this message trigger that agent? | [Per-bot access rules](access-control.md) in the plugin | Check the community, channel and sender filters, then the mention rule. [Commands](commands.md) also require OpenClaw authorization. |
+| How does the bot respond? | [Behavior settings](behavior.md) in the plugin | Mention rule, reply links, link previews, quoted context, status cards and how to display OpenClaw’s voice transcripts. Set them once and override them per community, channel type, category or channel. |
 
 The mention rule is the only behavior setting that affects admission. It can hold back a message that passed every access filter until the bot is mentioned. It never admits a message that Fluxer, a binding or an access filter blocks.
 
@@ -41,9 +41,9 @@ To extend the [setup example](setup.md), add IDs to `access.channelIds`. Review 
 
 ## When the inbound queue fills
 
-Each running bot account accepts up to **64 pending messages per conversation** and **256 in total**. The last 32 pending places are for conversations with no pending message. This keeps a backlog in one channel from filling the account queue. These are counts, not byte limits or a guarantee of service if many chats fill the account at once.
+For each running bot account, the plugin accepts up to **64 pending messages per conversation** and **256 in total**. The last 32 pending places are for conversations with no pending message. This keeps a backlog in one channel from filling the account queue. These are counts, not byte limits or a guarantee of service if many chats fill the account at once.
 
-Pending work includes route registration, waiting on a shared session, recovery writes and reads, and media preparation. Once the plugin calls OpenClaw to dispatch a turn, the reply no longer uses a pending place. Ordering, duplicate protection and reply callbacks still need memory. The account therefore also limits **all outstanding ordinary messages to 512**, including pending work and turns still waiting for the host to finish. Stop and approval decisions keep their separate queues and access checks.
+Pending work includes route registration, waiting on a shared session, recovery writes and reads, and media preparation. Once the plugin calls OpenClaw to dispatch a turn, the reply no longer uses a pending place. Ordering, duplicate protection and reply callbacks still need memory. The plugin therefore also limits **all outstanding ordinary messages to 512** per account, including pending work and turns still waiting for OpenClaw to finish. Stop and approval decisions keep their separate queues and access checks.
 
 At capacity, the plugin rejects the **new** message before registering it or writing it for recovery. It does not evict accepted messages, keep an overflow queue, send a chat notice or retry automatically. A later delivery of the rejected ID can be admitted; delivery is not guaranteed. Look for [the overload warning](diagnostics.md#inbound-overload).
 
@@ -98,7 +98,7 @@ An OpenClaw owner can use the `set-presence` message action from an authorized c
 
 - Supply the public text in `activityState`. Only `custom` is supported; `activityType` is optional. Rich activities, `activityName`, `activityUrl`, custom emoji fields and expiry are not supported.
 - To **clear the text**, send a status without activity fields. To **restore the default**, send `status: "default"` without activity fields. With no configured default this sets `online` and clears the text.
-- The last submitted presence is reapplied after a gateway reconnect or resume. Restarting the account discards the override and uses its configuration again. A successful submission is not confirmation that the server accepted the text or that a client displayed it.
+- The plugin reapplies the last submitted presence when it reconnects to the Fluxer gateway or resumes the connection. Restarting the account discards the override and uses its configuration again. A successful submission is not confirmation that the server accepted the text or that a client displayed it.
 
 ## Choosing an account
 
@@ -106,13 +106,15 @@ The plugin counts configured account IDs, not connected bots. With exactly one I
 
 For explicit and scheduled sends, set `accountId` to the intended bot, especially with several accounts. OpenClaw can choose an account **before** calling the plugin: after an explicit selection it can use the session’s account, then the agent’s first bound account. Do not rely on binding order. Old sessions with account ID `default` can fail with `channel=last`; [update deliveries](migration.md) explicitly.
 
-**Session history.** Community histories stay separate by account and channel even with the same agent or `session.groupScope: "main"`. A [public thread](#public-threads) can start with a snapshot of its parent session.
+**Session history.** For each bot account, the plugin uses a separate OpenClaw session per community channel, even with the same agent or `session.groupScope: "main"`. A [public thread](#public-threads) can start with a snapshot of its parent session.
 
 ## Public threads
 
-In an active public thread under a community text channel, the bot replies in the thread. Ordinary replies in the parent stay in the parent. OpenClaw checks an explicit thread channel binding before the parent binding. Use the actual Fluxer IDs for bindings. The parent must be an allowed channel. Sender restrictions on both parent and thread apply. Channel behavior inherits from the parent, with a more specific thread override if configured.
+To keep a discussion in an active public thread, mention the bot **inside the thread**. Its reply stays there. If you reply to a message in the parent text channel instead, the conversation stays in that channel.
 
-On the first turn, if the same agent and bot account handle both conversations, the plugin asks OpenClaw to fork the parent session. This is a snapshot **when the thread is first processed**, not a cut at the selected message. The bot may therefore know about later parent messages. A readable starter message can also be supplied as context. OpenClaw may skip copying a missing or oversized parent. With a guild history cutoff, the thread starts without parent context. The plugin does not fetch a replacement history. Later turns use the separate thread session. Recreating a thread with a different creation timestamp starts a new session.
+**For operators:** OpenClaw checks an explicit thread channel binding before the parent binding. Use the actual Fluxer IDs for bindings. The parent must be an allowed channel. Sender restrictions on both parent and thread apply. Channel behavior inherits from the parent, with a more specific thread override if configured.
+
+On the first turn, if the same agent and bot account handle both conversations, the plugin asks OpenClaw to fork the parent session. This is a snapshot **when the thread is first processed**, not a cut at the selected message. Your agent may therefore know about later parent messages. The plugin can also pass along a readable starter message as context. OpenClaw may skip copying a missing or oversized parent. With a guild history cutoff, the thread starts without parent context. The plugin does not fetch a replacement history. Later turns use the separate thread session. Recreating a thread with a different creation timestamp starts a new session.
 
 Both the sender and bot need parent visibility, history access and permission to send in threads. Private, announcement, archived and locked threads, unsupported parent types and threads without a verifiable creation time are excluded. The bot does not create or reopen threads. Reaction command menus and inbound restart replay are not supported in threads.
 
