@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **OpenClaw compatibility:** The package now accepts the 2026.12.24 series starting with `2026.12.24-beta.1`, including later betas and release candidates of that version. Only `2026.12.24-beta.1` has been tested in this series. The minimum stable version remains `2026.11.12` ([#415](https://github.com/reisball/fluxer-for-openclaw/issues/415)).
+
 ### Fixed
 
 - **[Working cards](docs/live-status-cards.md#rolling-status-list):** Earlier notes and tool groups now share five history entries by default. The current note stays pinned above them. Set `streaming.progress.maxLines` to change the limit ([#416](https://github.com/reisball/fluxer-for-openclaw/issues/416)).

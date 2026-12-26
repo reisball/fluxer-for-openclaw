@@ -31,11 +31,13 @@ try {
   for (const version of ["2026.11.12", "2026.12.6-beta.1", "2026.12.6", "2026.12.7",
     "2026.12.9-beta.2", "2026.12.9-beta.3", "2026.12.9-rc.1", "2026.12.9", "2026.12.10", "2026.12.12-beta.1", "2026.12.12-beta.2", "2026.12.12-rc.1", "2026.12.12",
     "2026.12.18-beta.2", "2026.12.18-beta.3", "2026.12.18-rc.1", "2026.12.18",
-    "2026.12.21-beta.1", "2026.12.21-beta.2", "2026.12.21-rc.1", "2026.12.21"]) {
+    "2026.12.21-beta.1", "2026.12.21-beta.2", "2026.12.21-rc.1", "2026.12.21",
+    "2026.12.24-beta.1", "2026.12.24-beta.2", "2026.12.24-rc.1", "2026.12.24"]) {
     assert.ok(semver.satisfies(version, peer), `Expected peer range to admit ${version}`);
   }
   for (const version of ["2026.11.11", "2026.12.6-beta.0", "2026.12.8-rc.1", "2026.12.9-beta.1", "2026.12.10-beta.1", "2026.12.12-beta.0", "2026.12.13-beta.1",
-    "2026.12.18-beta.1", "2026.12.19-beta.1", "2026.12.21-beta.0", "2026.12.22-beta.1"]) {
+    "2026.12.18-beta.1", "2026.12.19-beta.1", "2026.12.21-beta.0", "2026.12.22-beta.1",
+    "2026.12.24-beta.0", "2026.12.25-beta.1"]) {
     assert.ok(!semver.satisfies(version, peer), `Expected peer range to exclude ${version}`);
   }
   assert.equal(pkg.openclaw.build.openclawVersion, "2026.11.12");
