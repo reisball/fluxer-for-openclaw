@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.8 — 2026-12-26
 
 ### Changed
 
@@ -9,6 +9,19 @@
 ### Fixed
 
 - **[Working cards](docs/live-status-cards.md#rolling-status-list):** Earlier notes and tool groups now share five history entries by default. The current note stays pinned above them. Set `streaming.progress.maxLines` to change the limit ([#416](https://github.com/reisball/fluxer-for-openclaw/issues/416)).
+- **[Stop commands](docs/commands.md#command-reply-links):** Each authorized `/stop` now tells you whether a stop was requested, was already requested or no matching request was active. A delayed stop in a public thread no longer interrupts a newer request. Separate background jobs may continue ([#421](https://github.com/reisball/fluxer-for-openclaw/issues/421)).
+
+### Security
+
+- Updated `ws` from 8.23.3 to 8.23.4 ([#419](https://github.com/reisball/fluxer-for-openclaw/pull/419)).
+
+### Upgrading
+
+No configuration migration is required. In list mode, `streaming.progress.maxLines` limits the combined history. An explicit `behavior.statusCard.status.maxLines` still limits retained notes, including the current note.
+
+### Known Issues
+
+[Known issues](docs/known-issues.md)
 
 ## 0.5.7 — 2026-12-23
 
