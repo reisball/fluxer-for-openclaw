@@ -621,6 +621,97 @@ test("inbound handoff cannot dispatch a late-classified stop", { timeout: 5000 }
   } finally { settled.resolve(); }
 });
 
+const noStopTarget = "No matching active Fluxer request to stop here. Background work may still be running.";
+
+test("idle /stop checks access and reply settings without dispatching a turn", async () => {
+  const { ctx, transport, deps, state, dispatched, authorization } = harness({
+    channels: channelsFor({ ...lab, behavior: { messages: { replyToMode: "off" } } }),
+  });
+  const replies: unknown[][] = [];
+  transport.send = async (...args) => { replies.push(args.slice(0, 3)); return "910"; };
+  const enqueue = createInboundQueue(ctx, transport, log, text => text === "/stop", undefined, undefined, deps);
+  state.allowed = false;
+  enqueue({ ...message, text: "<@44> /stop" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(replies, []);
+  state.allowed = true;
+  const stop = { ...message, id: "102", text: "<@44> /stop" };
+  enqueue(stop);
+  enqueue(stop);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(replies, [["22", noStopTarget, undefined]]);
+  assert.equal(authorization.length, 2);
+  assert.deepEqual(dispatched, []);
+});
+
+test("idle DM /stop cannot start pairing or bypass direct admission", async () => {
+  const { ctx, transport, deps, dispatched, authorization } = harness({
+    channels: channelsFor({ ...lab, dm: { policy: "pairing" } }),
+  });
+  const errors: string[] = [];
+  const replies: string[] = [];
+  let checks = 0;
+  Object.assign(ctx.channelRuntime.inbound, { ingress: { resolveStable: async () => {
+    checks++;
+    return { ingress: { admission: "pairing-required" } };
+  } } });
+  transport.send = async (_id, text) => { replies.push(text); return "910"; };
+  const enqueue = createInboundQueue(ctx, transport, (_level, event) => errors.push(event),
+    text => text === "/stop", undefined, undefined, deps);
+  enqueue({ ...message, scope: "direct", guildId: undefined, mentionedIds: [], text: "/stop" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(checks, 1);
+  assert.deepEqual(authorization, []);
+  assert.deepEqual(dispatched, []);
+  assert.deepEqual(replies, []);
+  assert.deepEqual(errors, []);
+});
+
+test("a public thread /stop cannot acquire a replacement turn during thread inspection", { timeout: 5000 }, async t => {
+  const { ctx, transport, deps } = harness();
+  const first = Promise.withResolvers<void>();
+  const rest = Promise.withResolvers<void>();
+  const inspecting = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  t.after(() => { first.resolve(); rest.resolve(); resume.resolve(); });
+  const signals = new Map<string, AbortSignal>();
+  const replies: unknown[][] = [];
+  transport.inspectThread = async event => {
+    if (event.id === "103") { inspecting.resolve(); await resume.promise; }
+    return { parentId: "22", created: 100 };
+  };
+  transport.resolveCommunityChannelMetadata = async () => ({ kind: "text" });
+  transport.send = async (...args) => { replies.push(args.slice(0, 3)); return "910"; };
+  ctx.channelRuntime.inbound.dispatch = async input => {
+    input.assertAuthority();
+    const id = input.ctxPayload.messageId;
+    signals.set(id, input.replyOptions.abortSignal);
+    await (id === "101" ? first : rest).promise;
+  };
+  const enqueue = createInboundQueue(ctx, transport, log, text => text === "/stop", undefined, undefined, deps);
+  const send = (id: string, text: string) => enqueue({ ...message, id, channelId: "70", publicThread: true, text });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  send("101", "<@44> first");
+  await tick();
+  assert.ok(signals.has("101"));
+  send("102", "<@44> next");
+  send("103", "<@44> /stop");
+  await inspecting.promise;
+  await tick();
+  assert.deepEqual([...signals.keys()], ["101"]);
+  first.resolve();
+  await tick();
+  assert.ok(signals.has("102"));
+  resume.resolve();
+  await tick();
+  assert.equal(signals.get("102")!.aborted, false);
+  assert.deepEqual(replies, [["70", noStopTarget, "103"]]);
+  send("104", "<@44> /stop");
+  await tick();
+  assert.equal(signals.get("102")!.aborted, true);
+  assert.deepEqual(replies[1], ["70", "Stop requested.", "104"]);
+});
+
 test("/stop cancels only the active conversation dispatch and remembers idle replays", { timeout: 5000 }, async () => {
   const { ctx, transport, deps, state, authorization } = harness({
     channels: channelsFor({ ...lab, access: { communityIds: ["11"] }, behavior: { requireMention: true } }),
@@ -631,7 +722,7 @@ test("/stop cancels only the active conversation dispatch and remembers idle rep
   const stopped = Promise.withResolvers<void>();
   const calls: any[] = [];
   const replies: unknown[][] = [];
-  transport.send = async (...args) => { replies.push(args); stopped.resolve(); return "9345"; };
+  transport.send = async (...args) => { replies.push(args); if (args[2] === "105") stopped.resolve(); return "9345"; };
   ctx.channelRuntime.inbound.dispatch = async (input: any) => {
     input.assertAuthority();
     calls.push(input);
@@ -655,14 +746,19 @@ test("/stop cancels only the active conversation dispatch and remembers idle rep
     enqueue({ ...stop, id: "104", text: "/stop", mentionedIds: [] });
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(signal.aborted, false);
-    assert.deepEqual(replies, []);
+    assert.deepEqual(replies.map(args => args.slice(0, 3)), [["22", noStopTarget, "106"], ["23", noStopTarget, "103"]]);
     enqueue({ ...stop, id: "105" });
     await stopped.promise;
     assert.equal(signal.aborted, true);
     assert.equal(transport.signal.aborted, false);
     assert.equal(calls.length, 1, "stop must not dispatch a host-wide stop command");
-    assert.deepEqual(replies.map(args => args.slice(0, 3)), [["22", "Stop requested.", "105"]]);
-    assert.equal(authorization.length, 2);
+    enqueue({ ...stop, id: "107" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(replies.map(args => args.slice(0, 3)), [
+      ["22", noStopTarget, "106"], ["23", noStopTarget, "103"],
+      ["22", "Stop requested.", "105"], ["22", "Stop already requested.", "107"],
+    ]);
+    assert.equal(authorization.length, 5);
     assert.deepEqual(errors, []);
   } finally { running.resolve(); }
 });
@@ -720,7 +816,7 @@ test("parallel chats keep approval, delayed stop and the replacement turn separa
   await tick();
   assert.equal(signals.get("102")!.aborted, true);
   assert.equal(signals.get("105")!.aborted, false);
-  assert.deepEqual(replies, [["23", "Stop requested.", "106"]]);
+  assert.deepEqual(replies, [["23", "Stop requested.", "106"], ["22", noStopTarget, "103"]]);
   assert.deepEqual(errors, []);
 });
 
@@ -891,8 +987,11 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
   const ready = Promise.withResolvers<AbortSignal>();
   const finished = Promise.withResolvers<void>();
   const ack = Promise.withResolvers<void>();
+  const dmDone = Promise.withResolvers<void>();
   const foreignWork = new AbortController();
-  const replies: string[] = [];
+  const replies: unknown[][] = [];
+  const dmStops = ["stop", "/stop", "please stop!"].map((text, i) => ({ text, id: String(106 + i) }))
+    .filter(({ text }) => isAbortRequestText(text));
   const dispatchIds: string[] = [];
   const drained = Promise.withResolvers<void>();
   let dmAdmissionChecks = 0;
@@ -900,7 +999,12 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
     dmAdmissionChecks++;
     return { ingress: { admission: "dispatch" } };
   } } });
-  transport.send = async (_channel, text) => { replies.push(text); ack.resolve(); return "9345"; };
+  transport.send = async (target, text, anchor) => {
+    replies.push([target, text, anchor]);
+    if (target === "22") ack.resolve();
+    if (replies.filter(([id]) => id === "77").length === dmStops.length) dmDone.resolve();
+    return "9345";
+  };
   (ctx.channelRuntime as any).text = { chunkText: (text: string) => [text] };
   ctx.channelRuntime.inbound.buildContext = buildChannelInboundEventContext;
   ctx.channelRuntime.inbound.dispatch = async (input: any) => {
@@ -933,8 +1037,7 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
   enqueue({ ...message, text: "<@44> work" });
   try {
     const signal = await ready.promise;
-    for (const [id, text] of [["106", "stop"], ["107", "/stop"], ["108", "please stop!"]]) {
-      if (!isAbortRequestText(text)) continue;
+    for (const { id, text } of dmStops) {
       enqueue({ ...message, id, text, channelId: "77", guildId: undefined, scope: "direct", mentionedIds: [] });
     }
     assert.ok(isAbortRequestText("/stop"));
@@ -944,11 +1047,13 @@ test("native stop phrases cancel only the active Fluxer conversation, even with 
     assert.equal(signal.aborted, true);
     assert.equal(transport.signal.aborted, false);
     assert.equal(foreignWork.signal.aborted, false);
-    assert.deepEqual(replies, ["Stop requested."]);
+    await dmDone.promise;
+    assert.deepEqual(replies.filter(([id]) => id === "77"), dmStops.map(({ id }) => ["77", noStopTarget, id]));
+    assert.deepEqual(replies.filter(([id]) => id !== "77"), [["22", "Stop requested.", "110"]]);
     enqueue({ ...message, id: "109", text: "<@44> next" });
     await drained.promise;
     assert.deepEqual(dispatchIds, ["101", "109"]);
-    assert.equal(dmAdmissionChecks, 0, "an idle DM stop never enters the ordinary admission queue");
+    assert.equal(dmAdmissionChecks, dmStops.length, "each idle DM stop checks access without ordinary dispatch");
   } finally { foreignWork.abort(); }
 });
 
@@ -1098,14 +1203,14 @@ for (const kind of ["attachment", "voice"] as const) {
       enqueue({ ...message, id: "103", channelId: "23", text: "<@44> next" });
       await new Promise(resolve => setImmediate(resolve));
       assert.equal(signal.aborted, false);
-      assert.deepEqual(replies, []);
+      assert.deepEqual(replies, [["23", noStopTarget, "102"]]);
       assert.deepEqual(dispatched.map(input => input.ctxPayload.messageId), ["103"]);
 
       enqueue({ ...stop, id: "104" });
       await new Promise(resolve => setImmediate(resolve));
       assert.equal(signal.aborted, true);
       assert.equal(transport.signal.aborted, false);
-      assert.deepEqual(replies, [["22", "Stop requested.", "104"]]);
+      assert.deepEqual(replies, [["23", noStopTarget, "102"], ["22", "Stop requested.", "104"]]);
       assert.deepEqual(dispatched.map(input => input.ctxPayload.messageId), ["103"]);
       assert.equal(dispatched[0].replyOptions.abortSignal.aborted, false);
       assert.deepEqual(errors, []);
@@ -1266,7 +1371,7 @@ test("a voice note after /stop gets linked busy feedback until the stopped provi
     enqueue({ ...note, id: "104" });
     await busy.promise;
     assert.equal(calls, 1);
-    assert.deepEqual(replies, [["22", "Stop requested.", "102"],
+    assert.deepEqual(replies, [["22", "Stop requested.", "102"], ["22", "Stop already requested.", "103"],
       ["22", "Transcription is still busy. Please resend this voice message later or send text.", "104"]]);
     await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
   } finally { release.resolve(); }

@@ -94,6 +94,14 @@ Available choices depend on OpenClaw and the selected model. A DM without a sess
 
 ## Command reply links
 
+For each authorized stop request, the bot reports what it could do in the current conversation:
+
+- **Stop requested.** The bot signalled the active request. This does not confirm that all work has finished.
+- **Stop already requested.** The same request is still active and has already received a stop signal.
+- **No matching active Fluxer request to stop here. Background work may still be running.** There was no matching request when the command arrived, or it ended or changed before the bot could signal it.
+
+A delayed stop never transfers to the next request, including in a thread. Separate background jobs and later replies from them can continue. See [#421](https://github.com/reisball/fluxer-for-openclaw/issues/421).
+
 The effective [`messages.replyToMode`](behavior.md#reply-links-and-quoted-text) applies to immediate `/stop` acknowledgements and reaction menus in channels and DMs. Notices, menu pages and the selection result all belong to one command.
 
 | Mode | Which messages link back? |
