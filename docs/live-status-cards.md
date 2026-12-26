@@ -231,6 +231,32 @@ Leave `behavior.statusCard.status.mode` unset or choose `headline` for the exist
 📖 Read
 ```
 
+### Counting history entries
+
+In list mode, count **entries**, not wrapped lines on your phone. Here is a full card with the default history limit, no plan and no pending approval:
+
+```text
+⏳ 00:42 · Working
+
+💬 Comparing the results.
+
+📊 ✅ Session Status ×3
+💬 ✅ Checking the file list.
+📖 Read
+💬 ✅ Found the project folder.
+🔍 Search
+```
+
+The title and current note sit above the five entries. The three grouped status calls take one slot. The next **new** tool row pushes Search out of view. If the bot instead posts a new note, “Comparing the results.” moves into the history with a check mark and Search drops out. Without a current note, all five history slots are still available.
+
+**Which limit should I change?** Under `behavior`, set `streaming.progress.maxLines` to change the size of the history. Use `statusCard.status.maxLines` only to limit how many of the entries can be notes:
+
+- **Five history slots, any mix:** leave both limits unset.
+- **Five history slots, at most two older notes:** set `streaming.progress.maxLines` to `5` and `statusCard.status.maxLines` to `3`. One of those three notes is the current note. Tool groups can use all five slots if there are no older notes.
+- **Current note and tools only:** set `statusCard.status.maxLines` to `1`. Increasing this setting does not increase the history size.
+
+### Layout and priority
+
 - `streaming.progress.label` and `labels` still select the native title. With `label: false`, an enabled clock stays on its own line. List timestamps work even without the clock.
 - `streaming.progress.maxLines` sets the shared limit. With no plan, `1` allows one history entry below the optional current note and `7` allows seven. The checklist rules still apply: an explicit limit also includes plan steps, while the default in progress mode keeps the plan separate. Pending approvals keep priority.
 - `behavior.statusCard.status.maxLines` optionally limits how many notes to retain, including the current note (1–10). In the example, at most two earlier notes can occupy the five history slots. Set it to `1` to show only the current note alongside tool history. Omit it to let notes fill the entire history. It never adds slots.

@@ -54,7 +54,7 @@ the bot uses the normal command response. The bot still joins muted.
 | --- | --- |
 | `/new` | Start a fresh conversation context through OpenClaw’s session reset handling. |
 | `/status` | Show the current session status without a menu. |
-| `/stop` | Interrupt active media preparation or dispatch in this conversation. Recognized stop phrases such as `stop` and `/stop.` follow the same access checks. They cannot cancel a future turn or another conversation sharing the session. |
+| `/stop` | [Stop an active request](#stopping-a-request) during media preparation or dispatch in this conversation. Recognized stop phrases such as `stop` and `/stop.` follow the same access checks. They cannot cancel a future turn or another conversation sharing the session. |
 | `/approve <id> <decision>` | [Decide a pending request](approvals.md) in the originating conversation, even while the agent is waiting. Not supported in threads. |
 | `/model` | Choose a provider and then a model for the session. Check the displayed runtime, billing and sign-in information before selecting. |
 | `/think` | Select a thinking level supported by the current model. |
@@ -94,6 +94,10 @@ Available choices depend on OpenClaw and the selected model. A DM without a sess
 
 ## Command reply links
 
+### Stopping a request
+
+Send `/stop` as a **new text message in the same conversation**. If the bot requires a mention, select it from the mention picker and type `/stop` after the mention. For example, to interrupt a request in a public thread, send `@Bot /stop` inside that thread, not in its parent channel or in a DM.
+
 For each authorized stop request, the bot reports what it could do in the current conversation:
 
 - **Stop requested.** The bot signalled the active request. This does not confirm that all work has finished.
@@ -101,6 +105,12 @@ For each authorized stop request, the bot reports what it could do in the curren
 - **No matching active Fluxer request to stop here. Background work may still be running.** There was no matching request when the command arrived, or it ended or changed before the bot could signal it.
 
 A delayed stop never transfers to the next request, including in a thread. Separate background jobs and later replies from them can continue. See [#421](https://github.com/reisball/fluxer-for-openclaw/issues/421).
+
+**Example: two requests in one thread.** You send `/stop` while the bot is preparing a file for request A. While the bot checks thread access, A finishes and request B starts. The bot reports no matching request for your stop. B continues. Send another `/stop` only if you also want to interrupt B.
+
+**No acknowledgement?** Check that the bot can see and reply in this conversation, that you addressed the right bot, and that your account has [command access](#commands-and-reaction-menus). A voice note or an attachment with `/stop` in the caption is not a stop command. If the bot says there is no active request but you still see a waiting card, [check the background job](known-issues.md#background-work-may-continue-after-stop) before repeating the original task.
+
+### Reply settings
 
 The effective [`messages.replyToMode`](behavior.md#reply-links-and-quoted-text) applies to immediate `/stop` acknowledgements and reaction menus in channels and DMs. Notices, menu pages and the selection result all belong to one command.
 
