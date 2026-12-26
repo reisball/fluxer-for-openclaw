@@ -12,7 +12,7 @@ The bot adds numbered reactions in a community channel or one-to-one DM when you
 
 Queued follow-up questions in a community text channel also support numbered reactions when OpenClaw passes along the original requester, session and choices. Without that context, follow the text instructions in the prompt.
 
-Only the person who started the turn can answer, and only in that conversation. The bot accepts one answer to the open question and ignores clicks after expiry, cancellation or a session reset.
+Only the person who started the turn can answer, and only in that conversation. The Fluxer plugin submits one answer to OpenClaw and ignores clicks after expiry, cancellation or a session reset.
 
 **Answering in text.** If a number is missing, use Fluxer’s **Reply** on the question and type the option number. For multiple questions, multiple selections or a custom answer, reply as instructed in the prompt. If the bot cannot add numbers in a community, its operator should check **Read Message History** and **Add Reactions**.
 
@@ -30,7 +30,7 @@ When you mention the bot in a community, it can add an emoji such as 👀 to you
 
 - `reactions.acknowledgement.scope` (`messages.ackReactionScope`): by default, `group-mentions` acknowledges community mentions and recognized replies to the bot, not DMs. Use `group-all` for all admitted community messages, `direct` for one-to-one DMs, `all` for both, or `off` / `none` for neither.
 - `reactions.acknowledgement.emoji` (`messages.ackReaction`): defaults to the agent’s identity emoji, then 👀. Set `""` to disable both acknowledgement and status reactions in that scope.
-- `reactions.status.enabled`: off by default. With `false`, the static acknowledgement stays on the message. With `true`, OpenClaw controls the emoji and timing for thinking, tools, compaction and completion (✅ or ❌). The bot removes intermediate reactions on completion and attempts to clear them on cancellation.
+- `reactions.status.enabled`: off by default. With `false`, the static acknowledgement stays on the message. With `true`, OpenClaw controls the emoji and timing for thinking, tools, compaction and completion (✅ or ❌). The plugin updates the bot’s reactions in Fluxer, removes intermediate reactions on completion and attempts to clear them on cancellation.
 
 To change the default status emoji and timing from the OpenClaw SDK without changing tool icons in a card, set `behavior.reactions.status`. Omitted values inherit field by field from broader behavior scopes. Only `enabled` falls back to the global `messages.statusReactions` switch.
 
@@ -50,7 +50,7 @@ Set `reactions.status.emojis` for any of `queued`, `thinking`, `tool`, `coding`,
 
 Set each value in `reactions.status.timing` to a whole number from 0 to 2,147,483,647 milliseconds. The `debounceMs` interval limits rapid changes. The `stallSoftMs` and `stallHardMs` thresholds control inactivity indicators. The `doneHoldMs` and `errorHoldMs` values set how long the final reaction stays visible.
 
-**Full session queues.** If OpenClaw reports that a later message displaced a queued request from a human (`drop: "old"`), the bot replies once to the displaced message. Resend the request after the current response finishes. Fluxer leaves immediate rejections to OpenClaw and does not retry the request. Normal waiting and summarization do not trigger this warning. This concerns the OpenClaw session queue, not the local inbound buffer.
+**Full session queues.** If OpenClaw reports that a later message displaced a queued request from a human (`drop: "old"`), the bot replies once to the displaced message. Resend the request after the current response finishes. The plugin leaves immediate rejections to OpenClaw and does not retry the request. Normal waiting and summarization do not trigger this warning. This concerns the OpenClaw session queue, not the local inbound buffer.
 
 Status updates depend on the events OpenClaw emits. Short steps may not appear. Older SDKs may omit the queued follow-up notification. Without a known terminal outcome or confirmed final delivery, the bot keeps the acknowledgement rather than guessing success. [Live status cards](live-status-cards.md) and [manual reactions](#react-to-a-community-message) work independently.
 
@@ -68,7 +68,7 @@ Status updates depend on the events OpenClaw emits. Short steps may not appear. 
 }
 ```
 
-**Fluxer overrides** — merge this fragment into an existing setup:
+**Fluxer plugin overrides** — merge this fragment into an existing setup:
 
 ```json
 {
@@ -103,7 +103,7 @@ Together, these examples give the `lab` bot a 🌌 acknowledgement on community 
 
 Ask your agent, “Add a 👍 to this message.” The bot adds its own reaction in the current community channel. You can also ask it to remove its 👍. It cannot remove someone else’s reaction. Reactions you add in Fluxer do not reach the agent as chat messages.
 
-**Tool reference.** The agent uses the OpenClaw `message` tool with `action: "react"`. A string `messageId` selects a specific message. If omitted, OpenClaw uses the trusted current message ID.
+**Tool reference.** The agent uses the OpenClaw `message` tool with `action: "react"`. A string `messageId` selects a specific message. If omitted, the Fluxer plugin uses the trusted current message ID supplied by OpenClaw.
 
 ```json message
 {
@@ -112,6 +112,6 @@ Ask your agent, “Add a 👍 to this message.” The bot adds its own reaction 
 }
 ```
 
-The `emoji` field accepts Unicode (including joined emoji) or a custom emoji as `name:id`, `<:name:id>` or `<a:name:id>`. The normalized value must be 1–64 characters. Setting `"remove": true` removes only this bot’s matching reaction. OpenClaw limits delegated reactions to the current conversation and bot account. The target must also pass the bot’s community and channel filters.
+The `emoji` field accepts Unicode (including joined emoji) or a custom emoji as `name:id`, `<:name:id>` or `<a:name:id>`. The normalized value must be 1–64 characters. Setting `"remove": true` removes only this bot’s matching reaction. OpenClaw limits delegated reactions to the current conversation and bot account. The plugin also checks the target against the bot’s community and channel filters.
 
 **For operators:** Check **Read Message History** in Fluxer and **Add Reactions** when adding a new emoji to a message. The [same-community fix](https://github.com/fluxerapp/fluxer/pull/3649) allows local custom emoji without `USE_EXTERNAL_EMOJIS`. Cross-community emoji may be unavailable. The plugin reports rate limits without retrying.

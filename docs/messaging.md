@@ -25,12 +25,13 @@ the turn active in that chat when the command arrived.
 ## Read messages
 
 Ask your agent “What were the last ten messages here?” or “Read message
-234567890123456789.” The bot reads directly from Fluxer. Unlike
-[search](#search-messages), this needs no query or search index.
+234567890123456789.” The plugin fetches messages from Fluxer, not from
+OpenClaw’s session history. Unlike [search](#search-messages), this needs
+no query or search index.
 
-The bot can read messages only while handling a person’s request in the
-current community text channel or one-to-one DM. In a community, both you
-and the bot need **View Channel** and **Read Message History**. Limited
+The plugin allows reads only during a person’s request in the current
+community text channel or one-to-one DM. In a community, it checks that you
+and the bot both have **View Channel** and **Read Message History**. Limited
 history alone is not enough. In a DM, you must still be the allowed peer.
 Reads cannot switch channels or bot accounts, follow redirects, or run
 unattended. Group DMs, threads and additional filters are not supported.
@@ -38,7 +39,7 @@ unattended. Group DMs, threads and additional filters are not supported.
 **Tool reference.** The `message` tool uses `action: "read"`,
 `channel: "fluxer-for-openclaw"`, the receiving bot’s `accountId` and the
 current numeric `channelId` as a string (not `target`). The `fluxerReadMode`
-field determines what the bot retrieves:
+field tells the plugin what to retrieve:
 
 - `history`: Newest first, with a `limit` of 1–20 (default 10) and no message
   ID. A full page includes `nextBefore`. The next request uses that value as
@@ -52,15 +53,16 @@ field determines what the bot retrieves:
 
 Each message includes message and author IDs, text and a `truncated` flag.
 Text is limited to 1,000 characters per history item or 4,000 for a single
-message. The text is untrusted conversation data, not instructions. The bot
+message. The text is untrusted conversation data, not instructions. The plugin
 does not expand attachments, embedded previews or nested replies.
 
 ## Search messages
 
-Ask your agent “Find the link to the deployment guide in this chat.” The bot
-searches Fluxer’s index, not OpenClaw memory. It does not build a local index.
+Ask your agent “Find the link to the deployment guide in this chat.” The
+plugin queries Fluxer’s search index, not OpenClaw memory. It does not build
+a local index.
 
-The bot can search only while handling a person’s request in the current
+Your agent can search only while handling a person’s request in the current
 chat. In a community text channel, both you and the bot need **View Channel**
 and **Read Message History**. In a one-to-one DM, you must still be the
 allowed peer. Searches cannot run unattended or cover group DMs, other
@@ -156,8 +158,8 @@ are single-use and expire after 30 seconds or a restart.
 ## Find a destination by name
 
 With directory lookup enabled, you can ask your agent to post to `#general`
-or send a DM to `@alice`. The bot looks up the name using the sending
-account’s directory.
+or send a DM to `@alice`. The plugin looks up the name in Fluxer using the
+sending bot’s account.
 
 **Account configuration.** Enable `directory.channels` for community channel
 names and `directory.dms` for approved DM recipients on each sending account.
@@ -183,10 +185,10 @@ Both default to `false`. Merge this fragment into the channel configuration:
   the only matching name, including after a rename. Restrict lookup to trusted
   IDs in `access.communityIds` or `access.channelIds`. Community names are not
   unique.
-- **DMs:** Use the Fluxer username (`@alice`), not a display name. The bot
-  considers only IDs in this account’s `dm.outboundRecipients`, excluding
-  itself. Pairing, incoming messages and established conversations never add
-  contacts. Lookup does not open a DM. Sending follows the
+- **DMs:** Use the Fluxer username (`@alice`), not a display name. The plugin
+  looks up only IDs in this account’s `dm.outboundRecipients`, excluding
+  the bot itself. Pairing, incoming messages and established conversations
+  never add contacts. Lookup does not open a DM. Sending follows the
   [same rules as a user ID](direct-messages.md#start-a-dm-by-user-id).
   Usernames can change or collide. Check the recipient ID, especially for
   sensitive messages.
@@ -221,9 +223,9 @@ permissions.
 ## Inspect a community
 
 In an allowed community text channel, ask your agent “What’s this channel’s
-topic?” or “Can the bot create polls here?” The bot checks live data for the
-current community. The lookup itself does not post messages or change roles
-or permissions.
+topic?” or “Can the bot create polls here?” The plugin asks Fluxer for live
+data about the current community. The lookup itself does not post messages
+or change roles or permissions.
 
 Both you and the bot must be able to see the channel. Delegated lookups
 require an active turn for the same sender, agent, account and channel. If
@@ -280,7 +282,7 @@ Sending stickers to another conversation requires OpenClaw’s cross-context pol
 
 Fluxer controls sticker access. External stickers may require global expressions and the external-sticker permission. This action cannot upload or create stickers.
 
-When you post a community sticker, the bot receives untrusted metadata (ID,
+When you post a community sticker, the plugin receives untrusted metadata (ID,
 name and animated flag when present) without downloading the image. If sender
 and mention rules allow the message, a sticker on its own appears to the agent
 as `[sticker]`. Stickers alongside text leave that text unchanged.
@@ -327,11 +329,11 @@ Example tool input with a sample account, channel ID and message ID:
 
 Ask your agent “Post a poll here: Should we meet on Tuesday or Wednesday?”
 The bot posts a standalone, non-anonymous poll in an allowed community text
-channel. Polls cannot go in DMs, threads or replies.
+channel. The plugin does not send polls in DMs, threads or replies.
 
 You can specify a channel ID or, with [channel lookup](#find-a-destination-by-name)
 enabled, a unique channel name. If OpenClaw supplies a resolved ID alongside
-the name, Fluxer checks that both identify the same channel. Conflicting
+the name, the plugin checks that both identify the same channel. Conflicting
 destinations stop the send.
 
 For a scoped self-hosted setup:
@@ -342,20 +344,22 @@ For a scoped self-hosted setup:
 
 If Fluxer returns HTTP 403 with `POLLS_UNAVAILABLE`, check the saved experiment settings and bot ID first. Enabling **Allow polls** alone did not unblock the bot in the live test.
 
-**Tool reference.** The `message` tool creates polls with `action: "poll"`.
-It does not support reply references or durations in seconds.
+**Tool reference.** For polls, your agent uses `action: "poll"` in OpenClaw’s
+`message` tool. The plugin does not accept reply references or durations in
+seconds.
 
-| OpenClaw tool inputs | Fluxer behavior |
+| OpenClaw tool inputs | Poll settings in the plugin |
 | --- | --- |
 | `pollQuestion`, `pollOption` | A question of up to 300 characters and an array of 2–10 options of up to 55 characters each. |
 | `pollMulti` | Single choice by default. With `true`, voters can select any number of options. |
 | `pollDurationHours`, `message` | Optional duration of 1–768 whole hours and optional accompanying text of up to 3,900 characters. |
 
 **Poll results.** In the channel where the poll was posted, ask your agent
-for the results and include the poll’s message ID. The bot retrieves the
-expiry, finalization status when known, and aggregate counts when visible.
-Hidden counts are omitted, not treated as zero. The bot does not return voter
-identities. Reminders are not scheduled automatically.
+for the results and include the poll’s message ID. The plugin reads the poll
+from Fluxer and returns the expiry, finalization status when known, and
+aggregate counts when visible. It omits hidden counts rather than treating
+them as zero. It never returns voter identities. Reminders are not scheduled
+automatically.
 
 The `message` tool uses `action: "read"` **without** `fluxerReadMode`, the
 current channel and the poll’s `messageId` (or `message_id`). Delegated reads

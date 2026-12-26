@@ -4,7 +4,7 @@ Start with [one bot in one channel](setup.md). Upgrading from any version before
 
 **Using the bot in Fluxer?** Start with [commands and menus](commands.md#session-commands), [ask your agent to find a message](messaging.md#search-messages) or [follow its progress](live-status-cards.md#progress-cards).
 
-**Setting up the bot?** The *bot* is the account you see in Fluxer. The *agent* handles requests in OpenClaw. You choose which agent answers by configuring a binding on the Gateway. Tool examples describe how the agent works; you don’t need to paste them into chat.
+**Setting up the bot?** The *bot* is the account you see in Fluxer. The *plugin* connects that account to OpenClaw. Use a binding on the Gateway to choose which *agent* handles your requests. Tool examples show what the agent does behind the scenes, not what to paste into chat.
 
 ## Connection and access
 
@@ -26,7 +26,7 @@ Start with [one bot in one channel](setup.md). Upgrading from any version before
 
 - [Message history](messaging.md#read-messages) — Ask your agent to read recent messages or find a specific post in the current text channel or one-to-one DM.
 - [Community messages](messaging.md) — Ask your agent to find a channel, mention someone, send a sticker, pin a message or create a poll.
-- [Files and voice notes](media.md) — Transfer limits, transcription and replies as voice notes.
+- [Files and voice notes](media.md) — Set transfer limits for the plugin and use OpenClaw’s transcription and speech synthesis for voice notes.
 - **Experimental:** [Let your agent share a browser tab](media.md#share-a-new-browser-tab-in-a-voice-channel), [talk to your agent](media.md#experimental-live-microphone-input-one-speaker) or [hear its replies in a voice channel](media.md#replies-to-live-speech).
 - [Reactions](reactions.md) — Clickable answers to agent questions, acknowledgements, progress emoji and explicit reactions.
 

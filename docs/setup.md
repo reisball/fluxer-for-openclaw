@@ -2,7 +2,7 @@
 
 [Documentation](README.md)
 
-Install the plugin from [ClawHub](../README.md#installation) or [a local archive](#install-from-an-archive). You’ll need an existing OpenClaw agent and a test channel for trusted users. This example lets any human in that channel reach the agent and its tools by mentioning the bot. DMs stay off.
+Install the plugin from [ClawHub](../README.md#installation) or [a local archive](#install-from-an-archive). You’ll need an existing OpenClaw agent and a test channel for trusted users. In this example, any human who can post in the test channel can reach your agent by mentioning the bot. OpenClaw’s tool permissions still apply. DMs stay off.
 
 ## 1. Create and invite the bot
 
@@ -50,7 +50,7 @@ Set `FLUXER_BOT_TOKEN` to the saved bot token in the Gateway’s protected envir
 }
 ```
 
-The binding routes messages for the `lab` bot to `example-agent`. The optional `agentId` on **the bot account** checks that the binding selected that agent. It does not replace the binding. `access.channelIds` limits the bot to one channel. By default humans must mention the bot or reply directly, regardless of the number of channels. `FLUXER_BOT_TOKEN` works here because `token` explicitly references it.
+OpenClaw uses the binding to route messages for the `lab` bot to `example-agent`. If you also set `agentId` on **the bot account**, the plugin rejects a binding that selects a different agent. This setting does not replace the binding. `access.channelIds` limits the bot to one channel. By default humans must mention the bot or reply directly, regardless of the number of channels. `FLUXER_BOT_TOKEN` works here because `token` explicitly references it.
 
 ## 3. Check the first reply
 

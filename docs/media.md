@@ -7,7 +7,7 @@
 ## Send and receive files
 
 Attach files to your Fluxer message and tell your agent what to do with them.
-To get a file back, ask your agent to send it. The bot can include it in an
+To get a file back, ask your agent to send it. Your agent can include it in an
 automatic reply or send it separately using OpenClaw’s `message` tool with
 `media` and an optional caption. OpenClaw media access rules and
 [Fluxer upload limits](https://fluxer.com/plutonium) still apply. The plugin
@@ -90,16 +90,16 @@ files arrived before retrying; do not resend a confirmed post.
 ## Use voice notes and transcripts
 
 **Send a voice note to your agent.** Record a native voice note in Fluxer.
-After access and mention checks, OpenClaw transcribes the recording and
-your agent receives the transcript as your message. Posting the transcript
+After checking access and mentions, the plugin passes the recording to
+OpenClaw for transcription. Your agent receives the text as your message. Posting the transcript
 in chat is optional. If you attach an audio file instead, the ordinary
 file rules apply.
 
 **Transcription setup and limits.** Configure audio transcription in OpenClaw.
 Native WAV/M4A recordings must declare a size from 1 byte to 10 MiB and
 download completely at that exact size before transcription. The plugin keeps
-up to 16,000 transcript characters. Each account transcribes one recording at
-a time. A note from another chat waits for the current transcription, not for
+up to 16,000 transcript characters and allows one transcription at a time
+per bot account. A note from another chat waits for that transcription, not for
 the agent’s reply. If the provider is still busy after `/stop` or the 60-second
 timeout, the bot asks the next sender to resend later or use text. It neither
 queues that recording nor passes a late transcript to the agent.
@@ -117,7 +117,7 @@ If preparation fails, the bot does not upload the recording.
 
 Both source audio and final WAV must fit 10 MiB, and the final WAV must fit 1,200 seconds. Instance limits can lower these caps. A native upload gets 10 seconds plus the final WAV size at 2 Mbit/s (at most 51.944 seconds). Fluxer may display [0:00 until playback](https://github.com/reisball/fluxer-for-openclaw/issues/62).
 
-**Transcript visibility on upgrade.** If OpenClaw has `tools.media.audio.echoTranscript: true`, voice notes now appear as text in the same conversation unless a Fluxer setting says otherwise. Set `behavior.voiceNote.showTranscript: false` to keep transcripts out of chat. An explicit `true` also works when global echo is off. More specific Fluxer settings still win. This changes neither transcription nor live call transcripts.
+**Transcript visibility on upgrade.** If OpenClaw has `tools.media.audio.echoTranscript: true`, voice notes now appear as text in the same conversation unless the plugin overrides this setting. Set `behavior.voiceNote.showTranscript: false` to keep transcripts out of chat. An explicit `true` also works when global echo is off. More specific plugin settings still win. This changes neither transcription nor live call transcripts.
 
 The first four settings are [behavior fields](behavior.md) and can vary by scope. `attachments.voice.loadTimeoutSeconds` is a bot setting only.
 
@@ -133,10 +133,11 @@ The first four settings are [behavior fields](behavior.md) and can vary by scope
 
 > **Experimental:** Screen sharing is off by default. It is separate from voice notes and text streaming.
 
-If you’re an authorized owner, send `@Bot /share` in Fluxer. Your agent
-shares a **new, blank tab in OpenClaw’s managed browser** with the configured
-voice channel, not your screen or an existing tab. The stream is video only:
-no tab audio, desktop, microphone, camera or remote control.
+If you’re an authorized owner, send `@Bot /share` in Fluxer. The plugin
+asks OpenClaw to open a **new, blank tab in its managed browser** and
+relays the video to the configured Fluxer voice channel. Viewers see only
+that tab, not your desktop or an existing tab. The share includes no tab
+audio, microphone or camera feed and gives viewers no remote control.
 
 Once the bot confirms sharing, ask your agent to open a public page in that
 tab. Everyone watching, including people who join later, can see the tab and
@@ -206,7 +207,7 @@ must authorize `tools.invoke` for the text commands and `browser.request`
 for sharing. Both require `operator.admin` in the relevant context. Reload
 the plugin after enabling calls to register the text commands.
 
-The tool uses OpenClaw’s native `callGatewayTool` to open the tab and request
+The plugin’s `fluxer_browser_share` tool uses OpenClaw’s `callGatewayTool` to open the tab and request
 the [browser stream](https://docs.openclaw.ai/tools/browser-control#screencast-stream).
 The plugin does not pair a device or start a separate operator client.
 It requires a local, non-TLS loopback Gateway without an
@@ -276,8 +277,9 @@ Example: leave after 30 seconds in the configured room, but only stop video else
 
 If you’re the configured speaker, wait for an owner to bring the bot into
 the call. Send `@Bot /listen` in the voice room’s chat to speak to your
-agent. The bot transcribes your microphone input and passes the text to
-the agent. By default, the bot answers in the room chat, not aloud.
+agent. The plugin sends your audio clips to OpenClaw for transcription.
+Your agent receives the text. By default, the bot posts the reply in the
+room chat rather than playing it aloud.
 
 **Setup and consent.** Live input is off by default. Configure OpenClaw audio
 transcription as for incoming voice notes. Set `voiceCall.microphone.enabled`
@@ -366,11 +368,12 @@ voice notes, explicit attachments, commands or tools.
 - `textAndCall`: post the text and play speech in the call, without an extra voice note.
 
 Chat replies follow the room's reply policy. Transcript visibility is independent.
-Spoken modes require OpenClaw speech synthesis and FFmpeg. They reuse automatic
-speech when supplied, otherwise request the configured voice even if automatic
-TTS is off. This can send answer text to the configured provider and incur its
+Spoken modes require OpenClaw speech synthesis and FFmpeg. The plugin reuses
+speech that OpenClaw has already generated for the reply. Otherwise it asks
+OpenClaw to synthesize the reply in the configured voice, even if automatic
+text-to-speech (TTS) is off. This can send answer text to the configured provider and incur its
 normal costs. Automatic TTS may still incur costs in text mode; its audio is
-not posted. Direct synthesis truncates long answers to OpenClaw's speech limit.
+not posted. Before requesting speech, the plugin truncates long answers to OpenClaw’s speech limit.
 Each clip is limited to 180 seconds and 10 MiB. A speech failure
 posts a neutral notice instead of redirecting a call-only answer into chat. With `textAndCall`, text goes first.
 
@@ -404,10 +407,11 @@ ignores its own track. No extra microphones are subscribed. Actual timing
 depends on speaker events, buffering and network latency; resume is estimated
 from the local audio queue, not a remote playback acknowledgment.
 
-During `pause`, the next admitted clip from the consenting speaker may be
-transcribed ahead of its turn. A question mark or a common German or English
-question opening supersedes the older speech. This is a heuristic, not
-semantic detection. Other people can pause playback but cannot submit
+During `pause`, the plugin may ask OpenClaw to transcribe the consenting
+speaker’s next accepted clip before the agent handles it. If the transcript
+contains a question mark or starts with a common German or English question
+opening, the plugin stops the older reply’s playback. This is a heuristic,
+not semantic detection. Other people can pause playback but cannot submit
 questions through their unsubscribed microphones. Agent turns remain ordered.
 A new clip still follows normal dispatch, including short interjections.
 
@@ -436,10 +440,10 @@ inherits down to the room and is resolved at `/listen`. It does not change
 `behavior.voiceCall.output.resumeSilenceMs`: in pause mode playback waits for both quiet and any
 pending clip/question check, not the sum of the two timers.
 
-The bot splits continuous speech into 60-second clips and keeps at most
-three waiting clips before it stops receiving audio. The plugin passes each
-clip through the voice note transcription process as a temporary WAV for
-OpenClaw. It does not upload the microphone recording to Fluxer.
+The plugin splits continuous speech into 60-second clips and keeps at most
+three waiting clips before it stops receiving audio. It passes each clip as
+a temporary WAV to the same OpenClaw transcription service used for voice
+notes. The plugin does not post the microphone recording to Fluxer.
 
 Check that the first and last syllables come through, the bot does not
 receive a bystander’s microphone track and a new connection requires fresh

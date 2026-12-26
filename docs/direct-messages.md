@@ -6,9 +6,9 @@
 
 ## Incoming DMs
 
-Send the bot a one-to-one DM, such as “Please summarize this note.” If Fluxer allows the DM and the bot accepts it, your agent replies in the same conversation. Group DMs are unsupported. [Search](messaging.md#search-messages) and [message reads](messaging.md#read-messages) are limited to the active one-to-one conversation.
+Send the bot a one-to-one DM, such as “Please summarize this note.” If Fluxer allows the DM and it passes the checks below, your agent replies in the same conversation. Group DMs are unsupported. [Search](messaging.md#search-messages) and [message reads](messaging.md#read-messages) are limited to the active one-to-one conversation.
 
-**If you run the bot**, set `dm.policy` and `dm.allowFrom` (default `[]`) on the receiving account and add a matching binding to route messages to an agent. Community access and command grants do not open DMs. To change how the bot replies once it accepts a DM, see [Customize one-to-one DMs](behavior.md#customize-one-to-one-dms).
+**If you run the bot**, set `dm.policy` and `dm.allowFrom` (default `[]`) on the receiving account and add a matching binding. The plugin asks OpenClaw to select the agent and check the account’s DM policy. Community access and command grants do not open DMs. To change how the bot replies once it accepts a DM, see [Customize one-to-one DMs](behavior.md#customize-one-to-one-dms).
 
 | `dm.policy` | Who can reach the agent |
 | --- | --- |
@@ -32,13 +32,13 @@ For a known sender, append a direct binding like this one to the top-level `bind
 }
 ```
 
-**Pairing.** If the bot sends you a code, share it privately with the bot operator. Once the operator approves it, send the bot a new DM.
+**Pairing.** OpenClaw manages pairing requests and approvals. If the bot sends you a code, share it privately with the bot operator. Once the operator approves it, send the bot a new DM.
 
-**For operators:** Before approving a DM-only user, set [`commands.ownerAllowFrom`](commands.md) to the intended owner. With no owner configured, the CLI also makes the first approved sender a command owner. Run `openclaw pairing approve fluxer-for-openclaw <code> --account <id>` for the receiving account, then ask the sender to send a new DM.
+**For operators:** Before approving a DM-only user, set [`commands.ownerAllowFrom`](commands.md) to the intended owner. With no owner configured, the OpenClaw CLI also makes the first approved sender a command owner. Run `openclaw pairing approve fluxer-for-openclaw <code> --account <id>` for the receiving account, then ask the sender to send a new DM.
 
 **Bot senders** must pass both `access.bots.allowFrom` and the receiving bot’s DM policy, even under `open`. For `allowlist`, put the sending bot’s user ID in both `access.bots.allowFrom` and `dm.allowFrom`. The plugin verifies the sole other participant. Bots get no pairing challenges or command privileges. [Loop limits](access-control.md#bot-loop-limits) apply.
 
-**History.** OpenClaw keeps a separate history for each bot account and each person or bot it chats with. Existing history is not copied. Peers linked by `session.identityLinks` can share a history.
+**History.** For each bot account, the plugin uses a separate OpenClaw session for each person or bot it chats with. Existing history is not copied. Peers linked by `session.identityLinks` can share a history.
 
 ### Return to an existing DM
 
@@ -46,7 +46,7 @@ Ask your agent in a DM, “Send me the chart here when it’s ready.” If the c
 
 For later delivery, the plugin must have accepted a DM from the human recipient on the same account. A chat visible in Fluxer, a session, a pairing approval or an allowlist entry alone is not enough.
 
-| What the bot does | OpenClaw delivery requirements |
+| What the bot does | Delivery requirements |
 | --- | --- |
 | Replies during an admitted turn | Automatic replies stay in the DM. The agent’s `message` tool can send text or attachments through the same bot. Only the triggering message ID is valid as an explicit `replyTo`. Without it, [automatic reply links](behavior.md#customize-one-to-one-dms) apply. |
 | Sends a follow-up to an established human DM | The target is `fluxer-for-openclaw:<dm-channel-id>` on the same account. A channel ID never creates a DM. |
@@ -55,11 +55,11 @@ For later delivery, the plugin must have accepted a DM from the human recipient 
 
 The plugin remembers established human conversations across restarts. If the record is missing, the person must send another DM that the bot accepts. For DMs from another bot, replies are possible only during the active turn.
 
-**Upgrading existing DM records.** Keep the original `origin` spelling for the first start after upgrading. Fluxer moves the old directory to the normalized scope for the same account and bot if that destination does not exist. Hostname case, a trailing slash and an explicit default port then share the same records. Distinct origins, accounts and bots stay separate. If both directories exist, Fluxer uses the normalized one, leaves the old one untouched and logs `established_dm_migration_skipped`. If a move fails or the old spelling is unknown, have the person send another admitted DM to re-establish a missing conversation.
+**Upgrading existing DM records.** Keep the original `origin` spelling for the first start after upgrading. The plugin moves the old directory to the normalized scope for the same account and bot if that destination does not exist. Hostname case, a trailing slash and an explicit default port then share the same records. Distinct origins, accounts and bots stay separate. If both directories exist, the plugin uses the normalized one, leaves the old one untouched and logs `established_dm_migration_skipped`. If a move fails or the old spelling is unknown, have the person send another admitted DM to re-establish a missing conversation.
 
 **Who can send later?** The binding and DM policy (including any pairing approval) must still allow the conversation, and the plugin verifies the participant again. An agent’s `message` tool request must come from the participant’s own DM on the same account, agent and scoped session. Native OpenClaw actions without a tool or requester context can also deliver. A deferred final answer needs a session specific to both the account and the participant.
 
-**Core delivery after a turn.** OpenClaw can send text or attachments, such as an image generated in the background, without a separate Fluxer reply grant. This requires the native pre-send check, the explicit account, the exact account-and-peer session and an established human DM. OpenClaw cannot use an unbound reply reference. The session identifies the destination, not the job that produced the content. Another OpenClaw-authorized delivery using the same route, such as a scheduled send, can also post there. Restrict who can arrange sends in OpenClaw.
+**Core delivery after a turn.** OpenClaw can send text or attachments, such as an image generated in the background, without a separate reply grant from the plugin. This requires the native pre-send check, the explicit account, the exact account-and-peer session and an established human DM. OpenClaw cannot use an unbound reply reference. The session identifies the destination, not the job that produced the content. Another OpenClaw-authorized delivery using the same route, such as a scheduled send, can also post there. Restrict who can arrange sends in OpenClaw.
 
 During an active DM turn, only its authorized reply can be prepared. An overlapping send may stop between parts. Already delivered parts remain visible.
 
@@ -80,7 +80,7 @@ To contact someone who has never messaged the bot, ask your agent, “Send ‘He
 }
 ```
 
-Only listed user IDs qualify. This permission is independent of inbound policy, pairing, command grants and community membership. Removing a recipient’s ID blocks sends to that `user:` target but leaves independently authorized replies available.
+The plugin checks the recipient list before asking Fluxer to open or reuse the DM. Only listed user IDs qualify. This permission is independent of inbound policy, pairing, command grants and community membership. Removing a recipient’s ID blocks sends to that `user:` target but leaves independently authorized replies available.
 
 The plugin verifies that the recipient is the only other participant. OpenClaw outbound and cross-context rules, Fluxer privacy settings, blocking and instance policy still apply. A delivery receipt cannot confirm that the recipient saw the message.
 

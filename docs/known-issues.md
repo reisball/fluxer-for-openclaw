@@ -2,13 +2,13 @@
 
 ## Background work may continue after `/stop`
 
-Fluxer can signal the active request in the current conversation. A [stop acknowledgement](commands.md#stopping-a-request) does not confirm that all work has ended. Separate background jobs can still finish and trigger another reply. Check the original job before starting it again.
+The plugin sends a stop signal only to the request active in the current conversation when you sent `/stop`. A [stop acknowledgement](commands.md#stopping-a-request) does not confirm that all work has ended. Separate background jobs can still finish and trigger another reply. Check the original job before starting it again.
 
 [Track background cancellation in #421](https://github.com/reisball/fluxer-for-openclaw/issues/421)
 
 ## Native Codex may omit Fluxer tool guidance
 
-If your agent uses native Codex, it may have access to the message and question tools without receiving the Fluxer instructions for using them.
+If your agent uses native Codex, it may have access to the message and question tools without receiving the Fluxer plugin’s instructions for using them.
 
 On OpenClaw 2026.12.18 with Codex app-server 0.179.0, isolated channel and DM checks found the instructions missing in native Codex but present in the embedded runtime. This occurred with plugin 0.5.6 and again after the [search guidance](messaging.md#search-messages) update. The checks did not establish a tool failure.
 
@@ -16,7 +16,7 @@ On OpenClaw 2026.12.18 with Codex app-server 0.179.0, isolated channel and DM ch
 
 ## A private channel admits a message but the agent stays silent
 
-Setting `requireMention: false` lets an eligible message reach the agent. It does not turn a private community channel into a DM or guarantee a reply. With 0.5.6 on OpenClaw 2026.12.18, unmentioned greetings reached the agent without a visible reply. Addressing the agent by name worked in the same channel. The reason for the silent turns is unconfirmed.
+With `requireMention: false`, the plugin lets eligible messages reach your agent without a mention. It does not turn a private community channel into a DM or guarantee a reply. With 0.5.6 on OpenClaw 2026.12.18, unmentioned greetings reached the agent without a visible reply. Addressing the agent by name worked in the same channel. The reason for the silent turns is unconfirmed.
 
 Try addressing the agent by name or using an explicit @mention. Support for treating these channels as direct conversations is deferred pending a better way to control group participation (see [OpenClaw #227668](https://github.com/openclaw/openclaw/issues/227668)).
 
@@ -24,7 +24,7 @@ Try addressing the agent by name or using an explicit @mention. Support for trea
 
 ## Progress messages appear outside the working card
 
-The [rolling status list](live-status-cards.md#rolling-status-list) orders activity received by the card. It does not change message delivery. A separate chat update can appear before the card is created or below it later. Not every non-final message is a progress note: it may be a reply to a question.
+The plugin uses the [rolling status list](live-status-cards.md#rolling-status-list) to order progress updates from OpenClaw within the card. The list does not change how separate messages are delivered. A separate chat update can appear before the card is created or below it later. Not every non-final message is a progress note: it may be a reply to a question.
 
 [Track progress message routing in #380](https://github.com/reisball/fluxer-for-openclaw/issues/380)
 
@@ -36,7 +36,7 @@ A linked user can have [command access](commands.md) without the operator permis
 
 ## A working card disappears during image generation in a DM
 
-**Observed with Fluxer for OpenClaw 0.5.5 on OpenClaw 2026.12.18.** The initial turn can end while the image is still being generated. The [working card](live-status-cards.md#progress-cards) can disappear before the result arrives. If delivery fails later, the chat may not show a failure notice.
+**Observed with Fluxer for OpenClaw 0.5.5 on OpenClaw 2026.12.18.** OpenClaw’s initial turn can end while the image is still being generated. The plugin can then remove the [working card](live-status-cards.md#progress-cards) before the result arrives. If delivery fails later, the chat may not show a failure notice.
 
 Version 0.5.6 changes [delivery to an existing DM](direct-messages.md#return-to-an-existing-dm), not the lifetime of the card. Check the original DM and the generation status before asking for another image. A missing card alone does not tell you whether the job succeeded, failed or is still running.
 
@@ -50,28 +50,28 @@ In compatibility tests with Fluxer for OpenClaw 0.5.5, the files were grouped as
 
 ## An expired approval also appears as denied
 
-When an [exec approval](approvals.md#pending-requests-and-cleanup) times out, you may see both “Exec approval expired” and “Exec approval denied” for the same request ID. In some cases, only the denial appears.
+When an OpenClaw [exec approval](approvals.md#pending-requests-and-cleanup) times out, you may see both “Exec approval expired” and “Exec approval denied” for the same request ID. In some cases, only the denial appears.
 
 A denial message alone does not prove that someone rejected the request. Check the request ID and the execution result before retrying the command.
 
-[Observed on OpenClaw 2026.12.17 with Fluxer for OpenClaw 0.5.3](https://github.com/reisball/fluxer-for-openclaw/issues/335#issuecomment-7910561807). The [resolution of #335](https://github.com/reisball/fluxer-for-openclaw/issues/335#issuecomment-7920989583) covers the prompt and its removal, not the duplicate notifications.
+[Observed on OpenClaw 2026.12.17 with Fluxer for OpenClaw 0.5.3](https://github.com/reisball/fluxer-for-openclaw/issues/335#issuecomment-7910561807). The [resolution of #335](https://github.com/reisball/fluxer-for-openclaw/issues/335#issuecomment-7920989583) covers the bot’s approval prompt and its removal, not the duplicate notifications.
 
 ## A progress card still says “Waiting” after background work finishes
 
-**Observed with Fluxer for OpenClaw 0.5.3.** In `progress` mode, OpenClaw can deliver a plugin’s background result without identifying the run that started it. Even in the same conversation, Fluxer cannot safely update the original [working card](live-status-cards.md#progress-cards) without that link.
+**Observed with Fluxer for OpenClaw 0.5.3.** In `progress` mode, OpenClaw can deliver a plugin’s background result without identifying the run that started it. Even in the same conversation, the Fluxer plugin cannot safely update the original [working card](live-status-cards.md#progress-cards) without that link.
 
-Check the final reply or task result rather than relying on the card. Fluxer tracks the waiting card for up to 15 minutes from the original pause. Removing the post is best effort. There is no setting that restores a missing run ID.
+Check the final reply or task result rather than relying on the card. The plugin tracks the waiting card for up to 15 minutes from the original pause. Removing the post is best effort. There is no setting that restores a missing run ID.
 
 [Track background progress in #347](https://github.com/reisball/fluxer-for-openclaw/issues/347)
 
 ## A background answer has no summary after a wait
 
-The working card can resume and disappear normally, but a separate background run may deliver the answer without a time summary or tool recap. Fluxer needs a confirmed final message ID linked to that run. Changing `summary.placement` does not restore that link.
+The working card can resume and disappear normally, but a separate background run may deliver the answer without a time summary or tool recap. The plugin needs a confirmed final message ID linked to that run. Changing `summary.placement` does not restore that link.
 
 [Track background summaries in #365](https://github.com/reisball/fluxer-for-openclaw/issues/365)
 
 ## An explicit reply closes the card without a summary
 
-When the message tool sends a final answer to the original chat, OpenClaw can confirm delivery without identifying the message. Fluxer can stop the card at that point, but it cannot safely edit or quote a message without a complete receipt for that turn. A missing summary does not mean the answer failed.
+When your agent uses the `message` tool to send a final answer to the original chat, OpenClaw can confirm delivery without identifying the message. The plugin can stop updating the card at that point, but it cannot safely edit or quote a message without a complete receipt for that turn. A missing summary does not mean the answer failed.
 
 [Track explicit reply summaries in #387](https://github.com/reisball/fluxer-for-openclaw/issues/387)

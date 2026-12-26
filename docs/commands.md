@@ -2,7 +2,7 @@
 
 [Documentation](README.md)
 
-**In Fluxer:** Send a [session command](#session-commands) as a text message in a conversation you can already use. If the bot requires a mention, select it from the mention picker or reply directly to one of its messages. For example, send `@Bot /model` to [choose a model](#reaction-menus). The bot treats messages from other bots, voice transcripts and messages with attachments as content, not commands.
+**In Fluxer:** Send a [session command](#session-commands) as a text message in a conversation you can already use. If the bot requires a mention, select it from the mention picker or reply directly to one of its messages. For example, send `@Bot /model` to [choose a model](#reaction-menus). The Fluxer plugin treats messages from other bots, voice transcripts and messages with attachments as content, not commands.
 
 **On the Gateway:** Enable text commands and grant access to trusted users at the **top level** of your OpenClaw configuration.
 
@@ -34,10 +34,10 @@ This does **not** grant operator access. OpenClaw 2026.12.16 binds verified chan
 
 > **Experimental:** This applies to voice calls, screen sharing, live microphone input and [spoken replies in the call](media.md#replies-to-live-speech), not ordinary voice notes.
 
-If you’re an authorized owner, use the same bot and session for all four commands below. They control the **configured voice channel**, which may not be the one you’re in.
+The Fluxer plugin adds four commands for authorized owners. Use the same bot and session for all four. They control the **configured voice channel**, which may not be the one you’re in.
 
 - `@Bot /join` brings the bot into the call muted. `@Bot /leave` ends the bot’s call and any active share.
-- `@Bot /share` brings the bot into the call if needed and lets your agent share a new, blank browser tab. It does not show your desktop or an existing tab. Send the command without a URL or other argument.
+- `@Bot /share` brings the bot into the call if needed and shares a new, blank tab from OpenClaw’s managed browser. It does not show your desktop or an existing tab. Send the command without a URL or other argument.
 - `@Bot /unshare` stops the video but leaves the bot in the call.
 
 **Setup:** [Enable voice calls](media.md#share-a-new-browser-tab-in-a-voice-channel) first. Both sharing commands also require `voiceCall.screenShare.enabled`.
@@ -54,6 +54,8 @@ the bot uses the normal command response.
 
 ## Session commands
 
+These are OpenClaw commands. The Fluxer plugin handles `/stop` directly and adds reaction menus for four session settings.
+
 | Command | What it does |
 | --- | --- |
 | `/new` | Start a fresh conversation context through OpenClaw’s session reset handling. |
@@ -67,11 +69,11 @@ the bot uses the normal command response.
 
 ## Reaction menus
 
-**Menus are on by default** in community channels and one-to-one DMs for users with command permission. Menus are unavailable in [threads](accounts.md#public-threads). OpenClaw handles commands as text when menus are off or when you supply an argument such as `/verbose on`.
+**The plugin’s reaction menus are on by default** in community channels and one-to-one DMs for users with command permission. Menus are unavailable in [threads](accounts.md#public-threads). OpenClaw handles commands as text when menus are off or when you supply an argument such as `/verbose on`.
 
 **In Fluxer:**
 
-1. Send `/model`, `/think`, `/reasoning` or `/verbose` without arguments. In a new community text channel, this can be your first message. OpenClaw creates the session without calling a model, so you can pick one before your first chat message.
+1. Send `/model`, `/think`, `/reasoning` or `/verbose` without arguments. In a new community text channel, this can be your first message. The plugin asks OpenClaw to create the session without calling a model, so you can pick one before your first chat message.
 2. Click or tap a number reaction under the menu to choose an item. The bot adds the numbers shown on each page, including the model list after you choose a provider. Use 1️⃣–8️⃣ for choices, 9️⃣ for the previous page and 🔟 for the next when shown.
 
 Only the person who opened the menu can choose an option. Each page accepts one selection. A new page or submenu starts a fresh timer (120 seconds by default; the operator can set `timeoutSeconds` from 1 to 3600).
@@ -80,7 +82,7 @@ If a number is missing, add the matching reaction yourself. The menu stays activ
 
 Menus and [approval requests](approvals.md#respond-to-a-request) share reaction handling, not permissions. Numbers select options only on the matching menu page. An approval emoji cannot select a menu item, and a number cannot approve a command.
 
-Fluxer checks access and session state again on selection. In a DM, the requester still needs [DM access](direct-messages.md#incoming-dms) and command permission. A reaction never starts pairing.
+The plugin rechecks access and session state before passing your choice to OpenClaw. In a DM, the requester still needs [DM access](direct-messages.md#incoming-dms) and command permission. A reaction never starts pairing.
 
 Available choices depend on OpenClaw and the selected model. A DM without a session, a locked model, a missing catalog or unknown thinking levels can lead to a text response. Reopen the menu after a catalog change, configuration reload or reset. A reset during selection can apply the change to the new session.
 
@@ -107,13 +109,13 @@ Send `/stop` as a **new text message in the same conversation**. If the bot requ
 
 For each authorized stop request, the bot reports what it could do in the current conversation:
 
-- **Stop requested.** The bot signalled the active request. This does not confirm that all work has finished.
+- **Stop requested.** The plugin signalled the active request. This does not confirm that all work has finished.
 - **Stop already requested.** The same request is still active and has already received a stop signal.
-- **No matching active Fluxer request to stop here. Background work may still be running.** There was no matching request when the command arrived, or it ended or changed before the bot could signal it.
+- **No matching active Fluxer request to stop here. Background work may still be running.** There was no matching request when the command arrived, or it ended or changed before the plugin could signal it.
 
 A delayed stop never transfers to the next request, including in a thread. Separate background jobs and later replies from them can continue. See [#421](https://github.com/reisball/fluxer-for-openclaw/issues/421).
 
-**Example: two requests in one thread.** You send `/stop` while the bot is preparing a file for request A. While the bot checks thread access, A finishes and request B starts. The bot reports no matching request for your stop. B continues. Send another `/stop` only if you also want to interrupt B.
+**Example: two requests in one thread.** You send `/stop` while the bot is preparing a file for request A. While the plugin checks thread access, A finishes and request B starts. The bot reports no matching request for your stop. B continues. Send another `/stop` only if you also want to interrupt B.
 
 **No acknowledgement?** Check that the bot can see and reply in this conversation, that you addressed the right bot, and that your account has [command access](#commands-and-reaction-menus). A voice note or an attachment with `/stop` in the caption is not a stop command. If the bot says there is no active request but you still see a waiting card, [check the background job](known-issues.md#background-work-may-continue-after-stop) before repeating the original task.
 
@@ -123,7 +125,7 @@ The effective [`messages.replyToMode`](behavior.md#reply-links-and-quoted-text) 
 
 | Mode | Which messages link back? |
 | --- | --- |
-| Unset | The stop acknowledgement links to `/stop`. Menu pages and model results stand alone. Native setting confirmations reply to the selected menu message. |
+| Unset | The stop acknowledgement links to `/stop`. Menu pages and model results stand alone. OpenClaw’s confirmations for the other three settings reply to the selected menu message. |
 | `off` | None. |
 | `first` | Only the first successful post links to the original command. |
 | `all` | Every post links to the original command, including later pages and the result. |

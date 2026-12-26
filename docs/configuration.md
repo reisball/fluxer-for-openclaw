@@ -2,7 +2,7 @@
 
 # Configuration reference
 
-Use this page to find a Gateway setting or a tool reference. For examples of what to ask your agent in Fluxer, start with the [documentation index](README.md).
+OpenClaw uses `bindings` to select an agent. The plugin reads its account and behavior settings from `channels.fluxer-for-openclaw`. For examples of what to ask your agent in Fluxer, start with the [documentation index](README.md).
 
 ## Accounts and agent bindings
 
@@ -72,9 +72,9 @@ Use this page to find a Gateway setting or a tool reference. For examples of wha
 ## Files and voice notes
 
 - <a name="send-and-receive-files"></a>[Send and receive files](media.md#send-and-receive-files)
-- <a name="use-voice-notes-and-transcripts"></a>[Use voice notes and transcripts](media.md#use-voice-notes-and-transcripts)
+- <a name="use-voice-notes-and-transcripts"></a>[Voice notes and OpenClaw transcription](media.md#use-voice-notes-and-transcripts)
 
-- **Experimental:** [Voice calls and sharing the agent’s browser tab](media.md#share-a-new-browser-tab-in-a-voice-channel), [microphone permissions](media.md#experimental-live-microphone-input-one-speaker) and [spoken replies](media.md#replies-to-live-speech)
+- **Experimental:** [Voice calls and sharing an OpenClaw browser tab](media.md#share-a-new-browser-tab-in-a-voice-channel), [microphone permissions](media.md#experimental-live-microphone-input-one-speaker) and [spoken replies](media.md#replies-to-live-speech)
 
 ## Message reactions
 
