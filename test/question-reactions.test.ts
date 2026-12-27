@@ -10,6 +10,8 @@ import { createQuestionReactions } from "../src/question-reactions.ts";
 import { createReactionEngine } from "../src/reaction-engine.ts";
 import type { FluxerMessage, Transport } from "../src/transport.ts";
 import { nativeFixture } from "./fixtures/sdk-bindings.mjs";
+import { nativeWav } from "./fixtures/voice.ts";
+import { normalizeVoiceAttachment } from "../src/inbound-voice.ts";
 
 let root: string | undefined;
 try { root = fileURLToPath(new URL("../../", import.meta.resolve("openclaw/plugin-sdk/question-gateway-runtime"))); }
@@ -139,14 +141,26 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
   });
   const legacy = /^2026\.(11\.|12\.([1-5]$|6-beta\.[12]$))/.test(version);
   const modes = ["click", "direct", "direct text", "missing permissions", "multi-select", "split", "expired"];
-  if (!legacy) modes.push("participant click", "participant reply");
+  if (!legacy) modes.push("participant click", "participant reply", "participant after voice note");
   for (const mode of modes) await t.test(mode, async t => {
     const participant = mode.startsWith("participant");
     const direct = mode.startsWith("direct");
     const split = mode === "split";
     const sessionKey = direct ? "agent:fixture:fluxer-for-openclaw:lab:direct:40" : "agent:fixture:fluxer-for-openclaw:channel:lab-20";
     let admitted = true;
-    const message = direct ? { ...msg, scope: "direct" as const, guildId: undefined } : msg;
+    const message: FluxerMessage = direct ? { ...msg, scope: "direct", guildId: undefined } : { ...msg };
+    const voiceNote = mode === "participant after voice note";
+    if (voiceNote) {
+      const origin = "https://example.invalid";
+      const attachment = normalizeVoiceAttachment({
+        id: "55", url: origin + "/media/attachments/20/55/voice.wav", filename: "voice.wav",
+        content_type: "audio/wav", size: nativeWav().length,
+      }, { mediaOrigins: [origin], apiBases: [origin + "/api"], api: origin + "/api/v1" },
+      { channelId: "20", messageId: "10" });
+      assert.ok(attachment);
+      message.text = "";
+      message.voiceMessage = { attachment };
+    }
     const click = { ...event, guildId: message.guildId, messageId: split ? "102" : "101" };
     const controller = new AbortController();
     t.after(() => controller.abort());
@@ -163,6 +177,7 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
     let request: any, finalize: () => void;
     const transport = {
       signal: controller.signal, botId: "99", async typing() {},
+      async downloadVoice() { return { format: "wav", bytes: nativeWav() }; },
       async isHumanReviewer(room: string, guild: string | undefined, user: string) {
         return room === "20" && guild === "30" && user === "42";
       },
@@ -247,7 +262,8 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
         sent.reject(error);
         finished.reject(error);
       }
-    }, () => false, undefined, undefined, { questions, readConfig: () => config, readSession: async () => entry });
+    }, () => false, undefined, undefined, { questions, readConfig: () => config, readSession: async () => entry },
+    voiceNote ? async () => ({ text: "Which color?" }) : undefined);
     enqueue(message);
     await sent.promise;
     await nextTurn();
@@ -291,7 +307,7 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
       assert.equal(calls[0].version, 2);
       assert.deepEqual(calls[0].caller, { channelId: channel, accountId: "lab", senderId: participantId });
       assert.deepEqual(removed, []);
-      if (mode === "participant click") await engine.react({ ...click, userId: "42" });
+      if (mode === "participant click" || voiceNote) await engine.react({ ...click, userId: "42" });
       else enqueue({ ...other, text: "2" });
     } else if (mode === "click" || mode === "direct" || split) {
       await Promise.all([engine.react({ ...click, emoji: "2⃣", guildId: undefined }), engine.react(click)]);

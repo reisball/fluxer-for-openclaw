@@ -1626,7 +1626,7 @@ async function dispatchInboundTurn(
       const { sessionId, lifecycleRevision } = entry;
       return {
         cfg: sender.cfg, accountId, senderId: sender.id, sessionKey: route.sessionKey, message, signal: abortSignal,
-        resolveParticipant: peer.kind === "channel" && !message.publicThread && !message.thread && !message.voiceMessage
+        resolveParticipant: peer.kind === "channel" && !message.publicThread && !message.thread && !live
           ? questionParticipants(sender.cfg, account, transport, message.channelId, message.guildId) : undefined,
         async authorize() {
           if (!await admissionCurrent()) return false;

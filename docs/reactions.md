@@ -12,7 +12,7 @@ The bot adds numbered reactions in a community channel or one-to-one DM when you
 
 **Replying with a number.** You can also use Fluxer’s **Reply** on the question and type the option number, such as `2`. A separate message with just `2` is not linked to the question. If the bot cannot add numbers in a community, its operator should check **Read Message History** and **Add Reactions**.
 
-**Who can choose?** In a community text channel, the plugin checks your access and sends your identity with the selection. [OpenClaw decides who can answer](https://docs.openclaw.ai/tools/ask-user#who-can-answer) (from 2026.12.6-beta.3). If OpenClaw denies your choice, the question stays open. In DMs, public threads and on older versions, the plugin still accepts answers only from the person who started the turn.
+**Who can choose?** In a community text channel, the plugin checks your access and sends your identity with the selection. [OpenClaw decides who can answer](https://docs.openclaw.ai/tools/ask-user#who-can-answer) (from 2026.12.6-beta.3). If OpenClaw denies your choice, the question stays open. This also applies if you sent a voice note in the text channel. In DMs, public threads, live voice conversations and on older versions, the plugin still accepts answers only from the person who started the turn.
 
 **Background tasks.** A follow-up question can show numbered choices even when OpenClaw supplies no original sender. In that case, another participant with access to the channel may be able to answer. Do not rely on a restriction to the original sender for these questions. Use a numbered reaction or **Reply** with the number in the same channel.
 
