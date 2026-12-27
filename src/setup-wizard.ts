@@ -135,11 +135,21 @@ async function checkRoutes(cfg: OpenClawConfig, account: Account, targets: Map<s
     users.every(id => matches("direct", id));
 }
 
-function sameCredential(value: SecretInput, resolved: string, previous: SecretInput | undefined) {
-  if (!previous) return false;
-  if (typeof previous === "string") return previous.trim() === resolved.trim();
-  return typeof value !== "string" && previous.source === value.source &&
-    previous.provider === value.provider && previous.id === value.id;
+async function compareCredential(cfg: OpenClawConfig, key: string, value: SecretInput, resolved: string) {
+  const previous = section(cfg).accounts?.[key]?.token;
+  if (!previous) return "missing";
+  if (typeof previous === "string") return previous.trim() === resolved.trim() ? "duplicate" : "different";
+  if (typeof value !== "string" && previous.source === value.source &&
+      previous.provider === value.provider && previous.id === value.id) return "duplicate";
+
+  // The host may have moved a pasted token to its store since the previous setup.
+  const { resolveConfiguredSecretInputString } = await import("openclaw/plugin-sdk/secret-input-runtime");
+  const result = await resolveConfiguredSecretInputString({
+    config: cfg, env: process.env, value: previous, path: "channels." + channel + ".accounts." + key + ".token",
+  });
+  const prior = result.value?.trim();
+  if (!prior) return "unchecked";
+  return prior === resolved.trim() ? "duplicate" : "different";
 }
 
 async function identify(ctx: Context, id: string, origin: string) {
@@ -159,10 +169,13 @@ async function identify(ctx: Context, id: string, origin: string) {
       envPrompt: "Use environment?", keepPrompt: "Keep existing token?", inputPrompt: "Fluxer bot token",
     });
     if (credential.action !== "set") return cancel(ui);
+    const unchecked: string[] = [];
     for (const key of existing) {
       const prior = resolveChannelAccount(cfg, key);
-      if (validOrigin(prior.origin) && new URL(prior.origin).origin === new URL(origin).origin &&
-          sameCredential(credential.value, credential.resolvedValue, section(cfg).accounts?.[key]?.token)) {
+      if (!validOrigin(prior.origin) || new URL(prior.origin).origin !== new URL(origin).origin) continue;
+      const comparison = await compareCredential(cfg, key, credential.value, credential.resolvedValue);
+      if (comparison === "unchecked") unchecked.push(key);
+      if (comparison === "duplicate") {
         return cancel(ui, "These credentials are already used by another bot on this instance. Use a separate bot token.");
       }
     }
@@ -170,7 +183,7 @@ async function identify(ctx: Context, id: string, origin: string) {
       [id]: { enabled: true, origin, token: credential.resolvedValue },
     } } } }, id);
     const first = await probeAccount({ account, timeoutMs });
-    if (first.ok) return { account, token: credential.value, bot: probeIdentity(first)! };
+    if (first.ok) return { account, token: credential.value, bot: probeIdentity(first)!, unchecked };
     if (!("configured" in ctx) || (first.reason !== "unauthorized" && first.reason !== "invalid_token")) {
       return cancel(ui, first.error);
     }
@@ -179,15 +192,25 @@ async function identify(ctx: Context, id: string, origin: string) {
   }
 }
 
+async function isConfigured(cfg: OpenClawConfig) {
+  const { hasConfiguredSecretInput } = await import("openclaw/plugin-sdk/setup");
+  return listAccountIds(cfg).some(id => {
+    const account = resolveChannelAccount(cfg, id);
+    return account.enabled && hasConfiguredSecretInput(section(cfg).accounts?.[id]?.token) &&
+      !configurationError({ ...account, token: "configured" });
+  });
+}
+
 async function propose(ctx: Context) {
   const { cfg, prompter: ui, accountOverrides, options, forceAllowFrom } = ctx;
   const root = section(cfg);
   const active = listAccountIds(cfg).filter(key => resolveChannelAccount(cfg, key).enabled);
-  // Targeted channels add can already have flipped the master switch when
-  // resuming a disabled channel. "skip" would persist that change.
-  if (root.enabled === false || ("configured" in ctx && ctx.configured === false && active.length)) {
+  if (root.enabled === false) return cancel(ui, "Fluxer is disabled. Review its settings before enabling it.");
+  // A mismatch, not just configured=false, indicates that the host may
+  // already have re-enabled configured bots. "skip" would persist that change.
+  if ("configured" in ctx && ctx.configured === false && await isConfigured(cfg)) {
     return stopSetup(ui, "Review disabled Fluxer settings before enabling accounts manually." +
-      (active.length ? " Accounts that would be active: " + active.join(", ") : ""));
+      " Accounts that would be active: " + active.join(", "));
   }
   const advanced = await ui.select({
     message: "Add a Fluxer bot", options: [
@@ -214,7 +237,7 @@ async function propose(ctx: Context) {
   })).trim().replace(/\/$/, "");
   if (!validOrigin(origin)) return cancel(ui, "Invalid Fluxer origin.");
 
-  const { account, token, bot } = await identify(ctx, id, origin);
+  const { account, token, bot, unchecked } = await identify(ctx, id, origin);
   const identity = (bot.username ? label(bot.username, account.token!) + " " : "") + "(" + bot.id + ")";
   await ui.note(identity + " on " + origin, "Verified Fluxer bot");
 
@@ -265,6 +288,8 @@ async function propose(ctx: Context) {
     "Account: " + id + " → " + agentId,
     "Bot: " + identity + " on " + origin,
     ...(active.length ? ["Other enabled accounts: " + active.join(", ")] : []),
+    ...(unchecked.length ? ["Could not check for duplicate tokens on these accounts: " + unchecked.join(", ") +
+      ". Verify that each bot has a separate token before continuing."] : []),
     ...(listAccountIds(cfg).length ? ["Multiple accounts: specify accountId for scheduled and explicit sends."] : []),
     ...channels.ids.map(key => "Community " + targets.get(key) + ": " + (channels.options.find(o => o.value === key)?.label ?? key)),
     "Channel users: " + (senders.join(", ") || "all humans who can post in these channels"),
@@ -293,12 +318,7 @@ async function interactive(ctx: Context) {
 export const setupWizard: ChannelSetupWizardAdapter = {
   channel,
   async getStatus({ cfg }) {
-    const { hasConfiguredSecretInput } = await import("openclaw/plugin-sdk/setup");
-    const configured = listAccountIds(cfg).some(id => {
-      const account = resolveChannelAccount(cfg, id);
-      return account.enabled && hasConfiguredSecretInput(section(cfg).accounts?.[id]?.token) &&
-        !configurationError({ ...account, token: "configured" });
-    });
+    const configured = await isConfigured(cfg);
     return { channel, configured, statusLines: [displayName + (configured ? ": configured" : ": not configured")] };
   },
   async configure(ctx) {

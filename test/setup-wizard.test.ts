@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test, { type TestContext } from "node:test";
 import { channel } from "../src/identity.ts";
 import { setupWizard } from "../src/setup-wizard.ts";
@@ -211,6 +212,43 @@ test("second account refuses the same token or SecretRef on the same origin", sd
     assert.equal(f.calls.length, 0);
     assert.match(f.output.at(-1)!, /already used/);
   });
+  await t.test("pasted token matches an existing setup-store reference", async t => {
+    const stored = { source: "store", provider: "default", id: "CHANNEL_SETUP_TEST" };
+    // Simulate only the host's store lookup. Never open a developer's real secret store.
+    const stub = `export async function resolveConfiguredSecretInputString({ config, value, path }) {
+      if (value !== config.channels["${channel}"].accounts.ops.token ||
+          value.id !== "${stored.id}" || path !== "channels.${channel}.accounts.ops.token") throw Error("wrong lookup");
+      return { value: "${token}" };
+    }`;
+    const hooks = registerHooks({
+      resolve(specifier, context, next) {
+        return specifier === "openclaw/plugin-sdk/secret-input-runtime"
+          ? { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(stub) }
+          : next(specifier, context);
+      },
+    });
+    t.after(() => hooks.deregister());
+    const f = fixture(t, anotherBot(stored));
+    assert.equal(await f.interactive(true), "skip");
+    assert.equal(f.calls.length, 0);
+    assert.match(f.output.at(-1)!, /already used/);
+    assert.ok(!f.output.join(" ").includes(stored.id));
+  });
+  await t.test("distinct references with the same resolved value", async t => {
+    const f = fixture(t, anotherBot(ref));
+    const other = "FLUXER_WIZARD_TEST_SECOND";
+    const old = [process.env[ref.id], process.env[other]];
+    for (const id of [ref.id, other]) process.env[id] = token;
+    t.after(() => [ref.id, other].forEach((id, i) => {
+      if (old[i] === undefined) delete process.env[id]; else process.env[id] = old[i];
+    }));
+    f.ctx.options.secretInputMode = "ref";
+    f.text[1] = other;
+    f.choices.splice(2, 0, "env");
+    assert.equal(await f.interactive(true), "skip");
+    assert.equal(f.calls.length, 0);
+    assert.match(f.output.at(-1)!, /already used/);
+  });
   await t.test("matching reference", async t => {
     const f = fixture(t, anotherBot(ref));
     f.ctx.options.secretInputMode = "ref";
@@ -223,6 +261,26 @@ test("second account refuses the same token or SecretRef on the same origin", sd
     assert.equal(f.calls.length, 0);
     assert.match(f.output.at(-1)!, /already used/);
   });
+});
+
+test("preview reports only unresolved credentials on this instance without exposing the reference", sdk, async t => {
+  const absent = { ...ref, id: "FLUXER_WIZARD_TEST_ABSENT" };
+  const old = process.env[absent.id];
+  delete process.env[absent.id];
+  t.after(() => { if (old !== undefined) process.env[absent.id] = old; });
+  const cfg = anotherBot(absent);
+  const f = fixture(t, cfg);
+  assert.notEqual(await f.interactive(true), "skip");
+  assert.match(f.output.at(-2)!, /could not check.*ops/i);
+  assert.ok(!f.output.join(" ").includes(absent.id));
+});
+
+test("credentials from a different instance do not participate in the comparison", sdk, async t => {
+  const cfg = anotherBot(ref);
+  cfg.channels[channel].accounts.ops.origin = "https://other.invalid";
+  const f = fixture(t, cfg);
+  assert.notEqual(await f.interactive(true), "skip");
+  assert.doesNotMatch(f.output.at(-2)!, /could not check/i);
 });
 
 test("host resuming an existing channel cannot silently reactivate other bots", sdk, async t => {
@@ -245,7 +303,11 @@ test("read-only setup entry distinguishes an unavailable SecretRef from a missin
   assert.equal(info.tokenStatus, "configured_unavailable");
   assert.ok(!JSON.stringify(info).includes(ref.id));
   assert.deepEqual(plugin.config.inspectAccount(cfg, "ops"), info);
-  assert.ok(!JSON.stringify(plugin.config.inspectAccount(anotherBot(token), "ops")).includes(token));
+  const resolved = plugin.config.inspectAccount(anotherBot(token), "ops");
+  assert.equal(resolved.tokenStatus, "available");
+  assert.equal(resolved.configured, true);
+  assert.ok(!JSON.stringify(resolved).includes(token));
+  assert.equal(plugin.config.inspectAccount(anotherBot(undefined), "ops").tokenStatus, "missing");
   const missing = plugin.config.resolveAccount(anotherBot(undefined), "ops");
   assert.equal(plugin.config.isConfigured(missing), false);
   const { setupPlugin } = await import("../src/setup-plugin.ts");
@@ -253,6 +315,20 @@ test("read-only setup entry distinguishes an unavailable SecretRef from a missin
 });
 
 test("interactive setup can retry authentication or skip Fluxer without cancelling the other channels", sdk, async t => {
+  await t.test("still disabled: skip only Fluxer", async t => {
+    const cfg = anotherBot(ref);
+    cfg.channels[channel].enabled = false;
+    const f = fixture(t, cfg);
+    assert.equal(await f.interactive(false), "skip");
+    assert.equal(f.calls.length, 0);
+  });
+  await t.test("enabled account missing a token is not a resumed channel", async t => {
+    const f = fixture(t, anotherBot(undefined));
+    assert.equal((await setupWizard.getStatus(f.ctx)).configured, false);
+    f.confirms[0] = false;
+    assert.equal(await f.interactive(false), "skip");
+    assert.doesNotMatch(f.output.join(" "), /disabled Fluxer/);
+  });
   await t.test("retry", async t => {
     const f = fixture(t);
     const bot = f.responses["/users/@me"];

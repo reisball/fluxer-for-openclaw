@@ -14,7 +14,9 @@ function resolveAccount(cfg: OpenClawConfig, id?: string | null) {
 }
 
 function describeAccount(account: ReturnType<typeof resolveAccount>) {
-  if (!account.referenced) return config.describeAccount(account);
+  if (!account.referenced) {
+    return { ...config.describeAccount(account), tokenStatus: account.token ? "available" as const : "missing" as const };
+  }
   return {
     ...config.describeAccount({ ...account, token: "configured" }),
     tokenStatus: "configured_unavailable" as const,
