@@ -2,7 +2,7 @@
 
 [Documentation](README.md)
 
-**In Fluxer:** Send a [session command](#session-commands) as a text message in a conversation you can already use. If the bot requires a mention, select it from the mention picker or reply directly to one of its messages. For example, send `@Bot /model` to [choose a model](#reaction-menus). The Fluxer plugin treats messages from other bots, voice transcripts and messages with attachments as content, not commands.
+**In Fluxer:** Send a [session command](#session-commands) as a text message in a conversation you can already use. If the bot requires a mention, select it from the mention picker or reply directly to one of its messages. A standalone [`/stop`](#stopping-a-request) is an exception. For example, send `@Bot /model` to [choose a model](#reaction-menus). The Fluxer plugin treats messages from other bots, voice transcripts and messages with attachments as content, not commands.
 
 **On the Gateway:** Enable text commands and grant access to trusted users at the **top level** of your OpenClaw configuration.
 
@@ -105,7 +105,9 @@ Each field inherits independently across [behavior scopes](behavior.md#behavior-
 
 ### Stopping a request
 
-Send `/stop` as a **new text message in the same conversation**. If the bot requires a mention, select it from the mention picker and type `/stop` after the mention. For example, to interrupt a request in a public thread, send `@Bot /stop` inside that thread, not in its parent channel or in a DM.
+Send `/stop` as a **new text message in the same conversation**. If you have command access and text commands are enabled, you can send just `/stop` even where mentions are normally required. This exception does not apply to phrases like `stop`, replies to someone else or other commands.
+
+**Several bots in the channel?** Each bot that accepts your command can act on a bare `/stop`. To address one bot, select it from the mention picker and send `@Bot /stop`. To interrupt a request in a public thread, send the command inside that thread, not in its parent channel or in a DM.
 
 For each authorized stop request, the bot reports what it could do in the current conversation:
 

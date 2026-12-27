@@ -559,6 +559,77 @@ test("queued reload failures identify the rejected turn and respect attachment o
   }
 });
 
+test("standalone /approve aliases in either order pass a waiting turn, not ordinary text", { timeout: 5000 }, async t => {
+  const { ctx, transport, deps, state } = harness();
+  const waiting = Promise.withResolvers<void>();
+  t.after(() => waiting.resolve());
+  const seen: string[] = [];
+  ctx.channelRuntime.inbound.dispatch = async (input: any) => {
+    input.assertAuthority();
+    seen.push(input.ctxPayload.message.rawBody);
+    if (input.ctxPayload.messageId === "101") await waiting.promise;
+  };
+  const enqueue = createInboundQueue(ctx, transport, log, () => false, undefined, undefined, deps);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  enqueue({ ...message, text: "<@44> working" });
+  await tick();
+  let id = 102;
+  const send = (text: string) => enqueue({ ...message, id: String(id++), text: "<@44> " + text });
+  for (const text of ["follow-up", "/approve abc123 unknown", "/approve abc123 once /new", "/approve deny abc123\nnext"]) send(text);
+  state.allowed = false;
+  send("/approve reject abc123");
+  await tick();
+  assert.deepEqual(seen, ["working"]);
+  state.allowed = true;
+  const choices = ["allow", "once", "allow-once", "allowonce", "always", "allow-always", "allowalways", "deny", "reject", "block"];
+  const commands = choices.flatMap(choice => ["/approve abc123 " + choice, "/approve " + choice + " system-agent:abc123"]);
+  for (const command of commands) send(command);
+  await tick();
+  assert.deepEqual(seen, ["working", ...commands]);
+});
+
+test("only an authorized standalone /stop can skip a required mention", {
+  skip: !sdkRoot && "Requires an installed OpenClaw peer SDK", timeout: 5000,
+}, async t => {
+  const { ctx, transport, deps, state, authorization } = harness();
+  const running = Promise.withResolvers<void>();
+  t.after(() => running.resolve());
+  const signals: AbortSignal[] = [];
+  const replies: unknown[][] = [];
+  transport.send = async (...args) => { replies.push(args.slice(0, 3)); return "910"; };
+  ctx.channelRuntime.inbound.dispatch = async (input: any) => {
+    input.assertAuthority();
+    signals.push(input.replyOptions.abortSignal);
+    await running.promise;
+  };
+  const enqueue = createInboundQueue(ctx, transport, log, text => text === "/stop" || text === "stop", undefined, undefined, deps);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  enqueue({ ...message, text: "<@44> working" });
+  await tick();
+  const stop = { ...message, text: "/stop", mentionedIds: [] };
+  let id = 102;
+  const send = (change: Partial<FluxerMessage>) => enqueue({ ...stop, id: String(id++), ...change });
+  for (const change of [{ text: "stop" }, { text: "/status" }, { mentionedIds: ["88"] },
+    { referenceId: "77", referencedAuthorId: "88" }, { senderId: "55", senderIsBot: true },
+    { voiceMessage: {} }, { channelId: "23" }]) send(change);
+  await tick();
+  assert.equal(authorization.length, 0);
+  state.allowed = false;
+  send({});
+  await tick();
+  assert.equal(authorization.length, 1);
+  assert.deepEqual(replies, []);
+  assert.equal(signals[0].aborted, false);
+  state.allowed = true;
+  const allowed = { ...stop, id: "200" };
+  enqueue(allowed);
+  enqueue(allowed);
+  await tick();
+  assert.equal(signals[0].aborted, true);
+  assert.equal(signals.length, 1);
+  assert.deepEqual(replies, [["22", "Stop requested.", "200"]]);
+});
+
 test("the approval queue reports a changed snapshot once without a stop target", async () => {
   for (const trace of [false, true]) {
     let live = structuredClone(cfg);
@@ -667,7 +738,9 @@ test("idle DM /stop cannot start pairing or bypass direct admission", async () =
   assert.deepEqual(errors, []);
 });
 
-test("a public thread /stop cannot acquire a replacement turn during thread inspection", { timeout: 5000 }, async t => {
+for (const bare of [false, true]) test(`a public thread ${bare ? "bare" : "addressed"} /stop cannot acquire a replacement turn during thread inspection`, {
+  skip: bare && !sdkRoot && "Requires an installed OpenClaw peer SDK", timeout: 5000,
+}, async t => {
   const { ctx, transport, deps } = harness();
   const first = Promise.withResolvers<void>();
   const rest = Promise.withResolvers<void>();
@@ -689,7 +762,8 @@ test("a public thread /stop cannot acquire a replacement turn during thread insp
     await (id === "101" ? first : rest).promise;
   };
   const enqueue = createInboundQueue(ctx, transport, log, text => text === "/stop", undefined, undefined, deps);
-  const send = (id: string, text: string) => enqueue({ ...message, id, channelId: "70", publicThread: true, text });
+  const send = (id: string, text: string) => enqueue({ ...message, id, channelId: "70", publicThread: true, text,
+    ...(bare && text === "<@44> /stop" ? { text: "/stop", mentionedIds: [] } : {}) });
   const tick = () => new Promise(resolve => setImmediate(resolve));
   send("101", "<@44> first");
   await tick();
@@ -743,7 +817,7 @@ test("/stop cancels only the active conversation dispatch and remembers idle rep
     state.allowed = true;
     enqueue({ ...stop, id: "106" });
     enqueue({ ...stop, id: "103", channelId: "23" });
-    enqueue({ ...stop, id: "104", text: "/stop", mentionedIds: [] });
+    enqueue({ ...stop, id: "104", text: "/stop", mentionedIds: [], referenceId: "99", referencedAuthorId: "88" });
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(signal.aborted, false);
     assert.deepEqual(replies.map(args => args.slice(0, 3)), [["22", noStopTarget, "106"], ["23", noStopTarget, "103"]]);
@@ -820,7 +894,7 @@ test("parallel chats keep approval, delayed stop and the replacement turn separa
   assert.deepEqual(errors, []);
 });
 
-test("mention-free stop only cancels a turn in a confirmed private text channel", { timeout: 5000 }, async () => {
+test("mention-free natural stop phrases still need a confirmed private text exemption", { timeout: 5000 }, async () => {
   const { ctx, transport, deps } = harness({
     channels: channelsFor({ ...lab, access: { communityIds: ["11"] },
       channelTypes: { privateText: { behavior: { requireMention: false } } } }),
@@ -836,11 +910,11 @@ test("mention-free stop only cancels a turn in a confirmed private text channel"
     await running.promise;
   };
   const enqueue = createInboundQueue(ctx, transport, () => {},
-    text => text === "/stop", undefined, undefined, deps);
+    text => text === "stop", undefined, undefined, deps);
   enqueue({ ...message, text: "<@44> work" });
   try {
     const signal = await ready.promise;
-    const stop = { ...message, id: "102", text: "/stop", mentionedIds: [] };
+    const stop = { ...message, id: "102", text: "stop", mentionedIds: [] };
     enqueue(stop);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(signal.aborted, false);

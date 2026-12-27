@@ -84,8 +84,13 @@ export type FluxerCommandIngress = CommandDeps & {
 };
 
 function isApprovalDecision(message: FluxerMessage, cfg: RoutingConfig, body: string) {
-  return !message.senderIsBot && !message.voiceMessage && !message.inboundAttachments && !message.stickers?.length &&
-    cfg.commands?.text !== false && /^\/approve[ \t]+[a-z0-9][a-z0-9._:-]*[ \t]+(?:allow-once|allow-always|always|deny)$/i.test(body);
+  if (message.senderIsBot || message.voiceMessage || message.inboundAttachments || message.stickers?.length ||
+      cfg.commands?.text === false) return false;
+  // The SDK's parseExecApprovalCommandText only recognizes ID-first prompt examples.
+  // Classify standalone decisions for queueing; never rewrite or resolve them here.
+  const pair = /^\/approve[ \t]+([a-z0-9][a-z0-9._:-]*)[ \t]+([a-z0-9][a-z0-9._:-]*)$/i.exec(body);
+  const decision = /^(?:allow|once|allow-?once|always|allow-?always|deny|reject|block)$/i;
+  return !!pair && (decision.test(pair[1]) || decision.test(pair[2]));
 }
 
 function parseMenuCommand(text: string): (CommandCandidate & { name: FluxerMenuCommand }) | undefined {
@@ -488,16 +493,21 @@ export function inboundBehavior(account: Account, message: BehaviorTarget, metad
 
 export function inboundTrigger(message: FluxerMessage, account: Account, botId: string,
   privateVisibility: "pending" | "private" | "unknown" = "unknown",
-  metadata?: ChannelMetadata,
+  metadata?: ChannelMetadata, purpose?: "stop",
 ) {
   if (message.publicThread && !acceptsThreadParent(account, message)) return;
-  return triggerCandidate(message, account, botId, privateVisibility, metadata);
+  return triggerCandidate(message, account, botId, privateVisibility, metadata, purpose);
+}
+
+function isBareCommunityStop(message: FluxerMessage) {
+  return message.scope !== "direct" && plainText(message) && !message.mentionedIds.length &&
+    message.text.trim().toLowerCase() === "/stop";
 }
 
 // For pre-admission only: a thread's parent may still be unknown. Never
 // dispatch on this result without verifying the parent and its permissions.
 function triggerCandidate(message: FluxerMessage, account: Account, botId: string,
-  privateVisibility: "pending" | "private" | "unknown", metadata?: ChannelMetadata,
+  privateVisibility: "pending" | "private" | "unknown", metadata?: ChannelMetadata, purpose?: "stop",
 ) {
   const direct = message.scope === "direct";
   if (!isId(botId) || !isId(message.id) || !isId(message.senderId) ||
@@ -522,7 +532,8 @@ function triggerCandidate(message: FluxerMessage, account: Account, botId: strin
     behavior.requireMention ?? account.requireMention);
   const needsPrivateVisibility = requireMention && !mention && !reply && !message.senderIsBot &&
     pendingBehavior;
-  if (requireMention && !mention && !reply && !(needsPrivateVisibility && privateVisibility === "pending")) return;
+  if (requireMention && !mention && !reply && !(needsPrivateVisibility && privateVisibility === "pending") &&
+      !(purpose === "stop" && isBareCommunityStop(message))) return;
   const body = message.text.replaceAll(`<@${botId}>`, "").replaceAll(`<@!${botId}>`, "").trim();
   const inbound = message.inboundAttachments;
   return body || message.stickers?.length || inbound?.attachments.length || inbound?.failures.size || inbound?.limitViolation || message.voiceMessage
@@ -533,6 +544,7 @@ function triggerCandidate(message: FluxerMessage, account: Account, botId: strin
 // visibility, so queued messages cannot rely on stale permissions.
 export async function resolveInboundTrigger(message: FluxerMessage, account: Account, transport: Transport,
   recheck?: { log: ReturnType<typeof createLogger>; diagnostic: InboundDiagnostic; handoff?: boolean },
+  purpose?: "stop",
 ) {
   if (message.publicThread) {
     if (message.scope || !acceptsCommunity(account, message.guildId) || message.senderId === transport.botId ||
@@ -543,7 +555,7 @@ export async function resolveInboundTrigger(message: FluxerMessage, account: Acc
     message.thread ??= thread;
     if (!acceptsThreadParent(account, message)) return;
   }
-  const candidate = inboundTrigger(message, account, transport.botId, "pending");
+  const candidate = inboundTrigger(message, account, transport.botId, "pending", undefined, purpose);
   if (!candidate || !message.guildId || message.scope === "direct") return candidate;
   const community = behaviorCommunity(account.behaviorConfig, message.guildId);
   const classifyText = !!(account.behaviorConfig.channelTypes?.privateText ||
@@ -556,7 +568,7 @@ export async function resolveInboundTrigger(message: FluxerMessage, account: Acc
   const metadata = await transport.resolveCommunityChannelMetadata?.(message.thread?.parentId ?? message.channelId, message.guildId, classifyText);
   if (message.thread && (metadata?.kind !== "text" || (classifyText && !metadata.textVisibility))) return;
   if (transport.signal.aborted) return;
-  const trigger = inboundTrigger(message, account, transport.botId, "unknown", metadata);
+  const trigger = inboundTrigger(message, account, transport.botId, "unknown", metadata, purpose);
   // Only warn for an admitted turn that lost its mention exemption without
   // a conclusive lookup. Ordinary chatter and confirmed denials stay quiet.
   if (!trigger && candidate.needsPrivateVisibility && recheck &&
@@ -1036,7 +1048,7 @@ export function createInboundQueue(
     const current = message.scope === "direct" ? inboundSnapshotContext(ctx, sender.cfg, true)
       : { ...ctx, cfg: sender.cfg, account: resolveChannelAccount(sender.cfg, ctx.account.accountId) };
     if (!current) return;
-    const trigger = await resolveInboundTrigger(message, current.account, transport);
+    const trigger = await resolveInboundTrigger(message, current.account, transport, undefined, "stop");
     if (!trigger || !current.account.enabled || current.account.token !== ctx.account.token) return;
     const direct = message.scope === "direct"
       ? await prepareDirectIngress(current, transport, message, log, { issuePairingChallenge: false })
@@ -1049,6 +1061,15 @@ export function createInboundQueue(
     const admission = await authorizeTextCommand(current, message, candidate, sender, commands?.authorize,
       message.scope === "direct" ? "direct" : "channel");
     if (!admission || transport.signal.aborted) return;
+    if (trigger.requireMention && !trigger.mention && !trigger.reply) {
+      const { resolveInboundMentionDecision } = await import("openclaw/plugin-sdk/channel-mention-gating");
+      const decision = resolveInboundMentionDecision({
+        facts: { canDetectMention: true, wasMentioned: trigger.mention, hasAnyMention: message.mentionedIds.length > 0 },
+        policy: { isGroup: true, requireMention: true, allowTextCommands: sender.cfg.commands?.text !== false,
+          hasControlCommand: true, commandAuthorized: true },
+      });
+      if (!decision.shouldBypassMention || transport.signal.aborted) return;
+    }
     admission.assertAuthorizedCurrent();
     // DM admission and command authorization can yield after the first token check.
     if (message.scope === "direct" && !inboundSnapshotContext(ctx, sender.cfg, true)) return;
@@ -1141,6 +1162,14 @@ export function createInboundQueue(
     const community = message.scope !== "direct";
     const inbound = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
     if (!inbound) return;
+    // Only the stop queue may defer the mention decision until after command
+    // authorization. Never send an unaddressed candidate to ordinary dispatch.
+    if (isBareCommunityStop(message)) {
+      if (triggerCandidate(message, inbound.account, transport.botId, "pending", undefined, "stop")) {
+        stop({ id: message.id, message, target: active.get(conversationKey(message)) });
+      }
+      return;
+    }
     if (message.publicThread) {
       // Thread inspection can outlast the turn that was active on receipt.
       if (triggerCandidate(message, inbound.account, transport.botId, "pending")) {
