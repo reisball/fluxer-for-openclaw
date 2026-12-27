@@ -384,7 +384,7 @@ test("ask_user posts the question then PUTs each offered keycap on that exact me
   socket.ready();
   const transport = await promise;
   const engine = createReactionEngine(transport);
-  const questions = createQuestionReactions(engine, "2026.12.14", () => true);
+  const questions = createQuestionReactions(engine, () => "2026.12.14", () => true);
   const questionId = "ask_" + "a".repeat(32);
   const buttons = ["Left", "Middle", "Right"].map((label, index) => ({
     label, action: { type: "question" as const, questionId, optionValue: "choice-" + index },

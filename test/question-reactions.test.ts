@@ -43,7 +43,7 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
     } };
     const engine = createReactionEngine(transport);
     const otherAccount = createReactionEngine(transport);
-    const questions = createQuestionReactions(engine, version, () => true);
+    const questions = createQuestionReactions(engine, () => version, () => true);
     const questionId = "ask_" + "b".repeat(32);
     const values: string[] = [];
     let cleanups = 0;
@@ -69,12 +69,38 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
     assert.deepEqual(values, ["D", "B"]);
     assert.equal(cleanups, 0);
   });
+  await t.test("a senderless route requires the native participant contract", async t => {
+    const signal = new AbortController().signal;
+    const engine = createReactionEngine({ signal, botId: "99", async setOwnReaction() {} });
+    let host = "";
+    const questions = createQuestionReactions(engine, () => host, () => true);
+    const questionId = "ask_" + "e".repeat(32);
+    const buttons = ["Left", "Right"].map(label => ({
+      label, action: { type: "question" as const, questionId, optionValue: label },
+    }));
+    const payload = {
+      text: "Which?", presentationTextMode: "fallback" as const, channelData: { askUser: { questionId } },
+      presentation: { blocks: [{ type: "text" as const, text: "Which?" }, { type: "buttons" as const, buttons }] },
+    };
+    t.mock.method(sdk, "registerChannelDelivery", () => {});
+    for (host of ["", "2026.11.33", "2026.12.5", "2026.12.6-beta.2"]) {
+      assert.equal(await questions.prepareRoute(payload, "20", sessionKey, undefined), undefined);
+    }
+    host = "2026.12.6-beta.3";
+    const routed = await questions.prepareRoute(payload, "20", sessionKey, undefined);
+    assert.ok(routed);
+    assert.equal(await questions.claimRoute(routed, "21", sessionKey), undefined);
+    const source = await questions.claimRoute(routed, "20", sessionKey);
+    assert.ok(source);
+    assert.equal(source.senderId, undefined);
+    assert.equal(await questions.claimRoute(routed, "20", sessionKey), undefined);
+  });
   await t.test("concurrent questions survive other chats opening and finishing", async t => {
     const controller = new AbortController();
     t.after(() => controller.abort());
     const { signal } = controller;
     const engine = createReactionEngine({ signal, botId: "99", async setOwnReaction() {} });
-    const questions = createQuestionReactions(engine, version, () => true);
+    const questions = createQuestionReactions(engine, () => version, () => true);
     const calls: string[] = [];
     const cleaned: string[] = [];
     t.mock.method(sdk, "registerChannelDelivery", () => {});
@@ -111,7 +137,11 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
     await engine.react({ ...event, messageId: "103" });
     assert.deepEqual(cleaned, ["101", "102"]);
   });
-  for (const mode of ["click", "direct", "direct text", "missing permissions", "multi-select", "split", "expired"]) await t.test(mode, async t => {
+  const legacy = /^2026\.(11\.|12\.([1-5]$|6-beta\.[12]$))/.test(version);
+  const modes = ["click", "direct", "direct text", "missing permissions", "multi-select", "split", "expired"];
+  if (!legacy) modes.push("participant click", "participant reply");
+  for (const mode of modes) await t.test(mode, async t => {
+    const participant = mode.startsWith("participant");
     const direct = mode.startsWith("direct");
     const split = mode === "split";
     const sessionKey = direct ? "agent:fixture:fluxer-for-openclaw:lab:direct:40" : "agent:fixture:fluxer-for-openclaw:channel:lab-20";
@@ -133,6 +163,9 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
     let request: any, finalize: () => void;
     const transport = {
       signal: controller.signal, botId: "99", async typing() {},
+      async isHumanReviewer(room: string, guild: string | undefined, user: string) {
+        return room === "20" && guild === "30" && user === "42";
+      },
       async send(id: string, text: string, replyToId?: string) {
         assert.equal(id, "20");
         posts.push(text);
@@ -149,7 +182,7 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
       },
     } as Transport;
     const engine = createReactionEngine(transport);
-    const questions = createQuestionReactions(engine, version, () => !controller.signal.aborted);
+    const questions = createQuestionReactions(engine, () => version, () => !controller.signal.aborted);
     t.mock.method(sdk, "registerChannelDelivery", (delivery: any) => {
       assert.equal(delivery.questionId, request.id);
       finalize = delivery.finalize;
@@ -158,12 +191,19 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
       calls.push(params);
       assert.equal(params.questionId, request.id);
       assert.equal(await params.authorize(), true);
+      if (participant && calls.length === 1) return { status: "denied" };
       const answers = { answers: { [request.questions[0].questionId]: [params.optionValue] } };
       if (split) finalize(); // SDK finalization can race the resolution receipt.
       waiting.resolve({ status: "answered", answers });
       return { status: "answered" };
     });
-    const ctx = { cfg, account: resolveAccount(cfg), channelRuntime: {
+    const qualified = mode === "participant reply";
+    const settings = cfg.channels[channel];
+    const config = qualified ? { ...cfg, channels: { [channel]: { accounts: {
+      ...settings.accounts, other: { ...settings.accounts.lab, origin: "https://other.invalid" },
+    } } } } : cfg;
+    const participantId = qualified ? "lab:42" : "42";
+    const ctx = { cfg: config, account: resolveAccount(config, {}, "lab"), channelRuntime: {
       routing: { resolveAgentRoute: () => ({ sessionKey, agentId: "fixture", matchedBy: "binding.channel" }) },
       inbound: {
         ingress: { resolveStable: async () => ({ ingress: { admission: admitted ? "dispatch" : "denied" } }) },
@@ -207,7 +247,7 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
         sent.reject(error);
         finished.reject(error);
       }
-    }, () => false, undefined, undefined, { questions, readConfig: () => cfg, readSession: async () => entry });
+    }, () => false, undefined, undefined, { questions, readConfig: () => config, readSession: async () => entry });
     enqueue(message);
     await sent.promise;
     await nextTurn();
@@ -219,7 +259,14 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
       { messageId: "100" }, { emoji: "4️⃣" }, { emoji: "2" }, { emoji: "👍" }]) {
       await engine.react({ ...click, ...change });
     }
+    const other = { ...message, id: "12", senderId: "42", referenceId: "101", referencedAuthorId: "99" };
+    assert.equal(questions.reply(other, "Green"), undefined);
+    if (direct || legacy || multi) {
+      assert.equal(questions.reply(other, "2"), undefined);
+      await engine.react({ ...click, userId: "42" });
+    }
     entry.lifecycleRevision = "new";
+    await engine.react({ ...click, userId: "42" });
     await engine.react(click);
     entry.lifecycleRevision = "rev";
     if (direct) {
@@ -238,7 +285,15 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
       assert.deepEqual(removed, []);
       return;
     }
-    if (mode === "click" || mode === "direct" || split) {
+    if (participant) {
+      await engine.react({ ...click, userId: "42", emoji: "1️⃣" });
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].version, 2);
+      assert.deepEqual(calls[0].caller, { channelId: channel, accountId: "lab", senderId: participantId });
+      assert.deepEqual(removed, []);
+      if (mode === "participant click") await engine.react({ ...click, userId: "42" });
+      else enqueue({ ...other, text: "2" });
+    } else if (mode === "click" || mode === "direct" || split) {
       await Promise.all([engine.react({ ...click, emoji: "2⃣", guildId: undefined }), engine.react(click)]);
     } else {
       enqueue({ ...message, id: "11", referenceId: "101", referencedAuthorId: "99", text: multi ? "1, 3" : direct ? "Green" : "2" });
@@ -252,10 +307,10 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
     assert.deepEqual(removed, split ? ["20:101", "20:102"] : ["20:101"]);
     assert.deepEqual(warnings, split ? ["question_cleanup_failed"] : []);
     const textAnswer = multi || mode === "direct text";
-    assert.equal(calls.length, textAnswer ? 0 : 1);
+    assert.equal(calls.length, textAnswer ? 0 : participant ? 2 : 1);
     if (!textAnswer) {
-      if (/^2026\.(11\.|12\.([1-5]$|6-beta\.[12]$))/.test(version)) assert.equal(calls[0].senderId, "40");
-      else assert.deepEqual(calls[0].caller, { channelId: channel, accountId: "lab", senderId: "40" });
+      if (legacy) assert.equal(calls[0].senderId, "40");
+      else assert.deepEqual(calls.at(-1).caller, { channelId: channel, accountId: "lab", senderId: participant ? participantId : "40" });
     }
   });
 });
