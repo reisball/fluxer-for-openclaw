@@ -71,7 +71,8 @@ function fixture(t: TestContext, cfg: any = { agents }, advanced = false) {
     const { WizardCancelledError } = await import("openclaw/plugin-sdk/setup");
     await assert.rejects(run, WizardCancelledError);
   };
-  return { ctx, output, text, choices, confirms, calls, responses, run, cancelled };
+  const interactive = (configured = false) => setupWizard.configureInteractive!({ ...ctx, configured, label: "Fluxer" });
+  return { ctx, output, text, choices, confirms, calls, responses, run, cancelled, interactive };
 }
 
 test("quick setup checks a named bot, restricts access and verifies an explicit binding without sending", sdk, async t => {
@@ -194,5 +195,93 @@ test("invalid credentials, discovery outage, missing permissions or cancellation
     } }] });
     await f.cancelled();
     assert.match(f.output.at(-1)!, /routing failed/);
+  });
+});
+
+function anotherBot(credential: unknown) {
+  return { agents, channels: { [channel]: { enabled: true, accounts: {
+    ops: { enabled: true, origin: cloud + "/", token: credential, agentId: "main" },
+  } } }, bindings: [{ agentId: "main", match: { channel, accountId: "ops" } }] };
+}
+
+test("second account refuses the same token or SecretRef on the same origin", sdk, async t => {
+  await t.test("matching resolved token", async t => {
+    const f = fixture(t, anotherBot(" " + token + " "));
+    await f.cancelled();
+    assert.equal(f.calls.length, 0);
+    assert.match(f.output.at(-1)!, /already used/);
+  });
+  await t.test("matching reference", async t => {
+    const f = fixture(t, anotherBot(ref));
+    f.ctx.options.secretInputMode = "ref";
+    const old = process.env[ref.id];
+    process.env[ref.id] = token;
+    t.after(() => { if (old === undefined) delete process.env[ref.id]; else process.env[ref.id] = old; });
+    f.text[1] = ref.id;
+    f.choices.splice(2, 0, "env");
+    await f.cancelled();
+    assert.equal(f.calls.length, 0);
+    assert.match(f.output.at(-1)!, /already used/);
+  });
+});
+
+test("host resuming an existing channel cannot silently reactivate other bots", sdk, async t => {
+  const f = fixture(t, anotherBot(ref));
+  const { WizardCancelledError } = await import("openclaw/plugin-sdk/setup");
+  // Targeted channels add can set enabled=true and pass configured=false.
+  await assert.rejects(() => f.interactive(false), WizardCancelledError);
+  assert.equal(f.calls.length, 0);
+  assert.match(f.output.at(-1)!, /ops/);
+});
+
+test("read-only setup entry distinguishes an unavailable SecretRef from a missing token", sdk, async () => {
+  const { default: { plugin } } = await import("../src/setup-entry.ts");
+  const cfg = anotherBot(ref);
+  const a = plugin.config.resolveAccount(cfg, "ops");
+  assert.equal(a.token, undefined);
+  assert.equal(plugin.config.isConfigured(a), true);
+  const info = plugin.config.describeAccount(a);
+  assert.equal(info.configured, true);
+  assert.equal(info.tokenStatus, "configured_unavailable");
+  assert.ok(!JSON.stringify(info).includes(ref.id));
+  assert.deepEqual(plugin.config.inspectAccount(cfg, "ops"), info);
+  assert.ok(!JSON.stringify(plugin.config.inspectAccount(anotherBot(token), "ops")).includes(token));
+  const missing = plugin.config.resolveAccount(anotherBot(undefined), "ops");
+  assert.equal(plugin.config.isConfigured(missing), false);
+  const { setupPlugin } = await import("../src/setup-plugin.ts");
+  assert.equal(setupPlugin.config.isConfigured(setupPlugin.config.resolveAccount(cfg, "ops")), false);
+});
+
+test("interactive setup can retry authentication or skip Fluxer without cancelling the other channels", sdk, async t => {
+  await t.test("retry", async t => {
+    const f = fixture(t);
+    const bot = f.responses["/users/@me"];
+    let count = 0;
+    f.responses["/users/@me"] = () => count++ ? bot : 401;
+    f.text.push(token);
+    f.confirms.unshift(true);
+    const result = await f.interactive();
+    assert.ok(result !== "skip");
+    assert.equal(result.accountId, "lab");
+    assert.equal(count, 3);
+  });
+  await t.test("host cancellation is not a channel skip", async t => {
+    const f = fixture(t);
+    const { WizardCancelledError } = await import("openclaw/plugin-sdk/setup");
+    f.ctx.prompter.select = () => { throw new WizardCancelledError(); };
+    await assert.rejects(() => f.interactive(), WizardCancelledError);
+    assert.equal(f.calls.length, 0);
+  });
+  await t.test("skip after failed authentication", async t => {
+    const f = fixture(t);
+    f.responses["/users/@me"] = 401;
+    f.confirms[0] = false;
+    assert.equal(await f.interactive(), "skip");
+  });
+  await t.test("skip after preview", async t => {
+    const f = fixture(t, anotherBot("other"));
+    f.confirms[0] = false;
+    assert.equal(await f.interactive(true), "skip");
+    assert.match(f.output.at(-2)!, /ops/);
   });
 });

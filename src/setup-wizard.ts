@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import type { ChannelSetupWizardAdapter, OpenClawConfig, WizardPrompter } from "openclaw/plugin-sdk/setup";
+import type { ChannelSetupWizardAdapter, OpenClawConfig, SecretInput, WizardPrompter } from "openclaw/plugin-sdk/setup";
 import { auditAccount, probeAccount, probeIdentity } from "./account-probe.ts";
 import {
   acceptsAgentBinding, configurationError, isId, listAccountIds, resolveChannelAccount,
@@ -10,12 +10,21 @@ import { listSetupChannels } from "./directory.ts";
 import { channel, displayName, isNamedAccountId } from "./identity.ts";
 
 type Context = Parameters<ChannelSetupWizardAdapter["configure"]>[0];
-type Section = { enabled?: boolean; accounts?: Record<string, { token?: unknown }> };
+type Section = { enabled?: boolean; accounts?: Record<string, { token?: SecretInput }> };
 const timeoutMs = 10_000;
 const cloud = "https://fluxer.com";
 const section = (cfg: OpenClawConfig) => (cfg.channels?.[channel] ?? {}) as Section;
 
+// Do not catch the host's own cancellation or navigation signals. A local
+// failure can skip just this channel when the interactive host permits it.
+class SkipFluxer extends Error {}
+
 async function cancel(ui: WizardPrompter, reason?: string): Promise<never> {
+  if (reason) await ui.note(reason, "Fluxer setup stopped");
+  throw new SkipFluxer();
+}
+
+async function stopSetup(ui: WizardPrompter, reason?: string): Promise<never> {
   const { WizardCancelledError } = await import("openclaw/plugin-sdk/setup");
   if (reason) await ui.note(reason, "Fluxer setup stopped");
   throw new WizardCancelledError();
@@ -126,9 +135,60 @@ async function checkRoutes(cfg: OpenClawConfig, account: Account, targets: Map<s
     users.every(id => matches("direct", id));
 }
 
-async function configure({ cfg, prompter: ui, accountOverrides, options, forceAllowFrom }: Context) {
+function sameCredential(value: SecretInput, resolved: string, previous: SecretInput | undefined) {
+  if (!previous) return false;
+  if (typeof previous === "string") return previous.trim() === resolved.trim();
+  return typeof value !== "string" && previous.source === value.source &&
+    previous.provider === value.provider && previous.id === value.id;
+}
+
+async function identify(ctx: Context, id: string, origin: string) {
+  const { cfg, prompter: ui, options } = ctx;
+  const { promptSingleChannelSecretInput } = await import("openclaw/plugin-sdk/setup");
+  const existing = listAccountIds(cfg);
+  const preferredEnvVar = existing.length ? "FLUXER_" + id.toUpperCase().replaceAll("-", "_") + "_BOT_TOKEN" : "FLUXER_BOT_TOKEN";
+  const used = existing.some(key => {
+    const token = section(cfg).accounts?.[key]?.token;
+    return token && typeof token !== "string" && token.source === "env" && token.id === preferredEnvVar;
+  });
+  for (;;) {
+    const credential = await promptSingleChannelSecretInput({
+      cfg, prompter: ui, providerHint: channel, credentialLabel: "Fluxer bot token",
+      secretInputMode: options?.secretInputMode, preferredEnvVar: used ? undefined : preferredEnvVar,
+      accountConfigured: false, canUseEnv: false, hasConfigToken: false,
+      envPrompt: "Use environment?", keepPrompt: "Keep existing token?", inputPrompt: "Fluxer bot token",
+    });
+    if (credential.action !== "set") return cancel(ui);
+    for (const key of existing) {
+      const prior = resolveChannelAccount(cfg, key);
+      if (validOrigin(prior.origin) && new URL(prior.origin).origin === new URL(origin).origin &&
+          sameCredential(credential.value, credential.resolvedValue, section(cfg).accounts?.[key]?.token)) {
+        return cancel(ui, "These credentials are already used by another bot on this instance. Use a separate bot token.");
+      }
+    }
+    const account = resolveChannelAccount({ channels: { [channel]: { accounts: {
+      [id]: { enabled: true, origin, token: credential.resolvedValue },
+    } } } }, id);
+    const first = await probeAccount({ account, timeoutMs });
+    if (first.ok) return { account, token: credential.value, bot: probeIdentity(first)! };
+    if (!("configured" in ctx) || (first.reason !== "unauthorized" && first.reason !== "invalid_token")) {
+      return cancel(ui, first.error);
+    }
+    await ui.note(first.error, "Fluxer authentication");
+    if (!await ui.confirm({ message: "Try a different bot credential?", initialValue: false })) return cancel(ui);
+  }
+}
+
+async function propose(ctx: Context) {
+  const { cfg, prompter: ui, accountOverrides, options, forceAllowFrom } = ctx;
   const root = section(cfg);
-  if (root.enabled === false) return cancel(ui, "Fluxer is disabled. Review existing accounts before enabling it manually.");
+  const active = listAccountIds(cfg).filter(key => resolveChannelAccount(cfg, key).enabled);
+  // Targeted channels add can already have flipped the master switch when
+  // resuming a disabled channel. "skip" would persist that change.
+  if (root.enabled === false || ("configured" in ctx && ctx.configured === false && active.length)) {
+    return stopSetup(ui, "Review disabled Fluxer settings before enabling accounts manually." +
+      (active.length ? " Accounts that would be active: " + active.join(", ") : ""));
+  }
   const advanced = await ui.select({
     message: "Add a Fluxer bot", options: [
       { value: "quick", label: "Quick setup", hint: "One trusted channel, mention required, DMs off" },
@@ -154,22 +214,7 @@ async function configure({ cfg, prompter: ui, accountOverrides, options, forceAl
   })).trim().replace(/\/$/, "");
   if (!validOrigin(origin)) return cancel(ui, "Invalid Fluxer origin.");
 
-  const { promptSingleChannelSecretInput } = await import("openclaw/plugin-sdk/setup");
-  const credential = await promptSingleChannelSecretInput({
-    cfg, prompter: ui, providerHint: channel, credentialLabel: "Fluxer bot token",
-    secretInputMode: options?.secretInputMode, preferredEnvVar: "FLUXER_BOT_TOKEN",
-    accountConfigured: false, canUseEnv: false, hasConfigToken: false,
-    envPrompt: "Use environment?", keepPrompt: "Keep existing token?", inputPrompt: "Fluxer bot token",
-  });
-  if (credential.action !== "set") return cancel(ui);
-  // Only the transient probe account receives the resolved value of a SecretRef.
-  const base = { enabled: true, origin };
-  const account = resolveChannelAccount({ channels: { [channel]: { accounts: {
-    [id]: { ...base, token: credential.resolvedValue },
-  } } } }, id);
-  const first = await probeAccount({ account, timeoutMs });
-  if (!first.ok) return cancel(ui, first.error);
-  const bot = probeIdentity(first)!;
+  const { account, token, bot } = await identify(ctx, id, origin);
   const identity = (bot.username ? label(bot.username, account.token!) + " " : "") + "(" + bot.id + ")";
   await ui.note(identity + " on " + origin, "Verified Fluxer bot");
 
@@ -190,10 +235,12 @@ async function configure({ cfg, prompter: ui, accountOverrides, options, forceAl
   const audit = await auditAccount({ account: targetAccount, probe, timeoutMs,
     onTarget: (channelId, guildId) => targets.set(channelId, guildId) });
   if (audit?.ok !== true || targets.size !== channels.ids.length) {
-    return cancel(ui, "Could not verify View Channel and Send Messages for every selected text channel. Check IDs and permissions.");
+    return cancel(ui, audit?.ok === false
+      ? "A selected text channel does not permit this bot to view and send messages."
+      : "Could not verify every selected text channel. Check IDs and permissions or retry later with fewer channels.");
   }
   const entry = {
-    ...base, agentId, token: credential.value, dm, behavior,
+    enabled: true, origin, agentId, token, dm, behavior,
     access: { ...access, communityIds: [...new Set(targets.values())] },
   };
   const updated = { ...root, enabled: true, accounts: { ...root.accounts, [id]: entry } };
@@ -217,6 +264,8 @@ async function configure({ cfg, prompter: ui, accountOverrides, options, forceAl
   await ui.note([
     "Account: " + id + " → " + agentId,
     "Bot: " + identity + " on " + origin,
+    ...(active.length ? ["Other enabled accounts: " + active.join(", ")] : []),
+    ...(listAccountIds(cfg).length ? ["Multiple accounts: specify accountId for scheduled and explicit sends."] : []),
     ...channels.ids.map(key => "Community " + targets.get(key) + ": " + (channels.options.find(o => o.value === key)?.label ?? key)),
     "Channel users: " + (senders.join(", ") || "all humans who can post in these channels"),
     behavior.requireMention ? "Mention or direct reply required" : "No mention required",
@@ -232,6 +281,15 @@ async function configure({ cfg, prompter: ui, accountOverrides, options, forceAl
   return { cfg: next, accountId: id };
 }
 
+async function interactive(ctx: Context) {
+  try {
+    return await propose(ctx);
+  } catch (error) {
+    if (error instanceof SkipFluxer) return "skip" as const;
+    throw error;
+  }
+}
+
 export const setupWizard: ChannelSetupWizardAdapter = {
   channel,
   async getStatus({ cfg }) {
@@ -243,7 +301,10 @@ export const setupWizard: ChannelSetupWizardAdapter = {
     });
     return { channel, configured, statusLines: [displayName + (configured ? ": configured" : ": not configured")] };
   },
-  configure,
-  configureInteractive: configure,
-  configureWhenConfigured: configure,
+  async configure(ctx) {
+    const result = await interactive(ctx);
+    return result === "skip" ? stopSetup(ctx.prompter) : result;
+  },
+  configureInteractive: interactive,
+  configureWhenConfigured: interactive,
 };

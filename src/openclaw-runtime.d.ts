@@ -68,3 +68,9 @@ declare module "openclaw/plugin-sdk/gateway-config-runtime" {
 declare module "openclaw/plugin-sdk/text-utility-runtime" {
   export function truncateUtf16Safe(text: string, limit: number): string;
 }
+
+declare module "openclaw/plugin-sdk/json-schema-runtime" {
+  export function validateJsonSchemaValue(params: {
+    schema: Record<string, unknown> | boolean; value: unknown;
+  }): { ok: boolean };
+}
