@@ -80,7 +80,7 @@ type AccountRun = {
   share?: ActiveShare;
   reactions?: ReturnType<typeof createApprovalReactions>;
   questions?: ReturnType<typeof createQuestionReactions>;
-  questionTurn?: (target: string, guild: string, sender: string, session: string, signal: AbortSignal) =>
+  questionTurn?: (target: string, guild: string, sender: string | undefined, session: string, signal: AbortSignal) =>
     ReturnType<typeof prepareRoutedQuestionTurn>;
   account: Account;
   transport?: Transport;
@@ -618,7 +618,7 @@ export const plugin = {
         if (ctx.abortSignal.aborted) return;
         const interactive = supportsApprovalReactions(runtimeVersion);
         state.reactions = createApprovalReactions(ctx, run, engine, current, () => log("warn", "approval_cleanup_failed"), interactive);
-        state.questions = createQuestionReactions(engine, runtimeVersion, current);
+        state.questions = createQuestionReactions(engine, () => runtimeVersion, current);
         state.questionTurn = (...args) => prepareRoutedQuestionTurn(ctx, run, log, ...args);
         enqueue = createInboundQueue({ ...ctx, isDiagnosticFlagEnabled }, run, log, isStop, allowBot, statusToolPresentation, {
           watchApprovals: state.reactions.watch,
@@ -1123,8 +1123,10 @@ export default defineChannelPluginEntry({
       if (!target) return;
       const run = accountRuns.get(ctx.accountId);
       if (event.kind === "tool" && event.payload.channelData?.askUser && isId(target) &&
-          "senderId" in ctx && typeof ctx.senderId === "string" && !("messageId" in ctx && ctx.messageId)) {
-        const payload = await run?.questions?.prepareRoute(event.payload, target, event.sessionKey, ctx.senderId);
+          !("messageId" in ctx && ctx.messageId)) {
+        const senderId = "senderId" in ctx ? ctx.senderId : undefined;
+        if (senderId !== undefined && typeof senderId !== "string") return;
+        const payload = await run?.questions?.prepareRoute(event.payload, target, event.sessionKey, senderId);
         if (payload) return { payload };
       }
       if (event.kind !== "final") return;

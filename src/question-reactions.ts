@@ -6,11 +6,14 @@ import { isId } from "./channel.ts";
 import type { FluxerMessage } from "./transport.ts";
 import type { ReactionEngine } from "./reaction-engine.ts";
 
+type QuestionTarget = Pick<FluxerMessage, "channelId" | "guildId" | "scope"> & { senderId?: string };
+
 type Turn = {
   cfg: OpenClawConfig;
   accountId: string;
-  senderId: string;
-  message: FluxerMessage;
+  senderId: string | undefined;
+  message: QuestionTarget;
+  resolveParticipant?(userId: string): Promise<string | undefined>;
   sessionKey: string;
   signal: AbortSignal;
   authorize(): Promise<boolean>;
@@ -19,13 +22,14 @@ type Turn = {
 
 // The native caller contract first shipped in 2026.12.6-beta.3.
 // Never retry a rejected native resolution with the older operator contract.
-function legacyResolver(version: string) {
-  return /^2026\.(?:11\.|12\.(?:[1-5](?:$|[-+])|6-beta\.[12](?:$|\+)))/.test(version);
+function resolverMode(version: string) {
+  if (/^2026\.(?:11\.|12\.(?:[1-5](?:$|[-+])|6-beta\.[12](?:$|\+)))/.test(version)) return "legacy";
+  return /^\d{4}\.\d+\.\d+(?:[-+].+)?$/.test(version) ? "native" : "unknown";
 }
 
-export function createQuestionReactions(engine: ReactionEngine, version: string, current: () => boolean) {
+export function createQuestionReactions(engine: ReactionEngine, runtimeVersion: () => string, current: () => boolean) {
   // One prompt per active turn. Finishing another chat must not release its slot.
-  const pending = new Map<FluxerMessage, {
+  const pending = new Map<QuestionTarget, {
     reply(message: FluxerMessage, body: string): Promise<void> | undefined;
     close(): void;
   }>();
@@ -34,9 +38,11 @@ export function createQuestionReactions(engine: ReactionEngine, version: string,
   // text fallback renderer. The latter drops the buttons and the adapter has
   // no requester. Keep that pairing local to this account and this delivery.
   const routes = new Map<string, {
-    target: string; sessionKey: string; senderId: string; payload: ReplyPayload; questionId: string;
+    target: string; sessionKey: string; senderId: string | undefined; payload: ReplyPayload; questionId: string;
   }>();
-  async function prepareRoute(payload: ReplyPayload, target: string, sessionKey: string, senderId: string) {
+  async function prepareRoute(payload: ReplyPayload, target: string, sessionKey: string, senderId: string | undefined) {
+    // A channel can start before full registration supplies the host version.
+    if (senderId === undefined && resolverMode(runtimeVersion()) !== "native") return;
     if (!current() || !payload.text?.trim() || payload.presentationTextMode !== "fallback" ||
         payload.isError || payload.channelData?.execApproval || payload.channelData?.execApprovalUnavailable) return;
     const { questionGatewayRuntime: sdk } = await import("openclaw/plugin-sdk/question-gateway-runtime");
@@ -77,8 +83,10 @@ export function createQuestionReactions(engine: ReactionEngine, version: string,
     const original = payload.presentationTextMode === "fallback" && payload.text?.trim()
       ? payload.text : prepared?.text ?? payload.text;
     if (!original) return;
-    const text = binding ? original + "\n\nTap " + emojis.join(" ") + " below or use Reply to answer in text." : original;
-    const { message, accountId, senderId, cfg, signal } = turn;
+    const mode = resolverMode(runtimeVersion());
+    const { message, accountId, senderId: requester, cfg, signal } = turn;
+    const hint = requester ? "to answer in text." : "with the option number. Only numbered choices work here.";
+    const text = binding ? original + "\n\nTap " + emojis.join(" ") + " below or use Reply " + hint : original;
     const { channelId, guildId } = message;
     // Core finalizes on answer, expiry or cancellation. The SDK's reaction
     // target retention is only an upper bound if a terminal callback is lost.
@@ -101,7 +109,7 @@ export function createQuestionReactions(engine: ReactionEngine, version: string,
       if (current() && !signal.aborted) turn.onAnswered?.();
     }
     let resolving = false;
-    async function answer(choice: { optionValue: string } | { text: string }) {
+    async function answer(choice: { optionValue: string; senderId: string } | { text: string }) {
       if (resolving || !active()) return;
       resolving = true;
       try {
@@ -118,14 +126,25 @@ export function createQuestionReactions(engine: ReactionEngine, version: string,
           return;
         }
         if (!await authorize()) return;
+        const { senderId } = choice;
         const params = { cfg, questionId, optionValue: choice.optionValue, authorize };
         const native = { ...params, version: 2 as const, caller: { channelId: channel, accountId, senderId } };
-        const result = await (legacyResolver(version)
+        const result = await (mode === "legacy"
           ? sdk.resolveOption({ ...params, senderId })
           : sdk.resolveOption(native));
         if (result.status === "answered") answered();
         else if (result.status === "already-terminal") close();
       } finally { resolving = false; }
+    }
+
+    // Only the native option resolver checks a caller. Never use run authority
+    // for a different participant, or retry a denial as a text answer.
+    function select(userId: string, optionValue: string) {
+      if (requester && userId === message.senderId) return answer({ optionValue, senderId: requester });
+      if (mode !== "native" || !turn.resolveParticipant || !active()) return;
+      return turn.resolveParticipant(userId).then(senderId => {
+        if (senderId) return answer({ optionValue, senderId });
+      });
     }
 
     try {
@@ -138,17 +157,17 @@ export function createQuestionReactions(engine: ReactionEngine, version: string,
         close,
         reply(reply, body) {
           if (reply.referenceId !== messageId || reply.channelId !== channelId || reply.guildId !== guildId ||
-              reply.senderId !== message.senderId || reply.scope !== message.scope || !active()) return;
+              reply.scope !== message.scope || !active()) return;
           const index = /^[1-4]$/.test(body) ? Number(body) - 1 : -1;
-          return answer(values[index] ? { optionValue: values[index] } : { text: body });
+          if (values[index]) return select(reply.senderId, values[index]);
+          if (requester && reply.senderId === message.senderId) return answer({ text: body });
         },
       });
       void slot.bind({
         channelId, guildId, messageId, emojis,
         async handle(event) {
-          if (event.userId !== message.senderId) return;
           const index = sdk.resolveReactionIndex(event.emoji.replace(/^([1-4])\u20e3$/, "$1\uFE0F\u20e3"));
-          if (index !== undefined && values[index]) await answer({ optionValue: values[index] });
+          if (index !== undefined && values[index]) await select(event.userId, values[index]);
         },
       });
     } finally {

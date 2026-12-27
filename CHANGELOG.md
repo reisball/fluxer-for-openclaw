@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **[Agent questions](docs/reactions.md#agent-questions):** In community text channels, you can now answer a supported follow-up question after a background task by tapping a number or replying directly with it. On OpenClaw 2026.12.6-beta.3 and later, OpenClaw decides whether the participant who chose the option may answer ([#426](https://github.com/reisball/fluxer-for-openclaw/issues/426)).
+
 ## 0.5.8 — 2026-12-26
 
 ### Changed

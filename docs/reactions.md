@@ -10,11 +10,13 @@ Tap a number below your agent’s question to choose an answer. For example, if 
 
 The bot adds numbered reactions in a community channel or one-to-one DM when your agent uses OpenClaw’s `ask_user` to ask a single question with up to four options and one choice allowed. No menu setting is required. An ordinary numbered list is not interactive.
 
-Queued follow-up questions in a community text channel also support numbered reactions when OpenClaw passes along the original requester, session and choices. Without that context, follow the text instructions in the prompt.
+**Replying with a number.** You can also use Fluxer’s **Reply** on the question and type the option number, such as `2`. A separate message with just `2` is not linked to the question. If the bot cannot add numbers in a community, its operator should check **Read Message History** and **Add Reactions**.
 
-Only the person who started the turn can answer, and only in that conversation. The Fluxer plugin submits one answer to OpenClaw and ignores clicks after expiry, cancellation or a session reset.
+**Who can choose?** In a community text channel, the plugin checks your access and sends your identity with the selection. [OpenClaw decides who can answer](https://docs.openclaw.ai/tools/ask-user#who-can-answer) (from 2026.12.6-beta.3). If OpenClaw denies your choice, the question stays open. This also applies if you sent a voice note in the text channel. In DMs, public threads, live voice conversations and on older versions, the plugin still accepts answers only from the person who started the turn.
 
-**Answering in text.** If a number is missing, use Fluxer’s **Reply** on the question and type the option number. For multiple questions, multiple selections or a custom answer, reply as instructed in the prompt. If the bot cannot add numbers in a community, its operator should check **Read Message History** and **Add Reactions**.
+**Background tasks.** A follow-up question can show numbered choices even when OpenClaw supplies no original sender. In that case, another participant with access to the channel may be able to answer. Do not rely on a restriction to the original sender for these questions. Use a numbered reaction or **Reply** with the number in the same channel.
+
+**Other answers.** For multiple questions, multiple selections or a custom answer, only the original sender can use **Reply** to submit text through the plugin. This requires OpenClaw to identify that sender. The plugin ignores selections after expiry, cancellation or a session reset.
 
 **After you answer.** Once OpenClaw accepts a numbered selection or a reply through this bot, the bot tries to delete its question, including all confirmed parts of a long prompt. Your reply, other messages and the agent’s answer stay in the chat. Expiry, cancellation or an answer outside this interaction does not trigger deletion. If deletion fails, the question can remain visible, but the bot does not submit your answer again.
 

@@ -923,7 +923,9 @@ try {
             answers.push({ caller: params.caller, option: params.optionValue, authorized: await params.authorize() });
             return { status: "answered" };
           };
-          for (const mode of ["missing sender", "wrong session", "cancelled", "expired", "click", "reload", "reset"]) {
+          for (const mode of ["invalid sender", "wrong session", "cancelled", "expired", "click", "event click", "event reply", "reload", "reset"]) {
+            const event = mode.startsWith("event");
+            const interactive = mode === "click" || event;
             const waiting = Promise.withResolvers();
             const tool = createAskUserTool({ sessionKey, agentId: "fixture", runId: "queued-" + mode,
               async gatewayCall(method, _options, p) {
@@ -941,14 +943,14 @@ try {
                 const sent = await routeReply({ cfg, agentId: "fixture", accountId: "beta", channel,
                   to: channel + ":channel:20", replyKind: "tool", mirror: false, payload,
                   sessionKey: mode === "wrong session" ? dispatched.get("101") : sessionKey,
-                  requesterSenderId: mode === "missing sender" ? undefined : "40" });
+                  requesterSenderId: event ? undefined : mode === "invalid sender" ? "bad-id" : "40" });
                 assert.ok(sent.delivered, sent.error);
                 assert.equal(posts.length, before + 1);
                 const { fields } = posts.at(-1);
                 assert.ok(fields.content.startsWith(payload.text));
                 const id = payload.channelData.askUser.questionId;
                 const close = status => { resolved({ id, status }); waiting.resolve({ status }); };
-                if (mode === "missing sender" || mode === "wrong session") {
+                if (mode === "invalid sender" || mode === "wrong session") {
                   assert.equal(fields.content, payload.text);
                   assert.equal(questionEmoji.length, start);
                   return close("expired");
@@ -980,19 +982,26 @@ try {
                   assert.ok((await sessions.getSessionEntryAsync(key))?.sessionId);
                   await sessions.deleteSessionEntry(key);
                   assert.ok(!await sessions.getSessionEntryAsync(key));
-                } else if (mode !== "click") close(mode);
+                } else if (!interactive) close(mode);
                 const previous = answers.length;
                 click("41", "20", "1️⃣");
                 click("40", "21", "1️⃣");
                 await sleep(0);
                 assert.equal(answers.length, previous);
-                click("40");
-                click("40");
-                if (mode === "click") {
-                  await waitFor(() => deletedQuestions.length, "Question cleanup");
-                  assert.deepEqual(deletedQuestions, [sent.messageId]);
-                  assert.deepEqual(answers, [{ caller: { channelId: channel, accountId: "beta", senderId: "40" },
-                    option: "Only describe the changes", authorized: true }]);
+                if (mode === "event reply") {
+                  betaSocket.message("702", "20", { type: 19, content: "1",
+                    message_reference: { channel_id: "20", message_id: sent.messageId, guild_id: guildId },
+                    referenced_message: { id: sent.messageId, channel_id: "20", guild_id: guildId, author: { id: "91", bot: true } } });
+                } else {
+                  click("40");
+                  click("40");
+                }
+                if (interactive) {
+                  await waitFor(() => deletedQuestions.length > previous, "Question cleanup");
+                  assert.deepEqual(deletedQuestions.slice(previous), [sent.messageId]);
+                  assert.deepEqual(answers.slice(previous), [{ caller: { channelId: channel, accountId: "beta", senderId: "40" },
+                    option: mode === "event reply" ? "Update the draft (Recommended)" : "Only describe the changes", authorized: true }]);
+                  assert.ok(!dispatched.has("702"));
                   close("expired");
                 } else {
                   if (mode === "reset") await waitFor(stale, "Stale question click after reset");
@@ -1005,8 +1014,8 @@ try {
             await tool.execute("question-" + mode, { questions: [{ id: "choice", header: "Next step",
               question: "Update the draft?", options: [{ label: "Update the draft (Recommended)" }, { label: "Only describe the changes" }] }] });
           }
-          assert.equal(answers.length, 1);
-          console.log("OpenClaw " + version + " routed ask_user preserved a single requester-bound interactive prompt");
+          assert.equal(answers.length, 3);
+          console.log("OpenClaw " + version + " routed ask_user bound queued and event questions to verified participants");
         } finally { questions.resolveOption = resolveOption; }
       }
     } finally {

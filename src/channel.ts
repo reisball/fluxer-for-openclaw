@@ -121,6 +121,10 @@ class InboundConfigChangedError extends Error {
   reported = false;
 }
 
+function scopedSenderId(scope: "qualified" | "raw", account: Account, userId: string) {
+  return scope === "qualified" ? `${account.accountId}:${userId}` : userId;
+}
+
 async function prepareInboundSender(
   ctx: any, senderId: string, deps?: CommandDeps, potentialCommand = true, preparedCfg?: RoutingConfig, launchCfg: RoutingConfig = ctx.cfg,
 ) {
@@ -140,7 +144,7 @@ async function prepareInboundSender(
   const textCommandsEnabled = cfg.commands?.text !== false;
   const sender: CommandSender = {
     cfg,
-    id: scope === "qualified" ? `${ctx.account.accountId}:${senderId}` : senderId,
+    id: scopedSenderId(scope, ctx.account, senderId),
     assertCurrent() {
       const current = readConfig();
       if (accountCommandScope(current, ctx.account) !== scope ||
@@ -673,7 +677,9 @@ function resolveInboundPeer(message: FluxerMessage): RoutePeer & { kind: "channe
     : { kind: "channel", id: message.channelId };
 }
 
-function resolveBaseInboundRoute(ctx: any, peer: RoutePeer, message: FluxerMessage): ResolvedAgentRoute {
+type RouteContext = Pick<FluxerMessage, "guildId" | "thread" | "voiceMessage">;
+
+function resolveBaseInboundRoute(ctx: any, peer: RoutePeer, message: RouteContext): ResolvedAgentRoute {
   const { cfg, account, channelRuntime: runtime } = ctx;
   return runtime.routing.resolveAgentRoute({
     ...(message.thread ? { parentPeer: { kind: "channel", id: message.thread.parentId } } : {}),
@@ -682,7 +688,7 @@ function resolveBaseInboundRoute(ctx: any, peer: RoutePeer, message: FluxerMessa
 }
 
 async function resolveInboundRoute(
-  ctx: any, peer: RoutePeer, message: FluxerMessage, log: ReturnType<typeof createLogger>,
+  ctx: any, peer: RoutePeer, message: RouteContext, log: ReturnType<typeof createLogger>,
 ): Promise<ResolvedAgentRoute | undefined> {
   const { cfg, account } = ctx;
   const route = resolveBaseInboundRoute(ctx, peer, message);
@@ -780,34 +786,42 @@ function inboundSnapshotContext(ctx: any, cfg: RoutingConfig, recheckAccount = f
   return { ...ctx, cfg, account };
 }
 
-// A routed question has no live inbound turn. Match the Core requester to
-// this account's native identity, then pin the same session generation as a
-// foreground question. Never derive the requester from the room or a click.
+// Reactions do not pass through the inbound message queue. Apply the same
+// account and community filters before passing an actual participant to Core.
+function questionParticipants(cfg: RoutingConfig, account: Account, transport: Transport,
+  channelId: string, guildId: string | undefined) {
+  const scope = accountCommandScope(cfg, account);
+  if (!scope || !guildId || !acceptsCommunity(account, guildId) || !acceptsChannel(account, channelId)) return;
+  return async (userId: string) => {
+    if (!isId(userId) || !acceptsCommunitySender(account, channelId, userId) ||
+        !await transport.isHumanReviewer(channelId, guildId, userId)) return;
+    return scopedSenderId(scope, account, userId);
+  };
+}
+
+// A queued user turn has a requester; a background session event may not.
+// Pin the verified channel and session generation without inventing a user.
 export async function prepareRoutedQuestionTurn(ctx: any, transport: Transport, log: ReturnType<typeof createLogger>,
-  channelId: string, guildId: string, senderId: string, sessionKey: string, signal: AbortSignal) {
+  channelId: string, guildId: string, senderId: string | undefined, sessionKey: string, signal: AbortSignal) {
   const { getRuntimeConfigSnapshot } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
   const config = () => getRuntimeConfigSnapshot() ?? ctx.cfg;
   const cfg = config();
   const current = inboundSnapshotContext(ctx, cfg, true);
   if (!current || signal.aborted) return;
   const { account } = current;
-  const scope = accountCommandScope(cfg, account);
-  const prefix = scope === "qualified" ? account.accountId + ":" : "";
-  if (!scope || !senderId.startsWith(prefix)) return;
-  const userId = senderId.slice(prefix.length);
-  if (!isId(userId) || !acceptsCommunity(account, guildId) || !acceptsChannel(account, channelId) ||
-      !acceptsCommunitySender(account, channelId, userId)) return;
-  const message: FluxerMessage = {
-    id: "", channelId, guildId, senderId: userId, senderIsBot: false, text: "", mentionedIds: [],
-  };
-  const route = await resolveInboundRoute(current, resolveInboundPeer(message), message, () => {});
+  const resolveParticipant = questionParticipants(cfg, account, transport, channelId, guildId);
+  if (!resolveParticipant) return;
+  const route = await resolveInboundRoute(current, { kind: "channel", id: channelId }, { guildId }, () => {});
   if (!route || route.sessionKey !== sessionKey || signal.aborted) return;
   const entry = await readFluxerCommandSession(current, route);
-  if (!entry?.sessionId || !await transport.isHumanReviewer(channelId, guildId, userId) ||
-      signal.aborted || cfg !== config()) return;
+  if (!entry?.sessionId) return;
+  const userId = senderId?.split(":").at(-1);
+  if (senderId !== undefined && (!userId || await resolveParticipant(userId) !== senderId)) return;
+  if (signal.aborted || cfg !== config()) return;
+  const message = { channelId, guildId, senderId: userId };
   const { sessionId, lifecycleRevision } = entry;
   return {
-    cfg, accountId: account.accountId, senderId, sessionKey, message, signal,
+    cfg, accountId: account.accountId, senderId, sessionKey, message, signal, resolveParticipant,
     async authorize() {
       if (signal.aborted) return false;
       const latest = cfg === config() ? await readFluxerCommandSession(current, route) : undefined;
@@ -1612,6 +1626,8 @@ async function dispatchInboundTurn(
       const { sessionId, lifecycleRevision } = entry;
       return {
         cfg: sender.cfg, accountId, senderId: sender.id, sessionKey: route.sessionKey, message, signal: abortSignal,
+        resolveParticipant: peer.kind === "channel" && !message.publicThread && !message.thread && !live
+          ? questionParticipants(sender.cfg, account, transport, message.channelId, message.guildId) : undefined,
         async authorize() {
           if (!await admissionCurrent()) return false;
           if (resolveChannelAccount(sender.cfg, accountId).token !== account.token) return false;
