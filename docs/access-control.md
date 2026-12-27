@@ -60,6 +60,8 @@ command grants still determine what a sender can do.
 
 Mention the connected bot or reply directly to one of its messages. The plugin counts a reply only if Fluxer identifies the bot as the original author. Include text or supported content beyond the mention. A typed name alone does not count.
 
+**Exception for human users:** If you have command access, a standalone [`/stop`](commands.md#stopping-a-request) can interrupt the current request without a mention. Community, channel and sender filters still apply.
+
 | Sender and context | Rule |
 | --- | --- |
 | Admitted one-to-one DM | No mention required. [DM policy](direct-messages.md#incoming-dms) applies. |

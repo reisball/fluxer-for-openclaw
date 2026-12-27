@@ -10,7 +10,7 @@ declare module "openclaw/plugin-sdk/keyed-async-queue" {
 }
 
 declare module "openclaw/plugin-sdk/channel-mention-gating" {
-  export { buildMentionRegexes } from "openclaw/plugin-sdk/channel-inbound";
+  export { buildMentionRegexes, resolveInboundMentionDecision } from "openclaw/plugin-sdk/channel-inbound";
 }
 
 declare module "openclaw/plugin-sdk/tts-runtime" {

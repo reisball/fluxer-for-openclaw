@@ -92,6 +92,7 @@ test("native Fluxer text approvals", {
     const target = dm ? "77" : "22";
     const secondId = "98765432-2222-4444-8888-0123456789ab";
     const decision = dm ? "allow-once" : "deny";
+    const aliasId = "abc12345-2222-4444-8888-0123456789ab";
     const start = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const handled = Promise.withResolvers<void>();
@@ -149,21 +150,23 @@ test("native Fluxer text approvals", {
       enqueue(approval);
       enqueue(approval);
       if (!dm) enqueue({ ...approval, id: "105", senderId: "35" });
+      enqueue(msg("107", dm ? "/approve " + aliasId + " once" : "/approve reject " + aliasId));
       enqueue(msg("106", "/approve " + secondId + " deny"));
       try {
         await handled.promise;
-        assert.deepEqual(seen, ["101", "103", "106"]);
+        assert.deepEqual(seen, ["101", "103", "107", "106"]);
         assert.deepEqual(scopes, ["101"]);
         const reviewer = { channel, accountId: "lab", senderId: "33", conversationId: channel + ":" + target };
         assert.deepEqual(calls, legacy ? [] : [
           { method: "exec.approval.resolve", params: { id, decision, reviewer } },
+          { method: "exec.approval.resolve", params: { id: aliasId, decision, reviewer } },
           { method: "exec.approval.resolve", params: { id: secondId, decision: "deny", reviewer } },
         ]);
-        assert.equal(posts.length, 2);
+        assert.equal(posts.length, 3);
         for (const post of posts) assert.match(post, legacy ? /Review it in OpenClaw/ : /submitted/);
       } finally { release.resolve(); }
       await drained.promise;
-      assert.deepEqual(seen, ["101", "103", "106", "102"]);
+      assert.deepEqual(seen, ["101", "103", "107", "106", "102"]);
     });
   });
 

@@ -83,6 +83,7 @@ If reactions are unavailable or you prefer text:
 
 1. Copy the request ID from the original message.
 2. Send one of the offered decisions as its own message, such as `/approve <id> allow-once` or `/approve <id> deny`. Mention or reply to the bot where required.
+   OpenClaw also accepts short forms and either argument order. For example, `/approve <id> once` means **Allow Once**, and `/approve reject <id>` means **Deny**. Send just the command with one ID and one decision so it can reach OpenClaw while the original request is waiting. The same permissions and available decisions apply.
 3. Wait for confirmation. It means OpenClaw accepted the decision. Command execution can still fail. To refuse the action, choose **Deny**. [`/stop`](commands.md#stopping-a-request) requests an interruption of the active turn; it is not an approval decision.
 
 Only use `allow-always` when OpenClaw offers it and you intend to persist the grant. OpenClaw handles expiry and rejects repeated decisions.
