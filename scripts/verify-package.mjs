@@ -13,7 +13,7 @@ try {
     "README", "access-control", "accounts", "approvals", "behavior", "commands", "configuration",
     "diagnostics", "direct-messages", "known-issues", "live-status-cards", "media", "messaging", "migration", "reactions", "setup",
   ].map(name => "docs/" + name + ".md");
-  assert.deepEqual(members, ["LICENSE", "README.md", "dist/index.js", "dist/secret-contract-api.js",
+  assert.deepEqual(members, ["LICENSE", "README.md", "dist/index.js", "dist/secret-contract-api.js", "dist/setup-entry.js",
     ...guides, "openclaw.plugin.json", "package.json"]);
   const archive = join(temp, result.filename);
   const read = (path) => execFileSync("tar", ["-xOf", archive, "package/" + path], { encoding: "utf8" });
@@ -49,6 +49,7 @@ try {
   assert.equal(pkg.openclaw.channel.label, displayName);
   assert.equal(pkg.openclaw.channel.selectionLabel, displayName);
   assert.equal(pkg.openclaw.channel.docsPath, "/channels/fluxer-for-openclaw");
+  assert.equal(pkg.openclaw.setupEntry, "./dist/setup-entry.js");
   assert.deepEqual(pkg.openclaw.extensions, ["./dist/index.js"]);
   assert.equal(pkg.openclaw.channel.doctorCapabilities.dmAllowFromMode, "nestedOnly");
   const cfg = manifest.channelConfigs[channelId];

@@ -69,7 +69,7 @@ If OpenClaw asks for capability consent, review the requested capabilities. If y
 **Upgrading from any version before v0.5.0?** [Migrate manually](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/migration.md) before enabling this version. All bots now need a named account, an explicit token setting and a matching binding. Use the guides for your installed version.
 
 1. [Create and invite the bot](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/setup.md#1-create-and-invite-the-bot). Give it **View Channel** and **Send Messages** in one trusted channel.
-2. Set `FLUXER_BOT_TOKEN` in the Gateway environment. [Reference the token and bind the named account to your agent](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/setup.md#2-connect-it-to-an-agent).
+2. In an interactive terminal, run `openclaw channels add --channel fluxer-for-openclaw`. Choose **Quick setup**, connect the bot and select your agent and test channel. For multiple channels, direct messages or working cards, choose **Advanced setup**. See [the wizard and manual alternative](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/setup.md#2-connect-it-to-an-agent).
 3. Run `openclaw config validate`, then start or restart the Gateway and check `openclaw channels status`.
 4. In the test channel, select the bot from the mention picker and send **@Bot Hello!** With the example settings, your agent receives mentions and direct replies to the bot. A new message without a mention is ignored. DMs stay off.
 

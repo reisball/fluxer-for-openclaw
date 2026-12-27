@@ -15,6 +15,27 @@ Install the plugin from [ClawHub](../README.md#installation) or [a local archive
 
 For Fluxer Cloud, use `https://fluxer.com`. If an existing `https://fluxer.app` setup receives a redirect during discovery, update the origin explicitly. The plugin does not follow redirects. Different hosts have separate established DM state; contacts may need to message the bot again. Self-hosted origins do not need to change.
 
+### Use the OpenClaw wizard
+
+In an interactive terminal on the Gateway host, run:
+
+```sh
+openclaw channels add --channel fluxer-for-openclaw
+```
+
+Leave account, name and credential flags off for interactive setup. You can also choose **Fluxer for OpenClaw** during OpenClaw channel onboarding.
+
+1. Choose **Quick setup** for one trusted text channel. Any human who can post there can contact your agent by mentioning the bot or replying to it. DMs, live updates and public voice note transcripts are off. Reaction menus are on for authorized commands. For tighter restrictions or additional features, choose **Advanced setup** instead.
+2. Enter a new account ID such as `lab`, then choose Fluxer Cloud or enter the HTTPS origin of a trusted self-hosted instance. This ID labels the account in OpenClaw; it does not rename your bot.
+3. Use OpenClaw’s masked bot token prompt or choose an external secret provider (SecretRef), such as the environment variable `FLUXER_BOT_TOKEN`. The reference must resolve during setup and at Gateway startup. Verify the bot name and numeric ID shown before continuing.
+4. Choose an existing OpenClaw agent. Select channels by community and channel name, checking the numeric IDs. If the list is unavailable, enter the channel IDs instead. This does not bypass permission checks or enable directory searches in chat.
+5. In **Advanced setup**, you can select multiple channels, limit all of them to the same user IDs, and choose whether mentions are required. Set [incoming DMs and permission to start DMs](direct-messages.md) separately. You can also choose [working cards or previews](live-status-cards.md), [reaction menus](commands.md) and whether to show OpenClaw’s voice note transcripts. Showing transcripts makes them visible to people who can read the chat. It does not configure transcription or start a [voice call](media.md).
+6. Review the bot, agent, allowed destinations and users. The plugin checks the bot identity, channel permissions and agent routes **without sending a message**. Decline to cancel. On confirmation, OpenClaw receives the proposed account and binding. If OpenClaw asks about routing again, choose the same agent. Review any separate command-owner prompts before saving.
+
+To add another bot, repeat the wizard with a **new account ID** and its own credential. The wizard adds an explicit account binding; it does not replace existing accounts or bindings. If the channel is disabled, routing conflicts, or the bot cannot be verified, review the existing configuration, invitation and permissions before retrying. Use the manual instructions below to edit existing accounts or set per-channel rules. Otherwise, [check the first reply](#3-check-the-first-reply).
+
+### Configure manually
+
 Set `FLUXER_BOT_TOKEN` to the saved bot token in the Gateway’s protected environment. Merge this example into your OpenClaw configuration, preserving existing entries and bindings.
 
 - Replace `234567890123456781` with the test **channel ID**, keeping the quotes.
@@ -56,7 +77,7 @@ OpenClaw uses the binding to route messages for the `lab` bot to `example-agent`
 
 Run `openclaw config validate`. If it reports an unknown agent, check both occurrences of the agent ID against your configured agents. Start or restart the Gateway with the token in its environment, then run `openclaw channels status`.
 
-Once the account is connected, select the bot from Fluxer’s mention picker and send **@bot Hello!** in the test channel. Expect a reply there. A plain **Hello!** sent as a new message should be ignored.
+Once the account is connected, select the bot from Fluxer’s mention picker and send **@bot Hello!** in the test channel. Expect a reply there. With Quick setup or the manual example, a plain **Hello!** sent as a new message should be ignored.
 
 If the bot stays silent, run `openclaw channels status --probe` to [check authentication and channel permissions](diagnostics.md#account-status-and-permissions), then [trace the missing reply](diagnostics.md#trace-a-missing-reply). Before adding channels, review [who can reach the agent](access-control.md). For more bots, DMs and reply options, see the [documentation index](README.md).
 

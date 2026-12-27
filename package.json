@@ -15,7 +15,7 @@
   "scripts": {
     "lint": "eslint src test scripts eslint.config.mjs --max-warnings 0",
     "typecheck": "tsc --noEmit",
-    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/index.js && esbuild src/secret-contract-api.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/secret-contract-api.js",
+    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/index.js && esbuild src/secret-contract-api.ts src/setup-entry.ts --bundle --platform=node --format=esm --packages=external --outdir=dist",
     "test": "node --test test/*.test.ts",
     "test:e2e": "node test/e2e/run.mjs",
     "test:e2e:offline": "node --test test/e2e/*.test.mjs",
@@ -47,6 +47,7 @@
     "typescript-eslint": "8.76.0"
   },
   "openclaw": {
+    "setupEntry": "./dist/setup-entry.js",
     "extensions": [
       "./dist/index.js"
     ],

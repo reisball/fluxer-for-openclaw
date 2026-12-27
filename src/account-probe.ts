@@ -33,7 +33,13 @@ type Reader = ReturnType<typeof createStatusReader>;
 
 // Core passes the probe directly to the audit. Keep the authenticated reader
 // and the shared deadline out of the serializable status snapshot.
-const contexts = new WeakMap<Probe, { account: Account; botId: string; read: Reader; signal: AbortSignal }>();
+const contexts = new WeakMap<Probe, { account: Account; botId: string; username?: string; read: Reader; signal: AbortSignal }>();
+
+// Setup can show the verified bot without adding identity to status snapshots.
+export function probeIdentity(probe: Probe) {
+  const context = contexts.get(probe);
+  if (context) return { id: context.botId, username: context.username };
+}
 
 function deadline(timeoutMs: number) {
   // Leave time for Core to assemble the snapshot before its own deadline.
@@ -77,7 +83,8 @@ export async function probeAccount({ account, timeoutMs }: { account: Account; t
     const bot = record(await get(read, Routes.currentUser(), signal));
     if (!isId(bot?.id) || bot.bot !== true) throw new CheckError("identity");
     const probe = { ok: true } as const;
-    contexts.set(probe, { account, botId: bot.id, read, signal });
+    contexts.set(probe, { account, botId: bot.id, read, signal,
+      username: typeof bot.username === "string" ? bot.username : undefined });
     return probe;
   } catch (error) {
     const reason = failure(error, signal);
@@ -85,8 +92,9 @@ export async function probeAccount({ account, timeoutMs }: { account: Account; t
   }
 }
 
-export async function auditAccount({ account, timeoutMs, probe }: {
+export async function auditAccount({ account, timeoutMs, probe, onTarget }: {
   account: Account; timeoutMs: number; probe?: Probe;
+  onTarget?: (channelId: string, guildId: string) => void;
 }): Promise<Audit | undefined> {
   if (!probe?.ok) return;
   const context = contexts.get(probe);
@@ -109,6 +117,7 @@ export async function auditAccount({ account, timeoutMs, probe }: {
     const guildId = target.guild_id;
     if (!isId(guildId)) return "incomplete";
     if (!acceptsCommunity(account, guildId)) return "outside";
+    onTarget?.(id, guildId);
     if (!guilds.has(guildId)) guilds.set(guildId, loadGuild(guildId));
     const permissions = await guilds.get(guildId);
     return permissions?.(target) ?? "incomplete";
