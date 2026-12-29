@@ -571,6 +571,7 @@ async function checkDm(input, options) {
       [{ accountId: "beta" }, {}],
       [{ replyTo: "102" }, {}],
       [{}, { requesterSenderId: "alpha:41" }],
+      [{}, { requesterSenderId: undefined, toolContext: { ...toolContext, currentMessageId: undefined } }],
       [{}, { requesterAccountId: "beta" }],
       [{}, { toolContext: { ...toolContext, currentMessageId: "109" } }],
       [{}, { toolContext: { ...toolContext, currentChannelProvider: "discord" } }],
@@ -713,6 +714,68 @@ async function checkCoreDelivery(config, p, mutate) {
 
 const alphaRun = start("alpha");
 const betaRun = start("beta");
+// A process completion is a new host turn, not a replay of the original DM.
+// Use the native tool without an explicit destination or a new inbound sender.
+async function checkResumedDm(p) {
+  const agentId = "fixture";
+  const sessionKey = p.SessionKey;
+  const { getSessionEntryAsync, resolveStorePath } = await sdk("session-store-runtime");
+  const { sessionId } = await getSessionEntryAsync({
+    agentId, sessionKey, storePath: resolveStorePath(cfg.session.store, { agentId }),
+  });
+  assert.ok(sessionId);
+  const runId = "fixture-resumed-dm";
+  const event = {
+    AgentId: agentId, SessionKey: sessionKey, InternalTurnSource: "event",
+    InputProvenance: { kind: "internal_system", sourceTool: "exec" },
+    ChatType: "direct", Provider: channel, Surface: channel, OriginatingChannel: channel,
+    OriginatingTo: p.OriginatingTo, AccountId: p.AccountId, MessageSid: "exec:fixture:exit",
+  };
+  const toolContext = { ...buildThreadingToolContext({ config: cfg, sessionCtx: event }), currentChatType: event.ChatType };
+  assert.equal(toolContext.currentMessageId, undefined);
+  const token = mint({ agentId, sessionId, sessionKey, runId, requesterAccountId: p.AccountId, toolContext });
+  const count = posts.length;
+  try {
+    const message = (await createOpenClawToolsAsync({
+      config: cfg, disablePluginTools: true, workspaceDir: stateDir, runId, sessionId,
+      agentSessionKey: sessionKey, runSessionKey: sessionKey, requesterAgentIdOverride: agentId,
+      agentChannel: channel, agentAccountId: p.AccountId, agentTo: p.OriginatingTo,
+      currentChannelId: toolContext.currentChannelId, currentChatType: event.ChatType,
+      messageActionTurnCapability: token,
+    })).find(tool => tool.name === "message");
+    await message.execute("fixture-resumed-send", { action: "send", message: "Resumed DM", final: true });
+    assert.deepEqual(postsSince(count), [["alpha", "22", "Resumed DM", undefined]]);
+  } finally { revoke(token); }
+
+  const source = observed.at(-1);
+  assert.equal(source.requesterSenderId, undefined);
+  assert.equal(source.sessionId, sessionId);
+  const denial = { name: "PlatformMessageNotDispatchedError", retryable: false };
+  const prepare = (fields, replyToId) => plugin.actions.prepareSendPayload({
+    ctx: { ...source, ...fields }, to: p.OriginatingTo, payload: { text: "Resumed" }, replyToId,
+  });
+  for (const fields of [
+    { toolContext: undefined }, { toolContext: { ...toolContext, currentChannelId: "23" } },
+    { toolContext: { ...toolContext, currentChatType: "channel" } },
+    { toolContext: { ...toolContext, currentMessageId: "101" } },
+    { requesterAccountId: "beta" }, { requesterSenderId: "41" }, { agentId: "other" },
+    { sessionId: undefined }, { sessionId: "another-session" },
+    { sessionKey: "agent:fixture:main" }, { sessionKey: sessionKey.replace(/:40$/, ":41") },
+  ]) await assert.rejects(prepare(fields), denial);
+  await assert.rejects(prepare({}, "101"), denial);
+  const linked = structuredClone(cfg);
+  linked.session.identityLinks = { "40": [channel + ":41"] };
+  await assert.rejects(prepare({ cfg: linked }), denial);
+  const payload = await prepare({});
+  const revoked = structuredClone(cfg);
+  revoked.channels[channel].accounts.alpha.dm.policy = "disabled";
+  setRuntimeConfigSnapshot(revoked);
+  try {
+    await assert.rejects(plugin.outbound.sendPayload({ cfg, accountId: "alpha", to: p.OriginatingTo, payload }), denial);
+  } finally { setRuntimeConfigSnapshot(cfg); }
+  assert.equal(posts.length, count + 1);
+}
+
 async function waitFor(predicate) {
   const until = performance.now() + 15_000;
   while (!predicate() && !failures.length && performance.now() < until) await sleep(10);
@@ -758,6 +821,7 @@ try {
     assert.deepEqual(postsSince(count), [["alpha", "22", "Deferred final", undefined],
       ["alpha", "22", "Explicit final", undefined]]);
   }
+  await checkResumedDm(dmContext);
   await checkCoreDelivery(cfg, dmContext, [() => {
     const saved = dmChannel;
     dmChannel = { ...saved, recipients: [{ id: "41" }] };

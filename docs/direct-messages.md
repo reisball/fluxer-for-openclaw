@@ -51,6 +51,7 @@ For later delivery, the plugin must have accepted a DM from the human recipient 
 | Replies during an admitted turn | Automatic replies stay in the DM. The agent’s `message` tool can send text or attachments through the same bot. Only the triggering message ID is valid as an explicit `replyTo`. Without it, [automatic reply links](behavior.md#customize-one-to-one-dms) apply. |
 | Sends a follow-up to an established human DM | The target is `fluxer-for-openclaw:<dm-channel-id>` on the same account. A channel ID never creates a DM. |
 | Answers a queued DM | On hosts supporting queued origin preparation, automatic links point to the queued DM. With `first`, only the first part links back; with `all`, every part does. The request must omit the explicit reply ID. |
+| Resumes work in the same DM without a new message from you | OpenClaw must still identify the same bot, DM and current session. Your agent can send the result without a reply link. An old message ID cannot stand in for a new message. |
 | Returns a deferred final answer | The session that produced the answer must identify the same bot and participant. The request must omit the reply reference. A shared identity alias or cross-channel peer key cannot identify that conversation. |
 
 The plugin remembers established human conversations across restarts. If the record is missing, the person must send another DM that the bot accepts. For DMs from another bot, replies are possible only during the active turn.

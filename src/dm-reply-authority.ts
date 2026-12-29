@@ -6,7 +6,7 @@ import type { ChannelMessageActionAdapter } from "openclaw/plugin-sdk/channel-co
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { resolveStableChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
-import { accountCommandScope, boundDirectRoute, configurationError, isId, normalizeTarget, resolveChannelAccount, type Account } from "./channel.ts";
+import { accountCommandScope, boundDirectRoute, configurationError, isId, normalizeTarget, readFluxerCommandSession, resolveChannelAccount, type Account } from "./channel.ts";
 import { channel } from "./identity.ts";
 
 import type { establishedDms } from "./established-dms.ts";
@@ -104,10 +104,19 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
           normalizeTarget(source.currentChannelId) !== target ||
           (source.currentMessagingTarget != null && normalizeTarget(source.currentMessagingTarget) !== target) ||
           ctx.requesterAccountId !== account.accountId || ctx.sessionKey !== route.sessionKey || ctx.agentId !== route.agentId ||
-          ctx.requesterSenderId !== (scope === "qualified" ? account.accountId + ":" + senderId : senderId) ||
           (ongoing && !turn) || (turn && (turn.target !== target || turn.agentId !== route.agentId ||
             turn.sessionKey !== route.sessionKey || turn.requesterId !== ctx.requesterSenderId)) ||
           (replyToId != null && (!isId(anchor) || replyToId !== anchor))) throw dmSendDenied();
+      // A resumed turn has no new inbound sender or message. The tool's policy
+      // key alone can also belong to a different run. Ask OpenClaw which
+      // session owns this DM before using the existing deferred reply path.
+      if (ctx.requesterSenderId == null && anchor == null) {
+        if (!ctx.sessionId || (await readFluxerCommandSession(ctx, route))?.sessionId !== ctx.sessionId) throw dmSendDenied();
+        const prepared = await prepareFinal(cfg, target, route.sessionKey, payload);
+        if (!prepared) throw dmSendDenied();
+        return prepared;
+      }
+      if (ctx.requesterSenderId !== (scope === "qualified" ? account.accountId + ":" + senderId : senderId)) throw dmSendDenied();
     } else if (ongoing) throw dmSendDenied();
 
     return attachProof(payload, { turn, target, senderId, agentId: route.agentId, sessionKey: route.sessionKey,
