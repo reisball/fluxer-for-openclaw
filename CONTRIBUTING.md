@@ -88,6 +88,13 @@ that does not apply the implicit reply target. Check that Fluxer supplies the ta
 the attachments arrive without the implicit reference on these builds, and that explicit
 replies still work. Do not extend the list to unverified patches. See [known issues](docs/known-issues.md).
 
+#### ZIP and JAR recognition
+
+The packaged channel test sends both a real JAR and a ZIP named `renamed.jar`.
+OpenClaw 2026.11.33–.35 share the [same MIME map](https://github.com/openclaw/openclaw/blob/v2026.11.35/packages/media-core/src/mime.ts#L42-L60)
+without a `.jar` mapping. Expect ZIP for the mislabeled file on these builds, but still
+require the correct type, stored extension and exact bytes for each fixture.
+
 #### January 2027 SDK migration
 
 OpenClaw plans to remove [deprecated synchronous SQLite APIs](https://docs.openclaw.ai/plugins/sdk-migration/sqlite-async)
