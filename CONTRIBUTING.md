@@ -73,6 +73,28 @@ Each SDK job records the resolved version in its summary. Use those versions to 
 and refresh the [fixed matrix](.github/workflows/verify.yml) and [shared stable pin](.github/workflows/sdk.yml).
 A passing beta does not extend the package's peer range.
 
+#### Final voice delivery checks
+
+[Native final TTS tests](test/native-final-tts.test.ts) distinguish the assistant's text from
+[OpenClaw's incomplete-reply notice](https://github.com/openclaw/openclaw/pull/231951).
+After local rejection without text fallback or an unconfirmed upload, expect no post on older
+SDKs and exactly one linked warning starting with 2026.12.22 stable or 2026.12.24-beta.2
+on the beta line. Neither path should retry the upload or replay the answer.
+
+#### Queued attachment references
+
+OpenClaw 2026.11.33, .34 and .35 share a [router](https://github.com/openclaw/openclaw/blob/v2026.11.35/src/auto-reply/reply/route-reply.ts#L305-L322)
+that does not apply the implicit reply target. Check that Fluxer supplies the target, that
+the attachments arrive without the implicit reference on these builds, and that explicit
+replies still work. Do not extend the list to unverified patches. See [known issues](docs/known-issues.md).
+
+#### ZIP and JAR recognition
+
+The packaged channel test sends both a real JAR and a ZIP named `renamed.jar`.
+OpenClaw 2026.11.33–.35 share the [same MIME map](https://github.com/openclaw/openclaw/blob/v2026.11.35/packages/media-core/src/mime.ts#L42-L60)
+without a `.jar` mapping. Expect ZIP for the mislabeled file on these builds, but still
+require the correct type, stored extension and exact bytes for each fixture.
+
 #### January 2027 SDK migration
 
 OpenClaw plans to remove [deprecated synchronous SQLite APIs](https://docs.openclaw.ai/plugins/sdk-migration/sqlite-async)

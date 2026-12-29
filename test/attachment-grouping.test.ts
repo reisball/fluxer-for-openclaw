@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { nativeFixture } from "./fixtures/sdk-bindings.mjs";
+import { ignoresQueuedImplicitReply, nativeFixture } from "./fixtures/sdk-bindings.mjs";
 
 let root: string | undefined;
 try { root = fileURLToPath(new URL("../../", import.meta.resolve("openclaw/plugin-sdk/channel-inbound"))); }
@@ -206,6 +206,7 @@ test("Fluxer attachment grouping through native automatic, message action and ro
       params: { channel, target: to, message: caption, mediaUrls, replyTo: id, ...extra },
       onDeliveryResult: result => { explicitIds.push(result.messageId); },
     });
+    assert.deepEqual(options?.queuedOriginReply, { source: "implicit", replyToId: id, mode: "first" });
     const route = () => routeReply({
       cfg, channel, accountId, agentId, sessionKey, replyKind: "final", to, mirror: false,
       payload: options?.prepareQueuedOriginReply?.(payload) ?? payload, implicitReply: options?.queuedOriginReply,
@@ -255,7 +256,7 @@ test("Fluxer attachment grouping through native automatic, message action and ro
               return;
             }
             // Extended Stable and the minimum SDK don't apply queued implicit replies.
-            const linked = finalRouting && version !== "2026.11.33";
+            const linked = finalRouting && !ignoresQueuedImplicitReply(version);
             assert.deepEqual(deferred.posts(), batches.map((parts, index) => ({
               target, parts, caption: index ? undefined : caption, reply: linked && !index ? reply : undefined,
             })));

@@ -5,6 +5,12 @@ import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+// These Extended Stable builds share the same route-reply implementation.
+// Do not assume that future patches also ignore queued implicit references.
+export function ignoresQueuedImplicitReply(version) {
+  return ["2026.11.33", "2026.11.34", "2026.11.35"].includes(version);
+}
+
 export async function nativeFixture(root) {
   const { version } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
   const dist = join(root, "dist");
