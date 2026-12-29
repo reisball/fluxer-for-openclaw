@@ -98,6 +98,15 @@ async function entries(ctx: Context, kind: Kind): Promise<Entry[]> {
   if (!account.enabled || configurationError(account)) return [];
   if (kind === "user" ? !account.directory.dms || !account.outboundDmRecipients.length
     : !account.directory.channels) return [];
+  return readDirectory(account, kind);
+}
+
+// A setup-time read does not opt the account into runtime directory lookups.
+export function listSetupChannels(account: Account) {
+  return readDirectory(account, "group");
+}
+
+async function readDirectory(account: Account, kind: Kind) {
   try {
     const request = createStatusReader(account.origin, account.token!);
     const signal = AbortSignal.timeout(15_000);

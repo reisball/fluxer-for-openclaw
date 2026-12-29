@@ -30,14 +30,15 @@ import { defineChannelPluginEntry, type ChannelPlugin } from "openclaw/plugin-sd
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 import { buildChannelProgressDraftLine, createChannelDeliveryAccumulator, createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
-import { channel, channelDocsPath, displayName, targetPrefix } from "./identity.ts";
+import { setupPlugin } from "./setup-plugin.ts";
+import { channel, displayName, targetPrefix } from "./identity.ts";
 import { createBotLoopGuard } from "./bot-loop.ts";
 import { assertNoDmReplyMarker, createDmReplyAuthority, dmSendDenied, type PrepareSend } from "./dm-reply-authority.ts";
 import { behaviorCommunity, behaviorOverrides, maySuppressCommunityPreview } from "./behavior.ts";
 import { establishedDms } from "./established-dms.ts";
 import { createApprovalReactions, supportsApprovalReactions } from "./approval-reactions.ts";
 import { fluxerApprovals } from "./approvals.ts";
-import { accountStatus, describeAccount } from "./account-status.ts";
+import { accountStatus } from "./account-status.ts";
 import { doctor, security } from "./access-policy.ts";
 import { createTransport, explicitMentionUsers } from "./transport.ts";
 import type { FluxerMessage, Transport } from "./transport.ts";
@@ -46,7 +47,7 @@ import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
 import { deliverAttachmentPayload, attachmentMediaOptions, attachmentSources } from "./outbound-attachments.ts";
 import {
   acceptsAgentBinding, acceptsChannel, acceptsCommunity, acceptsCommunitySender, accountCommandScope, accountConversationSessionKey, defaultAccountId, configurationError, createLogger,
-  createInboundQueue, boundDirectRoute, isId, listAccountIds, loadFluxerStopDetector, normalizeTarget, prepareRoutedQuestionTurn, resolveChannelAccount, textChunkLimit, type Account, type FluxerCommandIngress,
+  createInboundQueue, boundDirectRoute, isId, loadFluxerStopDetector, normalizeTarget, prepareRoutedQuestionTurn, resolveChannelAccount, textChunkLimit, type Account, type FluxerCommandIngress,
 } from "./channel.ts";
 
 // The public SDK formatter can include sensitive argument-derived details.
@@ -366,20 +367,7 @@ async function observeOperation<T>(ctx: Pick<ChannelMessageActionContext, "cfg" 
 }
 
 export const plugin = {
-  id: channel,
-  meta: {
-    id: channel, label: displayName, selectionLabel: displayName, docsPath: channelDocsPath,
-    blurb: "Fluxer community messages and opt-in direct messages.",
-  },
-  capabilities: {
-    chatTypes: ["channel", "direct"], media: true, reactions: true, polls: true, blockStreaming: false,
-    // Keep provider audio-file output and let Fluxer validate and normalize it to WAV.
-    tts: { voice: {
-      synthesisTarget: "audio-file",
-      audioFileFormats: ["wav", "mp3", "ogg", "opus", "webm", "m4a", "aac"],
-      captionedFinalText: false,
-    } },
-  } as const,
+  ...setupPlugin,
   agentPrompt: {
     questionInputMode: "buttons" as const,
     messageToolHints: ({ cfg, accountId }: { cfg: unknown; accountId?: string | null }) => {
@@ -415,15 +403,6 @@ export const plugin = {
   pairing: { idLabel: "Fluxer user ID" },
   approvalCapability: fluxerApprovals(id => accountRuns.get(id)?.dmReplies, id => accountRuns.get(id),
     async input => { await plugin.outbound.sendPayload(input); }),
-  config: {
-    listAccountIds,
-    defaultAccountId,
-    resolveAccount: resolveChannelAccount,
-    isEnabled: (account: Account) => account.enabled,
-    isConfigured: (account: Account) => !configurationError(account),
-    unconfiguredReason: (account: Account) => describeAccount(account).stateReason ?? "",
-    describeAccount,
-  },
   threading: {
     // When there is no inbound ReplyToMode, Core only knows the account and
     // chat type. Preserve its default for accounts without an explicit mode.
