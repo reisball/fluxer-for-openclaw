@@ -100,17 +100,22 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     if (source || ctx.deliveryRetryOwner || ctx.sessionKey != null || ctx.sessionId != null ||
         ctx.requesterAccountId != null || ctx.requesterSenderId != null) {
       const scope = accountCommandScope(cfg, current);
-      if (!scope || !source || source.currentChannelProvider !== channel || source.currentChatType !== "direct" ||
+      // A subagent return may lack the inbound turn's chat type and requester
+      // account. Never override a conflicting origin, even on a verified resume.
+      const resumed = ctx.requesterSenderId == null && anchor == null;
+      if (!scope || !source || source.currentChannelProvider !== channel ||
+          ((!resumed || source.currentChatType != null) && source.currentChatType !== "direct") ||
+          ((!resumed || ctx.requesterAccountId != null) && ctx.requesterAccountId !== account.accountId) ||
           normalizeTarget(source.currentChannelId) !== target ||
           (source.currentMessagingTarget != null && normalizeTarget(source.currentMessagingTarget) !== target) ||
-          ctx.requesterAccountId !== account.accountId || ctx.sessionKey !== route.sessionKey || ctx.agentId !== route.agentId ||
+          ctx.sessionKey !== route.sessionKey || ctx.agentId !== route.agentId ||
           (ongoing && !turn) || (turn && (turn.target !== target || turn.agentId !== route.agentId ||
             turn.sessionKey !== route.sessionKey || turn.requesterId !== ctx.requesterSenderId)) ||
           (replyToId != null && (!isId(anchor) || replyToId !== anchor))) throw dmSendDenied();
       // A resumed turn has no new inbound sender or message. The tool's policy
       // key alone can also belong to a different run. Ask OpenClaw which
       // session owns this DM before using the existing deferred reply path.
-      if (ctx.requesterSenderId == null && anchor == null) {
+      if (resumed) {
         if (!ctx.sessionId || (await readFluxerCommandSession(ctx, route))?.sessionId !== ctx.sessionId) throw dmSendDenied();
         const prepared = await prepareFinal(cfg, target, route.sessionKey, payload);
         if (!prepared) throw dmSendDenied();
