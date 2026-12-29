@@ -7,7 +7,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { nativeFixture } from "../test/fixtures/sdk-bindings.mjs";
+import { ignoresQueuedImplicitReply, nativeFixture } from "../test/fixtures/sdk-bindings.mjs";
 import { nativeToneWav } from "../test/fixtures/voice.ts";
 
 const [staged, stateDir] = process.argv.slice(2);
@@ -19,9 +19,9 @@ const sdk = name => hostModule("plugin-sdk/" + name + ".js");
 const { version } = JSON.parse(await readFile(join(sdkPath, "package.json"), "utf8"));
 const bind = await nativeFixture(sdkPath);
 const finalRouting = !["2026.11.12", "2026.12.1", "2026.12.2"].includes(version);
-// Extended Stable 2026.11.33 routes finals but does not consume implicitReply.
-// Keep testing the actual send, source options and explicit references there.
-const routesQueuedOrigin = version !== "2026.11.33";
+// Keep testing the actual send, source options and explicit references even
+// when the host routes finals without consuming implicitReply.
+const routesQueuedOrigin = !ignoresQueuedImplicitReply(version);
 const setActivePluginRegistry = await bind("runtime", "setActivePluginRegistry");
 const createEmptyPluginRegistry = await bind("registry-empty", "createEmptyPluginRegistry");
 const runMessageAction = await bind("message-action-runner", "runMessageAction");
