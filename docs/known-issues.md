@@ -28,7 +28,7 @@ For a custom answer to an [agent question](reactions.md#agent-questions), use **
 
 ## A result is missing after work resumes in a DM
 
-With version 0.5.7 on OpenClaw 2026.12.21, the bot could finish a task but fail to send the result after a pause. Version 0.5.9 addresses the case where OpenClaw identifies the [same DM and current session](direct-messages.md#return-to-an-existing-dm) without a new incoming message. This path passed simulated delivery checks. A full live pause and resume remains unverified.
+With version 0.5.7 on OpenClaw 2026.12.21, the bot could finish a task but fail to send the result after a pause. Version 0.5.9 addresses the case where OpenClaw identifies the [same DM and current session](direct-messages.md#return-to-an-existing-dm) without a new incoming message. In two [live tests of the 0.5.9 candidate](https://github.com/reisball/fluxer-for-openclaw/pull/436) on OpenClaw 2026.12.23, the bot resumed after a background process and after a subagent finished. In each test, the bot sent the result exactly once in the original DM without another message from the user. A [waiting card](#a-progress-card-still-says-waiting-after-background-work-finishes) can remain visible even after the result arrives.
 
 If the result is missing, ask for the status in the original DM rather than starting the task again.
 
@@ -86,11 +86,13 @@ A denial message alone does not prove that someone rejected the request. Check t
 
 ## A progress card still says “Waiting” after background work finishes
 
-**Observed with Fluxer for OpenClaw 0.5.3.** In `progress` mode, OpenClaw can deliver a plugin’s background result without identifying the run that started it. Even in the same conversation, the Fluxer plugin cannot safely update the original [working card](live-status-cards.md#progress-cards) without that link.
+A [working card](live-status-cards.md#progress-cards) can still say **Waiting for background work…** after the answer arrives. In a [live DM test of the 0.5.9 candidate](https://github.com/reisball/fluxer-for-openclaw/issues/347#issuecomment-8199364574) on OpenClaw 2026.12.23, this happened after a silent wait for a subagent, but not after a silent wait for a background process.
+
+In `progress` mode, OpenClaw can deliver a result without linking it to the original card. This also affected plugin background work in 0.5.3. A matching conversation alone is not enough to identify which card to remove.
 
 Check the final reply or task result rather than relying on the card. The plugin tracks the waiting card for up to 15 minutes from the original pause. Removing the post is best effort. There is no setting that restores a missing run ID.
 
-[Track background progress in #347](https://github.com/reisball/fluxer-for-openclaw/issues/347)
+[Track background progress in #347](https://github.com/reisball/fluxer-for-openclaw/issues/347) · [Related OpenClaw report on silent waits: #235832](https://github.com/openclaw/openclaw/issues/235832)
 
 ## A background answer has no summary after a wait
 
