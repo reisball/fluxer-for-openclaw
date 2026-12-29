@@ -12,6 +12,14 @@ If you send a message during background work, OpenClaw may add it to the running
 
 [Track follow-up feedback in #431](https://github.com/reisball/fluxer-for-openclaw/issues/431)
 
+## A question never appears after a subagent finishes
+
+An [agent question](reactions.md#agent-questions) can work at the start of a task but fail after the agent pauses with `sessions_yield` and resumes when a subagent finishes. OpenClaw can reject the new question before Fluxer receives it. If you see no question, ask the agent to repeat it in the same channel.
+
+In an isolated test with OpenClaw 2026.12.21 and the Fluxer for OpenClaw 0.5.9 candidate, both questions worked when the agent used `collect: true` with `sessions_spawn` and waited with `agents_wait` in the original run instead of yielding.
+
+[Track the Fluxer retest in #438](https://github.com/reisball/fluxer-for-openclaw/issues/438) · [OpenClaw #235750](https://github.com/openclaw/openclaw/issues/235750)
+
 ## A typed answer starts another request
 
 For a custom answer to an [agent question](reactions.md#agent-questions), use **Reply** on the question itself. A separate message can wait in the queue and reach the agent later as a new request. Only the original sender can submit a custom answer, and OpenClaw must identify that sender. If the question lets you select a single option, try a numbered reaction instead.
