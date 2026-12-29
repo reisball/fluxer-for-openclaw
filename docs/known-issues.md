@@ -6,11 +6,39 @@ The plugin sends a stop signal only to the request active in the current convers
 
 [Track background cancellation in #421](https://github.com/reisball/fluxer-for-openclaw/issues/421)
 
+## A follow-up message gets no immediate acknowledgement
+
+If you send a message during background work, OpenClaw may add it to the running task or queue it for later. You may see neither a new [working card](live-status-cards.md#progress-cards) nor a confirmation. Check the original task before repeating a request that could run twice.
+
+[Track follow-up feedback in #431](https://github.com/reisball/fluxer-for-openclaw/issues/431)
+
+## A question never appears after a subagent finishes
+
+An [agent question](reactions.md#agent-questions) can work at the start of a task but fail after the agent pauses with `sessions_yield` and resumes when a subagent finishes. OpenClaw can reject the new question before Fluxer receives it. If you see no question, ask the agent to repeat it in the same channel.
+
+In an isolated test with OpenClaw 2026.12.21 and the Fluxer for OpenClaw 0.5.9 candidate, both questions worked when the agent used `collect: true` with `sessions_spawn` and waited with `agents_wait` in the original run instead of yielding.
+
+[Track the Fluxer retest in #438](https://github.com/reisball/fluxer-for-openclaw/issues/438) · [OpenClaw #235750](https://github.com/openclaw/openclaw/issues/235750)
+
+## A typed answer starts another request
+
+For a custom answer to an [agent question](reactions.md#agent-questions), use **Reply** on the question itself. A separate message can wait in the queue and reach the agent later as a new request. Only the original sender can submit a custom answer, and OpenClaw must identify that sender. If the question lets you select a single option, try a numbered reaction instead.
+
+[Track free-text answers in #379](https://github.com/reisball/fluxer-for-openclaw/issues/379)
+
+## A result is missing after work resumes in a DM
+
+With version 0.5.7 on OpenClaw 2026.12.21, the bot could finish a task but fail to send the result after a pause. Version 0.5.9 addresses the case where OpenClaw identifies the [same DM and current session](direct-messages.md#return-to-an-existing-dm) without a new incoming message. In two [live tests of the 0.5.9 candidate](https://github.com/reisball/fluxer-for-openclaw/pull/436) on OpenClaw 2026.12.23, the bot resumed after a background process and after a subagent finished. In each test, the bot sent the result exactly once in the original DM without another message from the user. A [waiting card](#a-progress-card-still-says-waiting-after-background-work-finishes) can remain visible even after the result arrives.
+
+If the result is missing, ask for the status in the original DM rather than starting the task again.
+
+[Track resumed DM replies in #434](https://github.com/reisball/fluxer-for-openclaw/issues/434)
+
 ## Native Codex may omit Fluxer tool guidance
 
 If your agent uses native Codex, it may have access to the message and question tools without receiving the Fluxer plugin’s instructions for using them.
 
-On OpenClaw 2026.12.18 with Codex app-server 0.179.0, isolated channel and DM checks found the instructions missing in native Codex but present in the embedded runtime. This occurred with plugin 0.5.6 and again after the [search guidance](messaging.md#search-messages) update. The checks did not establish a tool failure.
+On OpenClaw 2026.12.18 with Codex app-server 0.179.0, isolated channel and DM checks found the instructions missing in native Codex but present in the embedded runtime. This occurred with plugin 0.5.6 and again after the [search guidance](messaging.md#search-messages) update. The [OpenClaw report](https://github.com/openclaw/openclaw/issues/233717) concerns the instructions sent to the model, not whether the tools themselves work.
 
 [Track native Codex guidance in #409](https://github.com/reisball/fluxer-for-openclaw/issues/409)
 
@@ -42,11 +70,11 @@ Version 0.5.6 changes [delivery to an existing DM](direct-messages.md#return-to-
 
 OpenClaw addressed [image job continuation](https://github.com/openclaw/openclaw/pull/230848) and [delivery](https://github.com/openclaw/openclaw/pull/230861). [#400](https://github.com/reisball/fluxer-for-openclaw/issues/400) was closed without retesting the card lifetime. If the card still disappears on a build containing both fixes, please report the OpenClaw version and steps to reproduce.
 
-## Attachments may arrive without a reply link on OpenClaw 2026.11.34 and 2026.11.35
+## Attachments may arrive without a reply link on OpenClaw 2026.11.33–2026.11.35
 
 When OpenClaw routes a queued reply with attachments, the first post may lack the link to the original message in a community channel or one-to-one DM. Check the conversation before resending: a missing reply link alone does not mean the upload failed.
 
-In compatibility tests with Fluxer for OpenClaw 0.5.5, the files were grouped as expected but the implicit link was missing on [OpenClaw 2026.11.34](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51104904569/job/157809599736). The same link was missing on 2026.11.34 with [0.5.6](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51173912122/job/158050625823) and the [0.5.7 release candidate](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51384734481/job/158763437257). All eight attachment reply-link cases also failed on [2026.11.35](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51946676235/job/160609115873) after 0.5.7. The same cases passed with 0.5.5 on [2026.12.17](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51104904569/job/157809599714). This does not establish a regression from 2026.11.33: the tests already expect no implicit link on that build.
+In compatibility tests with Fluxer for OpenClaw 0.5.5, the files were grouped as expected but the implicit link was missing on [OpenClaw 2026.11.34](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51104904569/job/157809599736). The same link was missing on 2026.11.34 with [0.5.6](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51173912122/job/158050625823) and the [0.5.7 release candidate](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51384734481/job/158763437257). All eight attachment reply-link cases also failed on [2026.11.35](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51946676235/job/160609115873) after 0.5.7. The same cases passed with 0.5.5 on [2026.12.17](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51104904569/job/157809599714). The [SDK checks](https://github.com/reisball/fluxer-for-openclaw/pull/433) also account for the missing implicit link on 2026.11.33. Passing those checks does not mean the link has been restored.
 
 ## An expired approval also appears as denied
 
@@ -58,11 +86,13 @@ A denial message alone does not prove that someone rejected the request. Check t
 
 ## A progress card still says “Waiting” after background work finishes
 
-**Observed with Fluxer for OpenClaw 0.5.3.** In `progress` mode, OpenClaw can deliver a plugin’s background result without identifying the run that started it. Even in the same conversation, the Fluxer plugin cannot safely update the original [working card](live-status-cards.md#progress-cards) without that link.
+A [working card](live-status-cards.md#progress-cards) can still say **Waiting for background work…** after the answer arrives. In a [live DM test of the 0.5.9 candidate](https://github.com/reisball/fluxer-for-openclaw/issues/347#issuecomment-8199364574) on OpenClaw 2026.12.23, this happened after a silent wait for a subagent, but not after a silent wait for a background process.
+
+In `progress` mode, OpenClaw can deliver a result without linking it to the original card. This also affected plugin background work in 0.5.3. A matching conversation alone is not enough to identify which card to remove.
 
 Check the final reply or task result rather than relying on the card. The plugin tracks the waiting card for up to 15 minutes from the original pause. Removing the post is best effort. There is no setting that restores a missing run ID.
 
-[Track background progress in #347](https://github.com/reisball/fluxer-for-openclaw/issues/347)
+[Track background progress in #347](https://github.com/reisball/fluxer-for-openclaw/issues/347) · [Related OpenClaw report on silent waits: #235832](https://github.com/openclaw/openclaw/issues/235832)
 
 ## A background answer has no summary after a wait
 
