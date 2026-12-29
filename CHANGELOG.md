@@ -1,10 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.5.9 — 2026-12-29
+
+### Added
+
+- **[OpenClaw setup wizard](docs/setup.md#use-the-openclaw-wizard):** Run `openclaw channels add --channel fluxer-for-openclaw` to connect a new bot to an existing agent. Quick setup starts with one trusted text channel, mentions required and DMs off. Advanced setup lets you choose multiple channels, restrict senders, set separate DM permissions and configure live updates, reaction menus and voice note transcript visibility. Review the verified bot, channels and agent before confirming ([#294](https://github.com/reisball/fluxer-for-openclaw/issues/294)).
 
 ### Fixed
 
 - **[Agent questions](docs/reactions.md#agent-questions):** In community text channels, you can now answer a supported follow-up question after a background task by tapping a number or replying directly with it. On OpenClaw 2026.12.6-beta.3 and later, OpenClaw decides whether the participant who chose the option may answer ([#426](https://github.com/reisball/fluxer-for-openclaw/issues/426)).
+- **[Direct messages](docs/direct-messages.md#return-to-an-existing-dm):** When work resumes in the same established DM, your agent can send the result without a new message from you. OpenClaw must still identify the current session, bot and participant. The reply does not quote an older message ([#434](https://github.com/reisball/fluxer-for-openclaw/issues/434)).
+- **[Approvals](docs/approvals.md#respond-to-a-request):** Short forms such as `/approve <id> once` and reversed arguments such as `/approve reject <id>` now reach OpenClaw while the request is waiting instead of queuing behind it. The same permissions apply ([#428](https://github.com/reisball/fluxer-for-openclaw/issues/428)).
+- **[Stop commands](docs/commands.md#stopping-a-request):** If you have command access and text commands are enabled, you can send `/stop` as a new message without mentioning the bot, even in channels that normally require a mention. Separate background jobs may continue ([#421](https://github.com/reisball/fluxer-for-openclaw/issues/421)).
+
+### Upgrading
+
+No configuration migration is required. Existing accounts do not need to run the wizard.
+
+In shared channels, another participant may be able to answer a numbered question if OpenClaw permits it. Free-text answers still require the original sender to use **Reply**. If several bots accept your commands, use `@Bot /stop` to stop just one of them.
+
+### Known Issues
+
+[Known issues](docs/known-issues.md)
 
 ## 0.5.8 — 2026-12-26
 

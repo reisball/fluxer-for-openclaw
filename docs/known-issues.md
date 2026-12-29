@@ -6,11 +6,31 @@ The plugin sends a stop signal only to the request active in the current convers
 
 [Track background cancellation in #421](https://github.com/reisball/fluxer-for-openclaw/issues/421)
 
+## A follow-up message gets no immediate acknowledgement
+
+If you send a message during background work, OpenClaw may add it to the running task or queue it for later. You may see neither a new [working card](live-status-cards.md#progress-cards) nor a confirmation. Check the original task before repeating a request that could run twice.
+
+[Track follow-up feedback in #431](https://github.com/reisball/fluxer-for-openclaw/issues/431)
+
+## A typed answer starts another request
+
+For a custom answer to an [agent question](reactions.md#agent-questions), use **Reply** on the question itself. A separate message can wait in the queue and reach the agent later as a new request. Only the original sender can submit a custom answer, and OpenClaw must identify that sender. If the question lets you select a single option, try a numbered reaction instead.
+
+[Track free-text answers in #379](https://github.com/reisball/fluxer-for-openclaw/issues/379)
+
+## A result is missing after work resumes in a DM
+
+With version 0.5.7 on OpenClaw 2026.12.21, the bot could finish a task but fail to send the result after a pause. Version 0.5.9 addresses the case where OpenClaw identifies the [same DM and current session](direct-messages.md#return-to-an-existing-dm) without a new incoming message. This path passed simulated delivery checks. A full live pause and resume remains unverified.
+
+If the result is missing, ask for the status in the original DM rather than starting the task again.
+
+[Track resumed DM replies in #434](https://github.com/reisball/fluxer-for-openclaw/issues/434)
+
 ## Native Codex may omit Fluxer tool guidance
 
 If your agent uses native Codex, it may have access to the message and question tools without receiving the Fluxer plugin’s instructions for using them.
 
-On OpenClaw 2026.12.18 with Codex app-server 0.179.0, isolated channel and DM checks found the instructions missing in native Codex but present in the embedded runtime. This occurred with plugin 0.5.6 and again after the [search guidance](messaging.md#search-messages) update. The checks did not establish a tool failure.
+On OpenClaw 2026.12.18 with Codex app-server 0.179.0, isolated channel and DM checks found the instructions missing in native Codex but present in the embedded runtime. This occurred with plugin 0.5.6 and again after the [search guidance](messaging.md#search-messages) update. The [OpenClaw report](https://github.com/openclaw/openclaw/issues/233717) concerns the instructions sent to the model, not whether the tools themselves work.
 
 [Track native Codex guidance in #409](https://github.com/reisball/fluxer-for-openclaw/issues/409)
 
@@ -42,11 +62,11 @@ Version 0.5.6 changes [delivery to an existing DM](direct-messages.md#return-to-
 
 OpenClaw addressed [image job continuation](https://github.com/openclaw/openclaw/pull/230848) and [delivery](https://github.com/openclaw/openclaw/pull/230861). [#400](https://github.com/reisball/fluxer-for-openclaw/issues/400) was closed without retesting the card lifetime. If the card still disappears on a build containing both fixes, please report the OpenClaw version and steps to reproduce.
 
-## Attachments may arrive without a reply link on OpenClaw 2026.11.34 and 2026.11.35
+## Attachments may arrive without a reply link on OpenClaw 2026.11.33–2026.11.35
 
 When OpenClaw routes a queued reply with attachments, the first post may lack the link to the original message in a community channel or one-to-one DM. Check the conversation before resending: a missing reply link alone does not mean the upload failed.
 
-In compatibility tests with Fluxer for OpenClaw 0.5.5, the files were grouped as expected but the implicit link was missing on [OpenClaw 2026.11.34](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51104904569/job/157809599736). The same link was missing on 2026.11.34 with [0.5.6](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51173912122/job/158050625823) and the [0.5.7 release candidate](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51384734481/job/158763437257). All eight attachment reply-link cases also failed on [2026.11.35](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51946676235/job/160609115873) after 0.5.7. The same cases passed with 0.5.5 on [2026.12.17](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51104904569/job/157809599714). This does not establish a regression from 2026.11.33: the tests already expect no implicit link on that build.
+In compatibility tests with Fluxer for OpenClaw 0.5.5, the files were grouped as expected but the implicit link was missing on [OpenClaw 2026.11.34](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51104904569/job/157809599736). The same link was missing on 2026.11.34 with [0.5.6](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51173912122/job/158050625823) and the [0.5.7 release candidate](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51384734481/job/158763437257). All eight attachment reply-link cases also failed on [2026.11.35](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51946676235/job/160609115873) after 0.5.7. The same cases passed with 0.5.5 on [2026.12.17](https://github.com/reisball/fluxer-for-openclaw/actions/runs/51104904569/job/157809599714). The [SDK checks](https://github.com/reisball/fluxer-for-openclaw/pull/433) also account for the missing implicit link on 2026.11.33. Passing those checks does not mean the link has been restored.
 
 ## An expired approval also appears as denied
 
