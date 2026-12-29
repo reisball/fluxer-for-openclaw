@@ -73,6 +73,14 @@ Each SDK job records the resolved version in its summary. Use those versions to 
 and refresh the [fixed matrix](.github/workflows/verify.yml) and [shared stable pin](.github/workflows/sdk.yml).
 A passing beta does not extend the package's peer range.
 
+#### Final voice delivery checks
+
+[Native final TTS tests](test/native-final-tts.test.ts) distinguish the assistant's text from
+[OpenClaw's incomplete-reply notice](https://github.com/openclaw/openclaw/pull/231951).
+After local rejection without text fallback or an unconfirmed upload, expect no post on older
+SDKs and exactly one linked warning starting with 2026.12.22 stable or 2026.12.24-beta.2
+on the beta line. Neither path should retry the upload or replay the answer.
+
 #### January 2027 SDK migration
 
 OpenClaw plans to remove [deprecated synchronous SQLite APIs](https://docs.openclaw.ai/plugins/sdk-migration/sqlite-async)

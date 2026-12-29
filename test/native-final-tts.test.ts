@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import semver from "semver";
 import { nativeToneWav } from "./fixtures/voice.ts";
 
 let sdkEntry: string | undefined;
@@ -38,7 +39,14 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
   });
   t.mock.method(globalThis, "fetch", async () => assert.fail("This fixture must not call a real provider or Fluxer"));
 
-  const bind = await nativeFixture(fileURLToPath(new URL("../../", sdkEntry)));
+  const sdkRoot = new URL("../../", sdkEntry);
+  const { version } = JSON.parse(await readFile(new URL("package.json", sdkRoot), "utf8"));
+  // OpenClaw #231951 shipped on stable before the next beta picked it up.
+  // This is a host notice, not permission to replay the original answer.
+  const warnsOnFailedFinal = semver.satisfies(version, ">=2026.12.22 <2026.12.24-0 || >=2026.12.24-beta.2",
+    { includePrerelease: true });
+  const partialReplyNotice = "Part of my reply may be missing. Please ask again.";
+  const bind = await nativeFixture(fileURLToPath(sdkRoot));
   const setActivePluginRegistry = await bind("runtime", "setActivePluginRegistry");
   const createEmptyPluginRegistry = await bind("registry-empty", "createEmptyPluginRegistry");
   const { buildChannelInboundEventContext, dispatchChannelInboundTurn } = await import("openclaw/plugin-sdk/channel-inbound");
@@ -84,7 +92,7 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
     { name: "omitted", caption: undefined, response },
     { name: "voice disabled locally sends the held text once", caption: true, response, voiceDisabled: true },
     { name: "multi-chunk fallback uses ordinary text references and summary", caption: true, response: longResponse, voiceDisabled: true, appendSummary: true },
-    { name: "default-off local rejection keeps existing behavior", caption: undefined, response, voiceDisabled: true },
+    { name: "default-off local rejection does not replay the answer", caption: undefined, response, voiceDisabled: true },
     { name: "unconfirmed upload does not send fallback text", caption: true, response, uploadUnconfirmed: true },
     { name: "synthesis skipped", caption: true, response: "Too short" },
     { name: "TTS off retains streaming", caption: true, response: text, auto: "off" },
@@ -190,9 +198,13 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
       const shouldSpeak = scenario.response === response || scenario.response === longResponse;
       const visibleText = scenario.appendSummary ? longText : text;
       assert.equal(await readFile(speechLog, "utf8"), shouldSpeak ? JSON.stringify(spoken) + "\n" : "");
+      const failedFinal = scenario.uploadUnconfirmed || (scenario.voiceDisabled && !scenario.caption);
+      const expectNotice = failedFinal && warnsOnFailedFinal;
       assert.deepEqual(hostDeliveries, [{
         kind: "final", text: shouldSpeak ? visibleText : scenario.response, voice: shouldSpeak ? true : undefined, supplement: shouldSpeak,
-      }]);
+      }, ...(expectNotice ? [{
+        kind: "final", text: partialReplyNotice, voice: undefined, supplement: false,
+      }] : [])]);
       assert.equal(voiceAttempts, shouldSpeak && !scenario.voiceDisabled ? 1 : 0);
       if (scenario.appendSummary) {
         const chunks = chunkText(longText, 3900);
@@ -210,8 +222,11 @@ test("native final-mode TTS reaches Fluxer as voice and optional standalone fina
           assert.match(edits[0].content, /^b\n\n⏱️ /);
           assert.equal(posts.length, 2);
         });
-      } else assert.deepEqual(posts, scenario.uploadUnconfirmed || (scenario.voiceDisabled && !scenario.caption) ? []
-        : scenario.voiceDisabled ? [{ kind: "text", target: "20", replyTo: inboundId, text }]
+      } else if (failedFinal) {
+        assert.deepEqual(posts, expectNotice
+          ? [{ kind: "text", target: "20", replyTo: inboundId, text: partialReplyNotice }]
+          : [], logs.join(", "));
+      } else assert.deepEqual(posts, scenario.voiceDisabled ? [{ kind: "text", target: "20", replyTo: inboundId, text }]
         : shouldSpeak ? [
         { kind: "voice", target: "20", replyTo: inboundId },
         { kind: "text", target: "20", replyTo: scenario.caption ? undefined : inboundId, text },
