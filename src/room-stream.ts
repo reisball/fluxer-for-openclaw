@@ -2,7 +2,7 @@ import { maxBacklog, maxDelta, type Stream } from "./live-stream.ts";
 import { untilAborted } from "./abortable-wait.ts";
 
 type Sink = Awaited<ReturnType<Stream>>;
-type Speaker = { signal: AbortSignal; failed(): void };
+type Speaker = { signal: AbortSignal; failed(): void; buffered: number };
 type Turn = {
   speaker: Speaker; chunks: Buffer[]; done: boolean;
   idle?: ReturnType<typeof setTimeout>;
@@ -16,7 +16,6 @@ export function roomStream(open: Stream): Stream {
     const lifetime = new AbortController();
     const speakers = new Set<Speaker>();
     const turns: Turn[] = [];
-    let bytes = 0;
     let sink: Sink | undefined;
     function close() {
       if (lifetime.signal.aborted) return;
@@ -33,7 +32,7 @@ export function roomStream(open: Stream): Stream {
       const first = turns[0];
       if (!first || !sink) return;
       for (const chunk of first.chunks) {
-        bytes -= chunk.length;
+        first.speaker.buffered -= chunk.length;
         sink.write(chunk);
       }
       first.chunks = [];
@@ -62,7 +61,7 @@ export function roomStream(open: Stream): Stream {
           const turn = turns[i];
           if (turn.speaker !== speaker) continue;
           clearTimeout(turn.idle);
-          for (const chunk of turn.chunks) bytes -= chunk.length;
+          for (const chunk of turn.chunks) speaker.buffered -= chunk.length;
           turns.splice(i, 1);
         }
         if (playing) {
@@ -81,9 +80,15 @@ export function roomStream(open: Stream): Stream {
       return {
         clear,
         endTurn() { finish(current); },
-        write(pcm) {
+        write(pcm, audible) {
           if (signal.aborted || lifetime.signal.aborted || !pcm.length) return;
-          if (pcm.length % 2 || pcm.length > maxDelta || bytes + pcm.length > maxBacklog) return failed();
+          if (pcm.length % 2 || pcm.length > maxDelta) return failed();
+          // For providers without an audibility hint at least ignore digital
+          // silence. Keep internal gaps, but do not grant or renew the floor.
+          const quiet = audible === false || (audible === undefined && !pcm.some(sample => sample !== 0));
+          if (quiet && (!current || current.done)) return;
+          const playing = turns[0]?.speaker === speaker ? sink?.queuedBytes ?? 0 : 0;
+          if (speaker.buffered + playing + pcm.length > maxBacklog) return failed();
           if (!current || current.done) {
             current = { speaker, chunks: [], done: false };
             turns.push(current);
@@ -91,12 +96,14 @@ export function roomStream(open: Stream): Stream {
           // Not all providers emit response.done. Release the floor after a
           // quiet gap as well, but always drain captured samples first.
           const turn = current;
-          if (turn.idle) turn.idle.refresh();
-          else turn.idle = setTimeout(() => finish(turn), 1000);
+          if (!quiet) {
+            if (turn.idle) turn.idle.refresh();
+            else turn.idle = setTimeout(() => finish(turn), 1000);
+          }
           if (turn === turns[0]) sink!.write(pcm);
           else {
             turn.chunks.push(Buffer.from(pcm));
-            bytes += pcm.length;
+            speaker.buffered += pcm.length;
           }
         },
       };
@@ -106,6 +113,6 @@ export function roomStream(open: Stream): Stream {
   return (signal, failed) => {
     signal.throwIfAborted();
     room ??= publication();
-    return room.attach({ signal, failed });
+    return room.attach({ signal, failed, buffered: 0 });
   };
 }

@@ -329,13 +329,20 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       if (!busy && !signal.aborted) audience.settled(phase === "sharing");
     }
   }
+  let remuting: Promise<void> | undefined;
   async function releaseStream() {
     // If a video mutation is in flight, run() remutes when it settles.
     if (busy || !realtime?.aborted) return;
     realtime = undefined;
-    if (!signal.aborted && !muted) await streamMute(true);
+    if (!signal.aborted && !muted) {
+      remuting = streamMute(true);
+      try { await remuting; } finally { remuting = undefined; }
+    }
   }
   const openStream: Stream = async (consent, failed) => {
+    // The last speaker may still be returning the shared mute slot.
+    const previous = remuting;
+    if (previous) await untilAborted(consent, () => previous);
     check();
     consent.throwIfAborted();
     const open = media?.stream;

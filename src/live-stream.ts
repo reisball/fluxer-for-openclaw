@@ -3,7 +3,8 @@ import type { LocalAudioTrack, LocalTrackPublication, Room } from "@livekit/rtc-
 import { untilAborted } from "./abortable-wait.ts";
 
 export type Stream = (signal: AbortSignal, failed: () => void) => Promise<{
-  write(pcm: Buffer): void;
+  write(pcm: Buffer, audible?: boolean): void;
+  readonly queuedBytes?: number;
   clear(): void;
   endTurn?(): void;
   drain?(): Promise<void>;
@@ -97,6 +98,7 @@ export function streaming(room: Room, rtc: typeof import("@livekit/rtc-node"), f
         () => publication.waitForSubscription());
       signal.throwIfAborted();
       return {
+        get queuedBytes() { return queue.readableLength; },
         write(pcm) {
           if (signal.aborted || !pcm.length) return;
           if (pcm.length % 2 || pcm.length > maxDelta || queue.readableLength + pcm.length > maxBacklog) return broken();

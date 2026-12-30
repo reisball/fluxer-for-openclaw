@@ -201,7 +201,14 @@ async function openRealtime(input: Start, cfg: Config, sessionKey: string, consu
           sendAudio(audio: Buffer) {
             if (live() && sink) {
               harness.recordOutputAudio(audio);
-              sink.write(audio);
+              // GPT-Live sends continuous PCM rather than discrete responses.
+              // Tell the room scheduler about silence without cutting pauses
+              // out of the samples delivered to a single speaker.
+              const continuous = session.bridge.outputAudioMode === "continuous";
+              const audible = continuous && sink.endTurn
+                ? sdk.isRealtimeVoiceAudioAudible?.(audio, sdk.REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ)
+                : undefined;
+              sink.write(audio, audible);
             }
           },
           clearAudio: () => { if (live()) sink?.clear(); },

@@ -1,3 +1,6 @@
+import { EventEmitter } from "node:events";
+import { createCall } from "../src/share-call.ts";
+import { maxBacklog, maxDelta } from "../src/live-stream.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
@@ -163,4 +166,72 @@ test("native realtime consult routes each speaker to the same room with distinct
   assert.deepEqual(runs.map(r => [r.runContext.senderId, r.message]).sort(),
     [["33", "question0"], ["34", "question1"]]);
   assert.equal(runs[0].sessionKey, runs[1].sessionKey);
+});
+
+test("continuous quiet packets neither claim nor renew the speaker turn", async () => {
+  const events: number[] = [];
+  const room = roomStream(async () => ({ write(pcm) { events.push(pcm[0]); }, clear() {} }));
+  const a = new AbortController(), b = new AbortController();
+  const x = await room(a.signal, assert.fail), y = await room(b.signal, assert.fail);
+  try {
+    x.write(Buffer.alloc(480)); x.write(Buffer.of(1, 0), false);
+    y.write(Buffer.of(7, 0)); y.endTurn!(); await tick();
+    assert.deepEqual(events, [7]);
+    x.write(Buffer.of(19, 0), true);
+    y.write(Buffer.of(8, 0)); y.endTurn!();
+    for (let i = 0; i < 6; i++) {
+      await new Promise(resolve => setTimeout(resolve, 210));
+      x.write(Buffer.of(1, 0), false);
+    }
+    assert.equal(events.at(-1), 8);
+  } finally { a.abort(); b.abort(); }
+});
+
+for (const active of [true, false]) test("only the overflowing " + (active ? "playing" : "queued") + " speaker stops", async () => {
+  const a = new AbortController(), b = new AbortController();
+  let queued = 0;
+  const room = roomStream(async () => ({
+    get queuedBytes() { return queued; },
+    write(pcm) { queued += pcm.length; }, clear() { queued = 0; },
+  }));
+  const x = await room(a.signal, () => a.abort()), y = await room(b.signal, () => b.abort());
+  try {
+    x.write(Buffer.of(7, 0)); y.write(Buffer.of(8, 0));
+    const delta = Buffer.alloc(maxDelta, 1);
+    for (let n = 0; n < maxBacklog; n += delta.length) (active ? x : y).write(delta);
+    assert.equal(a.signal.aborted, active);
+    assert.equal(b.signal.aborted, !active);
+    (active ? y : x).write(Buffer.of(9, 0));
+    assert.equal(queued, 4);
+  } finally { a.abort(); b.abort(); }
+});
+
+test("a new listener can attach before the previous last listener's remute is acknowledged", async () => {
+  const rtt = 12;
+  const gw: any = new EventEmitter();
+  const emit = (t: string, d: unknown) => gw.emit("dispatch", { shardId: 0, payload: { op: 0, t, d } });
+  let first = true;
+  const shard = { session: "s", send({ d }: any) {
+    setTimeout(() => {
+      if (first) { first = false; emit("VOICE_SERVER_UPDATE", { guild_id: "1", channel_id: "2", connection_id: "c", token: "t", endpoint: "wss://rtc.invalid" }); return; }
+      emit("VOICE_STATE_UPDATE", { guild_id: "1", user_id: "44", channel_id: d.channel_id, connection_id: "c", session_id: "s", self_mute: d.self_mute, self_video: false, self_stream: d.self_stream });
+    }, rtt);
+  } };
+  gw.getShard = () => shard; gw.getShardCount = () => 1;
+  const media = { async connect() { setTimeout(() => emit("VOICE_STATE_UPDATE", { guild_id: "1", user_id: "44", channel_id: "2", connection_id: "c", session_id: "s", self_mute: true, self_video: false, self_stream: false }), 5); },
+    async disconnect() {}, watchParticipants() { return () => {}; }, listen() {},
+    stream: async () => ({ write() {}, clear() {}, async drain() {} }) };
+  const life = new AbortController();
+  const call = createCall(gw, "44", { agentId: "a", guildId: "1", channelId: "2", mediaOrigin: "wss://rtc.invalid", screenShare: false, liveSpeakerIds: ["33", "34"] },
+    life.signal, { async media() { return media as any; }, async capture() { throw new Error("not used"); } }, () => {}, () => {});
+  await call.run("join", () => {});
+  const room = roomStream(call.stream);
+
+  const a = new AbortController(), b = new AbortController();
+  try {
+    await room(a.signal, assert.fail);
+    a.abort();
+    await room(b.signal, assert.fail);
+    assert.equal(b.signal.aborted, false);
+  } finally { a.abort(); b.abort(); life.abort(); await tick(); }
 });
