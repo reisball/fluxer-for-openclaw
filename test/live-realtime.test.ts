@@ -107,3 +107,49 @@ for (const mode of ["agent-proxy", "bidi"] as const) test("native SDK media and 
   bridge.onAudio(Buffer.alloc(480));
   assert.deepEqual(events, ["pcm", "question", "question", "answer", "write", "clear", "close"]);
 });
+
+test("a silent turn, yield or temporary agent error does not disconnect the speaker", async t => {
+  try { import.meta.resolve("openclaw/plugin-sdk/routing"); }
+  catch { return t.skip("Requires the OpenClaw peer SDK"); }
+  const sdk = await import("openclaw/plugin-sdk/realtime-voice" as string).catch(() => undefined);
+  if (!sdk?.createRealtimeVoiceSessionHarness || !sdk.resolveRealtimeVoiceSessionPolicy ||
+      !sdk.resolveConfiguredRealtimeVoiceProviderAsync) return;
+  for (const mode of ["agent-proxy", "bidi"] as const) {
+    const ctrl = new AbortController();
+    t.after(() => ctrl.abort());
+    let bridge: any;
+    const replies: string[] = [];
+    let complete = Promise.withResolvers<void>();
+    let turn = 0;
+    const start = realtimeStart({
+      config: () => ({ agents: { list: [{ id: "demo" }] }, bindings: [
+        { agentId: "demo", match: { channel, accountId: "demo" } },
+      ], talk: { realtime: { provider: "fixture" } } } as any),
+      async run() {
+        if (++turn === 1) return { payloads: [] };
+        if (turn === 2) return { payloads: [], meta: { yielded: true } };
+        if (turn === 3) throw new Error("private diagnostic");
+        return { payloads: [{ text: "recovered" }] };
+      },
+    }, [{ id: "fixture", isConfiguredAsync: async () => true, createBridge(opts: any) {
+      bridge = opts;
+      return { async connect() { opts.onReady(); }, close() {},
+        submitToolResult(_: string, result: any) { replies.push(result.text); complete.resolve(); } };
+    } }]);
+    await start({ account, channelId: "22", guildId: "11", userId: "33", agentId: "demo",
+      signal: ctrl.signal, behavior: { liveVoiceMode: mode, liveVoiceOutput: "text" },
+      failed() { ctrl.abort(); complete.resolve(); }, post(text) { replies.push(text); complete.resolve(); } });
+    for (let i = 0; i < 4; i++) {
+      complete = Promise.withResolvers<void>();
+      const timer = setTimeout(() => complete.reject(new Error("Missing turn")), 2500);
+      if (mode === "agent-proxy") bridge.onTranscript("user", "question " + i, true);
+      else bridge.onToolCall({ callId: String(i), name: "openclaw_agent_consult", args: { question: "question " + i } });
+      try { await complete.promise; } finally { clearTimeout(timer); }
+      assert.equal(ctrl.signal.aborted, false, mode + " turn " + i);
+    }
+    assert.equal(replies.length, 4);
+    assert.match(replies[1], /working|background/i);
+    assert.ok(!replies.join(" ").includes("private diagnostic"));
+    assert.equal(replies[3], "recovered");
+  }
+});

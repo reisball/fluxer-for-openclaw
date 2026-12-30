@@ -104,6 +104,10 @@ try {
   assert.deepEqual(voiceCall, {
     type: "object", additionalProperties: false,
     properties: {
+      mode: { type: "string", enum: ["stt-tts", "agent-proxy", "bidi"] },
+      realtime: { type: "object", additionalProperties: false, properties: {
+        speakerVoice: { type: "string", pattern: "\\S" },
+      } },
       stopShareWhenAlone: { type: "boolean" }, leaveWhenAlone: { type: "boolean" },
       aloneTimeoutSeconds: { type: "integer", minimum: 0, maximum: 3600 },
       input: { type: "object", additionalProperties: false, properties: {

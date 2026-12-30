@@ -11,7 +11,7 @@ type ProviderSettings = {
 };
 type Host = {
   config(): Config;
-  run(input: any): Promise<{ payloads?: { text?: string }[] }>;
+  run(input: any): Promise<{ payloads?: { text?: string }[]; meta?: { yielded?: boolean; yieldAcknowledgment?: string } }>;
 };
 type Start = {
   account: Account; behavior: Behavior; guildId: string; channelId: string; userId: string;
@@ -41,7 +41,11 @@ export function realtimeStart(host: Host, providers?: unknown[]): RealtimeStart 
     const cfg = host.config();
     const key = await route(cfg);
     return openRealtime(input, cfg, async (message, toolsAllow, abortSignal) => {
-      if (await route(host.config()) !== key) throw new Error("Voice route changed");
+      const current = await route(host.config()).catch(() => undefined);
+      if (current !== key) {
+        input.failed();
+        throw new Error("Voice route changed");
+      }
       abortSignal.throwIfAborted();
       const result = await host.run({
         message, sessionKey: key, agentId, messageChannel: channel, messageProvider: channel,
@@ -49,11 +53,14 @@ export function realtimeStart(host: Host, providers?: unknown[]): RealtimeStart 
         runContext: { senderId: input.userId, groupId: channelId, groupSpace: guildId,
           channelContext: { chat: { voiceChannelId: channelId } } },
         extraSystemPrompt: "Reply briefly for spoken playback in a shared voice channel. Return plain text; do not send or synthesize the reply yourself.",
-      });
+      }).catch(() => undefined);
       abortSignal.throwIfAborted();
+      if (!result) return { text: "I couldn't reach the agent. Please try again." };
+      if (result.meta?.yielded) {
+        return { text: result.meta.yieldAcknowledgment?.trim() || "I'm working on that in the background." };
+      }
       const text = result.payloads?.map(p => p.text?.trim()).filter(Boolean).join("\n");
-      if (!text) throw new Error("No spoken answer");
-      return { text };
+      return { text: text || "No spoken answer available." };
     }, providers);
   };
 }
@@ -100,7 +107,7 @@ export async function openRealtime(input: Start, cfg: Config, consult: Consult, 
     talkPayloads: { turnStarted: meta, turnEnded: meta, inputAudioDelta: delta,
       outputAudioStarted: meta, outputAudioDelta: delta, outputAudioDone: meta },
     ...(forced && { talkback: {
-      debounceMs: 120, logger: { info() {}, warn: failed }, logPrefix: channel,
+      debounceMs: 120, logger: { info() {}, warn() {} }, logPrefix: channel,
       responseStyle: "Brief spoken answer", fallbackText: "No spoken answer available.",
       consult: ({ question, signal: cancel }: { question: string; signal: AbortSignal }) => request(question, cancel),
       deliver(text: string) {

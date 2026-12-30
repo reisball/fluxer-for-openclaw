@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import type { LocalAudioTrack, LocalTrackPublication, Room } from "@livekit/rtc-node";
 import { untilAborted } from "./abortable-wait.ts";
 
@@ -6,21 +7,17 @@ export type Stream = (signal: AbortSignal, failed: () => void) => Promise<{
   clear(): void;
 }>;
 
-type AudioQueue = {
-  enqueue(pcm: Buffer): boolean;
-  dequeue(): Buffer | undefined;
-  clear(): void;
-};
+// The SDK's pending-input queue caps both chunks (320) and bytes (1 MiB).
+// For output a fast model can exceed both during ordinary playback. Use
+// Node's byte stream with two minutes of headroom independent of delta size.
+const maxBacklog = 120 * 24000 * 2;
+const maxDelta = 1024 * 1024;
 
 // Keep one microphone publication across replies. Unlike file playback, the
 // provider can interrupt a chunk already being fed to LiveKit and start anew.
 export function streaming(room: Room, rtc: typeof import("@livekit/rtc-node"), fail: () => void,
   check?: () => void): Stream {
   return async (consent, failed) => {
-    consent.throwIfAborted();
-    // Older supported peers don't export this entry point.
-    const path = "openclaw/plugin-sdk/realtime-voice-audio-queue";
-    const { createRealtimeVoiceAudioQueue } = await import(path);
     consent.throwIfAborted();
     check?.();
     const local = room.localParticipant;
@@ -32,7 +29,7 @@ export function streaming(room: Room, rtc: typeof import("@livekit/rtc-node"), f
       stop.abort();
       failed();
     }
-    const queue: AudioQueue = createRealtimeVoiceAudioQueue("reject-newest", broken);
+    const queue = new Readable({ highWaterMark: maxBacklog, read() {} });
     const source = new rtc.AudioSource(24000, 1, 100);
     let track: LocalAudioTrack | undefined;
     let publishing: Promise<LocalTrackPublication> | undefined;
@@ -41,14 +38,14 @@ export function streaming(room: Room, rtc: typeof import("@livekit/rtc-node"), f
 
     function clear() {
       generation++;
-      queue.clear();
+      queue.read();
       try { source.clearQueue(); } catch { fail(); }
     }
     async function pump() {
       writing = true;
       try {
         while (!signal.aborted) {
-          const pcm = queue.dequeue();
+          const pcm = queue.read(Math.min(4800, queue.readableLength)) as Buffer | null;
           if (!pcm) break;
           const current = generation;
           // Up to 10 ms per capture. Do not insert padding at chunk boundaries.
@@ -99,8 +96,9 @@ export function streaming(room: Room, rtc: typeof import("@livekit/rtc-node"), f
       return {
         write(pcm) {
           if (signal.aborted || !pcm.length) return;
-          if (pcm.length % 2) return broken();
-          if (queue.enqueue(pcm) && !writing) void pump();
+          if (pcm.length % 2 || pcm.length > maxDelta || queue.readableLength + pcm.length > maxBacklog) return broken();
+          queue.push(Buffer.from(pcm));
+          if (!writing) void pump();
         },
         clear() { if (!signal.aborted) clear(); },
       };

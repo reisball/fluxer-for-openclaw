@@ -196,3 +196,15 @@ test("consent revocation during screen publication stops audio now and remutes a
   assert.deepEqual(f.states, [[false, false], [false, true], [true, true]]);
   assert.equal(f.call.status().phase, "sharing");
 });
+
+test("thirty seconds of small deltas can arrive ahead of playback without revoking consent", { skip: !sdk }, async () => {
+  const f = fixture();
+  f.publishing.resolve();
+  const out = await f.pending;
+  for (let i = 0; i < 750; i++) out.write(frames(i, i, i, i));
+  f.gate.resolve();
+  await setImmediate();
+  f.consent.abort();
+  assert.equal(f.events.includes("failed"), false);
+  assert.equal(f.events.filter(value => typeof value === "number").length, 3000);
+});
