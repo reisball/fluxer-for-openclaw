@@ -11,6 +11,7 @@ import { untilAborted } from "./abortable-wait.ts";
 
 export type ScreenOptions = { resolution?: "720p" | "1080p"; quality?: number; zoom?: number };
 export type ShareConfig = {
+  maxDurationMinutes?: number;
   agentId: string; guildId: string; channelId: string; mediaOrigin: string;
   screenShare: boolean; video?: ScreenOptions; liveSpeakerId?: string;
 };
@@ -32,6 +33,7 @@ export function callSettings(account: Account, agentId: string | undefined): Sha
   if (mic?.enabled === true && (!Array.isArray(users) || users.length !== 1 || !isId(users[0]))) return;
   const liveSpeakerId = mic?.enabled === true ? users?.[0] : undefined;
   return { agentId, guildId: value.communityId, channelId: value.channelId, mediaOrigin: value.mediaOrigin,
+    maxDurationMinutes: value.maxDurationMinutes,
     screenShare: value.screenShare?.enabled === true, liveSpeakerId,
     video: value.screenShare?.enabled ? { resolution: value.screenShare.resolution,
       quality: value.screenShare.quality, zoom: value.screenShare.zoom } : undefined };
@@ -201,6 +203,10 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       unwatch = room.watchParticipants(audience.participants);
     }
     phase = "joined";
+    // Only the original join owns the deadline. Additional media borrow it.
+    if (config.maxDurationMinutes !== undefined) {
+      limit = setTimeout(fail, config.maxDurationMinutes * 60_000);
+    }
   }
   // A share started on an existing voice call borrows it. Only a
   // standalone /share owns the connection and should leave on video loss.
@@ -237,7 +243,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     await track.frame(input.take(), () => { live(); guard(); });
     live();
     guard();
-    // The owner started a bounded session. Subsequent frames use its own lifetime,
+    // Subsequent frames use the lifetime of the share,
     // not the already completed tool invocation. Never queue browser repaints.
     void (async () => {
       while (!active.aborted) {
@@ -292,7 +298,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
   for (const name of lossEvents) gateway.on(name, lost);
   lifetime.addEventListener("abort", lost, { once: true });
   const watch = setInterval(() => { try { check(); } catch { fail(); } }, 1000);
-  const limit = setTimeout(fail, 30 * 60_000);
+  let limit: ReturnType<typeof setTimeout> | undefined;
 
   // Share and mute requests use one gateway mutation slot. Preserve video
   // state during speech and never leave the bot unmuted after an error.

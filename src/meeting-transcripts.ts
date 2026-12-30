@@ -182,7 +182,8 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
         if (!call) {
           const voice = behaviorOverrides(account.behaviorConfig, { guildId, channelId, metadata: info }).voice;
           call = createCall(transport.voiceGateway!(), transport.botId,
-            { agentId: policy.agentId, guildId, channelId, mediaOrigin: policy.mediaOrigin, screenShare: false }, transport.signal,
+            { agentId: policy.agentId, guildId, channelId, mediaOrigin: policy.mediaOrigin,
+              maxDurationMinutes: policy.maxDurationMinutes, screenShare: false }, transport.signal,
             bridge ?? voiceBridge(), check, confirmed => {
               if (run.share?.call === call) run.share = undefined;
               if (!confirmed) warn("fluxer_voice_cleanup_unconfirmed");

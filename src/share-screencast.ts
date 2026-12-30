@@ -58,8 +58,8 @@ export function registerScreencast(api: OpenClawPluginApi, invoke?: Invoke, disp
       ticket.reject(new Error("Screen capture unavailable"));
       if (!lifetime.aborted) lost();
     }
-    // The parent call has a 30-minute cap. The request has its own video
-    // lifetime, not the 15-second first-frame deadline or a completed turn.
+    // This bounds the video request only, independently of the optional
+    // voice deadline, the first-frame timeout and the initiating tool turn.
     void send(method, { timeoutMs: 31 * 60_000 }, { id },
       { scopes: ["operator.admin"], signal: lifetime }).then(ended, ended);
     return untilAborted(lifetime, () => ticket.promise);

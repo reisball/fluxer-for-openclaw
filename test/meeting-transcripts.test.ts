@@ -315,3 +315,29 @@ test("backlog is bounded; cancelled STT never publishes late results", async () 
   await tick();
   assert.deepEqual(utterances, []);
 });
+
+for (const borrowed of [false, true]) {
+  test("meeting respects the original deadline on a " + (borrowed ? "borrowed" : "meeting-only") + " call", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const f = fixture(t, borrowed);
+    Object.assign(f.cfg.channels[channel].accounts.demo.voiceCall, { maxDurationMinutes: 45 });
+    f.join("101");
+    if (borrowed) {
+      await f.borrow();
+      t.mock.timers.tick(25 * 60_000);
+    }
+    assert.equal((await f.provider.start(f.request)).ok, true);
+    await tick();
+    const call = f.run.share.call;
+    t.mock.timers.tick((borrowed ? 20 : 45) * 60_000 - 1);
+    assert.equal(call.status().phase, "joined");
+    assert.equal(f.readers.size, 1);
+    t.mock.timers.tick(1);
+    await tick();
+    assert.equal(call.signal.aborted, true);
+    assert.equal(f.readers.size, 0);
+    assert.equal(f.events.filter(event => event === "leave").length, 1);
+    assert.equal(f.events.filter(event => event === "stopped").length, 1);
+    assert.equal(f.run.meeting, undefined);
+  });
+}
