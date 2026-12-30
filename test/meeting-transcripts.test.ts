@@ -944,3 +944,143 @@ test("an empty room cancels a late metadata lookup; a new arrival can try again"
   await tick();
   assert.equal(f.events.filter(e => e === "join").length, 1);
 });
+
+async function ownerLeave(f: ReturnType<typeof automatic>) {
+  const { registerBrowserShare } = await import("../src/share-tool.ts");
+  let factory;
+  registerBrowserShare({ config: f.cfg, registerCommand: noop, registerTool(value) { factory = value; } }, () => f.run, () => f.bridge);
+  const tool = factory.create({ agentId: "demo", sessionKey: "agent:demo:main", senderIsOwner: true,
+    assertInvocationCurrent: noop });
+  return () => tool.execute("leave", { action: "leave", accountId: "demo" });
+}
+
+for (const timing of ["before expiry", "during disconnect", "pending verification"]) {
+  test("owner leave cancels a returning speaker: " + timing, { skip: !sdk }, async t => {
+    const f = automatic(t);
+    const leave = await ownerLeave(f);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const gate = Promise.withResolvers<void>();
+    const verify = Promise.withResolvers<boolean>();
+    const media = f.bridge.media;
+    f.bridge.media = async () => {
+      const room = await media();
+      return { ...room, async disconnect() { await gate.promise; await room.disconnect(); } };
+    };
+    try {
+      const person = f.join("101");
+      f.state();
+      await tick();
+      assert.equal(f.readers.size, 1);
+      f.state("101", null);
+      f.leave(person);
+      if (timing === "before expiry") { f.state(); await tick(); }
+      t.mock.timers.tick(1);
+      await tick();
+      assert.equal(f.run.share.call.status().phase, "leaving");
+      if (timing === "pending verification") f.run.transport.voiceHuman = () => verify.promise;
+      if (timing !== "before expiry") f.state();
+      const next = f.join("101", "user_101_new");
+      await tick();
+      const done = leave();
+      gate.resolve();
+      assert.equal((await done).details.phase, "idle");
+      verify.resolve(true);
+      await tick();
+      assert.equal(f.events.filter(e => e === "join").length, 1);
+      assert.equal(f.readers.size, 0);
+      assert.equal(f.run.share, undefined);
+      // A new visit after genuine vacancy is not suppressed.
+      f.leave(next);
+      f.state("101", null);
+      f.join("101");
+      f.state();
+      await tick();
+      assert.equal(f.events.filter(e => e === "join").length, 2);
+      assert.equal(f.readers.size, 1);
+    } finally { gate.resolve(); verify.resolve(true); }
+  });
+}
+
+test("owner leave cancels automatic join while metadata is pending", { skip: !sdk }, async t => {
+  const f = automatic(t);
+  const leave = await ownerLeave(f);
+  const gate = Promise.withResolvers<{ kind: string }>();
+  f.run.transport.resolveCommunityChannelMetadata = () => gate.promise;
+  f.join("101");
+  f.state();
+  await tick();
+  assert.equal((await leave()).details.phase, "idle");
+  gate.resolve({ kind: "voice" });
+  await tick();
+  assert.deepEqual(f.events, []);
+  assert.deepEqual(f.warnings, []);
+});
+
+for (const policy of ["standing", "manual only", "revoked"]) {
+  test("overlapping device handover after manual listen: " + policy, async t => {
+    const f = automatic(t, true, policy === "manual only" ? [] : ["101"]);
+    const first = f.join("101");
+    f.state();
+    await tick();
+    assert.ok(f.command("unlisten"));
+    assert.ok(f.command("listen"));
+    await tick();
+    assert.equal(f.readers.has(first), true);
+    const second = f.join("101", "user_101_second");
+    await tick();
+    assert.equal(f.readers.has(second), false);
+    if (policy === "revoked") assert.ok(f.command("unlisten"));
+    f.leave(first);
+    await tick();
+    assert.equal(f.readers.has(first), false);
+    assert.equal(f.readers.has(second), policy === "standing");
+    if (policy === "standing") {
+      assert.equal(f.notices.filter(text => text.includes("Auto-listening")).length, 2);
+      f.room.emit("activeSpeakersChanged", [second]);
+      f.frame(second, 321);
+      await tick();
+      f.room.emit("activeSpeakersChanged", []);
+      await tick();
+      assert.equal(f.inputs[0].voiceMessage.live.take().readInt16LE(44), 321);
+    }
+  });
+}
+
+test("realtime handover rechecks consent and waits for a fresh notice on a shared meeting call", async t => {
+  const frames: number[] = [];
+  const sessions: AbortSignal[] = [];
+  const f = automatic(t, true, ["101"], async ({ signal }) => {
+    sessions.push(signal);
+    return { status: "agent-proxy", frame: data => frames.push(data[0]) };
+  });
+  const first = f.join("101");
+  f.state();
+  await tick();
+  assert.ok((await f.provider.start(f.request)).ok);
+  await tick();
+  assert.ok(f.command("unlisten"));
+  assert.ok(f.command("listen"));
+  await tick();
+  f.frame(first, 111);
+  await tick();
+  assert.deepEqual(frames, [111]);
+  const notice = Promise.withResolvers<string>();
+  f.run.transport.send = async (_, text) => text.includes("Auto-listening") ? notice.promise : "123";
+  const second = f.join("101", "user_101_second");
+  assert.ok(sessions.at(-1)?.aborted);
+  f.leave(first);
+  await tick();
+  // Only the archive has subscribed to the new device so far.
+  f.frame(second, 222);
+  await tick();
+  assert.deepEqual(frames, [111]);
+  notice.resolve("123");
+  await tick();
+  f.frame(second, 333);
+  await tick();
+  assert.deepEqual(frames, [111, 333]);
+  assert.ok(f.command("unlisten"));
+  assert.equal(f.readers.size, 1);
+  assert.ok((await f.provider.stop(stop)).ok);
+  assert.equal(f.readers.size, 0);
+});

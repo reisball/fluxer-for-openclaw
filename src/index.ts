@@ -7,7 +7,7 @@ import { createCommunityGreetings } from "./community-greetings.ts";
 import type { CommunityJoin } from "./transport.ts";
 import { waitingSupport, type ProgressEvents } from "./waiting-progress.ts";
 import { realtimeStart } from "./live-realtime.ts";
-import { autoJoinRoom } from "./auto-voice.ts";
+import { autoJoinRoom, type AutoJoin } from "./auto-voice.ts";
 import { liveIngress, type SpeakerHooks } from "./live-ingress.ts";
 import { registerBrowserShare, type ActiveShare } from "./share-tool.ts";
 import { meetingRoster, watchesRoom, type Roster } from "./meeting-occupancy.ts";
@@ -85,7 +85,7 @@ let greetingCompletion: Parameters<typeof createCommunityGreetings>[0]["complete
 type AccountRun = {
   log: ReturnType<typeof createLogger>;
   share?: ActiveShare;
-  autoJoin?: (startup: AbortSignal) => Promise<ActiveShare["call"]>;
+  autoJoin?: AutoJoin;
   voiceConnected?: (call: ActiveShare["call"]) => void;
   meeting?: Meeting;
   roster?: Roster;

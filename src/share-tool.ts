@@ -12,7 +12,11 @@ import { registerScreencast } from "./share-screencast.ts";
 import { browserBridge } from "./share-media.ts";
 
 export type ActiveShare = { sessionKey?: string; automatic?: boolean; call: ReturnType<typeof createCall> };
-type Run = { voiceConnected?: (call: ActiveShare["call"]) => void; ready: boolean; account: Account; transport?: Transport; share?: ActiveShare };
+type Run = {
+  autoJoin?: import("./auto-voice.ts").AutoJoin;
+  voiceConnected?: (call: ActiveShare["call"]) => void;
+  ready: boolean; account: Account; transport?: Transport; share?: ActiveShare;
+};
 const name = "fluxer_browser_share";
 
 export type VoiceCallConfig = {
@@ -104,6 +108,7 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
           const result = (state: object) => jsonResult({ accountId, guildId: policy.guildId, channelId: policy.channelId, ...state });
           if (action === "status") return result(run.share?.call.status() ?? { phase: "idle" });
           if (action === "leave") {
+            run.autoJoin?.cancel();
             if (run.share && !await run.share.call.leave()) throw new Error("Fluxer departure unconfirmed");
             return result({ phase: "idle" });
           }

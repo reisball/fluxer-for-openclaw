@@ -446,12 +446,18 @@ this is not a private or off-the-record mode. Everyone in the call can hear repl
   Other bots cannot trigger it. The bot leaves after the room is empty for
   `aloneTimeoutSeconds` (default 10 seconds). If someone returns as that
   timer expires, the bot waits for confirmed cleanup before rejoining once.
-  After an owner’s `/leave` or the call duration limit, it waits for a new
-  occupancy transition. No browser control is granted.
+  An owner’s `/leave` cancels pending automatic joins, even during disconnect
+  or participant verification. The bot waits for the room to empty and become
+  occupied again. The call duration limit also requires a new occupancy
+  transition. No browser control is granted.
 - **Listen:** Only add an ID to `microphone.autoListenFrom` after that person
   explicitly agrees to automatic listening on each visit to this room.
   `microphone.enabled`, `allowFrom` and the normal sender rules still apply.
-  Use one device. Wait for the room notice before speaking. If the notice
+  During a device handover, automatic conversation pauses while two devices
+  overlap. Once only one remains, the bot checks standing consent and sender
+  access again, even if you last enabled the microphone manually. A manual
+  opt-in alone never transfers to another device.
+  Wait for the new room notice before speaking. If the notice
   fails, automatic listening does not start. Without auto-join this also works
   when a manual call or a meeting opens the room. Omit the list to require
   `@Bot /listen` every time.

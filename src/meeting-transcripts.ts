@@ -22,7 +22,7 @@ export type Meeting = {
   stop?: () => Promise<void>;
 };
 type Run = {
-  autoJoin?: (startup: AbortSignal) => Promise<ActiveShare["call"]>;
+  autoJoin?: import("./auto-voice.ts").AutoJoin;
   voiceConnected?: (call: ActiveShare["call"]) => void;
   ready: boolean; account: Account; transport?: Transport; share?: ActiveShare; meeting?: Meeting; roster?: Roster;
 };
@@ -197,8 +197,8 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
         check();
         if (info?.kind !== "voice") throw new Error("Voice room changed");
         if (run.autoJoin && (!call || run.share?.automatic)) {
-          const join = run.autoJoin;
-          call = await untilAborted(startup, () => join(startup));
+          const auto = run.autoJoin;
+          call = await untilAborted(startup, () => auto.join(startup));
           check();
         }
         if (run.share?.call !== call) throw new Error("Voice room changed");

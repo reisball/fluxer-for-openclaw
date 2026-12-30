@@ -79,6 +79,10 @@ export function liveIngress(transport: Transport, account: Account, current: () 
         if (next === identity) return;
         presence?.abort();
         identity = next;
+        // A manual /listen is pinned to one device, not to the automatic
+        // presence signal. End it on overlap before the old device's late
+        // disconnect can hide the next unique arrival. Never transfer it.
+        if (matches.length > 1) listening?.abort();
         if (!next || revoked || listening) return;
         presence = new AbortController();
         const active = AbortSignal.any([presence.signal, call.signal, transport.signal]);

@@ -79,10 +79,15 @@ export function meetingRoster({ guildId, channelId }: Target) {
       signal.throwIfAborted();
       const tracked = new Map<string, { controller: AbortController; human?: boolean }>();
       let previous: boolean | undefined;
+      // Owner leave applies to this subscription only. Account for people
+      // already present whose membership lookup has not returned yet.
+      const possiblyOccupied = () => [...tracked.values()].some(entry => entry.human !== false);
+      let held = false;
       let stopped = false;
       function report() {
         if (stopped || signal.aborted) return;
-        const occupied = [...tracked.values()].some(entry => entry.human);
+        if (held) held = possiblyOccupied();
+        const occupied = !held && [...tracked.values()].some(entry => entry.human);
         if (previous === occupied) return;
         previous = occupied;
         if (occupied) request.onOccupied();
@@ -95,7 +100,7 @@ export function meetingRoster({ guildId, channelId }: Target) {
         if (online) for (const user of members.keys()) {
           if (user === bot || tracked.has(user)) continue;
           const controller = new AbortController();
-          const entry = { controller, human: false };
+          const entry: { controller: AbortController; human?: boolean } = { controller };
           tracked.set(user, entry);
           void resolveMeetingMember(verify, user, controller.signal).then(result => {
             if (controller.signal.aborted) return;
@@ -115,7 +120,14 @@ export function meetingRoster({ guildId, channelId }: Target) {
       signal.addEventListener("abort", stop, { once: true });
       listeners.add(refresh);
       refresh();
-      return { stop };
+      return {
+        stop,
+        get held() { return held; },
+        holdUntilEmpty() {
+          held = possiblyOccupied();
+          report();
+        },
+      };
     },
   };
 }
