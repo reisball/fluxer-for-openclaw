@@ -60,7 +60,7 @@ type Phase = "join" | "connect" | "joined" | "loading" | "publish" | "announce" 
 
 // Own exactly one voice connection, never the account WebSocket or the process-wide RTC runtime.
 export function createCall(gateway: WebSocketManager, bot: string, config: ShareConfig, lifetime: AbortSignal,
-  bridge: Bridge, authorized: Check, finished: (confirmed: boolean) => void, deadline = 15000,
+  bridge: Bridge, authorized: Check, finished: (confirmed: boolean, reason?: "empty") => void, deadline = 15000,
   policy: VoiceBehavior = {}, isHuman: IsHuman = async () => undefined) {
   const { guildId, channelId } = config;
   const shard = gateway.getShard(0);
@@ -87,7 +87,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
   };
   let unwatch: (() => void) | undefined;
   const audience = watchAudience(bot, policy, isHuman, signal, shouldLeave => {
-    if (shouldLeave) void leave();
+    if (shouldLeave) void leave("empty");
     else if (speech) speech.abort(); // stop video immediately after remute
     else void call.run("stop", check).catch(fail);
   });
@@ -263,7 +263,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     check();
     phase = "joined";
   }
-  function leave() {
+  function leave(reason?: "empty") {
     if (closing) return closing;
     closing = Promise.resolve().then(async () => {
       let ok = !joinSent || !!connection;
@@ -280,7 +280,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       lifetime.removeEventListener("abort", lost);
       gateway.off("dispatch", dispatch);
       for (const name of lossEvents) gateway.off(name, lost);
-      finished(ok);
+      finished(ok, reason);
       return ok;
     });
     controller.abort();
@@ -422,7 +422,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     }) satisfies Listen,
     signal,
     status: () => ({ phase: closing ? "leaving" : phase === "loading" ? "publish" : phase, targetId: capture?.targetId }),
-    leave,
+    leave: () => leave(),
     async run(action: "join" | "start" | "stop", assertCurrent: Check, abort?: AbortSignal, pageUrl?: string) {
       if (action === "start" && config.screenShare !== true) throw new Error("Screen sharing disabled");
       if (busy || closing || (action === "join" && phase !== "join") ||

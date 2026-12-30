@@ -722,6 +722,99 @@ test("auto-join and prior consent deliver a live turn without a meeting and leav
   assert.deepEqual(f.utterances, []);
 });
 
+test("a verified return during disconnect waits for cleanup and triggers one new automatic call", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = automatic(t);
+  const gate = Promise.withResolvers<void>();
+  const media = f.bridge.media;
+  f.bridge.media = async () => {
+    const room = await media();
+    return { ...room, async disconnect() { await gate.promise; await room.disconnect(); } };
+  };
+  const person = f.join("101");
+  f.state();
+  await tick();
+  const original = f.run.share.call;
+  f.state("101", null);
+  f.leave(person);
+  t.mock.timers.tick(1);
+  await tick();
+  assert.equal(original.status().phase, "leaving");
+  f.state();
+  f.join("101");
+  await tick();
+  assert.equal(f.events.filter(e => e === "join").length, 1);
+  gate.resolve();
+  await tick();
+  assert.deepEqual(f.events.filter(e => ["join", "leave", "disconnect"].includes(e)),
+    ["join", "leave", "disconnect", "join"]);
+  assert.equal(f.run.share.call.status().phase, "joined");
+  assert.equal(f.readers.size, 1);
+  assert.equal(f.notices.filter(text => text.includes("Auto-listening")).length, 2);
+});
+
+test("a verified return before expiry survives a late LiveKit arrival without looping", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const f = automatic(t);
+  f.run.account.behaviorConfig.account.voiceCall.aloneTimeoutSeconds = 10;
+  const person = f.join("101");
+  f.state();
+  await tick();
+  f.state("101", null);
+  f.leave(person);
+  t.mock.timers.tick(9800);
+  f.state();
+  await tick();
+  assert.equal(f.events.includes("leave"), false);
+  t.mock.timers.tick(200);
+  await tick();
+  assert.equal(f.events.filter(e => e === "join").length, 2);
+  assert.equal(f.readers.size, 0);
+  const next = f.join("101");
+  await tick();
+  assert.equal(f.readers.size, 1);
+  f.leave(next); // No further gateway transition: do not replay this one twice.
+  t.mock.timers.tick(10000);
+  await tick();
+  assert.equal(f.run.share, undefined);
+  assert.equal(f.events.filter(e => e === "join").length, 2);
+});
+
+test("a return before expiry cannot trigger a second join on unconfirmed cleanup", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = automatic(t);
+  const media = f.bridge.media;
+  f.bridge.media = async () => ({ ...await media(), async disconnect() { throw new Error("failed"); } });
+  const person = f.join("101");
+  f.state();
+  await tick();
+  f.state("101", null);
+  f.leave(person);
+  f.state();
+  await tick();
+  t.mock.timers.tick(1);
+  await tick();
+  assert.equal(f.run.share, undefined);
+  assert.deepEqual(f.warnings, ["fluxer_voice_cleanup_unconfirmed"]);
+  assert.equal(f.events.filter(e => e === "join").length, 1);
+});
+
+test("owner leave after a return during the grace period stays in effect", async t => {
+  const f = automatic(t);
+  const person = f.join("101");
+  f.state();
+  await tick();
+  f.state("101", null);
+  f.leave(person);
+  f.state();
+  f.join("101");
+  await tick();
+  assert.equal(await f.run.share.call.leave(), true);
+  await tick();
+  assert.equal(f.run.share, undefined);
+  assert.equal(f.events.filter(e => e === "join").length, 1);
+});
+
 test("auto-join alone is silent and still allows manual opt-in", async t => {
   const f = automatic(t, true, []);
   f.join("101");

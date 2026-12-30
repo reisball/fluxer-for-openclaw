@@ -33,11 +33,20 @@ export function autoJoinRoom(run: Run, transport: Transport, roster: Roster,
     }
   };
   let occupied = false;
+  // Gateway presence can precede LiveKit's participant event. Remember only
+  // a new occupancy edge absorbed by the old automatic call, not its first join.
+  let returningTo: ActiveShare["call"] | undefined;
   let meeting: AbortSignal | undefined;
   const existingCall = () => run.share?.call;
   let joining: Promise<ActiveShare["call"]> | undefined;
   async function connect() {
     check();
+    const previous = existingCall();
+    if (previous?.signal.aborted) {
+      // leave() shares the pending cleanup, including the gateway ACK.
+      if (!await previous.leave()) throw new Error("Fluxer departure unconfirmed");
+      check();
+    }
     if (run.share) return run.share.call;
     const startup = AbortSignal.any([transport.signal, AbortSignal.timeout(55_000)]);
     const info = await untilAborted(startup, async () => transport.resolveCommunityChannelMetadata?.(channelId, guildId));
@@ -49,9 +58,14 @@ export function autoJoinRoom(run: Run, transport: Transport, roster: Roster,
     const voice = behaviorOverrides(account.behaviorConfig, { guildId, channelId, metadata: info }).voice;
     const call = createCall(transport.voiceGateway!(), transport.botId,
       { ...policy, screenShare: false, video: undefined }, transport.signal,
-      bridge ?? voiceBridge(), check, confirmed => {
+      bridge ?? voiceBridge(), check, (confirmed, reason) => {
         if (run.share?.call === call) run.share = undefined;
         if (!confirmed) warn("fluxer_voice_cleanup_unconfirmed");
+        if (returningTo === call) {
+          returningTo = undefined;
+          // Consume the edge once. Never undo an owner leave or a failure.
+          if (confirmed && reason === "empty" && occupied) joinOccupied();
+        }
       }, undefined, { ...voice, leaveWhenAlone: true }, human);
     run.share = { call, automatic: true };
     await call.run("join", check, startup);
@@ -61,13 +75,17 @@ export function autoJoinRoom(run: Run, transport: Transport, roster: Roster,
   function join() {
     return joining ??= connect().finally(() => { joining = undefined; meeting = undefined; });
   }
+  function joinOccupied() {
+    void join().catch(() => { if (occupied && !transport.signal.aborted) warn("voice_auto_join_failed"); });
+  }
   roster.subscribe({
     onOccupied() {
       occupied = true;
-      void join().catch(() => { if (occupied && !transport.signal.aborted) warn("voice_auto_join_failed"); });
+      if (run.share?.automatic && !run.share.call.signal.aborted) returningTo = run.share.call;
+      joinOccupied();
     },
     // LiveKit's verified audience and aloneTimeoutSeconds own actual leave.
-    onEmpty() { occupied = false; },
+    onEmpty() { occupied = false; returningTo = undefined; },
   }, transport.botId, human, transport.signal);
   return (startup: AbortSignal) => {
     meeting = startup;

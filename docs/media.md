@@ -444,8 +444,10 @@ this is not a private or off-the-record mode. Everyone in the call can hear repl
 - **Join:** `voiceCall.autoJoin` joins once on verified human occupancy, including
   an occupied startup snapshot. It needs gateway voice states and one shard.
   Other bots cannot trigger it. The bot leaves after the room is empty for
-  `aloneTimeoutSeconds` (default 10 seconds). An owner can use `/leave`; the
-  bot waits for a new occupancy transition. No browser control is granted.
+  `aloneTimeoutSeconds` (default 10 seconds). If someone returns as that
+  timer expires, the bot waits for confirmed cleanup before rejoining once.
+  After an owner’s `/leave` or the call duration limit, it waits for a new
+  occupancy transition. No browser control is granted.
 - **Listen:** Only add an ID to `microphone.autoListenFrom` after that person
   explicitly agrees to automatic listening on each visit to this room.
   `microphone.enabled`, `allowFrom` and the normal sender rules still apply.
