@@ -5,7 +5,7 @@ import { behaviorOverrides } from "./behavior.ts";
 import { transcribeVoice } from "./inbound-voice.ts";
 import { awaitAccount, watchesRoom, type Roster } from "./meeting-occupancy.ts";
 import { meetingChat, meetingOptions } from "./meeting-chat.ts";
-import { meetingQueue } from "./meeting-audio.ts";
+import { meetingQueue, type ReportGap } from "./meeting-audio.ts";
 import { callSettings, createCall, type Bridge } from "./share-call.ts";
 import { voiceBridge } from "./share-media.ts";
 import type { ActiveShare } from "./share-tool.ts";
@@ -162,7 +162,7 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
           const stopped = queue?.stop(drain);
           if (owned && call) await call.leave();
           await stopped;
-          if (started) await chat.finish();
+          if (started) await chat.finish(() => run.ready && lookup(accountId) === run && run.transport === transport);
           else chat.cancel();
           if (run.meeting === meeting) run.meeting = undefined;
           if (notify) {
@@ -198,7 +198,10 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
         started = true;
         ready.throwIfAborted();
         check();
-        const gap = () => { warn("fluxer_meeting_transcription_gap"); chat.warning(); };
+        const gap: ReportGap = diagnostic => {
+          warn("fluxer_meeting_transcription_gap");
+          if (!diagnostic) chat.warning();
+        };
         queue = meetingQueue(request, async (slot, clip, signal) => {
           check();
           return transcribe(`meeting:${accountId}:${slot}`, { format: "wav", bytes: clip.bytes },

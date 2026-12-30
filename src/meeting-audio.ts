@@ -6,12 +6,16 @@ import { voiceUserId, type Clip } from "./live-voice.ts";
 import { untilAborted } from "./abortable-wait.ts";
 
 type Person = { identity: string; lifetime: AbortController; finish?: () => void };
+// Only confirmed gaps warrant a room-wide warning. The same microphone
+// callback can mean either a track failure or a normal departure, and STT
+// can legitimately have nothing to say about a clip.
+export type ReportGap = (diagnostic?: "track-ended" | "no-speech") => void;
 type Submit = (userId: string, clip: Clip, name?: string) => void;
 
 // This roster is independent of conversation grants. A Fluxer member lookup
 // verifies each new connection before any of its audio can reach the meeting.
 export function watchMeeting(room: Media, bot: string, isHuman: IsHuman, signal: AbortSignal,
-  submit: Submit, warn: () => void, joined?: () => void) {
+  submit: Submit, warn: ReportGap, joined?: () => void) {
   const listen = room.listen;
   if (!listen) throw new Error("Meeting audio unavailable");
   signal.throwIfAborted();
@@ -38,11 +42,11 @@ export function watchMeeting(room: Media, bot: string, isHuman: IsHuman, signal:
       const person: Person = { identity, lifetime };
       people.set(id, person);
       const active = lifetime.signal;
-      const failed = () => {
+      const failed = (reason?: "track-ended") => {
         if (active.aborted) return;
         lifetime.abort();
         person.finish = undefined;
-        warn();
+        warn(reason);
       };
       const arrived = previous && !previous.has(id);
       // Bind the display name to this verified connection, not a mutable room-wide lookup.
@@ -54,9 +58,9 @@ export function watchMeeting(room: Media, bot: string, isHuman: IsHuman, signal:
         if (human !== true || [...people.values()].filter(p => p.finish).length >= 20) return failed();
         const finish = listen(id, active, clip => {
           if (!active.aborted && !signal.aborted) submit(id, clip, name);
-        }, failed, { meeting: true });
+        }, () => failed("track-ended"), { meeting: true });
         if (!active.aborted) person.finish = finish ?? (() => {});
-      }).catch(failed);
+      }).catch(() => failed());
     }
     previous = new Set(roster.keys());
   });
@@ -74,7 +78,7 @@ type Transcribe = (slot: number, clip: Clip, signal: AbortSignal) => Promise<str
 
 // The bounded queue includes work awaiting ordered delivery, not just STT.
 // A slow request must never tie up the other workers or discard their results.
-export function meetingQueue(request: TranscriptStartRequest, transcribe: Transcribe, warn: () => void,
+export function meetingQueue(request: TranscriptStartRequest, transcribe: Transcribe, warn: ReportGap,
   posted?: (id: string, name: string | undefined, startedAt: number, text: string) => void) {
   const controller = new AbortController();
   const signal = controller.signal;
@@ -120,10 +124,18 @@ export function meetingQueue(request: TranscriptStartRequest, transcribe: Transc
     while (waiting.length && !signal.aborted) {
       const job = waiting.shift()!;
       let text: string | undefined;
-      try { text = await transcribe(slot, job.clip, signal); }
-      catch { /* reported below, unless this was cancellation */ }
+      try {
+        text = await transcribe(slot, job.clip, signal);
+        if (!text && !signal.aborted) warn("no-speech");
+      } catch (error) {
+        // The SDK exposes some providers' empty results as plain errors
+        // rather than undefined. Never relay provider details to the room.
+        if (!signal.aborted) {
+          const empty = error instanceof Error && /transcription response missing (?:text|transcript)$/i.test(error.message);
+          warn(empty ? "no-speech" : undefined);
+        }
+      }
       if (signal.aborted) break;
-      if (!text) warn();
       job.text = text;
       job.finished = true;
       flush();

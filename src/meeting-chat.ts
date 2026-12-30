@@ -27,28 +27,35 @@ export function meetingChat(options: Options, transport: Transport, room: string
   const signal = AbortSignal.any([end.signal, transport.signal]);
   const pending: string[] = [];
   let worker: Promise<void> | undefined;
-  let warned = false;
+  // Reserve one coalesced warning outside the text queue. On a failed
+  // attempt, wait for a successful regular post before trying again.
+  let gap: "none" | "pending" | "deferred" | "sent" = "none";
 
   function warning() {
-    if (!options.warnings || warned || signal.aborted) return;
-    warned = true;
-    enqueue("⚠️ Some transcript text may be missing.");
+    if (!options.warnings || gap !== "none" || signal.aborted) return;
+    gap = "pending";
+    pump();
   }
 
   async function send(text: string, active: AbortSignal) {
-    check();
     await untilAborted(active, () => transport.send(room, text, undefined,
       { signal: active, singleAttempt: true, linkPreview: false }));
   }
 
   async function publish() {
-    while (pending.length && !signal.aborted) {
-      const text = pending.shift()!;
-      try { await send(text, signal); }
-      catch {
+    while ((pending.length || gap === "pending") && !signal.aborted) {
+      const notice = gap === "pending";
+      const text = notice ? "⚠️ Some transcript text may be missing." : pending.shift()!;
+      try {
+        check();
+        await send(text, signal);
+        if (notice) gap = "sent";
+        else if (gap === "deferred") gap = "pending";
+      } catch {
         if (signal.aborted) break;
         warn("fluxer_meeting_chat_failed");
-        warning();
+        if (notice) gap = "deferred";
+        else warning();
       }
     }
   }
@@ -57,6 +64,7 @@ export function meetingChat(options: Options, transport: Transport, room: string
     if (signal.aborted) return;
     if (pending.length >= 128) {
       warn("fluxer_meeting_chat_overflow");
+      warning();
       return;
     }
     pending.push(text);
@@ -66,7 +74,7 @@ export function meetingChat(options: Options, transport: Transport, room: string
   function pump() {
     worker ??= Promise.resolve().then(publish).finally(() => {
       worker = undefined;
-      if (pending.length && !signal.aborted) pump();
+      if ((pending.length || gap === "pending") && !signal.aborted) pump();
     });
   }
 
@@ -77,7 +85,9 @@ export function meetingChat(options: Options, transport: Transport, room: string
 
   return {
     async start(ready: AbortSignal) {
-      if (options.start) await send(options.live
+      if (!options.start) return;
+      check();
+      await send(options.live
         ? "🔴 Transcription starting. Text is saved and shared here."
         : "🔴 Transcription starting. Text is saved.", ready);
     },
@@ -104,13 +114,15 @@ export function meetingChat(options: Options, transport: Transport, room: string
       if (part !== prefix) enqueue(part);
     },
     warning, cancel,
-    async finish() {
+    async finish(accountReady: () => boolean = () => true) {
       const deadline = AbortSignal.timeout(4000);
       try {
         await untilAborted(deadline, async () => { while (worker) await worker; });
       } catch { warn("fluxer_meeting_chat_timeout"); }
       cancel();
-      if (options.stop && !transport.signal.aborted) {
+      // Revoking capture must block text, not the fixed end notice for
+      // the original account and room. Never post via a replacement run.
+      if (options.stop && !transport.signal.aborted && accountReady()) {
         try { await send("⏹️ Transcription stopped.", AbortSignal.timeout(4000)); }
         catch { warn("fluxer_meeting_notice_failed"); }
       }

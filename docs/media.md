@@ -353,8 +353,11 @@ agreed to transcription **and** sharing the text in chat:
 - `start`, `stop` and `warnings` default to true. The first is a required
   announcement **if enabled**. Disabling it permits capture without a message:
   arrange permanent disclosure and consent first. A failed start announcement
-  blocks capture. Stop and gap notices are best-effort. At most one gap warning
-  is sent per meeting; diagnostics are independent. There is no automatic pin.
+  blocks capture. Stop and gap notices are best-effort. If capture is revoked,
+  the original connected bot can still post the fixed stop notice. At most
+  one gap warning is delivered per meeting. A failed warning can be retried
+  after chat recovers. Microphone track endings and empty recognition results
+  are diagnostic only. There is no automatic pin.
 - `onJoin` (default false) reminds the room when a verified human arrives during
   capture. It does not announce the initial roster, identify newcomers or ping
   them. It is not a consent check or a prerequisite for subscribing.
