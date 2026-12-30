@@ -153,3 +153,59 @@ test("a silent turn, yield or temporary agent error does not disconnect the spea
     assert.equal(replies[3], "recovered");
   }
 });
+
+for (const [mode, toolPolicy] of [
+  ["agent-proxy", undefined], ["bidi", undefined], ["bidi", "none"], ["agent-proxy", "none"],
+] as const) test("gateway relay: native delegation in " + mode + " / " + (toolPolicy ?? "default"), async t => {
+  const sdk = await import("openclaw/plugin-sdk/realtime-voice" as string).catch(() => undefined);
+  const capabilities = { handlesAgentConsult: true };
+  const expected = sdk?.resolveRealtimeVoiceSessionPolicy?.({
+    cfg: {}, capabilities, configuredToolPolicy: toolPolicy, agentId: "demo", isAgentProxy: mode === "agent-proxy", requireWakeName: false,
+  });
+  if (!expected?.handlesAgentConsult || !sdk.createRealtimeVoiceSessionHarness ||
+      !sdk.resolveConfiguredRealtimeVoiceProviderAsync) return; // older hosts: batch or non-native providers only
+  const ctrl = new AbortController();
+  t.after(() => ctrl.abort());
+  const model = "gpt-live-1.1-codex";
+  const config = { agents: { list: [{ id: "demo" }] }, bindings: [
+    { agentId: "demo", match: { channel, accountId: "demo" } },
+  ], talk: { realtime: { provider: "fixture", model, toolPolicy } } };
+  let bridge: any;
+  let runs = 0;
+  const posts: string[] = [];
+  const start = realtimeStart({ config: () => config as any, async run(input) {
+    runs++;
+    assert.equal(input.runContext.senderId, "33");
+    assert.equal(input.runContext.groupId, "22");
+    assert.equal(input.message, "delegated");
+    assert.deepEqual(input.toolsAllow, expected.consultToolsAllow);
+    assert.equal(input.deliver, false);
+    return { payloads: [{ text: "result" }] };
+  } }, [{ id: "fixture", capabilities, defaultModel: "other",
+    async resolveConfigAsync({ rawConfig, surface }: any) {
+      assert.equal(surface, "gateway-relay");
+      return rawConfig;
+    },
+    isConfiguredAsync: async () => true,
+    createBridge(opts: any) {
+      bridge = opts;
+      return { async connect() { opts.onReady(); }, close() {} };
+    },
+  }]);
+  await start({ account, channelId: "22", guildId: "11", userId: "33", agentId: "demo",
+    signal: ctrl.signal, behavior: { liveVoiceMode: mode, liveVoiceOutput: "text" },
+    failed: assert.fail, post(text) { posts.push(text); } });
+  assert.equal(bridge.providerConfig.model, model);
+  assert.equal(bridge.autoRespondToAudio, true);
+  assert.doesNotMatch(bridge.instructions, /openclaw_agent_consult/);
+  assert.deepEqual(bridge.tools, []);
+  bridge.onTranscript("user", "hello", true);
+  const answer = await bridge.runAgentConsult({ prompt: "delegated" });
+  if (toolPolicy === "none") assert.match(answer.text, /disabled/);
+  else assert.deepEqual(answer, { text: "result" });
+  bridge.onTranscript("assistant", "spoken", true);
+  assert.deepEqual(posts, ["spoken"]);
+  ctrl.abort();
+  await assert.rejects(bridge.runAgentConsult({ prompt: "late" }));
+  assert.equal(runs, toolPolicy === "none" ? 0 : 1);
+});

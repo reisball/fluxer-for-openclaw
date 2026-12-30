@@ -362,7 +362,15 @@ To stream continuous audio, complete the single-speaker setup above and configur
 bridge supporting 24 kHz mono PCM16, final transcripts and the chosen mode.
 An API account or additional charges may be required.
 
-For example, merge this room override into the Fluxer channel configuration.
+For [GPT-Live](https://docs.openclaw.ai/providers/openai/voice-and-speech)
+with a ChatGPT subscription, sign in to OpenAI on the Gateway for the bound
+agent. Set `talk.realtime.provider` to `openai` and `talk.realtime.model` to
+`gpt-live-1.1-codex` (ChatGPT sign-in only, no Platform API key fallback).
+Use a compatible GPT-Live voice or omit the voice override. Fluxer uses
+OpenClaw's Gateway relay; it does not read OAuth credentials. This requires
+a host with GPT-Live relay support (SDK tested on OpenClaw 2026.12.24).
+
+For a standard Realtime model using `cedar`, merge this room override into the Fluxer channel configuration.
 The mode and optional speaker voice inherit independently.
 
 ```json
@@ -401,8 +409,11 @@ The mode and optional speaker voice inherit independently.
   account-scoped room conversation. The realtime provider speaks the answer.
 - `bidi`: the provider converses directly and can consult the same agent using
   the SDK's consult tool. Direct conversation history lasts for this connection.
-  Providers with their own delegation use the SDK runner instead. OpenClaw
-  controls tool access. Microphone permission does not grant owner privileges.
+- **GPT-Live exception for both modes:** the provider controls timing,
+  interruption and when to consult the agent. Even in `agent-proxy` not every
+  transcript is forwarded. The SDK still applies the selected mode's tool
+  policy. With `talk.realtime.toolPolicy: "none"`, native delegation is disabled.
+  Microphone permission does not grant owner privileges.
 - Use the existing join and consent commands above. The configured speaker can
   send `@Bot /voice status` in that room. Only after opting in, audio including
   background sounds from that microphone can reach the provider. Everyone in

@@ -78,8 +78,10 @@ export async function openRealtime(input: Start, cfg: Config, consult: Consult, 
   }
   signal.throwIfAborted();
   const voice = behavior.liveSpeakerVoice ?? settings.speakerVoice;
+  // Like Discord, resolve both authentication and model capabilities for the
+  // Gateway-hosted audio path. The default bridge cannot use ChatGPT OAuth.
   const selected = await sdk.resolveConfiguredRealtimeVoiceProviderAsync({
-    cfg, agentId, providers, surface: "bridge", configuredProviderId: settings.provider,
+    cfg, agentId, providers, surface: "gateway-relay", configuredProviderId: settings.provider,
     providerConfigs: settings.providers, useProviderDefaultModel: true, autoRespondToAudio: !isAgentProxy,
     providerConfigOverrides: { ...(settings.model && { model: settings.model }), ...(voice && { speakerVoice: voice }) },
   });
@@ -127,7 +129,7 @@ export async function openRealtime(input: Start, cfg: Config, consult: Consult, 
     session = harness.createBridge({
       ...selected, cfg, agentId, audioFormat: sdk.REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
       instructions: sdk.buildRealtimeVoiceSessionInstructions({
-        ...policy, base: settings.instructions || "Speak naturally in the speaker's language.", isAgentProxy,
+        ...policy, base: settings.instructions || "Speak naturally in the speaker's language.", isAgentProxy: forced,
       }),
       autoRespondToAudio: policy.autoRespondToAudio, interruptResponseOnInputAudio: interrupt,
       triggerGreetingOnReady: false, markStrategy: "ack-immediately",
@@ -154,7 +156,10 @@ export async function openRealtime(input: Start, cfg: Config, consult: Consult, 
         } else if (role === "assistant" && !forced && output !== "call") post(text, false);
       },
       ...(policy.handlesAgentConsult && {
-        runAgentConsult: ({ prompt, signal }: { prompt: string; signal?: AbortSignal }) => request(prompt, signal),
+        // Native delegation does not go through onToolCall.
+        runAgentConsult: async ({ prompt, signal }: { prompt: string; signal?: AbortSignal }) =>
+          policy.toolPolicy === "none" ? { text: "Agent delegation is disabled for this voice session." }
+            : request(prompt, signal),
       }),
       async onToolCall(event: { name: string; callId: string; args: unknown }) {
         if (forced || policy.handlesAgentConsult || policy.toolPolicy === "none" ||
