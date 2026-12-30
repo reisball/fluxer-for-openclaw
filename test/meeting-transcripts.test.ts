@@ -40,16 +40,16 @@ test("public SDK channel entry registers the declared transcript provider in dis
   }
 });
 
-function fixture(t: TestContext, conversation = false, recognize?: typeof transcribeVoice) {
+function fixture(t: TestContext, conversation = false, recognize?: typeof transcribeVoice, speakers = ["101"]) {
   const events: string[] = [], utterances: any[] = [], statuses: any[] = [], warnings: string[] = [];
   const lifetime = new AbortController();
   const voiceCall = {
     enabled: true, agentId: "demo", communityId: "11", channelId: "22", mediaOrigin: "wss://rtc.invalid",
-    ...(conversation ? { microphone: { enabled: true, allowFrom: ["101"] } } : {}),
+    ...(conversation ? { microphone: { enabled: true, allowFrom: speakers, ...(speakers.length > 1 ? { multiSpeaker: true } : {}) } } : {}),
   };
   const cfg = {
     channels: { [channel]: { accounts: { demo: { enabled: true, origin: "https://fluxer.invalid", token: "fixture",
-      access: { communityIds: ["11"], channelIds: ["22"], channelAllowFrom: { "22": ["101"] } }, voiceCall } } } },
+      access: { communityIds: ["11"], channelIds: ["22"], channelAllowFrom: { "22": speakers } }, voiceCall } } } },
     tools: { media: { audio: { enabled: true } } },
   };
   const account = resolveChannelAccount(cfg, "demo");
@@ -670,8 +670,8 @@ test("backlog is bounded; cancelled STT never publishes late results", async () 
   assert.deepEqual(utterances, []);
 });
 
-function automatic(t: TestContext, autoJoin = true, autoListenFrom = ["101"], realtime?) {
-  const f = fixture(t, true);
+function automatic(t: TestContext, autoJoin = true, autoListenFrom = ["101"], realtime?, speakers = ["101"]) {
+  const f = fixture(t, true, undefined, speakers);
   const { run } = f;
   run.account.behaviorConfig.account = { voiceCall: { aloneTimeoutSeconds: 0,
     mode: realtime ? "agent-proxy" : "stt-tts", input: { endSilenceMs: 0 } } };
@@ -1247,3 +1247,25 @@ for (const borrowed of [false, true]) {
     assert.equal(f.run.meeting, undefined);
   });
 }
+
+test("two automatic speakers can opt out independently of a third meeting-only track", { skip: !sdk }, async t => {
+  const ids = ["101", "102"];
+  const f = automatic(t, true, ids, undefined, ids);
+  const a = f.join("101"), b = f.join("102");
+  f.join("103");
+  f.state();
+  await tick();
+  assert.ok((await f.provider.start(f.request)).ok);
+  await tick();
+  assert.equal(f.events.filter(e => e === "join").length, 1);
+  assert.equal(f.readers.size, 3);
+  assert.equal(f.notices.filter(text => text.includes("Auto-listening")).length, 2);
+  assert.ok(f.command("unlisten", "101"));
+  assert.equal(f.readers.size, 3);
+  assert.ok((await f.provider.stop(stop)).ok);
+  assert.equal(f.readers.has(a), false);
+  assert.equal(f.readers.has(b), true);
+  assert.equal(f.readers.size, 1);
+  assert.ok(f.command("unlisten", "102"));
+  assert.equal(f.readers.size, 0);
+});

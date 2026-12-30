@@ -166,7 +166,7 @@ async function openRealtime(input: Start, cfg: Config, sessionKey: string, consu
     harness.close();
     retire(current);
   };
-  // One microphone and one output track per consent. Prepare a replacement
+  // Each consent has its own sink, possibly sharing the room track. Prepare a replacement
   // with no audio routed to it, then switch only after readiness and a fresh
   // SDK ownership check. Late callbacks from retired bridges are inert.
   const activate = async (resolved: any, next: Voice, context: Current & { signal: AbortSignal }) => {
@@ -201,7 +201,14 @@ async function openRealtime(input: Start, cfg: Config, sessionKey: string, consu
           sendAudio(audio: Buffer) {
             if (live() && sink) {
               harness.recordOutputAudio(audio);
-              sink.write(audio);
+              // GPT-Live sends continuous PCM rather than discrete responses.
+              // Tell the room scheduler about silence without cutting pauses
+              // out of the samples delivered to a single speaker.
+              const continuous = session.bridge.outputAudioMode === "continuous";
+              const audible = continuous && sink.endTurn
+                ? sdk.isRealtimeVoiceAudioAudible?.(audio, sdk.REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ)
+                : undefined;
+              sink.write(audio, audible);
             }
           },
           clearAudio: () => { if (live()) sink?.clear(); },
@@ -209,6 +216,7 @@ async function openRealtime(input: Start, cfg: Config, sessionKey: string, consu
         onReady: () => ready.resolve(), onClose: fault, onError: fault,
         onResponseDone({ status }: { status: string }) {
           if (status === "failed" || status === "incomplete") fault();
+          else if (live()) sink?.endTurn?.();
         },
         onTranscript(role: string, text: string, final: boolean) {
           if (!live() || !final || !text.trim()) return;

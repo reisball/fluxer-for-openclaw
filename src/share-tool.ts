@@ -30,7 +30,7 @@ export type VoiceCallConfig = {
   mediaOrigin?: string;
   maxDurationMinutes?: number;
   screenShare?: ScreenOptions & { enabled?: boolean };
-  microphone?: { autoListenFrom?: string[]; enabled?: boolean; allowFrom?: string[] };
+  microphone?: { autoListenFrom?: string[]; enabled?: boolean; multiSpeaker?: boolean; allowFrom?: string[] };
 };
 
 // A command can cross a Gateway reload before tools.invoke reaches this factory.

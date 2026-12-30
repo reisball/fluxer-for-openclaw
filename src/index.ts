@@ -354,11 +354,11 @@ function voiceHints(account: Account) {
   if (call.screenShare) {
     hints.push("- Screen sharing: for a requested public page pass url to fluxer_browser_share start to load it before streaming. Without url this opens a new blank browser tab. Everyone in the call can see subsequent navigation. Never share private content. Stopping the stream does not leave the call.");
   }
-  if (call.liveSpeakerId) {
+  if (call.liveSpeakerId || call.liveSpeakerIds) {
     hints.push(
       account.voiceCall?.microphone?.autoListenFrom?.length
         ? "- Only configured speakers with prior consent can start automatically. Use @Bot /unlisten to stop or @Bot /listen to resume in the voice room chat."
-        : "- Only the configured speaker can enable or revoke listening with @Bot /listen or @Bot /unlisten in the voice channel chat. Leaving, reconnecting or microphone track loss or replacement requires fresh consent.",
+        : "- Only the configured speaker can enable or revoke listening for their own microphone with @Bot /listen or @Bot /unlisten in the voice channel chat. Leaving, reconnecting or microphone track loss or replacement requires fresh consent.",
       "- Reply normally to live speech. Fluxer handles text and spoken output automatically. Everyone in the call can hear spoken replies.",
     );
   }
