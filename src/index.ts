@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { checkThreadRoute, isThreadSessionFor } from "./threads.ts";
 import { failureReason, tagFailure } from "./failure.ts";
 import { openIngressRecovery, type IngressState } from "./ingress-recovery.ts";
@@ -125,6 +126,7 @@ const actionSchema = [searchSchema, readSchema, {
   properties: { roleId: { type: "string", description: "Fluxer role ID. Omit to list roles in the current community." } },
 }];
 const accountRuns = new Map<string, AccountRun>();
+const meetingAccounts = new EventEmitter();
 
 async function authorizedCommunityTarget(ctx: ChannelMessageActionContext, useCurrent = false) {
   const { params, toolContext } = ctx;
@@ -634,6 +636,7 @@ export const plugin = {
           },
         }, undefined, recovery);
         state.transport = run;
+        if (state.roster && meetingAccounts.listenerCount(accountId)) meetingAccounts.emit(accountId);
         receive = liveIngress(run, ctx.account, () => {
           const cfg = getRuntimeConfigSnapshot() ?? ctx.cfg;
           if (!state.ready || cfg.tools?.media?.audio?.enabled === false) return;
@@ -1114,6 +1117,7 @@ export default defineChannelPluginEntry({
   },
   registerCapabilities(api) {
     api.registerTranscriptSourceProvider?.(fluxerMeetings({
+      available: meetingAccounts,
       lookup: id => accountRuns.get(id),
       config: () => getRuntimeConfigSnapshot() ?? api.config,
       warn: event => api.logger.warn(event),

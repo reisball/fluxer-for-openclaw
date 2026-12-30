@@ -1,4 +1,4 @@
-import type { TranscriptOccupancyWatchRequest, TranscriptSourceProvider } from "openclaw/plugin-sdk/transcripts";
+import type { TranscriptOccupancyWatchRequest, TranscriptSourceProvider } from "./meeting-types.ts";
 import { setTimeout as sleep } from "node:timers/promises";
 import { defaultAccountId, isId } from "./channel.ts";
 import type { IsHuman } from "./share-audience.ts";
@@ -9,6 +9,16 @@ type Target = { accountId: string; guildId: string; channelId: string };
 type Wire = Record<string, unknown>;
 function object(value: unknown): Wire | undefined {
   if (value && typeof value === "object" && !Array.isArray(value)) return value as Wire;
+}
+
+// A failed member lookup can be transient. Retry once while this exact
+// connection is present, never treat an unknown identity as a human.
+export async function resolveMeetingMember(verify: IsHuman, user: string, signal: AbortSignal) {
+  const human = await verify(user, signal).catch(() => undefined);
+  if (human !== undefined || signal.aborted) return human;
+  await sleep(1000, undefined, { signal });
+  signal.throwIfAborted();
+  return verify(user, signal);
 }
 
 // Only retain a roster for an explicitly configured whenOccupied source.
@@ -87,7 +97,7 @@ export function meetingRoster({ guildId, channelId }: Target) {
           const controller = new AbortController();
           const entry = { controller, human: false };
           tracked.set(user, entry);
-          void verify(user, controller.signal).then(result => {
+          void resolveMeetingMember(verify, user, controller.signal).then(result => {
             if (controller.signal.aborted) return;
             entry.human = result === true;
             report();

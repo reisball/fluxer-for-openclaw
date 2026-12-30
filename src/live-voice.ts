@@ -158,7 +158,11 @@ export function microphone(room: Room, rtc: RTC): Listen {
   const lost = (pub: RemoteTrackPublication) => {
     for (const input of inputs.values()) if (input.mic === pub) fail(input);
   };
-  const unsubscribed = (_track: unknown, pub: RemoteTrackPublication) => lost(pub);
+  const unsubscribed = (_track: unknown, pub: RemoteTrackPublication) => {
+    // Removing the final active reader may leave a deferred /listen waiting.
+    // Its own subscription has not started yet; local teardown isn't a loss.
+    for (const input of inputs.values()) if (input.mic === pub && input.subscribed) fail(input);
+  };
   const refused = (sid: string, p: RemoteParticipant) => {
     const input = inputs.get(p);
     if (input && input.mic?.sid === sid) fail(input);

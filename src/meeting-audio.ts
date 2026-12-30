@@ -1,4 +1,5 @@
-import type { TranscriptStartRequest } from "openclaw/plugin-sdk/transcripts";
+import type { TranscriptStartRequest } from "./meeting-types.ts";
+import { resolveMeetingMember } from "./meeting-occupancy.ts";
 import type { IsHuman } from "./share-audience.ts";
 import type { Media } from "./share-call.ts";
 import { voiceUserId, type Clip } from "./live-voice.ts";
@@ -42,7 +43,7 @@ export function watchMeeting(room: Media, bot: string, isHuman: IsHuman, signal:
         person.finish = undefined;
         warn();
       };
-      void isHuman(id, active).then(human => {
+      void resolveMeetingMember(isHuman, id, active).then(human => {
         if (active.aborted || signal.aborted || human === false) return;
         if (human !== true || [...people.values()].filter(p => p.finish).length >= 20) return failed();
         const finish = listen(id, active, clip => {
@@ -73,12 +74,19 @@ export function meetingQueue(request: TranscriptStartRequest, transcribe: Transc
   const workers = new Map<number, Promise<void>>();
   let bytes = 0;
   let closed = false;
+  let delivered = Promise.resolve();
 
   async function run(slot: number) {
     while (waiting.length && !signal.aborted) {
       const { userId, clip } = waiting.shift()!;
+      // Reserve the append position before parallel STT. A failed or slow
+      // request must not let a later clip overtake its predecessor.
+      const prior = delivered;
+      const turn = Promise.withResolvers<void>();
+      delivered = turn.promise;
       try {
         const text = await transcribe(slot, clip, signal);
+        await prior;
         if (!signal.aborted && text) {
           await request.onUtterance({
             sessionId: request.session.sessionId, speaker: { id: userId, label: "Fluxer " + userId },
@@ -90,6 +98,8 @@ export function meetingQueue(request: TranscriptStartRequest, transcribe: Transc
       } catch {
         if (!signal.aborted) warn();
       } finally {
+        await prior;
+        turn.resolve();
         bytes -= clip.bytes.length;
       }
     }

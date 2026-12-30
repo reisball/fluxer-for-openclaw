@@ -1,4 +1,4 @@
-import type { TranscriptSourceProvider, TranscriptStartRequest } from "openclaw/plugin-sdk/transcripts";
+import type { TranscriptSourceProvider, TranscriptStartRequest } from "./meeting-types.ts";
 import { accountConversationSessionKey, defaultAccountId, listAccountIds, resolveChannelAccount, type Account } from "./channel.ts";
 import { channel } from "./identity.ts";
 import { behaviorOverrides } from "./behavior.ts";
@@ -20,6 +20,7 @@ export type Meeting = {
 };
 type Run = { ready: boolean; account: Account; transport?: Transport; share?: ActiveShare; meeting?: Meeting; roster?: Roster };
 type Dependencies = {
+  available?: import("node:events").EventEmitter;
   lookup(id: string): Run | undefined;
   config(): Config;
   warn(event: string): void;
@@ -30,7 +31,7 @@ type Dependencies = {
 const id = "fluxer-voice";
 const unavailable = { ok: false, error: "Fluxer voice meeting unavailable; check the account, voice room and transcription settings." } as const;
 
-export function fluxerMeetings({ lookup, config, warn, bridge, transcribe = transcribeVoice,
+export function fluxerMeetings({ lookup, config, warn, bridge, available, transcribe = transcribeVoice,
   sessionKey = accountConversationSessionKey }: Dependencies): TranscriptSourceProvider {
   return {
     id, name: "Fluxer Voice", sourceKinds: ["live-audio"],
@@ -53,14 +54,49 @@ export function fluxerMeetings({ lookup, config, warn, bridge, transcribe = tran
       const { providerId, accountId, guildId, channelId } = request.source;
       if (!accountId || !guildId || !channelId || providerId !== id ||
           !watchesRoom(config(), { accountId, guildId, channelId })) return unavailable;
-      const run = await awaitAccount(() => lookup(accountId), request);
-      const transport = run?.transport;
-      if (!run?.roster || !transport?.voiceHuman || transport.signal.aborted || request.abortSignal?.aborted) return unavailable;
-      const policy = callSettings(run.account, run.account.voiceCall?.agentId);
-      if (!policy || guildId !== policy.guildId || channelId !== policy.channelId) return unavailable;
-      const value = run.roster.subscribe(request, transport.botId,
-        (user, signal) => transport.voiceHuman!(guildId, user, signal), transport.signal);
-      return { ok: true, value };
+      await awaitAccount(() => lookup(accountId), request);
+      if (request.abortSignal?.aborted) return unavailable;
+      // The SDK watch belongs to the configured account, not to one socket.
+      // Report vacancy at teardown and bind the next run's fresh snapshot.
+      let detach: (() => void) | undefined;
+      let occupied: boolean | undefined;
+      let stopped = false;
+      const update = (value: boolean) => {
+        if (stopped || occupied === value || request.abortSignal?.aborted) return;
+        occupied = value;
+        if (value) request.onOccupied(); else request.onEmpty();
+      };
+      const bind = () => {
+        detach?.();
+        const run = lookup(accountId);
+        const transport = run?.transport;
+        if (stopped || !run?.roster || !transport?.voiceHuman || transport.signal.aborted ||
+            !watchesRoom(config(), { accountId, guildId, channelId })) return false;
+        const policy = callSettings(run.account, run.account.voiceCall?.agentId);
+        if (!policy || guildId !== policy.guildId || channelId !== policy.channelId) return false;
+        const handle = run.roster.subscribe({ ...request, onOccupied: () => update(true), onEmpty: () => update(false) },
+          transport.botId, (user, signal) => transport.voiceHuman!(guildId, user, signal), transport.signal);
+        const lost = () => {
+          transport.signal.removeEventListener("abort", lost);
+          handle.stop();
+          detach = undefined;
+          update(false);
+        };
+        detach = lost;
+        transport.signal.addEventListener("abort", lost, { once: true });
+        return true;
+      };
+      const stop = () => {
+        stopped = true;
+        available?.off(accountId, bind);
+        request.abortSignal?.removeEventListener("abort", stop);
+        detach?.();
+      };
+      if (!bind()) return unavailable;
+      available?.on(accountId, bind);
+      request.abortSignal?.addEventListener("abort", stop, { once: true });
+      if (request.abortSignal?.aborted) stop();
+      return { ok: true, value: { stop } };
     } : undefined,
     async status(source) {
       return listAccountIds(config()).flatMap(accountId => {

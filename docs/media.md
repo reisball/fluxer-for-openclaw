@@ -335,10 +335,14 @@ use **Meetings** or `openclaw transcripts list` to find them.
 four concurrent STT requests and a backlog of 128 clips or 64 MiB per meeting.
 Excess audio, failed lookups, lost tracks, provider errors or more than 10 seconds
 of remaining work on stop can leave gaps (`fluxer_meeting_transcription_gap`).
-The usual 30-minute call limit and empty-room departure settings still apply.
+One failed membership check is retried once. After a second failure or
+microphone loss, a participant may need to reconnect before being included.
+Parallel results are appended in clip submission order; use timestamps to
+interpret overlapping speakers. The usual 30-minute call limit and
+empty-room departure settings still apply.
 Connection loss ends the capture. Check Meetings before restarting.
 
-**Optional scheduled-by-occupancy capture.** Only configure this for a dedicated
+**Optional automatic start when occupied.** Only configure this for a dedicated
 meeting room with prior informed consent from everyone (including later
 arrivals) and a permanent notice about the archive and who can read it.
 In the **global** OpenClaw config, not the Fluxer channel, set
