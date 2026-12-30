@@ -10,7 +10,7 @@ import { realtimeStart } from "./live-realtime.ts";
 import { liveIngress } from "./live-ingress.ts";
 import { registerBrowserShare, type ActiveShare } from "./share-tool.ts";
 import { meetingRoster, watchesRoom, type Roster } from "./meeting-occupancy.ts";
-import { fluxerMeetings, type Meeting } from "./meeting-transcripts.ts";
+import { conversationCall, fluxerMeetings, type Meeting } from "./meeting-transcripts.ts";
 import { createReactionEngine, type ReactionEngine } from "./reaction-engine.ts";
 import { createQuestionReactions } from "./question-reactions.ts";
 import { parsePresenceAction } from "./presence.ts";
@@ -641,7 +641,7 @@ export const plugin = {
           const cfg = getRuntimeConfigSnapshot() ?? ctx.cfg;
           if (!state.ready || cfg.tools?.media?.audio?.enabled === false) return;
           return resolveChannelAccount(cfg, accountId);
-        }, () => state.share?.sessionKey ? state.share.call : undefined, enqueue, () => log("warn", "live_voice_notice_failed"), realtimeStart({
+        }, () => conversationCall(state), enqueue, () => log("warn", "live_voice_notice_failed"), realtimeStart({
           config: () => getRuntimeConfigSnapshot() ?? ctx.cfg,
           run: input => voiceAgent!(input, ctx.runtime),
         }));

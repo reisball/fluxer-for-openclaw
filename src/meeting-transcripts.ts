@@ -18,6 +18,7 @@ type Source = TranscriptStartRequest["session"]["source"];
 export type Meeting = {
   source: Source;
   sessionId: string;
+  liveCall?: ActiveShare["call"];
   stop?: () => Promise<void>;
 };
 type Run = { ready: boolean; account: Account; transport?: Transport; share?: ActiveShare; meeting?: Meeting; roster?: Roster };
@@ -32,6 +33,13 @@ type Dependencies = {
 };
 const id = "fluxer-voice";
 const unavailable = { ok: false, error: "Fluxer voice meeting unavailable; check the account, voice room and transcription settings." } as const;
+
+// Only liveIngress may use the meeting-owned call, after the notice and
+// capture setup. It still checks each original /listen and speaker grant.
+export function conversationCall(run: Pick<Run, "share" | "meeting">) {
+  const share = run.share;
+  if (share && (share.sessionKey || share.call === run.meeting?.liveCall)) return share.call;
+}
 
 export function fluxerMeetings({ lookup, config, warn, bridge, available, transcribe = transcribeVoice,
   sessionKey = accountConversationSessionKey }: Dependencies): TranscriptSourceProvider {
@@ -154,6 +162,7 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
       const lost = () => { void finish(false, true); };
       const finish = (drain: boolean, notify: boolean) => {
         return ending ??= Promise.resolve().then(async () => {
+          meeting.liveCall = undefined;
           clearInterval(watch);
           call?.signal.removeEventListener("abort", lost);
           abortSignal?.removeEventListener("abort", lost);
@@ -183,13 +192,13 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
         if (!call) {
           const voice = behaviorOverrides(account.behaviorConfig, { guildId, channelId, metadata: info }).voice;
           call = createCall(transport.voiceGateway!(), transport.botId,
-            { agentId: policy.agentId, guildId, channelId, mediaOrigin: policy.mediaOrigin, screenShare: false }, transport.signal,
+            { ...policy, screenShare: false, video: undefined }, transport.signal,
             bridge ?? voiceBridge(), check, confirmed => {
               if (run.share?.call === call) run.share = undefined;
               if (!confirmed) warn("fluxer_voice_cleanup_unconfirmed");
             }, undefined, voice, (user, signal, display) => transport.voiceHuman!(guildId, user, signal, display));
-          // No conversation session key: a meeting-only call is never an
-          // input source for /listen or a browser tool's session.
+          // Do not assign a tool session: /listen only opts in the sender,
+          // it cannot transfer ownership or start a browser share.
           run.share = { call };
           await call.run("join", check, startup);
         }
@@ -219,6 +228,7 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
         call.signal.addEventListener("abort", lost, { once: true });
         abortSignal?.addEventListener("abort", lost, { once: true });
         watch = setInterval(() => { try { check(); } catch { lost(); } }, 1000);
+        if (owned) meeting.liveCall = call;
         meeting.stop = () => finish(true, false);
         return { ok: true, session: { ...session, source: meeting.source } };
       } catch {

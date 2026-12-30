@@ -318,9 +318,13 @@ notice is not a consent check. If anyone objects, stop capture.
    visible transcription notice **before** subscribing for the meeting. If
    posting fails, capture does not start. Stop with
    `{"action":"stop","sessionId":"RETURNED_SESSION_ID"}`. Only a meeting-owned
-   call disconnects. If you also want conversation, join normally **first**.
-   Stopping a meeting does not end an existing conversation, and `/unlisten`
-   does not stop a meeting. Leaving the call ends both.
+   call disconnects. After transcription starts, an authorized speaker can send
+   `@Bot /listen` in the voice room chat without a second `/join`. Only new
+   speech after opt-in goes to the conversation. `/unlisten` ends that
+   participation, not the meeting. Stopping a meeting that joined the room
+   also ends conversation on that call. To keep talking after transcription
+   stops or to share a screen, have the owner `/join` **before** the meeting.
+   Leaving the call ends both.
 
 The meeting captures separate microphone tracks from verified human accounts,
 not screen audio, bots or unknown users. It attributes speech to Fluxer user

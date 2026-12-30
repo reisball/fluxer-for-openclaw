@@ -8,7 +8,8 @@ import { channel } from "../src/identity.ts";
 import { resolveChannelAccount } from "../src/channel.ts";
 import { microphone, type Clip } from "../src/live-voice.ts";
 import { callSettings, createCall } from "../src/share-call.ts";
-import { fluxerMeetings } from "../src/meeting-transcripts.ts";
+import { liveIngress } from "../src/live-ingress.ts";
+import { conversationCall, fluxerMeetings } from "../src/meeting-transcripts.ts";
 import { transcribeVoice } from "../src/inbound-voice.ts";
 import { meetingQueue } from "../src/meeting-audio.ts";
 
@@ -434,6 +435,126 @@ test("explicit listen-only capture handles 20 overlapping microphones, speaker t
   assert.deepEqual(await f.provider.status(source), []);
   assert.equal(f.run.share, undefined);
   assert.equal(f.run.meeting, undefined);
+});
+
+function liveCommands(f: ReturnType<typeof fixture>, inputs: any[], realtime?) {
+  const receive = liveIngress(f.run.transport, f.run.account, () => f.run.account,
+    () => conversationCall(f.run), msg => inputs.push(msg), assert.fail, realtime)!;
+  let id = 100;
+  return (command: string, senderId = "101") => receive({
+    id: String(++id), guildId: "11", channelId: "22", senderId, senderIsBot: false,
+    mentionedIds: ["99"], text: "<@99> /" + command,
+  });
+}
+
+test("a meeting-first call accepts only a fresh speaker opt-in without granting tool ownership", async t => {
+  const archived: number[] = [];
+  const f = fixture(t, true, async (_slot, audio) => {
+    for (let offset = 44; offset < audio.bytes.length; offset += 960) archived.push(audio.bytes.readInt16LE(offset));
+    return "meeting";
+  });
+  f.run.account.behaviorConfig.account = { voiceCall: { input: { endSilenceMs: 0 } } };
+  const person = f.join("101");
+  f.join("102");
+  const notices: string[] = [], inputs: any[] = [];
+  f.run.transport.send = async (_, text) => { notices.push(text); return "123"; };
+  const command = liveCommands(f, inputs);
+  assert.ok((await f.provider.start(f.request)).ok);
+  await tick();
+  const call = f.run.share.call;
+  assert.equal(f.run.share.sessionKey, undefined);
+  await assert.rejects(call.run("start", noop), /Screen sharing disabled/);
+  assert.equal(command("listen", "102"), false);
+  f.room.emit("activeSpeakersChanged", [person]);
+  f.frame(person, 111);
+  await tick();
+  assert.equal(inputs.length, 0);
+  assert.ok(command("listen"));
+  await tick();
+  assert.match(notices.at(-1)!, /Live microphone enabled/);
+  assert.equal(f.events.filter(e => e === "join").length, 1);
+  assert.equal(f.events.filter(e => e === "user_101_device:true").length, 1);
+  f.frame(person, 222);
+  await tick();
+  f.room.emit("activeSpeakersChanged", []);
+  await tick();
+  assert.equal(inputs.length, 1);
+  const clip = inputs[0].voiceMessage.live.take();
+  assert.equal(clip.readInt16LE(44), 222);
+  assert.equal(clip.length, 44 + 960);
+  assert.ok(command("unlisten"));
+  assert.equal(inputs[0].voiceMessage.live.signal.aborted, true);
+  assert.equal(call.signal.aborted, false);
+  assert.equal(f.readers.size, 2);
+  f.room.emit("activeSpeakersChanged", [person]);
+  f.frame(person, 333);
+  await tick();
+  assert.ok(command("listen"));
+  await tick();
+  assert.match(notices.at(-1)!, /Live microphone enabled/);
+  assert.ok((await f.provider.stop(stop)).ok);
+  assert.deepEqual(archived, [111, 222, 333]);
+  assert.ok(f.utterances.some(u => u.text === "meeting"));
+  assert.equal(call.signal.aborted, true);
+  assert.equal(conversationCall(f.run), undefined);
+  assert.equal(inputs.length, 1);
+});
+
+test("meeting-first realtime receives only opted-in frames and stops on connection loss", async t => {
+  const f = fixture(t, true);
+  f.run.account.behaviorConfig.account = { voiceCall: { mode: "agent-proxy" } };
+  const person = f.join("101");
+  const frames: number[] = [];
+  const ready = Promise.withResolvers<void>();
+  let consent: AbortSignal | undefined;
+  const command = liveCommands(f, [], async ({ signal, stream, userId }) => {
+    assert.equal(typeof stream, "function");
+    assert.equal(userId, "101");
+    consent = signal;
+    await ready.promise;
+    return { status: "agent-proxy", frame: data => frames.push(data[0]) };
+  });
+  assert.ok((await f.provider.start(f.request)).ok);
+  await tick();
+  assert.ok(command("listen"));
+  f.frame(person, 444);
+  await tick();
+  assert.deepEqual(frames, []);
+  ready.resolve();
+  await tick();
+  f.frame(person, 555);
+  await tick();
+  assert.deepEqual(frames, [555]);
+  f.room.emit("participantDisconnected", person);
+  await tick();
+  assert.equal(consent?.aborted, true);
+  assert.equal(f.run.share.call.signal.aborted, false);
+  assert.ok((await f.provider.stop(stop)).ok);
+});
+
+test("a pending or failed meeting notice cannot enable conversation", async t => {
+  const f = fixture(t, true);
+  f.join("101");
+  const gate = Promise.withResolvers<string>();
+  const entered = Promise.withResolvers<void>();
+  const replies: string[] = [];
+  f.run.transport.send = async (_, text) => {
+    if (text.includes("starting")) { entered.resolve(); return gate.promise; }
+    replies.push(text);
+    return "123";
+  };
+  const command = liveCommands(f, []);
+  const starting = f.provider.start(f.request);
+  await entered.promise;
+  assert.equal(conversationCall(f.run), undefined);
+  assert.ok(command("listen"));
+  await tick();
+  assert.match(replies.at(-1)!, /Join the configured voice room/);
+  assert.equal(f.readers.size, 0);
+  gate.reject(new Error("unavailable"));
+  assert.equal((await starting).ok, false);
+  assert.equal(conversationCall(f.run), undefined);
+  assert.equal(f.readers.size, 0);
 });
 
 test("sharing a microphone never grants conversation rights and stopping a meeting leaves conversation connected", async t => {
