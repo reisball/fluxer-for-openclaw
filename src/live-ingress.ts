@@ -32,7 +32,7 @@ export function liveIngress(transport: Transport, account: Account, current: () 
   const bot = transport.botId;
   let listening: AbortController | undefined;
   let latest = 0n;
-  let status: string | undefined;
+  let status: (() => string) | undefined;
   const allowed = () => {
     const active = current();
     if (!active || active.token !== account.token || active.origin !== account.origin) return false;
@@ -70,7 +70,7 @@ export function liveIngress(transport: Transport, account: Account, current: () 
         const mode = behaviorOverrides(current()?.behaviorConfig, {
           guildId, channelId, metadata: { kind: "voice", categoryId },
         }).liveVoiceMode ?? "stt-tts";
-        await announce(`🎙️ ${status ?? mode} · ${settings.agentId} · microphone: ${listening ? status ? "on" : "starting" : "off"}`);
+        await announce(`🎙️ ${status?.() ?? mode} · ${settings.agentId} · microphone: ${listening ? status ? "on" : "starting" : "off"}`);
       })().catch(warn);
       return true;
     }
@@ -167,7 +167,7 @@ export function liveIngress(transport: Transport, account: Account, current: () 
       const mode = behavior.liveVoiceMode ?? "stt-tts";
       if (mode === "stt-tts") {
         options.endSilenceMs = behavior.liveVoiceEndSilenceMs;
-        status = mode;
+        status = () => mode;
       } else {
         let messages = Promise.resolve();
         const post = (text: string, transcript: boolean) => {
@@ -188,7 +188,7 @@ export function liveIngress(transport: Transport, account: Account, current: () 
             signal, account, failed: fail, stream: call.stream, post });
           if (signal.aborted || !check()) return;
           options.realtimeFrame = session.frame;
-          status = session.status;
+          status = () => session.status;
         } catch {
           if (signal.aborted) return;
           controller.abort();

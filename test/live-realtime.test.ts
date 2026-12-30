@@ -226,3 +226,117 @@ test("brain none prevents forced agent routing before opening audio", async () =
     signal: new AbortController().signal, behavior: { liveVoiceMode: "agent-proxy" },
     failed: assert.fail, post: assert.fail, stream: assert.fail }), /requires agent delegation/);
 });
+
+for (const scenario of ["switch", "failed", "abort", "cancel", "tool"] as const) {
+  test("talk_voice: " + scenario, async t => {
+    const sdk = await import("openclaw/plugin-sdk/realtime-voice" as string).catch(() => undefined);
+    if (!sdk?.registerRealtimeVoiceSelection || !sdk.createRealtimeVoiceSessionHarness ||
+        !sdk.resolveRealtimeVoiceSessionPolicy || !sdk.resolveConfiguredRealtimeVoiceProviderAsync) return;
+    const ctrl = new AbortController();
+    t.after(() => ctrl.abort());
+    const cancel = new AbortController();
+    const bridges: any[] = [];
+    const events: string[] = [];
+    let owner: any, bound: any;
+    const calls: string[] = [];
+    const started = Promise.withResolvers<void>();
+    const finished = Promise.withResolvers<void>();
+    const start = realtimeStart({
+      config: () => ({ agents: { list: [{ id: "demo" }] }, bindings: [
+        { agentId: "demo", match: { channel, accountId: "demo" } },
+      ], talk: { realtime: { provider: "fixture", model: "test", speakerVoice: "a" } } } as any),
+      registerSelection(input) {
+        owner = input;
+        const handle = sdk.registerRealtimeVoiceSelection(input);
+        return {
+          bindRun(binding) {
+            bound = binding;
+            const release = handle.bindRun(binding);
+            return () => { bound = undefined; release(); };
+          },
+          unregister() { events.push("unregistered"); handle.unregister(); },
+        };
+      },
+      async run(input) {
+        calls.push(input.runId);
+        assert.equal(input.runId, bound.runId);
+        assert.equal(input.sessionKey, owner.sessionKey);
+        assert.equal(input.agentId, owner.agentId);
+        assert.equal(input.runContext.senderId, "33");
+        assert.notEqual(input.runId, owner.voiceSessionId);
+        assert.deepEqual(owner.read().voices, ["a", "b"]);
+        try {
+          await owner.changeVoice("b", { assertCurrent: bound.assertCurrent, signal: input.abortSignal });
+          assert.equal(owner.read().voice, "b");
+          events.push("switched");
+        } catch {
+          events.push("rejected");
+        }
+        return { payloads: [{ text: "answer" }] };
+      },
+    }, [{ id: "fixture", isConfiguredAsync: async () => true,
+      capabilities: { handlesAgentConsult: scenario !== "tool", voicesByModel: { test: ["a", "b"] } },
+      createBridge(opts: any) {
+        const voice = opts.providerConfig.speakerVoice;
+        bridges.push(opts);
+        return {
+          async connect() {
+            if (voice === "a") return opts.onReady();
+            assert.equal(opts.providerConfig.voice, "b");
+            started.resolve();
+            if (scenario === "failed") return opts.onError(new Error("provider offline"));
+            if (scenario === "switch" || scenario === "tool") opts.onReady();
+          },
+          close(options: any) { events.push(voice + ":" + (options?.disposition ?? "closed")); },
+          setMediaTimestamp() {}, sendAudio() { events.push("audio:" + voice); },
+          sendUserMessage(text: string) { assert.match(text, /answer/); events.push("spoken:" + voice); finished.resolve(); },
+          submitToolResult() { events.push("stale result"); },
+        };
+      },
+    }]);
+    const call = await start({ account, channelId: "22", guildId: "11", userId: "33", agentId: "demo",
+      signal: ctrl.signal, behavior: { liveVoiceMode: scenario === "tool" ? "bidi" : "agent-proxy", liveVoiceOutput: "call" },
+      failed() { events.push("failed"); }, post() { events.push("unexpected post"); },
+      stream: async () => ({ write() { events.push("write"); }, clear() { events.push("clear"); } }),
+    });
+    assert.match(call.status, / · a$/);
+    const timeout = setTimeout(() => started.reject(new Error("No replacement")), 2000);
+    const result = scenario === "tool"
+      ? bridges[0].onToolCall({ name: "openclaw_agent_consult", callId: "c", args: { question: "switch" } })
+      : bridges[0].runAgentConsult({ prompt: "switch", signal: cancel.signal });
+    try { await started.promise; } finally { clearTimeout(timeout); }
+    if (scenario === "abort" || scenario === "cancel") {
+      (scenario === "abort" ? ctrl : cancel).abort();
+      await assert.rejects(result);
+      bridges[1].onReady();
+      await tick();
+      assert.ok(events.includes("rejected"));
+      assert.ok(events.includes("b:closed"));
+      assert.ok(!events.includes("switched"));
+    } else if (scenario === "failed") {
+      await result;
+      assert.deepEqual(events, ["b:closed", "rejected"]);
+      assert.match(call.status, / · a$/);
+      call.frame(new Int16Array(480));
+      assert.equal(events.at(-1), "audio:a");
+    } else {
+      await result;
+      await Promise.race([finished.promise, new Promise((_, reject) => {
+        const timer = setTimeout(() => reject(new Error("handoff timed out")), 1000);
+        t.after(() => clearTimeout(timer));
+      })]);
+      bridges[0].onAudio(Buffer.alloc(480));
+      bridges[0].onClose();
+      bridges[1].onTranscript("assistant", "answer", true);
+      bridges[1].onAudio(Buffer.alloc(480));
+      call.frame(new Int16Array(480));
+      assert.deepEqual(events, ["clear", "a:detach", "switched", "spoken:b", "write", "audio:b"]);
+      assert.match(call.status, / · b$/);
+    }
+    assert.equal(bound, undefined);
+    assert.equal(calls.length, 1);
+    ctrl.abort();
+    assert.equal(events.filter(x => x === "unregistered").length, 1);
+    assert.throws(owner.assertCurrent);
+  });
+}

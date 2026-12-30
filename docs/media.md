@@ -430,6 +430,19 @@ The mode and optional speaker voice inherit independently.
   barge-in, not resumable batch playback. `ignore` requests no interruption.
   Support depends on the provider. No silent fallback to another mode.
 
+**Voice changes during a call.** On hosts with native voice selection, ask the
+bound agent to list the available voices or switch to one by name. This needs
+a provider voice catalog and permission to use OpenClaw's `talk_voice` tool
+(the default read-only `bidi` policy excludes it). The selection is scoped
+to this listening session. A switch opens a replacement provider session
+without rejoining the room or changing saved settings. Direct provider chat
+history may reset; the agent keeps the same room session. Check the active
+voice with `@Bot /voice status`.
+
+To keep live speech out of the room chat, set `behavior.voiceCall.input.showTranscript`
+to `false` and `behavior.voiceCall.output.mode` to `call`. This does not disable
+control notices, provider processing or the agent's own history.
+
 ### Replies to live speech
 
 > **Experimental:** The bot can answer live speech aloud in the call. Everyone in the call can hear it.

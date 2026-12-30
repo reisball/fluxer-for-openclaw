@@ -11,6 +11,7 @@ type ProviderSettings = {
 };
 type Host = {
   config(): Config;
+  registerSelection?: (owner: SelectionOwner) => Selection;
   run(input: any): Promise<{ payloads?: { text?: string }[]; meta?: { yielded?: boolean; yieldAcknowledgment?: string } }>;
 };
 type Start = {
@@ -40,7 +41,7 @@ export function realtimeStart(host: Host, providers?: unknown[]): RealtimeStart 
     };
     const cfg = host.config();
     const key = await route(cfg);
-    return openRealtime(input, cfg, async (message, toolsAllow, abortSignal) => {
+    return openRealtime(input, cfg, key, async (message, toolsAllow, abortSignal, runId) => {
       const current = await route(host.config()).catch(() => undefined);
       if (current !== key) {
         input.failed();
@@ -48,7 +49,7 @@ export function realtimeStart(host: Host, providers?: unknown[]): RealtimeStart 
       }
       abortSignal.throwIfAborted();
       const result = await host.run({
-        message, sessionKey: key, agentId, messageChannel: channel, messageProvider: channel,
+        message, runId, sessionKey: key, agentId, messageChannel: channel, messageProvider: channel,
         accountId: account.accountId, allowModelOverride: false, toolsAllow, deliver: false, abortSignal,
         runContext: { senderId: input.userId, groupId: channelId, groupSpace: guildId,
           channelContext: { chat: { voiceChannelId: channelId } } },
@@ -61,12 +62,22 @@ export function realtimeStart(host: Host, providers?: unknown[]): RealtimeStart 
       }
       const text = result.payloads?.map(p => p.text?.trim()).filter(Boolean).join("\n");
       return { text: text || "No spoken answer available." };
-    }, providers);
+    }, providers, host.registerSelection);
   };
 }
 
-type Consult = (message: string, tools: string[] | undefined, signal: AbortSignal) => Promise<{ text: string }>;
-export async function openRealtime(input: Start, cfg: Config, consult: Consult, providers?: unknown[]) {
+type Consult = (message: string, tools: string[] | undefined, signal: AbortSignal, runId: string) => Promise<{ text: string }>;
+type Current = { assertCurrent(): void };
+type Selection = { bindRun(input: Current & { runId: string }): () => void; unregister(): void };
+type Voice = { provider: string; model?: string; voice?: string; voices: string[]; canChange: boolean };
+type SelectionOwner = Current & {
+  agentId: string; sessionKey: string; voiceSessionId: string;
+  read(): Voice;
+  changeVoice(voice: string, context: Current & { signal: AbortSignal }): Promise<void>;
+};
+
+async function openRealtime(input: Start, cfg: Config, sessionKey: string, consult: Consult,
+  providers?: unknown[], registerSelection?: Host["registerSelection"]) {
   const { signal, failed, behavior, agentId, post } = input;
   const sdk = await import("openclaw/plugin-sdk/realtime-voice" as string);
   const settings = realtimeSettings(cfg);
@@ -77,15 +88,24 @@ export async function openRealtime(input: Start, cfg: Config, consult: Consult, 
     throw new Error("Realtime voice configuration or SDK unavailable");
   }
   signal.throwIfAborted();
-  const voice = behavior.liveSpeakerVoice ?? settings.speakerVoice;
-  // Like Discord, resolve both authentication and model capabilities for the
-  // Gateway-hosted audio path. The default bridge cannot use ChatGPT OAuth.
-  const selected = await sdk.resolveConfiguredRealtimeVoiceProviderAsync({
-    cfg, agentId, providers, surface: "gateway-relay", configuredProviderId: settings.provider,
-    providerConfigs: settings.providers, useProviderDefaultModel: true, autoRespondToAudio: !isAgentProxy,
-    providerConfigOverrides: { ...(settings.model && { model: settings.model }), ...(voice && { speakerVoice: voice }) },
-  });
-  const { provider, providerConfig, capabilities } = selected;
+  const resolve = (override?: string) => {
+    const voice = override ?? behavior.liveSpeakerVoice ?? settings.speakerVoice;
+    return sdk.resolveConfiguredRealtimeVoiceProviderAsync({
+      cfg, agentId, providers, surface: "gateway-relay", configuredProviderId: settings.provider,
+      providerConfigs: settings.providers, useProviderDefaultModel: true, autoRespondToAudio: !isAgentProxy,
+      providerConfigOverrides: { ...(settings.model && { model: settings.model }),
+        ...(voice && { speakerVoice: voice }), ...(override && { voice: override }) },
+    });
+  };
+  const describe = ({ provider, providerConfig, capabilities }: any): Voice => {
+    const model = providerConfig.model ?? provider.defaultModel;
+    const config = { model, voice: providerConfig.speakerVoice ?? providerConfig.voice };
+    const projected = sdk.projectInternalRealtimeVoicePublicConfig?.({ provider, providerConfig, config }) ?? config;
+    const voices = capabilities?.voices ?? capabilities?.voicesByModel?.[model] ?? provider.voices ?? [];
+    return { provider: provider.id, model: projected.model, voice: projected.voice, voices, canChange: voices.length > 0 };
+  };
+  const selected = await resolve();
+  const { provider, capabilities } = selected;
   const policy = sdk.resolveRealtimeVoiceSessionPolicy({
     cfg, agentId, capabilities, isAgentProxy, requireWakeName: false,
     configuredToolPolicy: settings.brain === "none" ? "none" : undefined,
@@ -96,18 +116,32 @@ export async function openRealtime(input: Start, cfg: Config, consult: Consult, 
   const sink = output === "text" ? undefined : await input.stream?.(signal, failed);
   signal.throwIfAborted();
   if (!sink && output !== "text") throw new Error("Missing LiveKit output");
-  const ready = Promise.withResolvers<void>();
+  const voiceSessionId = crypto.randomUUID();
+  let selection: Selection | undefined;
+  let info = describe(selected);
+  let current: any;
+  let timestamp = 0;
+  const assertCurrent = () => signal.throwIfAborted();
   const request = async (message: string, cancel?: AbortSignal) => {
     const active = cancel ? AbortSignal.any([signal, cancel]) : signal;
     active.throwIfAborted();
-    return consult(message, policy.consultToolsAllow, active);
+    const runId = crypto.randomUUID();
+    const release = selection?.bindRun({ runId, assertCurrent: () => active.throwIfAborted() });
+    try {
+      return await consult(message, policy.consultToolsAllow, active, runId);
+    } finally {
+      release?.();
+    }
+  };
+  const speak = (text: string) => {
+    if (sink) current.sendUserMessage(sdk.buildRealtimeVoiceSpeakExactMessage({ text, surfaceLabel: "Fluxer" }));
   };
   const meta = () => ({ channel });
   const delta = (audio: Buffer) => ({ bytes: audio.length });
   // Only metadata goes to Talk observability. The harness owns turn tracking,
   // transcript state and serialization of forced agent consultations.
   const harness = sdk.createRealtimeVoiceSessionHarness({
-    talk: { sessionId: crypto.randomUUID(), provider: provider.id, mode: "realtime" },
+    talk: { sessionId: voiceSessionId, provider: provider.id, mode: "realtime" },
     talkPayloads: { turnStarted: meta, turnEnded: meta, inputAudioDelta: delta,
       outputAudioStarted: meta, outputAudioDelta: delta, outputAudioDone: meta },
     ...(forced && { talkback: {
@@ -117,77 +151,129 @@ export async function openRealtime(input: Start, cfg: Config, consult: Consult, 
       deliver(text: string) {
         if (signal.aborted) return;
         if (output !== "call") post(text, false);
-        if (sink) session.sendUserMessage(sdk.buildRealtimeVoiceSpeakExactMessage({ text, surfaceLabel: "Fluxer" }));
+        speak(text);
       },
     } }),
   });
-  let session: any;
+  const retire = (session: any, detach = false) => {
+    try {
+      void Promise.resolve(session?.close(detach ? { disposition: "detach" } : undefined)).catch(() => {});
+    } catch { /* already stopped */ }
+  };
   const close = () => {
+    selection?.unregister();
     harness.close();
-    try { void Promise.resolve(session?.close()).catch(() => {}); } catch { /* already stopped */ }
+    retire(current);
+  };
+  // One microphone and one output track per consent. Prepare a replacement
+  // with no audio routed to it, then switch only after readiness and a fresh
+  // SDK ownership check. Late callbacks from retired bridges are inert.
+  const activate = async (resolved: any, next: Voice, context: Current & { signal: AbortSignal }) => {
+    const ready = Promise.withResolvers<void>();
+    let session: any;
+    const live = () => !!session && current === session && !signal.aborted;
+    const unavailable = new AbortController();
+    const fault = () => {
+      unavailable.abort(new Error("Realtime connection failed"));
+      if (live()) failed();
+    };
+    const connecting = AbortSignal.any([signal, context.signal, unavailable.signal, AbortSignal.timeout(20000)]);
+    try {
+      connecting.throwIfAborted();
+      session = harness.createBridge({
+        ...resolved, cfg, agentId, audioFormat: sdk.REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
+        instructions: sdk.buildRealtimeVoiceSessionInstructions({
+          ...policy, base: settings.instructions || "Speak naturally in the speaker's language.", isAgentProxy: forced,
+        }),
+        autoRespondToAudio: policy.autoRespondToAudio, interruptResponseOnInputAudio: interrupt,
+        triggerGreetingOnReady: false, markStrategy: "ack-immediately",
+        tools: forced || policy.handlesAgentConsult ? [] : sdk.resolveRealtimeVoiceAgentConsultTools(policy.toolPolicy),
+        audioSink: {
+          isOpen: live,
+          sendAudio(audio: Buffer) {
+            if (live() && sink) {
+              harness.recordOutputAudio(audio);
+              sink.write(audio);
+            }
+          },
+          clearAudio: () => { if (live()) sink?.clear(); },
+        },
+        onReady: () => ready.resolve(), onClose: fault, onError: fault,
+        onResponseDone({ status }: { status: string }) {
+          if (status === "failed" || status === "incomplete") fault();
+        },
+        onTranscript(role: string, text: string, final: boolean) {
+          if (!live() || !final || !text.trim()) return;
+          if (role === "user") {
+            if (behavior.showLiveTranscript) post(text, true);
+            if (forced) harness.talkback.enqueue(text);
+          } else if (role === "assistant" && !forced && output !== "call") post(text, false);
+        },
+        ...(policy.handlesAgentConsult && {
+          async runAgentConsult({ prompt, signal: cancel }: { prompt: string; signal?: AbortSignal }) {
+            if (!live()) throw new Error("Inactive voice session");
+            if (policy.toolPolicy === "none") return { text: "Agent delegation is disabled for this voice session." };
+            const result = await request(prompt, cancel);
+            cancel?.throwIfAborted();
+            if (!live() && !signal.aborted) speak(result.text);
+            return result;
+          },
+        }),
+        async onToolCall(event: { name: string; callId: string; args: unknown }) {
+          if (!live()) return;
+          if (forced || policy.handlesAgentConsult || policy.toolPolicy === "none" ||
+              event.name !== sdk.REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) return fault();
+          const result = await request(sdk.buildRealtimeVoiceAgentConsultChatMessage(event.args));
+          if (live()) await session.submitToolResult(event.callId, result);
+          else if (!signal.aborted) speak(result.text);
+        },
+      });
+      if ((forced || current) && sink && !session.bridge.sendUserMessage) {
+        throw new Error("Provider cannot speak agent results");
+      }
+      await untilAborted(connecting, () => Promise.all([session.connect(), ready.promise]));
+      connecting.throwIfAborted();
+      context.assertCurrent();
+      const old = current;
+      if (old) sink?.clear();
+      current = session;
+      info = next;
+      timestamp = 0;
+      if (old) retire(old, true);
+    } catch (error) {
+      retire(session);
+      throw error;
+    }
   };
   signal.addEventListener("abort", close, { once: true });
   try {
-    session = harness.createBridge({
-      ...selected, cfg, agentId, audioFormat: sdk.REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
-      instructions: sdk.buildRealtimeVoiceSessionInstructions({
-        ...policy, base: settings.instructions || "Speak naturally in the speaker's language.", isAgentProxy: forced,
-      }),
-      autoRespondToAudio: policy.autoRespondToAudio, interruptResponseOnInputAudio: interrupt,
-      triggerGreetingOnReady: false, markStrategy: "ack-immediately",
-      tools: forced || policy.handlesAgentConsult ? [] : sdk.resolveRealtimeVoiceAgentConsultTools(policy.toolPolicy),
-      audioSink: {
-        isOpen: () => !signal.aborted,
-        sendAudio(audio: Buffer) {
-          if (!signal.aborted && sink) {
-            harness.recordOutputAudio(audio);
-            sink.write(audio);
-          }
-        },
-        clearAudio: () => sink?.clear(),
-      },
-      onReady: () => ready.resolve(), onClose: failed, onError: failed,
-      onResponseDone({ status }: { status: string }) {
-        if (status === "failed" || status === "incomplete") failed();
-      },
-      onTranscript(role: string, text: string, final: boolean) {
-        if (!final || signal.aborted || !text.trim()) return;
-        if (role === "user") {
-          if (behavior.showLiveTranscript) post(text, true);
-          if (forced) harness.talkback.enqueue(text);
-        } else if (role === "assistant" && !forced && output !== "call") post(text, false);
-      },
-      ...(policy.handlesAgentConsult && {
-        // Native delegation does not go through onToolCall.
-        runAgentConsult: async ({ prompt, signal }: { prompt: string; signal?: AbortSignal }) =>
-          policy.toolPolicy === "none" ? { text: "Agent delegation is disabled for this voice session." }
-            : request(prompt, signal),
-      }),
-      async onToolCall(event: { name: string; callId: string; args: unknown }) {
-        if (forced || policy.handlesAgentConsult || policy.toolPolicy === "none" ||
-            event.name !== sdk.REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) return failed();
-        const result = await request(sdk.buildRealtimeVoiceAgentConsultChatMessage(event.args));
-        if (!signal.aborted) await session.submitToolResult(event.callId, result);
+    await activate(selected, info, { signal, assertCurrent });
+    assertCurrent();
+    const register = registerSelection ?? sdk.registerRealtimeVoiceSelection;
+    if (register) selection = register({
+      agentId, sessionKey, voiceSessionId, assertCurrent, read: () => info,
+      async changeVoice(voice: string, context: Current & { signal: AbortSignal }) {
+        const resolved = await untilAborted(AbortSignal.any([signal, context.signal]), () => resolve(voice));
+        const next = describe(resolved);
+        if (next.provider !== info.provider || next.model !== info.model || next.voice !== voice) {
+          throw new Error("Provider did not resolve the requested voice for this model");
+        }
+        await activate(resolved, next, context);
       },
     });
-    if (signal.aborted) close();
-    if (forced && sink && !session.bridge.sendUserMessage) throw new Error("Provider cannot speak agent results");
-    await untilAborted(AbortSignal.any([signal, AbortSignal.timeout(20000)]),
-      () => Promise.all([session.connect(), ready.promise]));
   } catch (error) {
     if (!signal.aborted) { signal.removeEventListener("abort", close); close(); }
     throw error;
   }
-  let timestamp = 0;
   return {
-    status: [behavior.liveVoiceMode, provider.id, providerConfig.model, providerConfig.speakerVoice].filter(Boolean).join(" · "),
+    get status() { return [behavior.liveVoiceMode, provider.id, info.model, info.voice].filter(Boolean).join(" · "); },
     frame(data: Int16Array) {
       if (signal.aborted) return;
       const pcm = sdk.resamplePcm(Buffer.from(data.buffer, data.byteOffset, data.byteLength), 48000, 24000);
       if (harness.recordInputAudio(pcm)) {
         timestamp += 10;
-        session.setMediaTimestamp(timestamp);
-        session.sendAudio(pcm);
+        current.setMediaTimestamp(timestamp);
+        current.sendAudio(pcm);
       }
     },
   };
