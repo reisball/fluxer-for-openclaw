@@ -275,6 +275,14 @@
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
+                  "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                  "realtime": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "speakerVoice": { "type": "string", "pattern": "\\S" }
+                    }
+                  },
                   "stopShareWhenAlone": { "type": "boolean" },
                   "leaveWhenAlone": { "type": "boolean" },
                   "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -1070,6 +1078,14 @@
                       "type": "object",
                       "additionalProperties": false,
                       "properties": {
+                        "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                        "realtime": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "speakerVoice": { "type": "string", "pattern": "\\S" }
+                          }
+                        },
                         "stopShareWhenAlone": { "type": "boolean" },
                         "leaveWhenAlone": { "type": "boolean" },
                         "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -1274,6 +1290,14 @@
                               "type": "object",
                               "additionalProperties": false,
                               "properties": {
+                                "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                                "realtime": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "speakerVoice": { "type": "string", "pattern": "\\S" }
+                                  }
+                                },
                                 "stopShareWhenAlone": { "type": "boolean" },
                                 "leaveWhenAlone": { "type": "boolean" },
                                 "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -1568,6 +1592,14 @@
                             "type": "object",
                             "additionalProperties": false,
                             "properties": {
+                              "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                              "realtime": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                  "speakerVoice": { "type": "string", "pattern": "\\S" }
+                                }
+                              },
                               "stopShareWhenAlone": { "type": "boolean" },
                               "leaveWhenAlone": { "type": "boolean" },
                               "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -1772,6 +1804,14 @@
                                     "type": "object",
                                     "additionalProperties": false,
                                     "properties": {
+                                      "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                                      "realtime": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "speakerVoice": { "type": "string", "pattern": "\\S" }
+                                        }
+                                      },
                                       "stopShareWhenAlone": { "type": "boolean" },
                                       "leaveWhenAlone": { "type": "boolean" },
                                       "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -1974,6 +2014,14 @@
                                     "type": "object",
                                     "additionalProperties": false,
                                     "properties": {
+                                      "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                                      "realtime": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "speakerVoice": { "type": "string", "pattern": "\\S" }
+                                        }
+                                      },
                                       "stopShareWhenAlone": { "type": "boolean" },
                                       "leaveWhenAlone": { "type": "boolean" },
                                       "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -2176,6 +2224,14 @@
                                     "type": "object",
                                     "additionalProperties": false,
                                     "properties": {
+                                      "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                                      "realtime": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "speakerVoice": { "type": "string", "pattern": "\\S" }
+                                        }
+                                      },
                                       "stopShareWhenAlone": { "type": "boolean" },
                                       "leaveWhenAlone": { "type": "boolean" },
                                       "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -2384,6 +2440,14 @@
                                   "type": "object",
                                   "additionalProperties": false,
                                   "properties": {
+                                    "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                                    "realtime": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "speakerVoice": { "type": "string", "pattern": "\\S" }
+                                      }
+                                    },
                                     "stopShareWhenAlone": { "type": "boolean" },
                                     "leaveWhenAlone": { "type": "boolean" },
                                     "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -2591,6 +2655,14 @@
                                   "type": "object",
                                   "additionalProperties": false,
                                   "properties": {
+                                    "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                                    "realtime": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "speakerVoice": { "type": "string", "pattern": "\\S" }
+                                      }
+                                    },
                                     "stopShareWhenAlone": { "type": "boolean" },
                                     "leaveWhenAlone": { "type": "boolean" },
                                     "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -2675,6 +2747,8 @@
         "behavior.voiceNote.transcriptStyle": { "label": "Voice note transcript style", "help": "Use quote (default), embed or text for visible voice note transcripts. Does not enable transcript posting." },
         "behavior.voiceNote.transcriptReply": { "label": "Post voice transcripts as replies", "help": "When voice transcripts are enabled, link each transcript post to the original voice message without notifying its author (off by default)." },
         "behavior.voiceNote.includeFinalText": { "label": "Post final spoken reply text separately", "help": "After an automatic final voice reply, post the final response text as a standalone message (off by default)." },
+        "behavior.voiceCall.mode": { "label": "Live conversation mode", "help": "Use stt-tts (default), agent-proxy or bidi for voice calls. Does not enable microphone access." },
+        "behavior.voiceCall.realtime.speakerVoice": { "label": "Realtime speaker voice", "help": "Override the realtime provider's voice for calls only. Does not change voice notes." },
         "behavior.voiceCall.input.showTranscript": { "label": "Show live speech transcripts", "help": "Post live microphone transcripts in the call's chat (off by default)." },
         "behavior.voiceCall.input.transcriptStyle": { "label": "Live microphone transcript style", "help": "Use quote (default), embed or text for visible live microphone transcripts. Does not enable transcript posting." },
         "behavior.voiceCall.input.endSilenceMs": { "label": "End of live speech (ms)", "help": "Wait for this much silence before processing speech (default 1500 ms)." },

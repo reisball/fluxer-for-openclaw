@@ -351,6 +351,72 @@ Automatic chat replies follow the room’s reply mode and target the first
 published transcript part. Without a visible transcript they have no reply
 reference. Neither the transcript nor the answer links to the opt-in command.
 
+### Realtime voice (experimental)
+
+The default `behavior.voiceCall.mode` is `stt-tts`: segmented microphone clips and
+synthesized replies as described below. Voice notes are always independent.
+To stream continuous audio, complete the single-speaker setup above and configure
+[OpenClaw Talk](https://docs.openclaw.ai/nodes/talk) on the Gateway. Select
+`talk.realtime.provider` explicitly. Keep credentials, model and default
+`speakerVoice` in `talk.realtime.providers.<id>`. Use a provider with a server
+bridge supporting 24 kHz mono PCM16, final transcripts and the chosen mode.
+An API account or additional charges may be required.
+
+For example, merge this room override into the Fluxer channel configuration.
+The mode and optional speaker voice inherit independently.
+
+```json
+{
+  "accounts": {
+    "lab": {
+      "communities": {
+        "222": {
+          "channels": {
+            "333": {
+              "behavior": {
+                "voiceCall": {
+                  "mode": "agent-proxy",
+                  "realtime": {
+                    "speakerVoice": "cedar"
+                  },
+                  "input": {
+                    "showTranscript": true
+                  },
+                  "output": {
+                    "mode": "textAndCall",
+                    "interruption": "cancel"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+- `agent-proxy`: OpenClaw processes final user transcripts in the bound agent's
+  account-scoped room conversation. The realtime provider speaks the answer.
+- `bidi`: the provider converses directly and can consult the same agent using
+  the SDK's consult tool. Direct conversation history lasts for this connection.
+  Providers with their own delegation use the SDK runner instead. OpenClaw
+  controls tool access. Microphone permission does not grant owner privileges.
+- Use the existing join and consent commands above. The configured speaker can
+  send `@Bot /voice status` in that room. Only after opting in, audio including
+  background sounds from that microphone can reach the provider. Everyone in
+  the call can hear playback. Disconnecting or revoking consent closes the
+  session; already submitted work cannot be undone. Retry with a fresh
+  `@Bot /listen` after correcting a provider, binding or SDK error.
+- Realtime defaults to `call`. Choose `textAndCall` or `text` for standalone
+  chat posts (provider-generated answers need final assistant transcripts).
+  Visible user transcripts are optional. `voiceNote` output requires `stt-tts`.
+  Provider turn detection replaces batch silence timers. Realtime `pause`
+  and `cancel` request interruption and clear queued audio on provider
+  barge-in, not resumable batch playback. `ignore` requests no interruption.
+  Support depends on the provider. No silent fallback to another mode.
+
 ### Replies to live speech
 
 > **Experimental:** The bot can answer live speech aloud in the call. Everyone in the call can hear it.

@@ -3,7 +3,8 @@ import { wrapPcmInWav } from "./voice-normalization.ts";
 
 export type Clip = { bytes: Buffer; startedAt: number; durationMs: number };
 type Sink = (clip: Clip) => void;
-type CaptureOptions = {
+export type CaptureOptions = {
+  realtimeFrame?: (data: Int16Array) => void;
   endSilenceMs?: number;
   finishing?: (waiting: boolean) => void;
   deferSubscription?: (subscribe: () => void) => void;
@@ -109,12 +110,13 @@ export function microphone(room: Room, rtc: RTC): Listen {
           const { value, done } = await reader.read();
           if (done || signal.aborted) break;
           if (value.sampleRate !== rate || value.channels !== 1) throw new Error("Unexpected PCM format");
-          turns.frame(value.data);
+          if (options?.realtimeFrame) options.realtimeFrame(value.data);
+          else turns.frame(value.data);
         }
       } catch { /* fail closed below */ }
       if (!signal.aborted) failed();
     };
-    const speakers = (list: import("@livekit/rtc-node").Participant[]) => { if (ready) turns.speaking(list.includes(person)); };
+    const speakers = (list: import("@livekit/rtc-node").Participant[]) => { if (ready && !options?.realtimeFrame) turns.speaking(list.includes(person)); };
     const gone = (p: RemoteParticipant) => { if (p === person) failed(); };
     const lost = (pub: RemoteTrackPublication) => { if (mic && pub === mic) failed(); };
     const unsubscribed = (_track: unknown, pub: RemoteTrackPublication) => lost(pub);

@@ -1,3 +1,4 @@
+import { streaming } from "./live-stream.ts";
 import { playback } from "./live-playback.ts";
 import { microphone } from "./live-voice.ts";
 import { createRequire } from "node:module";
@@ -99,7 +100,7 @@ export function browserBridge(port: number, sessionKey: string): Bridge {
       return openCapture(url, callGatewayTool,
         address => new Viewer(address, { maxPayload: 2100000 }), signal, check, fail, sessionKey);
     },
-    async media(fail) {
+    async media(fail, check) {
       const rtc = await import("@livekit/rtc-node");
       const { default: sharp } = await import("sharp");
       const room = new rtc.Room();
@@ -114,6 +115,7 @@ export function browserBridge(port: number, sessionKey: string): Bridge {
       return {
         listen: microphone(room, rtc),
         play: playback(room, rtc, fail),
+        stream: streaming(room, rtc, fail, check),
         connect: (url, token) => room.connect(url, token, { autoSubscribe: false, dynacast: false }),
         watchParticipants(update) {
           const snapshot = () => update(room.remoteParticipants.keys());

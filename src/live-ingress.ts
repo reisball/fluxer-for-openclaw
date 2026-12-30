@@ -4,7 +4,9 @@ import type { Play } from "./live-playback.ts";
 import { behaviorOverrides } from "./behavior.ts";
 import { randomBytes } from "node:crypto";
 import type { FluxerMessage, Transport } from "./transport.ts";
-import type { Listen } from "./live-voice.ts";
+import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
+import type { RealtimeStart } from "./live-realtime.ts";
+import type { CaptureOptions, Listen } from "./live-voice.ts";
 import { callSettings } from "./share-call.ts";
 import { acceptsCommunitySender, isId, type Account } from "./channel.ts";
 
@@ -17,18 +19,20 @@ export type LiveInput = {
   discard?(): void;
   take(): Buffer | undefined;
 };
-type Call = { signal: AbortSignal; listen: Listen; play?: Play };
+type Call = { signal: AbortSignal; listen: Listen; stream?: import("./live-stream.ts").Stream; play?: Play };
 
 // Only consume original MESSAGE_CREATE events. A model/tool invocation cannot
 // manufacture the speaker's opt-in. The bot must already be in this room.
 export function liveIngress(transport: Transport, account: Account, current: () => Account | undefined,
-  getCall: () => Call | undefined, enqueue: (msg: FluxerMessage) => void, warn: () => void) {
+  getCall: () => Call | undefined, enqueue: (msg: FluxerMessage) => void, warn: () => void,
+  realtime?: RealtimeStart) {
   const settings = callSettings(account, account.voiceCall?.agentId);
   if (!settings?.liveSpeakerId) return;
   const { guildId, channelId, liveSpeakerId: userId } = settings;
   const bot = transport.botId;
   let listening: AbortController | undefined;
   let latest = 0n;
+  let status: string | undefined;
   const allowed = () => {
     const active = current();
     if (!active || active.token !== account.token || active.origin !== account.origin) return false;
@@ -56,9 +60,20 @@ export function liveIngress(transport: Transport, account: Account, current: () 
     if (msg.scope === "direct" || msg.guildId !== guildId || msg.channelId !== channelId ||
         msg.senderId !== userId || msg.senderIsBot || userId === bot || !msg.mentionedIds.includes(bot) ||
         !isId(msg.id)) return false;
-    const match = /^<@!?([0-9]+)>\s+\/(listen|unlisten)$/.exec(msg.text.trim());
+    const match = /^<@!?([0-9]+)>\s+\/(listen|unlisten|voice status)$/.exec(msg.text.trim());
     if (!match || match[1] !== bot) return false;
     if (BigInt(msg.id) <= latest) return true;
+    if (match[2] === "voice status") {
+      if (!allowed()) return true;
+      void (async () => {
+        const categoryId = (await categoryLookup())?.categoryId;
+        const mode = behaviorOverrides(current()?.behaviorConfig, {
+          guildId, channelId, metadata: { kind: "voice", categoryId },
+        }).liveVoiceMode ?? "stt-tts";
+        await announce(`🎙️ ${status ?? mode} · ${settings.agentId} · microphone: ${listening ? status ? "on" : "starting" : "off"}`);
+      })().catch(warn);
+      return true;
+    }
     latest = BigInt(msg.id);
     if (match[2] === "unlisten") {
       listening?.abort();
@@ -92,13 +107,14 @@ export function liveIngress(transport: Transport, account: Account, current: () 
       clearInterval(watch);
       pending.clear();
       listening = undefined;
+      status = undefined;
     }, { once: true });
     const start = async () => {
       const lookup = categoryLookup();
       // Pin the participant synchronously; never transfer an opt-in to a
       // reconnection while resolving the category. Subscribe only once ready.
       let subscribe: (() => void) | undefined;
-      const options = {
+      const options: CaptureOptions = {
         endSilenceMs: undefined as number | undefined, finishing: turns.finishing,
         deferSubscription: (activate: () => void) => { subscribe = activate; },
       };
@@ -145,9 +161,41 @@ export function liveIngress(transport: Transport, account: Account, current: () 
       }, fail, options);
       const categoryId = lookup ? (await lookup)?.categoryId : undefined;
       if (signal.aborted || !check()) return;
-      options.endSilenceMs = behaviorOverrides(current()?.behaviorConfig, {
+      const behavior = behaviorOverrides(current()?.behaviorConfig, {
         guildId, channelId, metadata: { kind: "voice", categoryId },
-      }).liveVoiceEndSilenceMs;
+      });
+      const mode = behavior.liveVoiceMode ?? "stt-tts";
+      if (mode === "stt-tts") {
+        options.endSilenceMs = behavior.liveVoiceEndSilenceMs;
+        status = mode;
+      } else {
+        let messages = Promise.resolve();
+        const post = (text: string, transcript: boolean) => {
+          messages = messages.then(async () => {
+            const style = behavior.liveTranscriptStyle ?? "quote";
+            const quote = transcript && style === "quote";
+            for (const chunk of chunkFluxerMarkdown(text, quote ? 600 : 1900)) {
+              if (signal.aborted || !check()) return;
+              const body = transcript ? "🎙️ " + userId + ": " + chunk : chunk;
+              await transport.send(channelId, quote ? "> " + body.replaceAll("\n", "\n> ") : body, undefined,
+                { signal, singleAttempt: true, transcriptEmbed: transcript && style === "embed" });
+            }
+          }).catch(warn);
+        };
+        try {
+          if (!realtime) throw new Error("Missing voice runtime");
+          const session = await realtime({ behavior, guildId, channelId, userId, agentId: settings.agentId,
+            signal, account, failed: fail, stream: call.stream, post });
+          if (signal.aborted || !check()) return;
+          options.realtimeFrame = session.frame;
+          status = session.status;
+        } catch {
+          if (signal.aborted) return;
+          controller.abort();
+          void announce("Realtime unavailable. Check talk.realtime.provider, credentials, audio output, SDK and agent binding.", msg.id).catch(warn);
+          return;
+        }
+      }
       subscribe?.();
       void announce(`🎙️ Live microphone enabled in <#${channelId}>.`, msg.id, signal, categoryId).catch(warn);
     };

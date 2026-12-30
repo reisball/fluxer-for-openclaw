@@ -5,6 +5,7 @@ import { callSettings } from "./share-call.ts";
 import { createCommunityGreetings } from "./community-greetings.ts";
 import type { CommunityJoin } from "./transport.ts";
 import { waitingSupport, type ProgressEvents } from "./waiting-progress.ts";
+import { realtimeStart } from "./live-realtime.ts";
 import { liveIngress } from "./live-ingress.ts";
 import { registerBrowserShare, type ActiveShare } from "./share-tool.ts";
 import { createReactionEngine, type ReactionEngine } from "./reaction-engine.ts";
@@ -73,6 +74,7 @@ function parseMessageMutation({ action, params, toolContext }: ChannelMessageAct
 
 type CommunityTurn = Parameters<NonNullable<FluxerCommandIngress["onAdmittedCommunityDispatch"]>>[0];
 let runtimeVersion = "";
+let voiceAgent: ((input: any, env: any) => Promise<any>) | undefined;
 let progressEvents: ProgressEvents | undefined;
 let ingressState: (() => IngressState) | undefined;
 let greetingCompletion: Parameters<typeof createCommunityGreetings>[0]["complete"];
@@ -624,7 +626,10 @@ export const plugin = {
           const cfg = getRuntimeConfigSnapshot() ?? ctx.cfg;
           if (!state.ready || cfg.tools?.media?.audio?.enabled === false) return;
           return resolveChannelAccount(cfg, accountId);
-        }, () => state.share?.call, enqueue, () => log("warn", "live_voice_notice_failed"));
+        }, () => state.share?.call, enqueue, () => log("warn", "live_voice_notice_failed"), realtimeStart({
+          config: () => getRuntimeConfigSnapshot() ?? ctx.cfg,
+          run: input => voiceAgent!(input, ctx.runtime),
+        }));
         if (interactive) {
           if (sdk.runtimeContexts?.register) {
             const { registerChannelRuntimeContext } = await import("openclaw/plugin-sdk/channel-runtime-context");
@@ -1089,6 +1094,7 @@ export default defineChannelPluginEntry({
   id: channel, name: displayName, description: "Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.", plugin,
   setRuntime(runtime) {
     runtimeVersion = runtime?.version ?? "";
+    voiceAgent = (input, env) => runtime.agent.runCommandFromIngress(input, env);
     progressEvents = runtime?.events;
     ingressState = () => runtime.state;
     greetingCompletion = request => runtime.llm.complete(request);

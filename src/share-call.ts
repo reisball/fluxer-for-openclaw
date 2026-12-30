@@ -1,4 +1,5 @@
 import { acceptsChannel, acceptsCommunity, configurationError, isId, type Account } from "./channel.ts";
+import type { Stream } from "./live-stream.ts";
 import type { Listen } from "./live-voice.ts";
 import { watchAudience, type IsHuman } from "./share-audience.ts";
 import type { VoiceBehavior } from "./behavior.ts";
@@ -37,6 +38,7 @@ export type Capture = { targetId: string; take(): Buffer | undefined; close(): v
 export type Video = { frame(jpeg: Buffer | undefined, check: Check): Promise<void>; close(): Promise<void> };
 export type Media = {
   listen?: Listen;
+  stream?: Stream;
   play?: import("./live-playback.ts").Play;
   connect(url: string, token: string): Promise<void>;
   watchParticipants(update: (ids: Iterable<string>) => void): () => void;
@@ -44,7 +46,7 @@ export type Media = {
   disconnect(): Promise<void>;
 };
 export type Bridge = {
-  media(fail: () => void): Promise<Media>;
+  media(fail: () => void, check?: Check): Promise<Media>;
   capture(signal: AbortSignal, check: Check, fail: () => void): Promise<Capture>;
 };
 
@@ -69,6 +71,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
   let media: Media | undefined, video: Video | undefined, capture: Capture | undefined;
   let stream: AbortController | undefined;
   let speech: AbortController | undefined;
+  let realtime: AbortSignal | undefined;
   let muted = true, switchingMute = false;
   let disconnected = false, joinSent = false, busy = false;
   let closing: Promise<boolean> | undefined;
@@ -170,7 +173,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     } });
   }
   async function join(guard: Check) {
-    const room = await bridge.media(fail);
+    const room = await bridge.media(fail, check);
     if (signal.aborted) { await room.disconnect(); return signal.throwIfAborted(); }
     media = room;
     const grant = await exchange("join", () => { guard(); send(false); });
@@ -274,11 +277,59 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       switchingMute = false;
     }
   }
+  // A persistent stream owns audio, not the gateway mutation slot. Screen
+  // sharing can change between mute requests, including during a reply.
+  async function streamMute(value: boolean) {
+    busy = true;
+    audience.pause();
+    try { await setMuted(value); }
+    finally {
+      busy = false;
+      if (!signal.aborted) audience.settled(phase === "sharing");
+    }
+  }
+  async function releaseStream() {
+    // If a video mutation is in flight, run() remutes when it settles.
+    if (busy || !realtime?.aborted) return;
+    realtime = undefined;
+    if (!signal.aborted && !muted) await streamMute(true);
+  }
+  const openStream: Stream = async (consent, failed) => {
+    check();
+    consent.throwIfAborted();
+    const open = media?.stream;
+    if (!open || busy || realtime || closing || (phase !== "joined" && phase !== "sharing")) {
+      throw new Error("Live stream unavailable");
+    }
+    const stop = new AbortController();
+    const active = AbortSignal.any([signal, consent, stop.signal]);
+    realtime = active;
+    try {
+      await streamMute(false);
+      check();
+      active.throwIfAborted();
+      const output = await untilAborted(AbortSignal.any([active, AbortSignal.timeout(deadline)]),
+        () => open(active, () => {
+          if (active.aborted) return;
+          stop.abort();
+          failed();
+        }));
+      check();
+      active.throwIfAborted();
+      active.addEventListener("abort", () => { void releaseStream().catch(fail); }, { once: true });
+      return output;
+    } catch (error) {
+      stop.abort();
+      await releaseStream();
+      throw error;
+    }
+  };
   const call = {
+    stream: config.liveSpeakerId && config.liveSpeakerId !== bot ? openStream : undefined,
     async play(pcm: Buffer, consent: AbortSignal, policy?: import("./live-floor.ts").PlaybackPolicy) {
       check();
       consent.throwIfAborted();
-      if (!media?.play || busy || closing || (phase !== "joined" && phase !== "sharing")) {
+      if (!media?.play || busy || realtime || closing || (phase !== "joined" && phase !== "sharing")) {
         throw new Error("Live playback unavailable");
       }
       busy = true;
@@ -354,6 +405,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
         throw new Error(confirmed ? "Voice action failed" : "Voice action failed; cleanup unconfirmed");
       } finally {
         busy = false;
+        if (realtime?.aborted) await releaseStream();
         if (!signal.aborted) audience.settled(this.status().phase === "sharing");
       }
     },
