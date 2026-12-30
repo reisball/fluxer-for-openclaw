@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
+import { tagFailure } from "../src/failure.ts";
 import { meetingChat, meetingOptions } from "../src/meeting-chat.ts";
 import { messageTextLimit, type Transport } from "../src/transport.ts";
 
@@ -118,4 +119,51 @@ test("a warning transport failure is never reported recursively", async () => {
   c.warning("archive");
   await c.finish();
   assert.equal(tries, 2);
+});
+
+test("failed posts do not replay deferred warnings; a successful post releases them", async () => {
+  for (const reason of ["forbidden", "rate_limited", "timeout"] as const) {
+    const attempts: string[] = [];
+    let posts = 0, offline = true;
+    const c = chat(async (_, text) => {
+      if (text.startsWith("⚠️")) attempts.push(text);
+      else posts++;
+      if (offline) throw tagFailure(new Error("offline"), reason);
+      return "1";
+    });
+    c.warning("archive");
+    await tick();
+    for (let i = 0; i < 32; i++) c.posted("101", "Kai", i, "line " + i);
+    await tick();
+    assert.equal(posts, 32);
+    assert.equal(attempts.length, 2, reason);
+    assert.match(attempts[0], /save a transcript segment/);
+    assert.match(attempts[1], /Fluxer|Live chat/);
+    offline = false;
+    c.posted("101", "Kai", 33, "back online");
+    await tick();
+    assert.deepEqual(attempts.slice(2), attempts.slice(0, 2));
+    await c.finish();
+    assert.equal(attempts.length, 4);
+  }
+});
+
+test("chat backlog pressure and changing delivery errors do not release previous notices", async () => {
+  const attempts: string[] = [];
+  let posts = 0;
+  const c = chat(async (_, text) => {
+    if (text.startsWith("⚠️")) attempts.push(text);
+    else posts++;
+    throw tagFailure(new Error("offline"), posts % 2 ? "timeout" : "rate_limited");
+  });
+  c.warning("scope");
+  await tick();
+  for (let i = 0; i < 140; i++) c.posted("101", "Kai", i, "line");
+  await tick();
+  assert.equal(posts, 128);
+  assert.equal(attempts.length, 4); // policy, overflow and two transport causes
+  assert.equal(new Set(attempts).size, 4);
+  c.cancel();
+  await c.finish();
+  assert.equal(attempts.length, 4);
 });

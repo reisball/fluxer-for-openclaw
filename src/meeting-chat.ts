@@ -39,9 +39,10 @@ export function meetingChat(options: Options, transport: Transport, room: string
     deferred.clear();
   }
 
-  function warning(issue: MeetingIssue) {
-    if (!options.warnings || signal.aborted) return;
-    retryWarnings();
+  // A chat failure is not evidence that delivery recovered. Queue a new
+  // cause, but leave any failed notices (including this cause) deferred.
+  function queueWarning(issue: MeetingIssue) {
+    if (!options.warnings || signal.aborted || deferred.has(issue)) return;
     notices.add(issue);
     pump();
   }
@@ -64,7 +65,7 @@ export function meetingChat(options: Options, transport: Transport, room: string
         warn("fluxer_meeting_chat_failed reason=" + failureReason(error) + (issue ? " notice=" + issue : ""));
         // Never generate an error notice about a failed error notice.
         if (issue) deferred.add(issue);
-        else warning(chatFailure(error));
+        else queueWarning(chatFailure(error));
       } finally {
         if (issue) notices.delete(issue);
       }
@@ -75,7 +76,7 @@ export function meetingChat(options: Options, transport: Transport, room: string
     if (signal.aborted) return;
     if (pending.length >= 128) {
       warn("fluxer_meeting_chat_overflow");
-      warning("chat-full");
+      queueWarning("chat-full");
       return;
     }
     pending.push(text);
@@ -132,7 +133,13 @@ export function meetingChat(options: Options, transport: Transport, room: string
       }
       if (part !== prefix) enqueue(part);
     },
-    warning, cancel,
+    warning(issue: MeetingIssue) {
+      // Only independent meeting events reach this entry point. They can
+      // also trigger a retry in rooms with no regular transcript posts.
+      retryWarnings();
+      queueWarning(issue);
+    },
+    cancel,
     async finish(accountReady: () => boolean = () => true) {
       const deadline = AbortSignal.timeout(4000);
       try {

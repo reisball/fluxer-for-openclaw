@@ -363,9 +363,10 @@ agreed to transcription **and** sharing the text in chat:
   identifies it. Track endings, silence and empty results without a failure
   signal stay diagnostic only. Raw provider messages are never posted.
 - There is no meeting-wide warning limit. Identical pending notices share
-  one post. Failed warnings can retry on another warning, a successful
-  regular post or at normal stop, even without live text. They do not retry
-  continuously. If delivery fails, check `fluxer_meeting_chat_failed` for
+  one post. Failed warnings can retry on an independent meeting warning,
+  a successful regular post or at normal stop, even without live text.
+  Further rejected posts or a full chat queue do not trigger retries.
+  If delivery fails, check `fluxer_meeting_chat_failed` for
   the notice and safe reason. Neither chat nor a process that has stopped
   can guarantee delivery. A chat failure does not roll back archived text.
 - `onJoin` (default false) reminds the room when a verified human arrives during
