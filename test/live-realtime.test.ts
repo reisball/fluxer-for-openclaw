@@ -154,13 +154,13 @@ test("a silent turn, yield or temporary agent error does not disconnect the spea
   }
 });
 
-for (const [mode, toolPolicy] of [
+for (const [mode, brain] of [
   ["agent-proxy", undefined], ["bidi", undefined], ["bidi", "none"], ["agent-proxy", "none"],
-] as const) test("gateway relay: native delegation in " + mode + " / " + (toolPolicy ?? "default"), async t => {
+] as const) test("gateway relay: native delegation in " + mode + " / " + (brain ?? "default"), async t => {
   const sdk = await import("openclaw/plugin-sdk/realtime-voice" as string).catch(() => undefined);
   const capabilities = { handlesAgentConsult: true };
   const expected = sdk?.resolveRealtimeVoiceSessionPolicy?.({
-    cfg: {}, capabilities, configuredToolPolicy: toolPolicy, agentId: "demo", isAgentProxy: mode === "agent-proxy", requireWakeName: false,
+    cfg: {}, capabilities, configuredToolPolicy: brain === "none" ? "none" : undefined, agentId: "demo", isAgentProxy: mode === "agent-proxy", requireWakeName: false,
   });
   if (!expected?.handlesAgentConsult || !sdk.createRealtimeVoiceSessionHarness ||
       !sdk.resolveConfiguredRealtimeVoiceProviderAsync) return; // older hosts: batch or non-native providers only
@@ -169,7 +169,7 @@ for (const [mode, toolPolicy] of [
   const model = "gpt-live-1.1-codex";
   const config = { agents: { list: [{ id: "demo" }] }, bindings: [
     { agentId: "demo", match: { channel, accountId: "demo" } },
-  ], talk: { realtime: { provider: "fixture", model, toolPolicy } } };
+  ], talk: { realtime: { provider: "fixture", model, brain } } };
   let bridge: any;
   let runs = 0;
   const posts: string[] = [];
@@ -200,12 +200,29 @@ for (const [mode, toolPolicy] of [
   assert.doesNotMatch(bridge.instructions, /openclaw_agent_consult/);
   assert.deepEqual(bridge.tools, []);
   bridge.onTranscript("user", "hello", true);
+  await new Promise(resolve => setTimeout(resolve, 180)); // past the forced talkback debounce
+  assert.equal(runs, 0);
   const answer = await bridge.runAgentConsult({ prompt: "delegated" });
-  if (toolPolicy === "none") assert.match(answer.text, /disabled/);
+  if (brain === "none") assert.match(answer.text, /disabled/);
   else assert.deepEqual(answer, { text: "result" });
   bridge.onTranscript("assistant", "spoken", true);
   assert.deepEqual(posts, ["spoken"]);
   ctrl.abort();
   await assert.rejects(bridge.runAgentConsult({ prompt: "late" }));
-  assert.equal(runs, toolPolicy === "none" ? 0 : 1);
+  assert.equal(runs, brain === "none" ? 0 : 1);
+});
+
+test("brain none prevents forced agent routing before opening audio", async () => {
+  const sdk = await import("openclaw/plugin-sdk/realtime-voice" as string).catch(() => undefined);
+  if (!sdk?.createRealtimeVoiceSessionHarness || !sdk.resolveRealtimeVoiceSessionPolicy ||
+      !sdk.resolveConfiguredRealtimeVoiceProviderAsync) return;
+  const start = realtimeStart({
+    config: () => ({ agents: { list: [{ id: "demo" }] }, bindings: [
+      { agentId: "demo", match: { channel, accountId: "demo" } },
+    ], talk: { realtime: { provider: "fixture", brain: "none" } } } as any),
+    run: assert.fail,
+  }, [{ id: "fixture", isConfiguredAsync: async () => true, createBridge: assert.fail }]);
+  await assert.rejects(start({ account, channelId: "22", guildId: "11", userId: "33", agentId: "demo",
+    signal: new AbortController().signal, behavior: { liveVoiceMode: "agent-proxy" },
+    failed: assert.fail, post: assert.fail, stream: assert.fail }), /requires agent delegation/);
 });

@@ -412,7 +412,9 @@ The mode and optional speaker voice inherit independently.
 - **GPT-Live exception for both modes:** the provider controls timing,
   interruption and when to consult the agent. Even in `agent-proxy` not every
   transcript is forwarded. The SDK still applies the selected mode's tool
-  policy. With `talk.realtime.toolPolicy: "none"`, native delegation is disabled.
+  policy. With `talk.realtime.brain: "none"`, native delegation is disabled.
+  This setting also disables agent tools for ordinary `bidi` providers and
+  prevents starting an `agent-proxy` session that requires forced delegation.
   Microphone permission does not grant owner privileges.
 - Use the existing join and consent commands above. The configured speaker can
   send `@Bot /voice status` in that room. Only after opting in, audio including

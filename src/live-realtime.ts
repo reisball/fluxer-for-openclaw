@@ -7,7 +7,7 @@ import { acceptsAgentBinding, accountConversationSessionKey, type Account } from
 type Config = Parameters<typeof accountConversationSessionKey>[0];
 type ProviderSettings = {
   provider?: string; providers?: Record<string, Record<string, unknown>>;
-  instructions?: string; model?: string; speakerVoice?: string; toolPolicy?: string;
+  instructions?: string; model?: string; speakerVoice?: string; brain?: string;
 };
 type Host = {
   config(): Config;
@@ -87,9 +87,11 @@ export async function openRealtime(input: Start, cfg: Config, consult: Consult, 
   });
   const { provider, providerConfig, capabilities } = selected;
   const policy = sdk.resolveRealtimeVoiceSessionPolicy({
-    cfg, agentId, capabilities, isAgentProxy, requireWakeName: false, configuredToolPolicy: settings.toolPolicy,
+    cfg, agentId, capabilities, isAgentProxy, requireWakeName: false,
+    configuredToolPolicy: settings.brain === "none" ? "none" : undefined,
   });
   const forced = isAgentProxy && !policy.handlesAgentConsult;
+  if (forced && policy.toolPolicy === "none") throw new Error("Agent proxy requires agent delegation");
   signal.throwIfAborted();
   const sink = output === "text" ? undefined : await input.stream?.(signal, failed);
   signal.throwIfAborted();
