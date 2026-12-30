@@ -167,7 +167,7 @@ Cancelling the request while the initial page loads also keeps that call
 connected. You can retry the share without rejoining. If sharing itself joined the
 room, losing the stream ends that call. The bot still leaves on connection
 or authorization loss, an unconfirmed video cleanup or voice-state change,
-or the 30-minute call limit. It does not rejoin automatically.
+or when a configured call deadline expires. It does not rejoin automatically.
 If it cannot confirm departure, check the voice channel.
 
 **Account setup.** Calls, screen sharing and conversational microphone input are **three
@@ -205,6 +205,19 @@ account, replacing the example values:
   }
 }
 ```
+
+**Call duration.** By default the plugin no longer ends calls after 30 minutes.
+To set a limit, add `"maxDurationMinutes": 90` under the account’s `voiceCall`
+(next to `mediaOrigin`). Use 1–35,791 whole minutes (the range of a Node.js
+timer) or omit it for no call timer. Set it to 30 to keep the previous limit.
+Time starts when the bot joins. Starting or stopping video, microphone input
+or a meeting on that call does not reset the clock. At the deadline the bot
+leaves, ending all media and any attached meeting. To avoid losing unfinished
+speech, stop transcription before the deadline.
+
+Provider sessions and browser streams have separate lifetimes. The screen
+capture request still has a 31-minute timeout. Losing the stream during a
+call started with `/join` stops video only; a standalone `/share` leaves.
 
 **Picture settings.** Set these per account under `voiceCall.screenShare`:
 
@@ -261,7 +274,7 @@ Set `behavior.voiceCall` on a bot or use the existing [behavior precedence](beha
 Each field inherits independently from shared defaults through bot, community,
 voice channel type, category and channel. The **configured voice destination** at join
 time matters, not the chat that issued the command. These options do not
-enable sharing, grant access or change the 30-minute call limit.
+enable sharing, grant access or change the optional call deadline.
 
 - `stopShareWhenAlone` (default `true`): stop the video like `/unshare`.
 - `leaveWhenAlone` (default `false`): leave even without video. Leaving also
@@ -390,8 +403,9 @@ lost tracks or provider errors can leave gaps (`fluxer_meeting_transcription_gap
 One failed membership check is retried once. After a second failure or
 microphone loss, a participant may need to reconnect before being included.
 Parallel results are appended in clip submission order; use timestamps to
-interpret overlapping speakers. The usual 30-minute call limit and
-empty-room departure settings still apply.
+interpret overlapping speakers. Empty-room departure rules and any account
+`voiceCall.maxDurationMinutes` apply whether the meeting starts its own
+call or uses the remaining time on an existing call.
 Connection loss ends the capture. Check Meetings before restarting.
 
 **Optional automatic start when occupied.** Only configure this for a dedicated

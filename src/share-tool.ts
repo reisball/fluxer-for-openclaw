@@ -28,6 +28,7 @@ export type VoiceCallConfig = {
   communityId?: string;
   channelId?: string;
   mediaOrigin?: string;
+  maxDurationMinutes?: number;
   screenShare?: ScreenOptions & { enabled?: boolean };
   microphone?: { autoListenFrom?: string[]; enabled?: boolean; allowFrom?: string[] };
 };

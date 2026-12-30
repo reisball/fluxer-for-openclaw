@@ -819,3 +819,53 @@ test("size only the new managed tab, then load the requested page before startin
     assert.deepEqual(paths, expected);
   }
 });
+
+test("an active voice call has no default deadline at 30 minutes or later", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  const call = f.create();
+  await call.run("join", noop);
+  t.mock.timers.tick(2 * 60 * 60_000);
+  await setImmediate();
+  assert.equal(call.status().phase, "joined");
+  assert.equal(call.signal.aborted, false);
+  assert.deepEqual(f.events, ["join", "connect"]);
+  assert.equal(await call.leave(), true);
+});
+
+test("a bot's optional voice deadline includes time before screen sharing", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  const demo = voiceAccount();
+  const account = resolveChannelAccount({ channels: { [channel]: { accounts: { demo: {
+    ...demo, voiceCall: { ...demo.voiceCall, maxDurationMinutes: 45 },
+  } } } } }, "demo");
+  const config = callSettings(account, "demo")!;
+  const call = createCall(f.gateway as any, "99", config, f.lifetime.signal, f.bridge,
+    noop, noop, 500, {}, async () => true);
+  t.after(() => call.leave());
+  await call.run("join", noop);
+  t.mock.timers.tick(25 * 60_000);
+  await call.run("start", noop);
+  t.mock.timers.tick(20 * 60_000 - 1);
+  assert.equal(call.signal.aborted, false);
+  assert.equal(call.status().phase, "sharing");
+  t.mock.timers.tick(1);
+  assert.equal(call.signal.aborted, true);
+  assert.equal(await call.leave(), true);
+  assert.deepEqual(f.events.slice(-4), ["close", "unpublish", "leave", "disconnect"]);
+  assert.equal(f.gateway.listenerCount("dispatch"), 0);
+});
+
+test("call duration is optional and fits a positive whole-minute Node timer", { skip: !sdk }, async () => {
+  const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
+  const { readFile } = await import("node:fs/promises");
+  const manifest = JSON.parse(await readFile(new URL("../openclaw.plugin.json", import.meta.url), "utf8"));
+  const { schema } = manifest.channelConfigs[channel];
+  const accepts = (overrides: object) => validateJsonSchemaValue({
+    schema, value: { accounts: { demo: { ...voiceAccount(), voiceCall: { ...voiceCall, ...overrides } } } },
+  }).ok;
+  assert.ok(accepts({}));
+  for (const maxDurationMinutes of [1, 90, 35791]) assert.ok(accepts({ maxDurationMinutes }));
+  for (const maxDurationMinutes of [0, -1, 1.5, 35792, "30"]) assert.ok(!accepts({ maxDurationMinutes }));
+});

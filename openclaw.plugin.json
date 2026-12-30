@@ -820,6 +820,7 @@
                       }
                     },
                     "mediaOrigin": { "type": "string", "pattern": "^wss://[^/?#@]+$" },
+                    "maxDurationMinutes": { "type": "integer", "minimum": 1, "maximum": 35791 },
                     "screenShare": {
                       "type": "object",
                       "additionalProperties": false,
@@ -2781,6 +2782,7 @@
         "accounts.*.voiceCall.transcriptionNotices.warnings": { "label": "Warn about missing meeting text" },
         "accounts.*.voiceCall.transcriptionNotices.onJoin": { "label": "Remind the room when a person joins" },
         "accounts.*.voiceCall.enabled": { "label": "Enable voice calls", "help": "Enable one voice target for this account. This does not enable screen sharing or microphone input." },
+        "accounts.*.voiceCall.maxDurationMinutes": { "label": "Maximum voice call duration (minutes)", "help": "Leave this unset for no call timer. Counts from the original join, including meetings and screen sharing." },
         "accounts.*.voiceCall.screenShare.enabled": { "label": "Allow screen sharing" },
         "accounts.*.voiceCall.screenShare.resolution": { "label": "Shared video resolution" },
         "accounts.*.voiceCall.screenShare.quality": { "label": "Browser JPEG quality (30–90)" },
