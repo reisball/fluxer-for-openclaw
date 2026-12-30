@@ -51,28 +51,71 @@ test("revoked meeting policy cannot publish queued chat or warning text", async 
   assert.deepEqual(posts, []);
 });
 
-test("overflow reports one gap once the queue drains and never displaces a pending post", async () => {
+test("overflow reports the chat queue, not archive loss, without displacing a pending post", async () => {
   const sent: string[] = [];
   const c = chat(async (_, text) => { sent.push(text); return "1"; });
   for (let i = 0; i < 130; i++) c.posted("101", "Kai", 0, "line " + i);
   await c.finish();
   assert.equal(sent.filter(p => p.startsWith("**")).length, 128);
-  assert.deepEqual(sent.filter(p => p.startsWith("⚠️")), ["⚠️ Some transcript text may be missing."]);
+  assert.deepEqual(sent.filter(p => p.startsWith("⚠️")), ["⚠️ Live chat queue full. Some posts were skipped."]);
 });
 
-test("a failed warning can be retried on recovery without a retry loop or duplicate delivery", async () => {
+test("failed delivery is retried on recovery; subsequent errors still reach the room", async () => {
   let tries = 0;
   const c = chat(async (_, text) => {
     if (text.startsWith("⚠️") && ++tries === 1) throw new Error("rate limited");
     return "1";
   });
-  c.warning();
+  c.warning("archive");
   await tick();
   assert.equal(tries, 1);
   c.posted("101", "Kai", 0, "back online");
   await tick();
   assert.equal(tries, 2);
-  c.warning();
+  c.warning("archive");
+  await c.finish();
+  assert.equal(tries, 3);
+});
+
+test("distinct and recurring errors are visible without live text, including after a failed notice", async () => {
+  const posts: string[] = [];
+  let tries = 0;
+  const c = chat(async (_, text) => {
+    if (++tries === 1) throw new Error("private diagnostic");
+    posts.push(text);
+    return "1";
+  }, { showTranscript: false });
+  c.warning("scope");
+  await tick();
+  c.warning("no-model");
+  await tick();
+  c.warning("scope");
+  await c.finish();
+  assert.deepEqual(posts, [
+    "⚠️ Transcription blocked by OpenClaw policy.",
+    "⚠️ No transcription model available.",
+    "⚠️ Transcription blocked by OpenClaw policy.",
+  ]);
+});
+
+test("a notice-only meeting can retry at stop without waiting for any other post", async () => {
+  const posts: string[] = [];
+  let attempts = 0;
+  const c = chat(async (_, text) => {
+    if (++attempts === 1) throw new Error("private diagnostic");
+    posts.push(text);
+    return "1";
+  }, { showTranscript: false });
+  c.warning("archive");
+  await tick();
+  await c.finish();
+  assert.deepEqual(posts, ["⚠️ Could not save a transcript segment."]);
+});
+
+test("a warning transport failure is never reported recursively", async () => {
+  let tries = 0;
+  const c = chat(async () => { tries++; throw new Error("unavailable"); });
+  c.warning("archive");
   await c.finish();
   assert.equal(tries, 2);
 });

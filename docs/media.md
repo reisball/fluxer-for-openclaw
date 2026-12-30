@@ -353,11 +353,21 @@ agreed to transcription **and** sharing the text in chat:
 - `start`, `stop` and `warnings` default to true. The first is a required
   announcement **if enabled**. Disabling it permits capture without a message:
   arrange permanent disclosure and consent first. A failed start announcement
-  blocks capture. Stop and gap notices are best-effort. If capture is revoked,
-  the original connected bot can still post the fixed stop notice. At most
-  one gap warning is delivered per meeting. A failed warning can be retried
-  after chat recovers. Microphone track endings and empty recognition results
-  are diagnostic only. There is no automatic pin.
+  blocks capture and returns a safe reason to the operator. If capture is
+  revoked, the original connected bot can still post the fixed stop notice.
+  There is no automatic pin.
+- With `warnings` enabled, short English notices identify the affected step:
+  participant verification, microphone, recognition, archive or chat. For
+  example, “Transcription blocked by OpenClaw policy.” differs from “Could
+  not save a transcript segment.” A missing model is reported when the SDK
+  identifies it. Track endings, silence and empty results without a failure
+  signal stay diagnostic only. Raw provider messages are never posted.
+- There is no meeting-wide warning limit. Identical pending notices share
+  one post. Failed warnings can retry on another warning, a successful
+  regular post or at normal stop, even without live text. They do not retry
+  continuously. If delivery fails, check `fluxer_meeting_chat_failed` for
+  the notice and safe reason. Neither chat nor a process that has stopped
+  can guarantee delivery. A chat failure does not roll back archived text.
 - `onJoin` (default false) reminds the room when a verified human arrives during
   capture. It does not announce the initial roster, identify newcomers or ping
   them. It is not a consent check or a prerequisite for subscribing.

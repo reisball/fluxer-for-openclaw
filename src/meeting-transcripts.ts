@@ -4,6 +4,7 @@ import { channel } from "./identity.ts";
 import { behaviorOverrides } from "./behavior.ts";
 import { transcribeVoice } from "./inbound-voice.ts";
 import { awaitAccount, watchesRoom, type Roster } from "./meeting-occupancy.ts";
+import { emptyRecognition, type MeetingIssue } from "./meeting-issues.ts";
 import { meetingChat, meetingOptions } from "./meeting-chat.ts";
 import { meetingQueue, type ReportGap } from "./meeting-audio.ts";
 import { callSettings, createCall, type Bridge } from "./share-call.ts";
@@ -194,18 +195,25 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
         }
         check();
         const ready = AbortSignal.any([startup, call.signal]);
-        await chat.start(ready);
+        const noticeError = await chat.start(ready);
+        if (noticeError) {
+          await finish(false, false);
+          return { ok: false, error: noticeError };
+        }
         started = true;
         ready.throwIfAborted();
         check();
-        const gap: ReportGap = diagnostic => {
-          warn("fluxer_meeting_transcription_gap");
-          if (!diagnostic) chat.warning();
+        const gap: ReportGap = issue => {
+          warn("fluxer_meeting_transcription_gap reason=" + issue);
+          if (issue !== "track-ended" && issue !== "no-speech") chat.warning(issue);
         };
         queue = meetingQueue(request, async (slot, clip, signal) => {
           check();
-          return transcribe(`meeting:${accountId}:${slot}`, { format: "wav", bytes: clip.bytes },
-            config(), { agentId: policy.agentId, sessionKey: key }, "channel", signal, undefined, false, check);
+          let missing: MeetingIssue | undefined;
+          const text = await transcribe(`meeting:${accountId}:${slot}`, { format: "wav", bytes: clip.bytes },
+            config(), { agentId: policy.agentId, sessionKey: key }, "channel", signal, undefined, false, check,
+            decision => { missing = emptyRecognition(decision); });
+          return missing ? { missing } : text;
         }, gap, chat.posted);
         close = call.meeting(lifetime.signal, queue.submit, gap, chat.joined);
         call.signal.addEventListener("abort", lost, { once: true });

@@ -3,11 +3,13 @@ import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
+import { tagFailure } from "../src/failure.ts";
 import { channel } from "../src/identity.ts";
 import { resolveChannelAccount } from "../src/channel.ts";
 import { microphone, type Clip } from "../src/live-voice.ts";
 import { callSettings, createCall } from "../src/share-call.ts";
 import { fluxerMeetings } from "../src/meeting-transcripts.ts";
+import { transcribeVoice } from "../src/inbound-voice.ts";
 import { meetingQueue } from "../src/meeting-audio.ts";
 
 const source = { providerId: "fluxer-voice", accountId: "demo", guildId: "11", channelId: "22" };
@@ -35,7 +37,7 @@ test("public SDK channel entry registers the declared transcript provider in dis
   }
 });
 
-function fixture(t: TestContext, conversation = false) {
+function fixture(t: TestContext, conversation = false, recognize?: typeof transcribeVoice) {
   const events: string[] = [], utterances: any[] = [], statuses: any[] = [], warnings: string[] = [];
   const lifetime = new AbortController();
   const voiceCall = {
@@ -131,7 +133,7 @@ function fixture(t: TestContext, conversation = false) {
   const provider = fluxerMeetings({
     lookup: id => id === "demo" ? run : undefined, config: () => cfg, warn: event => warnings.push(event),
     bridge, sessionKey: async () => "channel-key",
-    async transcribe(slot, audio, config, route, kind, signal) {
+    transcribe: recognize ?? async function(slot, audio, config, route, kind, signal) {
       assert.match(slot, /^meeting:demo:[0-3]$/);
       assert.equal(config, cfg);
       assert.equal(audio.format, "wav");
@@ -256,9 +258,33 @@ test("chat failure cannot lose archive text; user warning can be muted separatel
     await tick();
     await f.provider.stop(stop);
     assert.equal(f.utterances.length, 1);
-    assert.ok(f.warnings.includes("fluxer_meeting_chat_failed"));
-    assert.deepEqual(f.sent, warnings ? ["⚠️ Some transcript text may be missing."] : []);
+    assert.ok(f.warnings.includes("fluxer_meeting_chat_failed reason=unknown"));
+    assert.deepEqual(f.sent, warnings ? ["⚠️ Live chat delivery failed. Check the archive."] : []);
   }
+});
+
+test("denied notice reports a safe reason to the operator; warning failures retain both causes", async t => {
+  const f = chatFixture(t, { showTranscript: true });
+  const denied = async () => { throw tagFailure(new Error("secret transport response"), "forbidden"); };
+  f.run.transport.send = denied;
+  const result = await f.provider.start(f.request);
+  assert.equal(result.ok, false);
+  assert.equal(result.error, "Could not post the transcription start notice (forbidden). Capture not started.");
+  assert.equal(f.readers.size, 0);
+  assert.ok(f.warnings.includes("fluxer_meeting_start_notice_failed reason=forbidden"));
+  f.run.transport.send = async () => "123";
+  assert.ok((await f.provider.start(f.request)).ok);
+  const a = f.join("101");
+  await tick();
+  f.run.transport.send = denied;
+  f.room.emit("activeSpeakersChanged", [a]);
+  f.frame(a, 1);
+  await tick();
+  await f.provider.stop(stop);
+  assert.equal(f.utterances.length, 1);
+  assert.ok(f.warnings.includes("fluxer_meeting_chat_failed reason=forbidden notice=chat-denied"));
+  assert.ok(f.warnings.includes("fluxer_meeting_notice_failed reason=forbidden"));
+  assert.doesNotMatch(JSON.stringify(f.warnings), /secret/);
 });
 
 test("regular departure with shared microphone or early track removal does not consume the gap warning", async t => {
@@ -280,7 +306,7 @@ test("regular departure with shared microphone or early track removal does not c
     assert.deepEqual(sent, ["🔴 Transcription starting. Text is saved."]);
     f.join("888"); // unverifiable after the built-in second lookup
     await t.waitFor(() => assert.equal(sent.length, 2), { timeout: 4000 });
-    assert.deepEqual(sent.slice(1), ["⚠️ Some transcript text may be missing."]);
+    assert.deepEqual(sent.slice(1), ["⚠️ Could not verify a participant. Microphone skipped."]);
     await f.provider.stop(stop);
   }
 });
@@ -311,7 +337,7 @@ test("no speech and a missing-text STT response keep diagnostics but not a publi
     throw new Error("provider unavailable");
   }, reason => {
     diagnostics++;
-    if (!reason) announced.push("gap");
+    if (reason !== "no-speech") announced.push(reason);
   });
   const submit = (startedAt: number) => queue.submit("101", { bytes: Buffer.of(1), startedAt, durationMs: 10 });
   submit(0); submit(1);
@@ -320,7 +346,50 @@ test("no speech and a missing-text STT response keep diagnostics but not a publi
   assert.deepEqual(announced, []);
   submit(2);
   await queue.stop(true);
-  assert.deepEqual(announced, ["gap"]);
+  assert.deepEqual(announced, ["recognition"]);
+});
+
+test("SDK skips, timeout and archive failure have distinct messages without disclosing raw diagnostics", async t => {
+  const decisions = [
+    { outcome: "scope-deny" },
+    { outcome: "skipped", attachmentDispositions: { 0: { kind: "no-model" } } },
+    { outcome: "disabled" },
+    { outcome: "skipped", attachments: [{ attempts: [{ outcome: "skipped", reason: "empty output" }] }],
+      attachmentDispositions: { 0: { kind: "no-model" } } },
+    { outcome: "skipped", attachments: [{ attempts: [{ outcome: "skipped", reason: "private diagnostic" }] }] },
+  ];
+  let index = 0;
+  const f = fixture(t, false, (slot, audio, cfg, route, kind, signal, _, lines, check, onEmpty) =>
+    transcribeVoice(slot, audio, cfg, route, kind, signal, async () => {
+      const n = index++;
+      if (n === decisions.length) throw new DOMException("private diagnostic", "TimeoutError");
+      return n < decisions.length ? { text: undefined, decision: decisions[n] } : { text: "private speech" };
+    }, lines, check, onEmpty));
+  const sent: string[] = [];
+  f.run.transport.send = async (_, text) => { sent.push(text); return "123"; };
+  f.request.onUtterance = () => { throw new Error("private archive error"); };
+  assert.ok((await f.provider.start(f.request)).ok);
+  for (let i = 0; i < decisions.length + 2; i++) {
+    const p = f.join(String(101 + i));
+    await tick();
+    f.room.emit("activeSpeakersChanged", [p]);
+    f.frame(p, i + 1);
+    await tick();
+    f.leave(p);
+    await t.waitFor(() => assert.equal(index, i + 1));
+  }
+  assert.ok((await f.provider.stop(stop)).ok);
+  assert.deepEqual(sent, [
+    "🔴 Transcription starting. Text is saved.",
+    "⚠️ Transcription blocked by OpenClaw policy.",
+    "⚠️ No transcription model available.",
+    "⚠️ Audio transcription is disabled.",
+    "⚠️ OpenClaw skipped an audio segment.",
+    "⚠️ Transcription timed out. Segment missing.",
+    "⚠️ Could not save a transcript segment.",
+    "⏹️ Transcription stopped.",
+  ]);
+  assert.doesNotMatch(JSON.stringify(f.warnings), /private/);
 });
 
 test("explicit listen-only capture handles 20 overlapping microphones, speaker timestamps and room changes", async t => {

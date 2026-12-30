@@ -238,6 +238,7 @@ export async function transcribeVoice(
   transcribe: VoiceTranscriber = transcribeWithSdk,
   preserveLines = false,
   assertCurrent?: () => void,
+  onEmpty?: (decision: NonNullable<RunMediaUnderstandingFileResult["decision"]>) => void,
 ) {
   if (transcribingAccounts.has(accountId)) throw new VoiceTranscriptionBusy();
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(TRANSCRIPTION_TIMEOUT_MS)]);
@@ -255,6 +256,7 @@ export async function transcribeVoice(
     const raw: string | undefined = result?.text?.slice(0, MAX_TRANSCRIPT_CHARS);
     const lines = preserveLines ? raw?.replace(/\r\n?/g, "\n") : raw;
     const transcript = lines?.replace(/[\p{Cc}\p{Cf}]/gu, c => preserveLines && c === "\n" ? c : " ").trim();
+    if (!transcript && result?.decision) onEmpty?.(result.decision);
     return transcript || undefined;
   } finally {
     await cleanupVoiceDirectory(dir);

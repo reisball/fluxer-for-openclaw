@@ -1,3 +1,6 @@
+import { failureReason } from "./failure.ts";
+import { VoiceTranscriptionBusy } from "./inbound-voice.ts";
+import type { MeetingIssue } from "./meeting-issues.ts";
 import type { TranscriptStartRequest } from "./meeting-types.ts";
 import { resolveMeetingMember } from "./meeting-occupancy.ts";
 import type { IsHuman } from "./share-audience.ts";
@@ -9,7 +12,7 @@ type Person = { identity: string; lifetime: AbortController; finish?: () => void
 // Only confirmed gaps warrant a room-wide warning. The same microphone
 // callback can mean either a track failure or a normal departure, and STT
 // can legitimately have nothing to say about a clip.
-export type ReportGap = (diagnostic?: "track-ended" | "no-speech") => void;
+export type ReportGap = (issue: MeetingIssue | "track-ended" | "no-speech") => void;
 type Submit = (userId: string, clip: Clip, name?: string) => void;
 
 // This roster is independent of conversation grants. A Fluxer member lookup
@@ -42,7 +45,7 @@ export function watchMeeting(room: Media, bot: string, isHuman: IsHuman, signal:
       const person: Person = { identity, lifetime };
       people.set(id, person);
       const active = lifetime.signal;
-      const failed = (reason?: "track-ended") => {
+      const failed = (reason: "track-ended" | "participant" | "microphones" | "microphone") => {
         if (active.aborted) return;
         lifetime.abort();
         person.finish = undefined;
@@ -55,12 +58,13 @@ export function watchMeeting(room: Media, bot: string, isHuman: IsHuman, signal:
         id, active).then(human => {
         if (active.aborted || signal.aborted || human === false) return;
         if (human && arrived) joined?.();
-        if (human !== true || [...people.values()].filter(p => p.finish).length >= 20) return failed();
+        if (human !== true) return failed("participant");
+        if ([...people.values()].filter(p => p.finish).length >= 20) return failed("microphones");
         const finish = listen(id, active, clip => {
           if (!active.aborted && !signal.aborted) submit(id, clip, name);
         }, () => failed("track-ended"), { meeting: true });
         if (!active.aborted) person.finish = finish ?? (() => {});
-      }).catch(() => failed());
+      }, () => failed("participant")).catch(() => failed("microphone"));
     }
     previous = new Set(roster.keys());
   });
@@ -74,7 +78,7 @@ export function watchMeeting(room: Media, bot: string, isHuman: IsHuman, signal:
 }
 
 type Job = { userId: string; clip: Clip; name?: string; finished?: boolean; text?: string };
-type Transcribe = (slot: number, clip: Clip, signal: AbortSignal) => Promise<string | undefined>;
+type Transcribe = (slot: number, clip: Clip, signal: AbortSignal) => Promise<string | { missing: MeetingIssue } | undefined>;
 
 // The bounded queue includes work awaiting ordered delivery, not just STT.
 // A slow request must never tie up the other workers or discard their results.
@@ -103,7 +107,10 @@ export function meetingQueue(request: TranscriptStartRequest, transcribe: Transc
             text, final: true,
           });
           if (!deliveryEnded) posted?.(userId, job.name, clip.startedAt, text);
-        } catch { warn(); }
+        } catch (error) {
+          const reason = failureReason(error);
+          warn(reason === "timeout" ? "archive-timeout" : reason === "filesystem" ? "archive-storage" : "archive");
+        }
       }
       order.shift();
       bytes -= clip.bytes.length;
@@ -125,14 +132,19 @@ export function meetingQueue(request: TranscriptStartRequest, transcribe: Transc
       const job = waiting.shift()!;
       let text: string | undefined;
       try {
-        text = await transcribe(slot, job.clip, signal);
-        if (!text && !signal.aborted) warn("no-speech");
+        const result = await transcribe(slot, job.clip, signal);
+        if (typeof result === "string") text = result;
+        if (!text && !signal.aborted) warn(typeof result === "object" ? result.missing : "no-speech");
       } catch (error) {
         // The SDK exposes some providers' empty results as plain errors
         // rather than undefined. Never relay provider details to the room.
         if (!signal.aborted) {
           const empty = error instanceof Error && /transcription response missing (?:text|transcript)$/i.test(error.message);
-          warn(empty ? "no-speech" : undefined);
+          const reason = failureReason(error);
+          if (empty) warn("no-speech");
+          else if (error instanceof VoiceTranscriptionBusy) warn("busy");
+          else if (reason === "timeout" || reason === "network") warn(reason);
+          else warn("recognition");
         }
       }
       if (signal.aborted) break;
@@ -146,7 +158,7 @@ export function meetingQueue(request: TranscriptStartRequest, transcribe: Transc
   return {
     submit(userId: string, clip: Clip, name?: string) {
       if (closed) return;
-      if (order.length >= 128 || bytes + clip.bytes.length > 64 * 1024 * 1024) return warn();
+      if (order.length >= 128 || bytes + clip.bytes.length > 64 * 1024 * 1024) return warn("backlog");
       const job = { userId, clip, name };
       bytes += clip.bytes.length;
       order.push(job);
@@ -169,7 +181,7 @@ export function meetingQueue(request: TranscriptStartRequest, transcribe: Transc
       waiting.length = 0;
       controller.abort();
       if (order.some(job => !job.finished)) {
-        warn();
+        warn(drain ? "unfinished" : "interrupted");
         for (const job of order) job.finished = true;
       }
       flush();
@@ -177,7 +189,7 @@ export function meetingQueue(request: TranscriptStartRequest, transcribe: Transc
         await untilAborted(AbortSignal.timeout(4000), async () => {
           while (writer) await writer;
         });
-      } catch { warn(); }
+      } catch { warn("archive-timeout"); }
       deliveryEnded = true;
     },
   };
