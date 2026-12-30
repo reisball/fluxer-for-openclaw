@@ -227,7 +227,7 @@ test("brain none prevents forced agent routing before opening audio", async () =
     failed: assert.fail, post: assert.fail, stream: assert.fail }), /requires agent delegation/);
 });
 
-for (const scenario of ["switch", "failed", "abort", "cancel", "tool"] as const) {
+for (const scenario of ["switch", "failed", "abort", "cancel", "tool", "text"] as const) {
   test("talk_voice: " + scenario, async t => {
     const sdk = await import("openclaw/plugin-sdk/realtime-voice" as string).catch(() => undefined);
     if (!sdk?.registerRealtimeVoiceSelection || !sdk.createRealtimeVoiceSessionHarness ||
@@ -285,7 +285,7 @@ for (const scenario of ["switch", "failed", "abort", "cancel", "tool"] as const)
             assert.equal(opts.providerConfig.voice, "b");
             started.resolve();
             if (scenario === "failed") return opts.onError(new Error("provider offline"));
-            if (scenario === "switch" || scenario === "tool") opts.onReady();
+            if (scenario === "switch" || scenario === "tool" || scenario === "text") opts.onReady();
           },
           close(options: any) { events.push(voice + ":" + (options?.disposition ?? "closed")); },
           setMediaTimestamp() {}, sendAudio() { events.push("audio:" + voice); },
@@ -295,8 +295,8 @@ for (const scenario of ["switch", "failed", "abort", "cancel", "tool"] as const)
       },
     }]);
     const call = await start({ account, channelId: "22", guildId: "11", userId: "33", agentId: "demo",
-      signal: ctrl.signal, behavior: { liveVoiceMode: scenario === "tool" ? "bidi" : "agent-proxy", liveVoiceOutput: "call" },
-      failed() { events.push("failed"); }, post() { events.push("unexpected post"); },
+      signal: ctrl.signal, behavior: { liveVoiceMode: scenario === "tool" ? "bidi" : "agent-proxy", liveVoiceOutput: scenario === "text" ? "text" : "call" },
+      failed() { events.push("failed"); }, post(text) { events.push("post:" + text); },
       stream: async () => ({ write() { events.push("write"); }, clear() { events.push("clear"); } }),
     });
     assert.match(call.status, / · a$/);
@@ -319,6 +319,9 @@ for (const scenario of ["switch", "failed", "abort", "cancel", "tool"] as const)
       assert.match(call.status, / · a$/);
       call.frame(new Int16Array(480));
       assert.equal(events.at(-1), "audio:a");
+    } else if (scenario === "text") {
+      await result;
+      assert.deepEqual(events, ["a:detach", "switched", "post:answer"]);
     } else {
       await result;
       await Promise.race([finished.promise, new Promise((_, reject) => {
@@ -333,6 +336,8 @@ for (const scenario of ["switch", "failed", "abort", "cancel", "tool"] as const)
       assert.deepEqual(events, ["clear", "a:detach", "switched", "spoken:b", "write", "audio:b"]);
       assert.match(call.status, / · b$/);
     }
+    if (scenario === "tool") assert.doesNotMatch(bridges[0].instructions, /list or change/);
+    else assert.match(bridges[0].instructions, /list or change/);
     assert.equal(bound, undefined);
     assert.equal(calls.length, 1);
     ctrl.abort();

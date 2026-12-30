@@ -430,10 +430,11 @@ The mode and optional speaker voice inherit independently.
   barge-in, not resumable batch playback. `ignore` requests no interruption.
   Support depends on the provider. No silent fallback to another mode.
 
-**Voice changes during a call.** On hosts with native voice selection, ask the
-bound agent to list the available voices or switch to one by name. This needs
-a provider voice catalog and permission to use OpenClaw's `talk_voice` tool
-(the default read-only `bidi` policy excludes it). The selection is scoped
+**Voice changes during a call.** In `agent-proxy`, ask **by voice** to list
+available voices or switch to one by name. A typed request is not bound to
+the call. This needs native voice selection, a provider voice catalog and
+permission to use OpenClaw's `talk_voice` tool. The read-only `bidi` policy
+excludes this tool. The selection is scoped
 to this listening session. A switch opens a replacement provider session
 without rejoining the room or changing saved settings. Direct provider chat
 history may reset; the agent keeps the same room session. Check the active

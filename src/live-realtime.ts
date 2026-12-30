@@ -135,6 +135,7 @@ async function openRealtime(input: Start, cfg: Config, sessionKey: string, consu
   };
   const speak = (text: string) => {
     if (sink) current.sendUserMessage(sdk.buildRealtimeVoiceSpeakExactMessage({ text, surfaceLabel: "Fluxer" }));
+    else if (!forced) post(text, false); // forced talkback already posts its own answer
   };
   const meta = () => ({ channel });
   const delta = (audio: Buffer) => ({ bytes: audio.length });
@@ -183,7 +184,14 @@ async function openRealtime(input: Start, cfg: Config, sessionKey: string, consu
       session = harness.createBridge({
         ...resolved, cfg, agentId, audioFormat: sdk.REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
         instructions: sdk.buildRealtimeVoiceSessionInstructions({
-          ...policy, base: settings.instructions || "Speak naturally in the speaker's language.", isAgentProxy: forced,
+          ...policy, isAgentProxy: forced,
+          base: [
+            settings.instructions || "Speak naturally in the speaker's language.",
+            ...(isAgentProxy && policy.toolPolicy !== "none" && next.canChange &&
+                (registerSelection || sdk.registerRealtimeVoiceSelection)
+              ? ["Ask the OpenClaw agent to list or change your speaking voice for this call. Only confirm a change after the agent confirms it."]
+              : []),
+          ].join("\n"),
         }),
         autoRespondToAudio: policy.autoRespondToAudio, interruptResponseOnInputAudio: interrupt,
         triggerGreetingOnReady: false, markStrategy: "ack-immediately",
