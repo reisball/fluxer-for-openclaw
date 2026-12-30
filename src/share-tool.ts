@@ -11,7 +11,7 @@ import { callSettings, createCall, type ScreenOptions, type ShareConfig } from "
 import { registerScreencast } from "./share-screencast.ts";
 import { browserBridge } from "./share-media.ts";
 
-export type ActiveShare = { sessionKey: string; call: ReturnType<typeof createCall> };
+export type ActiveShare = { sessionKey?: string; call: ReturnType<typeof createCall> };
 type Run = { ready: boolean; account: Account; transport?: Transport; share?: ActiveShare };
 const name = "fluxer_browser_share";
 

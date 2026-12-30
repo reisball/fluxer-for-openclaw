@@ -132,6 +132,7 @@ interface TransportOptions {
   onJoin?: (member: CommunityJoin) => void;
   onMessage: (message: FluxerMessage) => void;
   onReaction?: (reaction: FluxerReaction) => void | Promise<void>;
+  onVoiceState?: (event: string, data: unknown) => void;
   onReady: () => void;
   onError: (event: string) => void;
 }
@@ -471,7 +472,7 @@ export function createStatusReader(origin: string, token: string) {
 }
 
 export async function createTransport({
-  origin, token, signal, presence, onJoin, onMessage, onReaction, onReady, onError, inboundAttachmentLimits, linkPreview = true, includeReplyContext, saveMediaStream,
+  origin, token, signal, presence, onJoin, onMessage, onReaction, onVoiceState, onReady, onError, inboundAttachmentLimits, linkPreview = true, includeReplyContext, saveMediaStream,
 }: TransportOptions): Promise<Transport> {
   const defaultPresence = presence === undefined ? undefined : gatewayPresence(presence);
   let desiredPresence = defaultPresence;
@@ -581,6 +582,7 @@ export async function createTransport({
         return;
       }
       botId = user.id;
+      if (shards === 1) onVoiceState?.("READY", payload);
       identified.add(shardId);
       markOnline(shardId);
     }));
@@ -604,6 +606,10 @@ export async function createTransport({
       if (lifetime.signal.aborted || !identified.has(shardId)) return;
       const frame = record(payload);
       if (frame?.op !== GatewayOpcodes.Dispatch) return;
+      if (shards === 1 && (frame.t === "VOICE_STATE_UPDATE" || frame.t === "GUILD_CREATE" || frame.t === "GUILD_DELETE")) {
+        onVoiceState?.(frame.t, frame.d);
+        return;
+      }
       if (frame.t === "GUILD_MEMBER_ADD" && onJoin) {
         const member = record(frame.d);
         const profile = record(member?.user);

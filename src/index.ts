@@ -8,6 +8,8 @@ import { waitingSupport, type ProgressEvents } from "./waiting-progress.ts";
 import { realtimeStart } from "./live-realtime.ts";
 import { liveIngress } from "./live-ingress.ts";
 import { registerBrowserShare, type ActiveShare } from "./share-tool.ts";
+import { meetingRoster, watchesRoom, type Roster } from "./meeting-occupancy.ts";
+import { fluxerMeetings, type Meeting } from "./meeting-transcripts.ts";
 import { createReactionEngine, type ReactionEngine } from "./reaction-engine.ts";
 import { createQuestionReactions } from "./question-reactions.ts";
 import { parsePresenceAction } from "./presence.ts";
@@ -81,6 +83,8 @@ let greetingCompletion: Parameters<typeof createCommunityGreetings>[0]["complete
 type AccountRun = {
   log: ReturnType<typeof createLogger>;
   share?: ActiveShare;
+  meeting?: Meeting;
+  roster?: Roster;
   reactions?: ReturnType<typeof createApprovalReactions>;
   questions?: ReturnType<typeof createQuestionReactions>;
   questionTurn?: (target: string, guild: string, sender: string | undefined, session: string, signal: AbortSignal) =>
@@ -530,6 +534,11 @@ export const plugin = {
       let receive: ReturnType<typeof liveIngress>;
       let enqueue: ReturnType<typeof createInboundQueue> | undefined;
       let engine: ReactionEngine | undefined;
+      const voiceRoom = ctx.account.voiceCall;
+      if (voiceRoom?.enabled && voiceRoom.communityId && voiceRoom.channelId) {
+        const target = { accountId, guildId: voiceRoom.communityId, channelId: voiceRoom.channelId };
+        if (watchesRoom(ctx.cfg, target)) state.roster = meetingRoster(target);
+      }
       accountRuns.set(accountId, state);
       log("info", "channel_starting");
       try {
@@ -541,9 +550,11 @@ export const plugin = {
           linkPreview: ctx.account.linkPreview,
           inboundAttachmentLimits: ctx.account.inboundAttachmentLimits,
           includeReplyContext: true, saveMediaStream,
+          onVoiceState: state.roster?.dispatch,
           onReady: () => {
             if (ctx.abortSignal.aborted) return;
             state.ready = true;
+            state.roster?.ready(true);
             if (transport) setConnected(true);
             log("info", "gateway_ready");
           },
@@ -552,6 +563,7 @@ export const plugin = {
             if (["fluxer_gateway_disconnected", "fluxer_gateway_closed",
               "fluxer_gateway_auth_failed", "fluxer_gateway_identity_invalid"].includes(event)) {
               state.ready = false;
+              state.roster?.ready(false);
               state.readinessGeneration++;
               setConnected(false);
               if (event === "fluxer_gateway_disconnected") log("warn", event);
@@ -626,7 +638,7 @@ export const plugin = {
           const cfg = getRuntimeConfigSnapshot() ?? ctx.cfg;
           if (!state.ready || cfg.tools?.media?.audio?.enabled === false) return;
           return resolveChannelAccount(cfg, accountId);
-        }, () => state.share?.call, enqueue, () => log("warn", "live_voice_notice_failed"), realtimeStart({
+        }, () => state.share?.sessionKey ? state.share.call : undefined, enqueue, () => log("warn", "live_voice_notice_failed"), realtimeStart({
           config: () => getRuntimeConfigSnapshot() ?? ctx.cfg,
           run: input => voiceAgent!(input, ctx.runtime),
         }));
@@ -655,6 +667,7 @@ export const plugin = {
         startupMessages.length = 0;
         ctx.abortSignal.removeEventListener("abort", onAbort);
         state.ready = false;
+        state.roster?.ready(false);
         await state.share?.call.leave();
         try {
           await transport?.stop();
@@ -1098,6 +1111,13 @@ export default defineChannelPluginEntry({
     progressEvents = runtime?.events;
     ingressState = () => runtime.state;
     greetingCompletion = request => runtime.llm.complete(request);
+  },
+  registerCapabilities(api) {
+    api.registerTranscriptSourceProvider?.(fluxerMeetings({
+      lookup: id => accountRuns.get(id),
+      config: () => getRuntimeConfigSnapshot() ?? api.config,
+      warn: event => api.logger.warn(event),
+    }));
   },
   registerFull(api) {
     registerBrowserShare(api, id => accountRuns.get(id));

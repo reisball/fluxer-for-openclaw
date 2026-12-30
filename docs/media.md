@@ -2,7 +2,7 @@
 
 [Documentation](README.md)
 
-[Send and receive files](#send-and-receive-files) · [Use voice notes and transcripts](#use-voice-notes-and-transcripts)
+[Send and receive files](#send-and-receive-files) · [Use voice notes and transcripts](#use-voice-notes-and-transcripts) · [Meeting transcripts](#experimental-meeting-transcripts)
 
 ## Send and receive files
 
@@ -170,7 +170,7 @@ or authorization loss, an unconfirmed video cleanup or voice-state change,
 or the 30-minute call limit. It does not rejoin automatically.
 If it cannot confirm departure, check the voice channel.
 
-**Account setup.** Calls, screen sharing and microphone input are **three
+**Account setup.** Calls, screen sharing and conversational microphone input are **three
 separate switches**, all off by default. Configure one `voiceCall` destination
 per account:
 
@@ -292,6 +292,65 @@ Example: leave after 30 seconds in the configured room, but only stop video else
   }
 }
 ```
+
+## Experimental meeting transcripts
+
+**Get consent before starting.** Use a dedicated voice room, inform everyone
+(including later arrivals) and agree on who can access the transcript, the
+STT provider and retention. A microphone may pick up bystanders. The room
+notice is not a consent check. If anyone objects, stop capture.
+
+1. Enable the [voice destination](#share-a-new-browser-tab-in-a-voice-channel)
+   for a connected account. The bot needs **View Channel**, **Connect**, access
+   to member lookups and permission to send messages in the voice room.
+   Leave `voiceCall.screenShare` and `voiceCall.microphone` off for a silent
+   meeting. Neither browser access nor an agent voice session is needed.
+2. Enable [native audio transcription](https://docs.openclaw.ai/nodes/audio)
+   with a working STT provider. Do not disable `tools.media.audio.enabled`
+   or `transcripts.enabled`. Meeting STT is separate from any conversation
+   and may incur additional charges.
+3. As an OpenClaw operator, use the native
+   [transcripts tool](https://docs.openclaw.ai/cli/transcripts#agent-tool).
+   For example, with account `lab`, community `123` and voice room `456`, send
+   `{"action":"start","providerId":"fluxer-voice","accountId":"lab","guildId":"123","channelId":"456"}`.
+   Use the exact configured IDs. Joining a call alone never starts a meeting.
+4. The bot joins muted or reuses the call already in that room. It posts a
+   visible transcription notice **before** subscribing for the meeting. If
+   posting fails, capture does not start. Stop with
+   `{"action":"stop","sessionId":"RETURNED_SESSION_ID"}`. Only a meeting-owned
+   call disconnects. If you also want conversation, join normally **first**.
+   Stopping a meeting does not end an existing conversation, and `/unlisten`
+   does not stop a meeting. Leaving the call ends both.
+
+The meeting captures separate microphone tracks from verified human accounts,
+not screen audio, bots or unknown users. It attributes speech to Fluxer user
+IDs with clip start and end times. Multiple devices for one user are ambiguous:
+use one connection per person. Meeting speech never becomes agent input or
+commands, and being recorded grants no access. An independently opted-in
+conversation continues under its own permissions. Only start/stop notices are
+posted for the meeting. OpenClaw handles storage, access, notes and summaries;
+use **Meetings** or `openclaw transcripts list` to find them.
+
+**Limits.** One meeting per account, up to 20 microphones, 15-second clips,
+four concurrent STT requests and a backlog of 128 clips or 64 MiB per meeting.
+Excess audio, failed lookups, lost tracks, provider errors or more than 10 seconds
+of remaining work on stop can leave gaps (`fluxer_meeting_transcription_gap`).
+The usual 30-minute call limit and empty-room departure settings still apply.
+Connection loss ends the capture. Check Meetings before restarting.
+
+**Optional scheduled-by-occupancy capture.** Only configure this for a dedicated
+meeting room with prior informed consent from everyone (including later
+arrivals) and a permanent notice about the archive and who can read it.
+In the **global** OpenClaw config, not the Fluxer channel, set
+`transcripts.autoStart` to an array containing
+`{"providerId":"fluxer-voice","accountId":"lab","guildId":"123","channelId":"456","whenOccupied":true}`.
+Restart the channel and gateway after changing this rule. The gateway must
+deliver room voice states. A verified human presence triggers OpenClaw's
+native start; bot-only occupancy, other rooms and unknown identities do not.
+OpenClaw controls the empty-room grace period and session reuse. Until
+the bot joins and posts its notice, audio is not captured. Check the
+start notice before speaking; departures, startup and provider delays can
+cause gaps. Stopping a session does not disable a configured auto-start rule.
 
 ## Experimental live microphone input (one speaker)
 

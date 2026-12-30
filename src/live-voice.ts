@@ -6,6 +6,7 @@ type Sink = (clip: Clip) => void;
 export type CaptureOptions = {
   realtimeFrame?: (data: Int16Array) => void;
   endSilenceMs?: number;
+  meeting?: boolean;
   finishing?: (waiting: boolean) => void;
   deferSubscription?: (subscribe: () => void) => void;
 };
@@ -41,6 +42,8 @@ export function segmentSpeech(emit: Sink, signal: AbortSignal, options: CaptureO
     tail = undefined;
   }, { once: true });
   return {
+    // Do not turn idle pre-roll into an utterance on a graceful stop.
+    finish() { if (active || tail) flush(); },
     speaking(value: boolean) {
       if (signal.aborted || value === active) return;
       const endSilenceMs = options.endSilenceMs ?? 1500;
@@ -71,76 +74,143 @@ export function segmentSpeech(emit: Sink, signal: AbortSignal, options: CaptureO
         frames.shift();
         start = now - 500;
       }
-      if (frames.length >= maxFrames) flush();
+      if (frames.length >= (options.meeting ? 1500 : maxFrames)) flush();
     },
   };
 }
 
 type RTC = typeof import("@livekit/rtc-node");
-export type Listen = (userId: string, signal: AbortSignal, emit: Sink, failed: () => void, options?: CaptureOptions) => void;
+export type Listen = (userId: string, signal: AbortSignal, emit: Sink, failed: () => void,
+  options?: CaptureOptions) => void | (() => void);
 
-// Bind consent to one current connection object, never to a display name,
-// screen audio, future reconnect or a second device on the same account.
+export function voiceUserId(identity: string) {
+  return /^user_([1-9][0-9]{0,19})_.+$/.exec(identity)?.[1];
+}
+
+// Each consent has its own segmenter, lifetime and starting frame. Only the
+// transport subscription and PCM reader are shared, never clips or pre-roll.
+type Consumer = {
+  ready: boolean;
+  failed(): void;
+  frame(data: Int16Array): void;
+  speaking(value: boolean): void;
+};
+type Input = {
+  person: RemoteParticipant;
+  consumers: Set<Consumer>;
+  mic?: RemoteTrackPublication;
+  subscribed: boolean;
+  speaking: boolean;
+  reader?: ReadableStreamDefaultReader<import("@livekit/rtc-node").AudioFrame>;
+};
+
 export function microphone(room: Room, rtc: RTC): Listen {
+  const inputs = new Map<RemoteParticipant, Input>();
+  function fail(input: Input) {
+    for (const consumer of [...input.consumers]) consumer.failed();
+  }
+  function reconcile(input: Input) {
+    const wanted = [...input.consumers].some(c => c.ready);
+    if (!input.mic || wanted === input.subscribed) return;
+    if (!wanted) {
+      void input.reader?.cancel().catch(() => {});
+      input.reader = undefined;
+    }
+    input.subscribed = wanted;
+    try { input.mic.setSubscribed(wanted); } catch { if (wanted) fail(input); }
+  }
+  function published(pub: RemoteTrackPublication, p: RemoteParticipant) {
+    const input = inputs.get(p);
+    if (!input || pub.source !== rtc.TrackSource.SOURCE_MICROPHONE ||
+        pub.kind !== rtc.TrackKind.KIND_AUDIO || pub === input.mic) return;
+    if (input.mic) return fail(input);
+    input.mic = pub;
+    reconcile(input);
+  }
+  async function subscribed(track: import("@livekit/rtc-node").RemoteTrack, pub: RemoteTrackPublication, p: RemoteParticipant) {
+    const input = inputs.get(p);
+    if (!input?.subscribed || input.mic !== pub || input.reader) return;
+    try {
+      const reader = new rtc.AudioStream(track, { sampleRate: rate, numChannels: 1, frameSizeMs: 10 }).getReader();
+      input.reader = reader;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (input.reader !== reader) return;
+        if (done) break;
+        if (value.sampleRate !== rate || value.channels !== 1 || value.data.length !== samples) {
+          throw new Error("Unexpected PCM format");
+        }
+        for (const c of input.consumers) {
+          if (!c.ready) continue;
+          try { c.frame(value.data); } catch { c.failed(); }
+        }
+      }
+    } catch { /* fail closed below */ }
+    if (input.subscribed) fail(input);
+  }
+  function speakers(list: import("@livekit/rtc-node").Participant[]) {
+    for (const input of inputs.values()) {
+      const active = input.speaking = list.includes(input.person);
+      for (const c of input.consumers) if (c.ready) c.speaking(active);
+    }
+  }
+  const gone = (p: RemoteParticipant) => { const input = inputs.get(p); if (input) fail(input); };
+  const lost = (pub: RemoteTrackPublication) => {
+    for (const input of inputs.values()) if (input.mic === pub) fail(input);
+  };
+  const unsubscribed = (_track: unknown, pub: RemoteTrackPublication) => lost(pub);
+  const refused = (sid: string, p: RemoteParticipant) => {
+    const input = inputs.get(p);
+    if (input && input.mic?.sid === sid) fail(input);
+  };
+
+  // Pin a current connection before any deferred authorization, never a
+  // display name, another device, screen audio or a future reconnect.
   return (userId, signal, emit, failed, options) => {
     signal.throwIfAborted();
-    const matches = [...room.remoteParticipants.values()].filter(p =>
-      /^user_([1-9][0-9]{0,19})_.+$/.exec(p.identity ?? "")?.[1] === userId);
+    const matches = [...room.remoteParticipants.values()].filter(p => voiceUserId(p.identity) === userId);
     if (matches.length !== 1) throw new Error("Expected one voice connection");
     const person = matches[0];
     const turns = segmentSpeech(emit, signal, options);
-    let ready = false;
-    let mic: RemoteTrackPublication | undefined;
-    let reader: ReadableStreamDefaultReader<import("@livekit/rtc-node").AudioFrame> | undefined;
-    function published(pub: RemoteTrackPublication, p: RemoteParticipant) {
-      if (signal.aborted || p !== person || pub.source !== rtc.TrackSource.SOURCE_MICROPHONE ||
-          pub.kind !== rtc.TrackKind.KIND_AUDIO || pub === mic) return;
-      if (mic) return failed();
-      mic = pub;
-      if (ready) subscribeMic(pub);
-    }
-    function subscribeMic(pub: RemoteTrackPublication) {
-      try { pub.setSubscribed(true); } catch { failed(); }
-    }
-    const subscribed = async (track: import("@livekit/rtc-node").RemoteTrack, pub: RemoteTrackPublication, p: RemoteParticipant) => {
-      if (!ready || signal.aborted || p !== person || !mic || mic !== pub || reader) return;
-      try {
-        reader = new rtc.AudioStream(track, { sampleRate: rate, numChannels: 1, frameSizeMs: 10 }).getReader();
-        while (!signal.aborted) {
-          const { value, done } = await reader.read();
-          if (done || signal.aborted) break;
-          if (value.sampleRate !== rate || value.channels !== 1) throw new Error("Unexpected PCM format");
-          if (options?.realtimeFrame) options.realtimeFrame(value.data);
-          else turns.frame(value.data);
-        }
-      } catch { /* fail closed below */ }
-      if (!signal.aborted) failed();
+    const consumer: Consumer = {
+      ready: false,
+      failed() {
+        if (options?.meeting && !signal.aborted) turns.finish();
+        failed();
+      },
+      // Realtime attaches its sink between registration and consent activation.
+      frame: data => (options?.realtimeFrame ?? turns.frame)(data),
+      speaking: value => { if (!options?.realtimeFrame) turns.speaking(value); },
     };
-    const speakers = (list: import("@livekit/rtc-node").Participant[]) => { if (ready && !options?.realtimeFrame) turns.speaking(list.includes(person)); };
-    const gone = (p: RemoteParticipant) => { if (p === person) failed(); };
-    const lost = (pub: RemoteTrackPublication) => { if (mic && pub === mic) failed(); };
-    const unsubscribed = (_track: unknown, pub: RemoteTrackPublication) => lost(pub);
-    const refused = (sid: string, p: RemoteParticipant) => { if (p === person && mic?.sid === sid) failed(); };
-    room.on("trackPublished", published).on("trackSubscribed", subscribed).on("activeSpeakersChanged", speakers)
-      .on("participantDisconnected", gone).on("trackUnpublished", lost).on("trackUnsubscribed", unsubscribed)
-      .on("trackSubscriptionFailed", refused);
+    if (!inputs.size) {
+      room.on("trackPublished", published).on("trackSubscribed", subscribed).on("activeSpeakersChanged", speakers)
+        .on("participantDisconnected", gone).on("trackUnpublished", lost).on("trackUnsubscribed", unsubscribed)
+        .on("trackSubscriptionFailed", refused);
+    }
+    const input: Input = inputs.get(person) ?? { person, consumers: new Set(), subscribed: false, speaking: false };
+    inputs.set(person, input);
+    input.consumers.add(consumer);
     signal.addEventListener("abort", () => {
-      room.off("trackPublished", published).off("trackSubscribed", subscribed).off("activeSpeakersChanged", speakers)
-        .off("participantDisconnected", gone).off("trackUnpublished", lost).off("trackUnsubscribed", unsubscribed)
-        .off("trackSubscriptionFailed", refused);
-      void reader?.cancel().catch(() => {});
-      try { if (ready) mic?.setSubscribed(false); } catch { /* publication already gone */ }
+      input.consumers.delete(consumer);
+      if (!input.consumers.size) inputs.delete(person);
+      if (!inputs.size) {
+        room.off("trackPublished", published).off("trackSubscribed", subscribed).off("activeSpeakersChanged", speakers)
+          .off("participantDisconnected", gone).off("trackUnpublished", lost).off("trackUnsubscribed", unsubscribed)
+          .off("trackSubscriptionFailed", refused);
+      }
+      reconcile(input);
     }, { once: true });
-    // Pin an existing publication now, not after category resolution.
     for (const pub of person.trackPublications.values()) published(pub, person);
     const subscribe = () => {
-      if (signal.aborted || ready) return;
+      if (signal.aborted || consumer.ready) return;
       if (room.remoteParticipants.get(person.identity) !== person) return failed();
-      if (mic && ![...person.trackPublications.values()].includes(mic)) return failed();
-      ready = true;
-      if (mic) subscribeMic(mic);
+      if (input.mic && ![...person.trackPublications.values()].includes(input.mic)) return failed();
+      consumer.ready = true;
+      consumer.speaking(input.speaking);
+      reconcile(input);
     };
     if (options?.deferSubscription) options.deferSubscription(subscribe);
     else subscribe();
+    return turns.finish;
   };
 }

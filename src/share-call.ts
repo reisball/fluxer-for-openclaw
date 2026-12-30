@@ -1,6 +1,7 @@
 import { acceptsChannel, acceptsCommunity, configurationError, isId, type Account } from "./channel.ts";
 import type { Stream } from "./live-stream.ts";
-import type { Listen } from "./live-voice.ts";
+import type { Listen, Clip } from "./live-voice.ts";
+import { watchMeeting } from "./meeting-audio.ts";
 import { watchAudience, type IsHuman } from "./share-audience.ts";
 import type { VoiceBehavior } from "./behavior.ts";
 import { randomUUID } from "node:crypto";
@@ -399,6 +400,11 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
           else stopLostVideo();
         }
       }
+    },
+    meeting(consent: AbortSignal, submit: (id: string, clip: Clip) => void, warn: () => void) {
+      check();
+      if (!media || (phase !== "joined" && phase !== "sharing")) throw new Error("Voice room unavailable");
+      return watchMeeting(media, bot, isHuman, AbortSignal.any([signal, consent]), submit, warn);
     },
     listen: ((userId, consent, emit, failed, options) => {
       check();

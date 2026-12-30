@@ -1,0 +1,185 @@
+import type { TranscriptSourceProvider, TranscriptStartRequest } from "openclaw/plugin-sdk/transcripts";
+import { accountConversationSessionKey, defaultAccountId, listAccountIds, resolveChannelAccount, type Account } from "./channel.ts";
+import { channel } from "./identity.ts";
+import { behaviorOverrides } from "./behavior.ts";
+import { transcribeVoice } from "./inbound-voice.ts";
+import { awaitAccount, watchesRoom, type Roster } from "./meeting-occupancy.ts";
+import { meetingQueue } from "./meeting-audio.ts";
+import { callSettings, createCall, type Bridge } from "./share-call.ts";
+import { voiceBridge } from "./share-media.ts";
+import type { ActiveShare } from "./share-tool.ts";
+import type { Transport } from "./transport.ts";
+import { untilAborted } from "./abortable-wait.ts";
+
+type Config = NonNullable<TranscriptStartRequest["cfg"]>;
+type Source = TranscriptStartRequest["session"]["source"];
+export type Meeting = {
+  source: Source;
+  sessionId: string;
+  stop?: () => Promise<void>;
+};
+type Run = { ready: boolean; account: Account; transport?: Transport; share?: ActiveShare; meeting?: Meeting; roster?: Roster };
+type Dependencies = {
+  lookup(id: string): Run | undefined;
+  config(): Config;
+  warn(event: string): void;
+  bridge?: Bridge;
+  transcribe?: typeof transcribeVoice;
+  sessionKey?: typeof accountConversationSessionKey;
+};
+const id = "fluxer-voice";
+const unavailable = { ok: false, error: "Fluxer voice meeting unavailable; check the account, voice room and transcription settings." } as const;
+
+export function fluxerMeetings({ lookup, config, warn, bridge, transcribe = transcribeVoice,
+  sessionKey = accountConversationSessionKey }: Dependencies): TranscriptSourceProvider {
+  return {
+    id, name: "Fluxer Voice", sourceKinds: ["live-audio"],
+    accessControl: {
+      channelId: channel,
+      resolveAccountId({ cfg = config(), source }) {
+        const accountId = source.accountId ?? defaultAccountId(cfg);
+        return listAccountIds(cfg).includes(accountId)
+          ? { ok: true, value: accountId }
+          : { ok: false, error: "Select a configured Fluxer account." };
+      },
+      async authorize({ caller }) {
+        return caller.kind === "operator" ? { ok: true, value: undefined }
+          : { ok: false, error: "Fluxer meeting transcripts require an OpenClaw operator." };
+      },
+    },
+    // Do not open a gateway, subscribe to audio or treat bot-only rooms as
+    // occupied. The channel's authenticated gateway supplies the snapshot.
+    watchOccupancy: watchesRoom(config()) ? async request => {
+      const { providerId, accountId, guildId, channelId } = request.source;
+      if (!accountId || !guildId || !channelId || providerId !== id ||
+          !watchesRoom(config(), { accountId, guildId, channelId })) return unavailable;
+      const run = await awaitAccount(() => lookup(accountId), request);
+      const transport = run?.transport;
+      if (!run?.roster || !transport?.voiceHuman || transport.signal.aborted || request.abortSignal?.aborted) return unavailable;
+      const policy = callSettings(run.account, run.account.voiceCall?.agentId);
+      if (!policy || guildId !== policy.guildId || channelId !== policy.channelId) return unavailable;
+      const value = run.roster.subscribe(request, transport.botId,
+        (user, signal) => transport.voiceHuman!(guildId, user, signal), transport.signal);
+      return { ok: true, value };
+    } : undefined,
+    async status(source) {
+      return listAccountIds(config()).flatMap(accountId => {
+        const meeting = lookup(accountId)?.meeting;
+        return meeting?.stop && (!source.accountId || source.accountId === accountId) &&
+          (!source.guildId || source.guildId === meeting.source.guildId) &&
+          (!source.channelId || source.channelId === meeting.source.channelId)
+          ? [{ source: meeting.source, sessionId: meeting.sessionId, active: true }] : [];
+      });
+    },
+    async stop({ sessionId, source }) {
+      const meeting = source.accountId && lookup(source.accountId)?.meeting;
+      if (!meeting || !meeting.stop || source.providerId !== id || meeting.sessionId !== sessionId ||
+          source.guildId !== meeting.source.guildId || source.channelId !== meeting.source.channelId) {
+        return { ok: false, error: "No matching active Fluxer meeting." };
+      }
+      await meeting.stop();
+      return { ok: true, sessionId, stoppedAt: new Date().toISOString() };
+    },
+    async start(request) {
+      const { session, abortSignal } = request;
+      const { accountId, guildId, channelId, providerId } = session.source;
+      const run = accountId && await awaitAccount(() => lookup(accountId), request);
+      if (!accountId || !run || run.meeting || !run.ready || providerId !== id ||
+          abortSignal?.aborted || !run.transport?.voiceGateway || !run.transport.voiceHuman) return unavailable;
+      const transport = run.transport;
+      const account = run.account;
+      const policy = callSettings(account, account.voiceCall?.agentId);
+      if (!policy || guildId !== policy.guildId || channelId !== policy.channelId) return unavailable;
+      const meeting: Meeting = { source: { ...session.source, kind: "live-audio" }, sessionId: session.sessionId };
+      run.meeting = meeting;
+      const check = () => {
+        const cfg = config();
+        const current = resolveChannelAccount(cfg, accountId);
+        if (lookup(accountId) !== run || run.meeting !== meeting || !run.ready || transport.signal.aborted ||
+            cfg.transcripts?.enabled === false || cfg.tools?.media?.audio?.enabled === false ||
+            current.origin !== account.origin || current.token !== account.token ||
+            JSON.stringify(callSettings(current, policy.agentId)) !== JSON.stringify(policy)) {
+          throw new Error("Meeting authorization changed");
+        }
+      };
+      const owned = !run.share;
+      let call = run.share?.call;
+      let announced = false;
+      let close: (() => void) | undefined;
+      let queue: ReturnType<typeof meetingQueue> | undefined;
+      let watch: ReturnType<typeof setInterval> | undefined;
+      let ending: Promise<void> | undefined;
+      const lifetime = new AbortController();
+      const lost = () => { void finish(false, true); };
+      const finish = (drain: boolean, notify: boolean) => {
+        return ending ??= Promise.resolve().then(async () => {
+          clearInterval(watch);
+          call?.signal.removeEventListener("abort", lost);
+          abortSignal?.removeEventListener("abort", lost);
+          if (drain) close?.();
+          lifetime.abort();
+          const stopped = queue?.stop(drain);
+          if (owned && call) await call.leave();
+          if (announced && run.ready && !transport.signal.aborted) {
+            const signal = AbortSignal.timeout(4000);
+            try {
+              await untilAborted(signal, () => transport.send(policy.channelId,
+                "⏹️ Meeting transcription stopped.", undefined, { signal, singleAttempt: true }));
+            } catch { warn("fluxer_meeting_notice_failed"); }
+          }
+          await stopped;
+          if (run.meeting === meeting) run.meeting = undefined;
+          if (notify) {
+            try { await request.onStatus?.({ active: false, sessionId: session.sessionId, source: meeting.source }); }
+            catch { warn("fluxer_meeting_status_failed"); }
+          }
+        });
+      };
+      try {
+        check();
+        const startup = AbortSignal.any([transport.signal, AbortSignal.timeout(55_000), ...(abortSignal ? [abortSignal] : [])]);
+        const key = await untilAborted(startup, () => sessionKey(config(), account, policy.agentId, channelId));
+        const info = await untilAborted(startup, async () => transport.resolveCommunityChannelMetadata?.(channelId, guildId));
+        startup.throwIfAborted();
+        check();
+        if (info?.kind !== "voice" || run.share?.call !== call) throw new Error("Voice room changed");
+        if (!call) {
+          const voice = behaviorOverrides(account.behaviorConfig, { guildId, channelId, metadata: info }).voice;
+          call = createCall(transport.voiceGateway!(), transport.botId,
+            { agentId: policy.agentId, guildId, channelId, mediaOrigin: policy.mediaOrigin, screenShare: false }, transport.signal,
+            bridge ?? voiceBridge(), check, confirmed => {
+              if (run.share?.call === call) run.share = undefined;
+              if (!confirmed) warn("fluxer_voice_cleanup_unconfirmed");
+            }, undefined, voice, (user, signal) => transport.voiceHuman!(guildId, user, signal));
+          // No conversation session key: a meeting-only call is never an
+          // input source for /listen or a browser tool's session.
+          run.share = { call };
+          await call.run("join", check, startup);
+        }
+        check();
+        const ready = AbortSignal.any([startup, call.signal]);
+        await untilAborted(ready, () => transport.send(channelId,
+          "🔴 Meeting transcription starting. OpenClaw will transcribe and store human microphone speech in this room, including later arrivals. Participate only with consent.",
+          undefined, { signal: ready, singleAttempt: true }));
+        announced = true;
+        ready.throwIfAborted();
+        check();
+        const gap = () => warn("fluxer_meeting_transcription_gap");
+        queue = meetingQueue(request, async (slot, clip, signal) => {
+          check();
+          return transcribe(`meeting:${accountId}:${slot}`, { format: "wav", bytes: clip.bytes },
+            config(), { agentId: policy.agentId, sessionKey: key }, "channel", signal, undefined, false, check);
+        }, gap);
+        close = call.meeting(lifetime.signal, queue.submit, gap);
+        call.signal.addEventListener("abort", lost, { once: true });
+        abortSignal?.addEventListener("abort", lost, { once: true });
+        watch = setInterval(() => { try { check(); } catch { lost(); } }, 1000);
+        meeting.stop = () => finish(true, false);
+        return { ok: true, session: { ...session, source: meeting.source } };
+      } catch {
+        await finish(false, false);
+        return unavailable;
+      }
+    },
+  };
+}

@@ -101,8 +101,8 @@ export async function openCapture(url: string, requestBrowser: RequestBrowser, v
 }
 
 export function browserBridge(port: number, sessionKey: string, hold?: Hold, video: ScreenOptions = {}): Bridge {
-  const { width, height } = dimensions(video);
   return {
+    ...voiceBridge(video),
     async capture(signal, check, fail, pageUrl) {
       if (!hold) throw new Error("Screen capture unavailable");
       const { callGatewayTool } = await import("openclaw/plugin-sdk/agent-harness-runtime");
@@ -125,6 +125,13 @@ export function browserBridge(port: number, sessionKey: string, hold?: Hold, vid
         throw error;
       }
     },
+  };
+}
+
+export function voiceBridge(video: ScreenOptions = {}): Bridge {
+  const { width, height } = dimensions(video);
+  return {
+    async capture() { throw new Error("No browser in a voice-only call"); },
     async media(fail, check) {
       const rtc = await import("@livekit/rtc-node");
       const { default: sharp } = await import("sharp");

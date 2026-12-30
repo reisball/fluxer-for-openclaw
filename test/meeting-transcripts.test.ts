@@ -1,0 +1,317 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { readFile } from "node:fs/promises";
+import test, { type TestContext } from "node:test";
+import { setImmediate as tick } from "node:timers/promises";
+import { channel } from "../src/identity.ts";
+import { resolveChannelAccount } from "../src/channel.ts";
+import { microphone, type Clip } from "../src/live-voice.ts";
+import { callSettings, createCall } from "../src/share-call.ts";
+import { fluxerMeetings } from "../src/meeting-transcripts.ts";
+import { meetingQueue } from "../src/meeting-audio.ts";
+
+const source = { providerId: "fluxer-voice", accountId: "demo", guildId: "11", channelId: "22" };
+const session = { sessionId: "meeting-1", source, startedAt: "2026-12-01T10:00:00Z" };
+const stop = { sessionId: session.sessionId, source };
+const noop = () => {};
+
+let sdk = false;
+try { import.meta.resolve("openclaw/plugin-sdk/core"); sdk = true; } catch { /* optional peer */ }
+test("public SDK channel entry registers the declared transcript provider in discovery and full mode", { skip: !sdk }, async () => {
+  const { default: entry } = await import("../src/index.ts");
+  const manifest = JSON.parse(await readFile(new URL("../openclaw.plugin.json", import.meta.url), "utf8"));
+  for (const registrationMode of ["discovery", "full"]) {
+    const providers = [];
+    entry.register({ registrationMode, config: {}, runtime: {}, registerChannel: noop, registerTool: noop, on: noop,
+      registerTranscriptSourceProvider: provider => providers.push(provider) });
+    assert.equal(providers.length, 1);
+    const [provider] = providers;
+    assert.equal(provider.id, source.providerId);
+    assert.deepEqual(manifest.contracts.transcriptSourceProviders, [provider.id]);
+    assert.equal(manifest.transcriptSources[provider.id].name, provider.name);
+    assert.deepEqual(provider.sourceKinds, ["live-audio"]);
+    assert.equal(provider.accessControl.channelId, channel);
+    assert.equal(provider.watchOccupancy, undefined);
+  }
+});
+
+function fixture(t: TestContext, conversation = false) {
+  const events: string[] = [], utterances: any[] = [], statuses: any[] = [], warnings: string[] = [];
+  const lifetime = new AbortController();
+  const voiceCall = {
+    enabled: true, agentId: "demo", communityId: "11", channelId: "22", mediaOrigin: "wss://rtc.invalid",
+    ...(conversation ? { microphone: { enabled: true, allowFrom: ["101"] } } : {}),
+  };
+  const cfg = {
+    channels: { [channel]: { accounts: { demo: { enabled: true, origin: "https://fluxer.invalid", token: "fixture",
+      access: { communityIds: ["11"], channelIds: ["22"], channelAllowFrom: { "22": ["101"] } }, voiceCall } } } },
+    tools: { media: { audio: { enabled: true } } },
+  };
+  const account = resolveChannelAccount(cfg, "demo");
+  const wire = new EventEmitter();
+  function dispatch(type, data) {
+    wire.emit("dispatch", { shardId: 0, payload: { op: 0, t: type, d: { guild_id: "11", channel_id: "22",
+      user_id: "99", self_mute: true, session_id: "one", connection_id: "conn", ...data } } });
+  }
+  const shard = {
+    session: "one",
+    send({ d }) {
+      assert.equal(d.self_mute, true);
+      assert.equal(d.self_stream, false);
+      if (!d.connection_id) {
+        events.push("join");
+        dispatch("VOICE_SERVER_UPDATE", { endpoint: "https://rtc.invalid", token: "fixture" });
+      } else {
+        assert.equal(d.channel_id, null);
+        events.push("leave");
+        dispatch("VOICE_STATE_UPDATE", d);
+      }
+    },
+  };
+  const gateway = Object.assign(wire, { getShard: () => shard, getShardCount: () => 1 });
+  const room = Object.assign(new EventEmitter(), { remoteParticipants: new Map() });
+  const readers = new Map();
+  const rtc = {
+    TrackSource: { SOURCE_MICROPHONE: 2 }, TrackKind: { KIND_AUDIO: 1 },
+    AudioStream: class extends ReadableStream {
+      constructor(track, options) {
+        assert.deepEqual(options, { sampleRate: 48000, numChannels: 1, frameSizeMs: 10 });
+        assert.ok(!readers.has(track));
+        super({ start(c) { readers.set(track, c); }, cancel() { readers.delete(track); } });
+      }
+    },
+  };
+  function join(id: string, identity = "user_" + id + "_device") {
+    const person = { identity, trackPublications: new Map() };
+    const mic = { sid: identity, source: 2, kind: 1, setSubscribed(on) {
+      events.push(identity + ":" + on);
+      if (on) room.emit("trackSubscribed", person, mic, person);
+    } };
+    person.trackPublications.set("mic", mic);
+    person.trackPublications.set("screen", { source: 4, kind: 1, setSubscribed: assert.fail });
+    room.remoteParticipants.set(identity, person);
+    room.emit("participantConnected", person);
+    return person;
+  }
+  const leave = person => {
+    room.remoteParticipants.delete(person.identity);
+    room.emit("participantDisconnected", person);
+  };
+  const frame = (person, value) => readers.get(person).enqueue({ sampleRate: 48000, channels: 1,
+    data: new Int16Array(480).fill(value) });
+  const bridge = {
+    capture: assert.fail,
+    async media() {
+      return {
+        listen: microphone(room, rtc),
+        async connect() { events.push("connect"); dispatch("VOICE_STATE_UPDATE", { self_stream: false }); },
+        async disconnect() { events.push("disconnect"); },
+        play: assert.fail, publish: assert.fail, stream: assert.fail,
+        watchParticipants(update) {
+          const snapshot = () => update(room.remoteParticipants.keys());
+          room.on("participantConnected", snapshot).on("participantDisconnected", snapshot);
+          snapshot();
+          return () => { room.off("participantConnected", snapshot).off("participantDisconnected", snapshot); };
+        },
+      };
+    },
+  };
+  const transport = {
+    signal: lifetime.signal, voiceGateway: () => gateway, botId: "99",
+    resolveCommunityChannelMetadata: async () => ({ kind: "voice" }),
+    voiceHuman: async (_guild: string, user: string) => user === "888" ? undefined : user !== "777",
+    async send(target, text) {
+      assert.equal(target, "22");
+      events.push(text.includes("starting") ? "notice" : "stopped");
+      return "123";
+    },
+  };
+  const run = { account, ready: true, transport };
+  let peak = 0, running = 0;
+  const provider = fluxerMeetings({
+    lookup: id => id === "demo" ? run : undefined, config: () => cfg, warn: event => warnings.push(event),
+    bridge, sessionKey: async () => "channel-key",
+    async transcribe(slot, audio, config, route, kind, signal) {
+      assert.match(slot, /^meeting:demo:[0-3]$/);
+      assert.equal(config, cfg);
+      assert.equal(audio.format, "wav");
+      assert.deepEqual(route, { agentId: "demo", sessionKey: "channel-key" });
+      assert.equal(kind, "channel");
+      peak = Math.max(peak, ++running);
+      await tick();
+      running--;
+      signal.throwIfAborted();
+      return "spoken " + audio.bytes.readInt16LE(44);
+    },
+  });
+  const request = { session, onUtterance: u => { utterances.push(u); }, onStatus: s => { statuses.push(s); } };
+  async function borrow() {
+    const call = createCall(gateway, "99", callSettings(account, "demo"), lifetime.signal, bridge, noop, noop, 500,
+      {}, (id, signal) => transport.voiceHuman("11", id, signal));
+    run.share = { sessionKey: "conversation", call };
+    await call.run("join", noop);
+    return call;
+  }
+  t.after(async () => {
+    await run.share?.call.leave();
+    lifetime.abort();
+    await tick();
+  });
+  return { provider, request, cfg, run, room, frame, join, leave, borrow, events, readers, statuses,
+    utterances, warnings, peak: () => peak };
+}
+
+test("explicit listen-only capture handles 20 overlapping microphones, speaker timestamps and room changes", async t => {
+  const f = fixture(t);
+  const people = Array.from({ length: 20 }, (_, i) => f.join(String(101 + i)));
+  f.join("777"); f.join("888"); f.join("99"); f.join("666", "anonymous");
+  assert.deepEqual(f.events, []);
+  assert.equal((await f.provider.start(f.request)).ok, true);
+  await tick();
+  assert.equal(f.run.share.sessionKey, undefined);
+  assert.deepEqual(f.events.slice(0, 3), ["join", "connect", "notice"]);
+  assert.equal(f.readers.size, 20);
+  assert.equal(f.room.listenerCount("trackPublished"), 1);
+  assert.equal((await f.provider.start(f.request)).ok, false);
+  assert.equal((await f.provider.stop({ ...stop, sessionId: "another" })).ok, false);
+  assert.equal((await f.provider.stop({ ...stop, source: { ...source, channelId: "33" } })).ok, false);
+  assert.equal((await f.provider.status(source))[0].sessionId, session.sessionId);
+  f.room.emit("activeSpeakersChanged", people);
+  for (const [i, person] of people.entries()) f.frame(person, i + 101);
+  await tick();
+  f.leave(people.shift());
+  const newcomer = f.join("121");
+  await tick();
+  assert.equal(f.readers.size, 20);
+  f.room.emit("activeSpeakersChanged", [...people, newcomer]);
+  f.frame(newcomer, 121);
+  await tick();
+  assert.equal((await f.provider.stop(stop)).ok, true);
+  assert.equal(f.peak(), 4);
+  assert.equal(f.utterances.length, 21);
+  assert.equal(new Set(f.utterances.map(u => u.speaker.id)).size, 21);
+  for (const u of f.utterances) {
+    assert.equal(u.speaker.label, "Fluxer " + u.speaker.id);
+    assert.equal(u.text, "spoken " + u.speaker.id);
+    assert.equal(Date.parse(u.endedAt) - Date.parse(u.startedAt), 10);
+    assert.equal(u.final, true);
+    assert.equal(u.sessionId, session.sessionId);
+  }
+  assert.deepEqual(f.events.slice(-3), ["leave", "disconnect", "stopped"]);
+  assert.equal(f.readers.size, 0);
+  assert.deepEqual(f.room.eventNames(), []);
+  assert.deepEqual(await f.provider.status(source), []);
+  assert.equal(f.run.share, undefined);
+  assert.equal(f.run.meeting, undefined);
+});
+
+test("sharing a microphone never grants conversation rights and stopping a meeting leaves conversation connected", async t => {
+  const f = fixture(t, true);
+  const speaker = f.join("101");
+  f.join("102");
+  const call = await f.borrow();
+  assert.equal(f.readers.size, 0);
+  const consent = new AbortController();
+  const clips: Clip[] = [];
+  const listen = id => call.listen(id, consent.signal, clip => clips.push(clip), assert.fail, { endSilenceMs: 0 });
+  listen("101");
+  assert.equal((await f.provider.start(f.request)).ok, true);
+  await tick();
+  assert.throws(() => listen("102"), /unavailable/);
+  assert.equal(f.events.filter(e => e === "user_101_device:true").length, 1);
+  f.room.emit("activeSpeakersChanged", [speaker]);
+  f.frame(speaker, 123);
+  await tick();
+  assert.equal((await f.provider.stop(stop)).ok, true);
+  assert.equal(f.utterances[0].text, "spoken 123");
+  assert.equal(f.readers.size, 1);
+  assert.equal(call.status().phase, "joined");
+  f.frame(speaker, 456);
+  await tick();
+  f.room.emit("activeSpeakersChanged", []);
+  assert.equal(clips[0].durationMs, 20);
+  assert.equal(clips[0].bytes.readInt16LE(44 + 960), 456);
+  assert.equal(f.utterances.length, 1);
+  consent.abort();
+  assert.equal(f.readers.size, 0);
+  assert.equal(f.events.includes("leave"), false);
+});
+
+test("late lookup, duplicate device and revoked conversation consent cannot leak audio between consumers", async t => {
+  const f = fixture(t, true);
+  const person = f.join("101");
+  const stale = f.join("102");
+  const pending = Promise.withResolvers<boolean>();
+  f.run.transport.voiceHuman = async (_guild, id) => id === "102" ? pending.promise : true;
+  const call = await f.borrow();
+  await f.provider.start(f.request);
+  f.leave(stale);
+  pending.resolve(true);
+  await tick();
+  assert.deepEqual([...f.readers.keys()], [person]);
+  const duplicate = f.join("101", "user_101_tablet");
+  assert.equal(f.readers.size, 0);
+  f.leave(duplicate);
+  await tick();
+  const consent = new AbortController();
+  call.listen("101", consent.signal, assert.fail, assert.fail);
+  consent.abort();
+  f.room.emit("activeSpeakersChanged", [person]);
+  f.frame(person, 42);
+  await tick();
+  await f.provider.stop(stop);
+  assert.equal(f.utterances[0].text, "spoken 42");
+  assert.equal(call.signal.aborted, false);
+});
+
+test("operator-only control, pinned account and room, notice before subscription, clean failure", async t => {
+  const f = fixture(t);
+  const { accessControl } = f.provider;
+  assert.equal((await accessControl.authorize({ caller: { kind: "channel", senderId: "101" } })).ok, false);
+  assert.equal((await accessControl.authorize({ caller: { kind: "operator", source: "local" } })).ok, true);
+  assert.deepEqual(accessControl.resolveAccountId({ source: { providerId: source.providerId } }), { ok: true, value: "demo" });
+  assert.equal(accessControl.resolveAccountId({ source: { ...source, accountId: "missing" } }).ok, false);
+  const start = () => f.provider.start(f.request);
+  f.join("101");
+  assert.equal((await f.provider.start({ ...f.request, session: { ...session, source: { ...source, guildId: "88" } } })).ok, false);
+  f.cfg.tools.media.audio.enabled = false;
+  assert.equal((await start()).ok, false);
+  f.cfg.tools.media.audio.enabled = true;
+  assert.deepEqual(f.events, []);
+  f.run.transport.send = async () => { throw new Error("private diagnostic"); };
+  const result = await start();
+  assert.equal(result.ok, false);
+  assert.doesNotMatch(result.error, /private diagnostic/);
+  assert.deepEqual(f.events, ["join", "connect", "leave", "disconnect"]);
+  assert.equal(f.readers.size, 0);
+  assert.equal(f.run.meeting, undefined);
+});
+
+test("room loss detaches all microphones, discards unsubmitted audio and reports terminal status", async t => {
+  const f = fixture(t);
+  const p = f.join("101");
+  await f.provider.start(f.request);
+  await tick();
+  f.room.emit("activeSpeakersChanged", [p]);
+  f.frame(p, 42);
+  await tick();
+  await f.run.share.call.leave();
+  await tick();
+  assert.deepEqual(f.statuses.map(s => [s.active, s.sessionId]), [[false, session.sessionId]]);
+  assert.equal(f.readers.size, 0);
+  assert.deepEqual(f.utterances, []);
+  assert.deepEqual(f.room.eventNames(), []);
+});
+
+test("backlog is bounded; cancelled STT never publishes late results", async () => {
+  const pending = Promise.withResolvers<string>();
+  const warnings = [], utterances = [];
+  const queue = meetingQueue({ session, onUtterance: u => utterances.push(u) }, () => pending.promise, () => warnings.push("gap"));
+  const clip = { bytes: Buffer.alloc(1024 * 1024), startedAt: 0, durationMs: 10 };
+  for (let i = 0; i < 65; i++) queue.submit("101", clip);
+  assert.equal(warnings.length, 1);
+  await queue.stop(false);
+  pending.resolve("private");
+  await tick();
+  assert.deepEqual(utterances, []);
+});
