@@ -687,7 +687,8 @@ function automatic(t: TestContext, autoJoin = true, autoListenFrom = ["101"], re
   roster.ready(true);
   const state = (user_id = "101", channel_id: string | null = "22") =>
     roster.dispatch("VOICE_STATE_UPDATE", { guild_id: "11", channel_id, user_id, connection_id: "one" });
-  return { ...f, inputs, notices, command, state };
+  run.roster = roster;
+  return { ...f, inputs, notices, command, state, roster };
 }
 
 test("auto-join and prior consent deliver a live turn without a meeting and leave the empty room", async t => {
@@ -1083,4 +1084,119 @@ test("realtime handover rechecks consent and waits for a fresh notice on a share
   assert.equal(f.readers.size, 1);
   assert.ok((await f.provider.stop(stop)).ok);
   assert.equal(f.readers.size, 0);
+});
+
+for (const reconnect of ["resume", "fresh session", "missing snapshot", "pending identity"]) {
+  test("owner leave survives unknown occupancy: " + reconnect, { skip: !sdk }, async t => {
+    const f = automatic(t);
+    const leave = await ownerLeave(f);
+    f.join("101");
+    f.state();
+    await tick();
+    await leave();
+    const pending = Promise.withResolvers<boolean>();
+    if (reconnect === "pending identity") f.run.transport.voiceHuman = () => pending.promise;
+    f.roster.ready(false);
+    if (reconnect === "fresh session" || reconnect === "missing snapshot") {
+      const row = { user_id: "101", channel_id: "22", connection_id: "one" };
+      f.roster.dispatch("READY", { guilds: [reconnect === "fresh session"
+        ? { id: "11", voice_states: [row] } : { id: "11", unavailable: true }] });
+    }
+    f.roster.ready(true);
+    await tick();
+    f.state();
+    pending.resolve(true);
+    await tick();
+    assert.equal(f.run.share, undefined);
+    assert.equal(f.readers.size, 0);
+    assert.equal(f.notices.length, 1);
+    f.roster.dispatch("GUILD_CREATE", { id: "11", voice_states: [] });
+    f.state();
+    await tick();
+    assert.equal(f.readers.size, 1);
+  });
+}
+
+test("owner leave suspends occupancy auto-start but a new operator capture stays independent", { skip: !sdk }, async t => {
+  const f = automatic(t);
+  const leave = await ownerLeave(f);
+  f.cfg.transcripts = { autoStart: [{ ...source, whenOccupied: true }] };
+  const provider = fluxerMeetings({ config: () => f.cfg, lookup: () => f.run, warn: assert.fail });
+  const edges: boolean[] = [];
+  let checks = 0;
+  f.run.transport.voiceHuman = async () => { checks++; return true; };
+  const watch = await provider.watchOccupancy!({ source, onOccupied: () => edges.push(true), onEmpty: () => edges.push(false) });
+  assert.ok(watch.ok);
+  f.state();
+  assert.equal(checks, 1);
+  const person = f.join("101");
+  await tick();
+  assert.ok((await f.provider.start(f.request)).ok);
+  await leave();
+  await tick();
+  assert.deepEqual(edges, [false, true, false]);
+  assert.ok((await f.provider.start(f.request)).ok);
+  await tick();
+  assert.equal(f.readers.size, 1);
+  assert.equal(f.notices.filter(s => s.includes("Auto-listening")).length, 1);
+  assert.equal(f.run.share.sessionKey, undefined);
+  assert.ok((await f.provider.stop(stop)).ok);
+  assert.equal(f.run.share, undefined);
+  f.leave(person);
+  f.state("101", null);
+  f.join("101");
+  f.state();
+  await tick();
+  assert.deepEqual(edges, [false, true, false, true]);
+  await watch.value.stop();
+});
+
+test("operator capture can start after owner leave without reviving automatic conversation", { skip: !sdk }, async t => {
+  const f = automatic(t);
+  const leave = await ownerLeave(f);
+  f.join("101");
+  f.state();
+  await tick();
+  await leave();
+  assert.ok((await f.provider.start(f.request)).ok);
+  await tick();
+  assert.equal(f.notices.filter(s => s.includes("Auto-listening")).length, 1);
+  assert.ok((await f.provider.stop(stop)).ok);
+  assert.equal(f.readers.size, 0);
+});
+
+test("owner leave cancels a source start that is still resolving the room", { skip: !sdk }, async t => {
+  const f = automatic(t);
+  const leave = await ownerLeave(f);
+  f.join("101");
+  f.state();
+  await tick();
+  const gate = Promise.withResolvers<{ kind: string }>();
+  f.run.transport.resolveCommunityChannelMetadata = () => gate.promise;
+  const start = f.provider.start(f.request);
+  await tick();
+  await leave();
+  gate.resolve({ kind: "voice" });
+  assert.equal((await start).ok, false);
+  assert.equal(f.run.share, undefined);
+});
+
+test("failed membership verification after resume is not proof of vacancy", { skip: !sdk }, async t => {
+  const f = automatic(t);
+  const leave = await ownerLeave(f);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  f.join("101");
+  f.state();
+  await tick();
+  await leave();
+  f.roster.ready(false);
+  f.run.transport.voiceHuman = async () => undefined;
+  f.roster.ready(true);
+  await tick();
+  t.mock.timers.tick(1000);
+  await tick();
+  f.run.transport.voiceHuman = async () => true;
+  f.state("102");
+  await tick();
+  assert.equal(f.run.share, undefined);
 });

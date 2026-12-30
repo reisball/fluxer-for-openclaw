@@ -30,10 +30,13 @@ export function watchesRoom(cfg: Config, target?: Target) {
         rule.guildId === target.guildId && rule.channelId === target.channelId))) === true;
 }
 
+export type Presence = "unknown" | "empty" | "occupied";
+
 export function meetingRoster({ guildId, channelId }: Target) {
   const members = new Map<string, Set<string>>();
   const listeners = new Set<() => void>();
   let online = false;
+  let snapshotKnown = true;
   function update(data: unknown, snapshot = false) {
     const d = object(data);
     if (!d || (!snapshot && d.guild_id !== guildId) || (snapshot && d.guild_id != null && d.guild_id !== guildId) ||
@@ -55,7 +58,9 @@ export function meetingRoster({ guildId, channelId }: Target) {
     const d = object(data);
     if (d?.id !== guildId) return;
     members.clear();
-    if (Array.isArray(d.voice_states)) for (const state of d.voice_states) update(state, true);
+    const states = d.unavailable !== true && Array.isArray(d.voice_states) ? d.voice_states : undefined;
+    snapshotKnown = !!states;
+    if (states) for (const state of states) update(state, true);
   }
   function changed() { for (const refresh of listeners) refresh(); }
   return {
@@ -63,9 +68,10 @@ export function meetingRoster({ guildId, channelId }: Target) {
       const d = object(data);
       if (event === "READY") {
         members.clear();
+        snapshotKnown = false;
         if (Array.isArray(d?.guilds)) for (const row of d.guilds) guild(row);
       } else if (event === "GUILD_CREATE") guild(d);
-      else if (event === "GUILD_DELETE" && d?.id === guildId) members.clear();
+      else if (event === "GUILD_DELETE" && d?.id === guildId) { members.clear(); snapshotKnown = false; }
       else if (event === "VOICE_STATE_UPDATE" && d?.guild_id === guildId) update(d);
       else return;
       changed();
@@ -74,24 +80,23 @@ export function meetingRoster({ guildId, channelId }: Target) {
       online = value;
       changed();
     },
-    subscribe(request: Pick<TranscriptOccupancyWatchRequest, "onOccupied" | "onEmpty" | "abortSignal">, bot: string, verify: IsHuman, lifetime: AbortSignal) {
+    subscribe(request: Pick<TranscriptOccupancyWatchRequest, "onOccupied" | "onEmpty" | "abortSignal"> & { onUnknown?(): void }, bot: string, verify: IsHuman, lifetime: AbortSignal) {
       const signal = request.abortSignal ? AbortSignal.any([lifetime, request.abortSignal]) : lifetime;
       signal.throwIfAborted();
       const tracked = new Map<string, { controller: AbortController; human?: boolean }>();
-      let previous: boolean | undefined;
-      // Owner leave applies to this subscription only. Account for people
-      // already present whose membership lookup has not returned yet.
-      const possiblyOccupied = () => [...tracked.values()].some(entry => entry.human !== false);
-      let held = false;
+      let previous: Presence | undefined;
       let stopped = false;
       function report() {
         if (stopped || signal.aborted) return;
-        if (held) held = possiblyOccupied();
-        const occupied = !held && [...tracked.values()].some(entry => entry.human);
-        if (previous === occupied) return;
-        previous = occupied;
-        if (occupied) request.onOccupied();
-        else request.onEmpty();
+        const people = [...tracked.values()];
+        const empty = online && snapshotKnown && people.every(p => p.human === false);
+        // The native two-state watcher needs only eligibility, not vacancy.
+        const presence = people.some(p => p.human) ? "occupied" : empty || !request.onUnknown ? "empty" : "unknown";
+        if (previous === presence) return;
+        previous = presence;
+        if (presence === "occupied") request.onOccupied();
+        else if (presence === "empty") request.onEmpty();
+        else request.onUnknown?.();
       }
       function refresh() {
         for (const [user, entry] of tracked) {
@@ -104,7 +109,7 @@ export function meetingRoster({ guildId, channelId }: Target) {
           tracked.set(user, entry);
           void resolveMeetingMember(verify, user, controller.signal).then(result => {
             if (controller.signal.aborted) return;
-            entry.human = result === true;
+            entry.human = result;
             report();
           }).catch(() => { /* An unknown account cannot start a meeting. */ });
         }
@@ -120,14 +125,7 @@ export function meetingRoster({ guildId, channelId }: Target) {
       signal.addEventListener("abort", stop, { once: true });
       listeners.add(refresh);
       refresh();
-      return {
-        stop,
-        get held() { return held; },
-        holdUntilEmpty() {
-          held = possiblyOccupied();
-          report();
-        },
-      };
+      return { stop };
     },
   };
 }

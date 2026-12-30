@@ -60,8 +60,8 @@ type Phase = "join" | "connect" | "joined" | "loading" | "publish" | "announce" 
 
 // Own exactly one voice connection, never the account WebSocket or the process-wide RTC runtime.
 export function createCall(gateway: WebSocketManager, bot: string, config: ShareConfig, lifetime: AbortSignal,
-  bridge: Bridge, authorized: Check, finished: (confirmed: boolean, reason?: "empty") => void, deadline = 15000,
-  policy: VoiceBehavior = {}, isHuman: IsHuman = async () => undefined) {
+  bridge: Bridge, authorized: Check, finished: (confirmed: boolean) => void, deadline = 15000,
+  policy: VoiceBehavior = {}, isHuman: IsHuman = async () => undefined, onAlone?: () => void) {
   const { guildId, channelId } = config;
   const shard = gateway.getShard(0);
   const session = shard?.session;
@@ -87,7 +87,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
   };
   let unwatch: (() => void) | undefined;
   const audience = watchAudience(bot, policy, isHuman, signal, shouldLeave => {
-    if (shouldLeave) void leave("empty");
+    if (shouldLeave) { if (onAlone) onAlone(); else void leave(); }
     else if (speech) speech.abort(); // stop video immediately after remute
     else void call.run("stop", check).catch(fail);
   });
@@ -263,7 +263,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     check();
     phase = "joined";
   }
-  function leave(reason?: "empty") {
+  function leave() {
     if (closing) return closing;
     closing = Promise.resolve().then(async () => {
       let ok = !joinSent || !!connection;
@@ -280,7 +280,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       lifetime.removeEventListener("abort", lost);
       gateway.off("dispatch", dispatch);
       for (const name of lossEvents) gateway.off(name, lost);
-      finished(ok, reason);
+      finished(ok);
       return ok;
     });
     controller.abort();

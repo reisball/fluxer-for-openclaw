@@ -447,9 +447,19 @@ this is not a private or off-the-record mode. Everyone in the call can hear repl
   `aloneTimeoutSeconds` (default 10 seconds). If someone returns as that
   timer expires, the bot waits for confirmed cleanup before rejoining once.
   An owner’s `/leave` cancels pending automatic joins, even during disconnect
-  or participant verification. The bot waits for the room to empty and become
-  occupied again. The call duration limit also requires a new occupancy
-  transition. No browser control is granted.
+  or participant verification. A gateway reconnect, missing roster or
+  unresolved identity is not proof of vacancy. Automatic joining resumes
+  only after a confirmed empty room and a new human arrival. The pause is
+  scoped to the running account, not persisted across restarts. The call
+  duration limit also requires a new occupancy transition. No browser
+  control is granted.
+- **Meetings after leave:** In an auto-join room, `/leave` also withdraws
+  occupancy from OpenClaw's `whenOccupied` watcher before disconnecting.
+  This cancels scheduled retries. An operator can still start a separate
+  transcript without restarting automatic conversation. This is not a
+  global recording switch: continuous rules do not use occupancy, and
+  the SDK does not identify the trigger of a start already dispatched
+  by Core but not yet received by the plugin.
 - **Listen:** Only add an ID to `microphone.autoListenFrom` after that person
   explicitly agrees to automatic listening on each visit to this room.
   `microphone.enabled`, `allowFrom` and the normal sender rules still apply.

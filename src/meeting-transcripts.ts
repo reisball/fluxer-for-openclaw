@@ -89,7 +89,8 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
             !watchesRoom(config(), { accountId, guildId, channelId })) return false;
         const policy = callSettings(run.account, run.account.voiceCall?.agentId);
         if (!policy || guildId !== policy.guildId || channelId !== policy.channelId) return false;
-        const handle = run.roster.subscribe({ ...request, onOccupied: () => update(true), onEmpty: () => update(false) },
+        const handle = run.autoJoin?.watch(update) ?? run.roster.subscribe(
+          { ...request, onOccupied: () => update(true), onEmpty: () => update(false) },
           transport.botId, (user, signal) => transport.voiceHuman!(guildId, user, signal), transport.signal);
         const lost = () => {
           transport.signal.removeEventListener("abort", lost);
@@ -134,8 +135,11 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
     async start(request) {
       const { session, abortSignal } = request;
       const { accountId, guildId, channelId, providerId } = session.source;
-      const run = accountId && await awaitAccount(() => lookup(accountId), request);
-      if (!accountId || !run || run.meeting || !run.ready || providerId !== id ||
+      if (!accountId) return unavailable;
+      // Bind even the account/metadata wait to the current owner's leave.
+      const departure = lookup(accountId)?.autoJoin?.signal;
+      const run = await awaitAccount(() => lookup(accountId), request);
+      if (!run || run.meeting || !run.ready || providerId !== id ||
           abortSignal?.aborted || !run.transport?.voiceGateway || !run.transport.voiceHuman) return unavailable;
       const transport = run.transport;
       const account = run.account;
@@ -155,9 +159,10 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
           throw new Error("Meeting authorization changed");
         }
       };
-      // In an auto-join room the conversation owns the connection, even if
-      // both occupancy callbacks race. Meeting stop only detaches its reader.
-      const owned = !run.share && !run.autoJoin;
+      // Normally borrow the automatic call. After /leave, a new capture
+      // owns its call without re-enabling automatic conversation.
+      const auto = run.autoJoin?.paused ? undefined : run.autoJoin;
+      const owned = !run.share && !auto;
       let call = run.share?.call;
       const chat = meetingChat(options, transport, channelId, check, warn);
       let started = false;
@@ -190,14 +195,14 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
       };
       try {
         check();
-        const startup = AbortSignal.any([transport.signal, AbortSignal.timeout(55_000), ...(abortSignal ? [abortSignal] : [])]);
+        const startup = AbortSignal.any([transport.signal, AbortSignal.timeout(55_000),
+          ...(departure ? [departure] : []), ...(abortSignal ? [abortSignal] : [])]);
         const key = await untilAborted(startup, () => sessionKey(config(), account, policy.agentId, channelId));
         const info = await untilAborted(startup, async () => transport.resolveCommunityChannelMetadata?.(channelId, guildId));
         startup.throwIfAborted();
         check();
         if (info?.kind !== "voice") throw new Error("Voice room changed");
-        if (run.autoJoin && (!call || run.share?.automatic)) {
-          const auto = run.autoJoin;
+        if (auto && (!call || run.share?.automatic)) {
           call = await untilAborted(startup, () => auto.join(startup));
           check();
         }
@@ -243,7 +248,7 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
         watch = setInterval(() => { try { check(); } catch { lost(); } }, 1000);
         if (owned) {
           meeting.liveCall = call;
-          run.voiceConnected?.(call);
+          if (!run.autoJoin) run.voiceConnected?.(call);
         }
         meeting.stop = () => finish(true, false);
         return { ok: true, session: { ...session, source: meeting.source } };

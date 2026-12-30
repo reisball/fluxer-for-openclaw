@@ -1,13 +1,16 @@
 import { untilAborted } from "./abortable-wait.ts";
 import { behaviorOverrides } from "./behavior.ts";
 import type { Account } from "./channel.ts";
-import type { Roster } from "./meeting-occupancy.ts";
+import type { Presence, Roster } from "./meeting-occupancy.ts";
 import { callSettings, createCall, type Bridge } from "./share-call.ts";
 import { voiceBridge } from "./share-media.ts";
 import type { ActiveShare } from "./share-tool.ts";
 import type { Transport } from "./transport.ts";
 
 export type AutoJoin = {
+  readonly signal: AbortSignal;
+  readonly paused: boolean;
+  watch(update: (occupied: boolean) => void): { stop(): void };
   join(startup: AbortSignal): Promise<ActiveShare["call"]>;
   cancel(): void;
 };
@@ -36,10 +39,16 @@ export function autoJoinRoom(run: Run, transport: Transport, roster: Roster,
       throw new Error("Automatic voice authorization changed");
     }
   };
-  let occupied = false;
-  // Gateway presence can precede LiveKit's participant event. Remember only
-  // a new occupancy edge absorbed by the old automatic call, not its first join.
-  let returningTo: ActiveShare["call"] | undefined;
+  // One decision for both consumers. A missing roster is not a vacancy.
+  // Each occupied visit can cause at most one return after an old call ends.
+  let room: { state: Presence | "paused" } = { state: "unknown" };
+  const watchers = new Set<(occupied: boolean) => void>();
+  function transition(next: Presence | "paused") {
+    if (next === room.state || (room.state === "paused" && next !== "empty")) return;
+    room = { state: next };
+    if (next === "occupied") joinOccupied();
+    for (const update of watchers) update(next === "occupied");
+  }
   let attempt = new AbortController();
   let meeting: AbortSignal | undefined;
   const existingCall = () => run.share?.call;
@@ -61,19 +70,21 @@ export function autoJoinRoom(run: Run, transport: Transport, roster: Roster,
     if (info?.kind !== "voice") throw new Error("Expected a voice room");
     const existing = existingCall();
     if (existing) return existing;
-    if (!occupied && (!meeting || meeting.aborted)) throw new Error("Voice room emptied");
+    if (room.state !== "occupied" && (!meeting || meeting.aborted)) throw new Error("Voice room emptied");
     const voice = behaviorOverrides(account.behaviorConfig, { guildId, channelId, metadata: info }).voice;
+    const visit = room;
     const call = createCall(transport.voiceGateway!(), transport.botId,
       { ...policy, screenShare: false, video: undefined }, transport.signal,
-      bridge ?? voiceBridge(), check, (confirmed, reason) => {
+      bridge ?? voiceBridge(), check, confirmed => {
         if (run.share?.call === call) run.share = undefined;
         if (!confirmed) warn("fluxer_voice_cleanup_unconfirmed");
-        if (returningTo === call) {
-          returningTo = undefined;
-          // Consume the edge once. Never undo an owner leave or a failure.
-          if (confirmed && reason === "empty" && occupied) joinOccupied();
-        }
-      }, undefined, { ...voice, leaveWhenAlone: true }, human);
+      }, undefined, { ...voice, leaveWhenAlone: true }, human, () => {
+        // LiveKit's empty grace expired. A newer verified visit can arrive
+        // before its media participant does. Reuse the same in-flight join.
+        void call.leave().then(confirmed => {
+          if (confirmed && room !== visit && room.state === "occupied") joinOccupied();
+        });
+      });
     run.share = { call, automatic: true };
     await call.run("join", check, startup);
     signal.throwIfAborted();
@@ -89,29 +100,29 @@ export function autoJoinRoom(run: Run, transport: Transport, roster: Roster,
   function joinOccupied() {
     const { signal } = attempt;
     void join().catch(() => {
-      if (!signal.aborted && occupied && !transport.signal.aborted) warn("voice_auto_join_failed");
+      if (!signal.aborted && room.state === "occupied" && !transport.signal.aborted) warn("voice_auto_join_failed");
     });
   }
-  const watch = roster.subscribe({
-    onOccupied() {
-      occupied = true;
-      if (run.share?.automatic && !run.share.call.signal.aborted) returningTo = run.share.call;
-      joinOccupied();
-    },
-    // LiveKit's verified audience and aloneTimeoutSeconds own actual leave.
-    onEmpty() { occupied = false; returningTo = undefined; },
+  roster.subscribe({
+    onOccupied: () => transition("occupied"),
+    onEmpty: () => transition("empty"),
+    onUnknown: () => transition("unknown"),
   }, transport.botId, human, transport.signal);
   return {
+    get signal() { return attempt.signal; },
+    get paused() { return room.state === "paused"; },
+    watch(update) {
+      watchers.add(update);
+      update(room.state === "occupied");
+      return { stop() { watchers.delete(update); } };
+    },
     join(startup) {
-      if (watch.held) throw new Error("Owner left this voice room");
       meeting = startup;
       return join();
     },
     cancel() {
-      // Cancel before awaiting the shared disconnect. Neither a remembered
-      // return nor a waiter on the old call may outlive the owner's leave.
-      watch.holdUntilEmpty();
-      returningTo = undefined;
+      // Withdraw occupancy before ending capture so Core cancels its retry.
+      if (room.state !== "empty") transition("paused");
       attempt.abort();
       attempt = new AbortController();
       joining = undefined;
