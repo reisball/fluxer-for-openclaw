@@ -772,3 +772,16 @@ test("unmute time does not consume the playback pause budget", async t => {
   t.mock.timers.reset();
   assert.equal(call.signal.aborted, false);
 });
+
+test("a rejected video announcement keeps a previously joined call available", async t => {
+  const f = fixture(t);
+  const call = f.create();
+  await call.run("join", noop);
+  f.state.reject = true;
+  await assert.rejects(call.run("start", noop), /voice call remains connected/i);
+  assert.deepEqual(f.events, ["join", "connect", "publish", "close", "unpublish"]);
+  assert.equal(call.status().phase, "joined");
+  f.state.reject = false;
+  await call.run("start", noop);
+  assert.equal(call.status().phase, "sharing");
+});

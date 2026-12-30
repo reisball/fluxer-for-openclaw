@@ -2,6 +2,7 @@ import { streaming } from "./live-stream.ts";
 import { playback } from "./live-playback.ts";
 import { microphone } from "./live-voice.ts";
 import { createRequire } from "node:module";
+import type { Hold } from "./share-screencast.ts";
 import type { Bridge, Capture, Check } from "./share-call.ts";
 import { untilAborted } from "./abortable-wait.ts";
 
@@ -90,15 +91,29 @@ export async function openCapture(url: string, requestBrowser: RequestBrowser, v
   }
 }
 
-export function browserBridge(port: number, sessionKey: string): Bridge {
+export function browserBridge(port: number, sessionKey: string, hold?: Hold): Bridge {
   return {
     async capture(signal, check, fail) {
+      if (!hold) throw new Error("Screen capture unavailable");
       const { callGatewayTool } = await import("openclaw/plugin-sdk/agent-harness-runtime");
       // Only the frame viewer needs a persistent socket. Never retry with device credentials.
       const Viewer = createRequire(import.meta.url)("ws") as new (address: string, options: { maxPayload: number }) => WebSocket;
       const url = "ws://127.0.0.1:" + port;
-      return openCapture(url, callGatewayTool,
-        address => new Viewer(address, { maxPayload: 2100000 }), signal, check, fail, sessionKey);
+      const stop = new AbortController();
+      const lifetime = AbortSignal.any([signal, stop.signal]);
+      const request: RequestBrowser = (method, options, params, authority) => {
+        const { path, body } = params as { path: string; body: { targetId: string } };
+        return path === "/screencast" ? hold(body.targetId, lifetime, check, fail)
+          : callGatewayTool(method, options, params, authority);
+      };
+      try {
+        const input = await openCapture(url, request,
+          address => new Viewer(address, { maxPayload: 2100000 }), lifetime, check, fail, sessionKey);
+        return { ...input, close() { stop.abort(); input.close(); } };
+      } catch (error) {
+        stop.abort();
+        throw error;
+      }
     },
     async media(fail, check) {
       const rtc = await import("@livekit/rtc-node");
@@ -109,8 +124,13 @@ export function browserBridge(port: number, sessionKey: string): Bridge {
       room.on(RoomEvent.Moved, fail);
       room.on(RoomEvent.Reconnecting, fail);
       let activeSid: string | undefined;
+      let lostVideo: (() => void) | undefined;
       room.on(RoomEvent.LocalTrackUnpublished, publication => {
-        if (activeSid && publication?.sid === activeSid) fail();
+        if (activeSid && publication?.sid === activeSid) {
+          const onLoss = lostVideo;
+          lostVideo = undefined;
+          onLoss?.();
+        }
       });
       return {
         listen: microphone(room, rtc),
@@ -128,7 +148,7 @@ export function browserBridge(port: number, sessionKey: string): Bridge {
           };
         },
         disconnect: () => room.disconnect(),
-        async publish() {
+        async publish(lost = fail) {
           const participant = room.localParticipant!;
           const source = new rtc.VideoSource(width, height);
           let track: import("@livekit/rtc-node").LocalVideoTrack | undefined;
@@ -140,6 +160,7 @@ export function browserBridge(port: number, sessionKey: string): Bridge {
             const sid = pub.sid;
             if (!sid) throw new Error("Missing publication ID");
             activeSid = sid;
+            lostVideo = lost;
             let frame: import("@livekit/rtc-node").VideoFrame | undefined;
             return {
               async frame(jpeg, check) {
@@ -154,6 +175,7 @@ export function browserBridge(port: number, sessionKey: string): Bridge {
               },
               async close() {
                 activeSid = undefined;
+                lostVideo = undefined;
                 try { await participant.unpublishTrack(sid, false); }
                 finally { await track!.close(); }
               },

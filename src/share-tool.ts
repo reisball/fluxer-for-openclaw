@@ -8,6 +8,7 @@ import { listAccountIds, resolveChannelAccount, type Account } from "./channel.t
 import { channel } from "./identity.ts";
 import type { Transport } from "./transport.ts";
 import { callSettings, createCall, type ShareConfig } from "./share-call.ts";
+import { registerScreencast } from "./share-screencast.ts";
 import { browserBridge } from "./share-media.ts";
 
 export type ActiveShare = { sessionKey: string; call: ReturnType<typeof createCall> };
@@ -33,6 +34,9 @@ function destination(account: Account, policy: ShareConfig) {
 export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string) => Run | undefined,
   bridge = browserBridge) {
   registerShareCommands(api);
+  const hold = typeof api.registerGatewayMethod === "function" && listAccountIds(api.config).some(id =>
+    resolveChannelAccount(api.config, id).voiceCall?.screenShare?.enabled === true)
+    ? registerScreencast(api) : undefined;
   api.registerTool({
     contextVersion: 2,
     create(ctx) {
@@ -120,7 +124,7 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
               guildId: policy.guildId, channelId: policy.channelId, metadata: info,
             }).voice;
             const call = createCall(transport.voiceGateway(), transport.botId, policy, transport.signal,
-              bridge(port, sessionKey), checkEndpoint, confirmed => {
+              bridge(port, sessionKey, hold), checkEndpoint, confirmed => {
                 if (run.share?.call === call) run.share = undefined;
                 if (!confirmed) api.logger.warn("fluxer_voice_cleanup_unconfirmed");
               }, undefined, voice, async (id, signal) => transport.voiceHuman?.(policy.guildId, id, signal));

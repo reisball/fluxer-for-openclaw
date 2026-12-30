@@ -160,10 +160,13 @@ unconfirmed actions through the agent.
 | `/leave` | The bot ends the call, including any active video. |
 
 **Ending a share.** Stopping video does not close the tab. Ask your agent
-to close it when you’re done. Closing the tab **while sharing** ends the
-call. The call also ends if capture fails, the connection drops, the bot
-loses Stream permission or the call reaches 30 minutes. The bot does not
-rejoin automatically. If it cannot confirm departure, check the voice channel.
+to close it when you’re done. If you shared during an **existing call**,
+closing the tab or losing the browser stream stops video without hanging up.
+A failed capture can be retried in that call. If sharing itself joined the
+room, losing the stream ends that call. The bot still leaves on connection
+or authorization loss, an unconfirmed video cleanup or voice-state change,
+or the 30-minute call limit. It does not rejoin automatically.
+If it cannot confirm departure, check the voice channel.
 
 **Account setup.** Calls, screen sharing and microphone input are **three
 separate switches**, all off by default. Configure one `voiceCall` destination
@@ -207,8 +210,12 @@ must authorize `tools.invoke` for the text commands and `browser.request`
 for sharing. Both require `operator.admin` in the relevant context. Reload
 the plugin after enabling calls to register the text commands.
 
-The plugin’s `fluxer_browser_share` tool uses OpenClaw’s `callGatewayTool` to open the tab and request
-the [browser stream](https://docs.openclaw.ai/tools/browser-control#screencast-stream).
+The `fluxer_browser_share` tool opens the tab with OpenClaw’s `callGatewayTool`.
+The plugin’s `fluxer-for-openclaw.screencast` method keeps the authenticated
+Gateway request open while sharing. It requests the
+[browser stream](https://docs.openclaw.ai/tools/browser-control#screencast-stream)
+with the caller’s existing scopes. This requires authenticated Gateway method
+dispatch and `operator.admin`. Direct calls cannot select a tab or get a stream ticket.
 The plugin does not pair a device or start a separate operator client.
 It requires a local, non-TLS loopback Gateway without an
 `OPENCLAW_GATEWAY_URL` override. The viewer uses the SDK-resolved Gateway port,

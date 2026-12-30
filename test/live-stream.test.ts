@@ -125,7 +125,7 @@ test("late publication is released without playing after abort", { skip: !sdk },
 });
 
 const noop = () => {};
-function connection(t: TestContext, liveSpeakerId?: string) {
+function connection(t: TestContext, liveSpeakerId?: string, video = { fault: "", lost: noop }) {
   const states: boolean[][] = [];
   const wire = new EventEmitter();
   function dispatch(type: string, data: object) {
@@ -145,7 +145,11 @@ function connection(t: TestContext, liveSpeakerId?: string) {
   let active: AbortSignal;
   const call = createCall(gateway as any, "99", { guildId: "11", channelId: "22", agentId: "demo",
     mediaOrigin: "wss://rtc.invalid", screenShare: true, liveSpeakerId }, new AbortController().signal, {
-    async capture() { return { targetId: "tab", close: noop, take: () => undefined }; },
+    async capture(_signal, _guard, lost) {
+      video.lost = lost;
+      if (video.fault === "capture") { lost(); throw new Error("capture denied"); }
+      return { targetId: "tab", close: noop, take: () => undefined };
+    },
     async media() {
       return {
         async connect() { dispatch("VOICE_STATE_UPDATE", { self_stream: false }); },
@@ -156,11 +160,15 @@ function connection(t: TestContext, liveSpeakerId?: string) {
         async publish() {
           publish.resolve();
           await finish.promise;
-          return { async frame() {}, async close() {} };
+          if (video.fault === "publish") throw new Error("publication failed");
+          return {
+            async frame() { if (video.fault === "frame") throw new Error("bad frame"); },
+            async close() { if (video.fault === "cleanup") throw new Error("unconfirmed"); },
+          };
         },
       };
     },
-  }, noop, noop, 1000, { stopShareWhenAlone: false });
+  }, () => { if (video.fault === "revoked") throw new Error("revoked"); }, noop, 1000, { stopShareWhenAlone: false });
   t.after(() => call.leave());
   return { call, states, publish, finish, active: () => active };
 }
@@ -208,3 +216,38 @@ test("thirty seconds of small deltas can arrive ahead of playback without revoki
   assert.equal(f.events.includes("failed"), false);
   assert.equal(f.events.filter(value => typeof value === "number").length, 3000);
 });
+
+for (const fault of ["capture", "publish", "frame", "lost", "revoked", "cleanup"]) {
+  test("video fault during an established audio call: " + fault, async t => {
+    const video = { fault: "", lost: noop };
+    const f = connection(t, "44", video);
+    await f.call.run("join", noop);
+    await f.call.stream!(new AbortController().signal, assert.fail);
+    const audio = f.active();
+    f.finish.resolve();
+    if (["capture", "publish", "frame"].includes(fault)) {
+      video.fault = fault;
+      await assert.rejects(f.call.run("start", noop), /voice call remains connected/i);
+    } else {
+      await f.call.run("start", noop);
+      video.fault = fault;
+      video.lost();
+      await setImmediate();
+    }
+    if (fault === "revoked" || fault === "cleanup") {
+      assert.equal(audio.aborted, true);
+      return;
+    }
+    assert.equal(f.call.status().phase, "joined");
+    assert.equal(f.call.status().targetId, undefined);
+    assert.equal(audio.aborted, false);
+    assert.deepEqual(f.states.at(-1), [false, false]);
+    const stale = video.lost;
+    video.fault = "";
+    await f.call.run("start", noop);
+    stale();
+    await setImmediate();
+    assert.equal(f.call.status().phase, "sharing");
+    assert.equal(audio.aborted, false);
+  });
+}

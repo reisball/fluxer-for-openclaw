@@ -42,7 +42,7 @@ export type Media = {
   play?: import("./live-playback.ts").Play;
   connect(url: string, token: string): Promise<void>;
   watchParticipants(update: (ids: Iterable<string>) => void): () => void;
-  publish(): Promise<Video>;
+  publish(lost: () => void): Promise<Video>;
   disconnect(): Promise<void>;
 };
 export type Bridge = {
@@ -100,6 +100,11 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       if (switchingMute && !muted && pending && !closing) {
         muted = true;
         return pending.reject(new UnmuteRefused("Voice unmute refused"));
+      }
+      if (phase === "announce" && pending && !closing) {
+        // An explicit NACK means there is no stream flag to roll back.
+        phase = "publish";
+        return pending.reject(new Error("Video announcement refused"));
       }
       pending?.reject(new Error("Voice request refused"));
       return fail();
@@ -193,24 +198,39 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     }
     phase = "joined";
   }
-  async function start(guard: Check) {
+  // A share started on an existing voice call borrows it. Only a
+  // standalone /share owns the connection and should leave on video loss.
+  function stopLostVideo() {
+    if (!busy && !signal.aborted && stream?.signal.aborted && phase === "sharing") {
+      void call.run("stop", check).catch(fail);
+    }
+  }
+  async function start(guard: Check, borrowed: boolean) {
     const room = media!;
     phase = "publish";
     const source = new AbortController();
     stream = source;
     const active = AbortSignal.any([signal, source.signal]);
-    const input = await bridge.capture(active, guard, () => { if (!active.aborted) fail(); });
+    const lost = () => {
+      if (active.aborted) return;
+      if (!borrowed) return fail();
+      source.abort();
+      stopLostVideo();
+    };
+    const input = await bridge.capture(active, guard, lost);
     if (active.aborted) { input.close(); return active.throwIfAborted(); }
     capture = input;
     guard();
-    const track = await room.publish();
-    if (active.aborted) { await track.close(); return active.throwIfAborted(); }
+    const track = await room.publish(lost);
+    if (signal.aborted) { await track.close(); return signal.throwIfAborted(); }
     video = track;
-    await exchange("announce", () => { guard(); send(true); });
+    active.throwIfAborted();
+    await exchange("announce", () => { active.throwIfAborted(); guard(); send(true); });
     guard();
     phase = "sharing";
     const live = () => { active.throwIfAborted(); check(); };
     await track.frame(input.take(), () => { live(); guard(); });
+    live();
     guard();
     // The owner started a bounded session. Subsequent frames use its own lifetime,
     // not the already completed tool invocation. Never queue browser repaints.
@@ -220,7 +240,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
         live();
         await track.frame(input.take(), live);
       }
-    })().catch(() => { if (!active.aborted) fail(); });
+    })().catch(lost);
   }
   async function unpublish() {
     stream?.abort();
@@ -229,6 +249,14 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     capture = video = undefined;
     input?.close();
     if (track) await untilAborted(AbortSignal.timeout(2500), track.close);
+  }
+  async function stopSharing(guard: Check = check) {
+    const announced = phase === "sharing";
+    phase = "stop";
+    await unpublish();
+    if (announced) await exchange("stop", () => { guard(); send(false); });
+    check();
+    phase = "joined";
   }
   function leave() {
     if (closing) return closing;
@@ -285,7 +313,8 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     try { await setMuted(value); }
     finally {
       busy = false;
-      if (!signal.aborted) audience.settled(phase === "sharing");
+      stopLostVideo();
+      if (!busy && !signal.aborted) audience.settled(phase === "sharing");
     }
   }
   async function releaseStream() {
@@ -363,6 +392,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
           speech = undefined;
           busy = false;
           if (stopVideo.signal.aborted && !signal.aborted) void call.run("stop", check).catch(fail);
+          else stopLostVideo();
         }
       }
     },
@@ -382,6 +412,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
           (action === "start" && phase !== "joined" && phase !== "join")) throw new Error("Invalid voice transition");
       busy = true;
       audience.pause();
+      const borrowed = action === "start" && phase === "joined";
       const bound = AbortSignal.any([signal, AbortSignal.timeout(deadline * 3), ...(abort ? [abort] : [])]);
       const guard = () => { bound.throwIfAborted(); check(); assertCurrent(); };
       try {
@@ -389,24 +420,26 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
           guard();
           if (phase === "join") await join(guard);
           guard();
-          if (action === "start") await start(guard);
-          if (action === "stop") {
-            phase = "stop";
-            await unpublish();
-            await exchange("stop", () => { guard(); send(false); });
-            phase = "joined";
-          }
+          if (action === "start") await start(guard, borrowed);
+          if (action === "stop") await stopSharing(guard);
           guard();
         });
         guard();
         return this.status();
       } catch {
+        // Never reuse an ambiguous gateway mutation, a revoked connection
+        // or a publication whose cleanup could not be confirmed.
+        if (borrowed && !bound.aborted && !pending && !closing && ["publish", "sharing"].includes(phase)) {
+          const restored = await stopSharing().then(() => true, () => false);
+          if (restored) throw new Error("Screen sharing failed; voice call remains connected");
+        }
         const confirmed = await leave();
         throw new Error(confirmed ? "Voice action failed" : "Voice action failed; cleanup unconfirmed");
       } finally {
         busy = false;
         if (realtime?.aborted) await releaseStream();
-        if (!signal.aborted) audience.settled(this.status().phase === "sharing");
+        stopLostVideo();
+        if (!busy && !signal.aborted) audience.settled(this.status().phase === "sharing");
       }
     },
   };
