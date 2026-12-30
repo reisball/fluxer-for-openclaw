@@ -62,58 +62,77 @@ export function watchMeeting(room: Media, bot: string, isHuman: IsHuman, signal:
   return close;
 }
 
-type Job = { userId: string; clip: Clip };
+type Job = { userId: string; clip: Clip; finished?: boolean; text?: string };
 type Transcribe = (slot: number, clip: Clip, signal: AbortSignal) => Promise<string | undefined>;
 
-// Bound both tiny bursts and long overlapping speech. Each worker uses a
-// separate STT slot so voice notes and live agent speech cannot be displaced.
+// The bounded queue includes work awaiting ordered delivery, not just STT.
+// A slow request must never tie up the other workers or discard their results.
 export function meetingQueue(request: TranscriptStartRequest, transcribe: Transcribe, warn: () => void) {
   const controller = new AbortController();
   const signal = controller.signal;
   const waiting: Job[] = [];
+  const order: Job[] = [];
   const workers = new Map<number, Promise<void>>();
   let bytes = 0;
   let closed = false;
-  let delivered = Promise.resolve();
+  let deliveryEnded = false;
+  let writer: Promise<void> | undefined;
 
-  async function run(slot: number) {
-    while (waiting.length && !signal.aborted) {
-      const { userId, clip } = waiting.shift()!;
-      // Reserve the append position before parallel STT. A failed or slow
-      // request must not let a later clip overtake its predecessor.
-      const prior = delivered;
-      const turn = Promise.withResolvers<void>();
-      delivered = turn.promise;
-      try {
-        const text = await transcribe(slot, clip, signal);
-        await prior;
-        if (!signal.aborted && text) {
+  async function append() {
+    while (!deliveryEnded && order[0]?.finished) {
+      const job = order[0];
+      const { userId, clip, text } = job;
+      if (text) {
+        try {
           await request.onUtterance({
             sessionId: request.session.sessionId, speaker: { id: userId, label: "Fluxer " + userId },
             startedAt: new Date(clip.startedAt).toISOString(),
             endedAt: new Date(clip.startedAt + clip.durationMs).toISOString(),
             text, final: true,
           });
-        } else if (!signal.aborted) warn();
-      } catch {
-        if (!signal.aborted) warn();
-      } finally {
-        await prior;
-        turn.resolve();
-        bytes -= clip.bytes.length;
+        } catch { warn(); }
       }
+      order.shift();
+      bytes -= clip.bytes.length;
+    }
+  }
+
+  // At most one host write in flight. If a completion races the writer's
+  // final microtask, recheck the next slot before going idle.
+  function flush() {
+    if (deliveryEnded || !order[0]?.finished || writer) return;
+    writer = Promise.resolve().then(append).finally(() => {
+      writer = undefined;
+      flush();
+    });
+  }
+
+  async function run(slot: number) {
+    while (waiting.length && !signal.aborted) {
+      const job = waiting.shift()!;
+      let text: string | undefined;
+      try { text = await transcribe(slot, job.clip, signal); }
+      catch { /* reported below, unless this was cancellation */ }
+      if (signal.aborted) break;
+      if (!text) warn();
+      job.text = text;
+      job.finished = true;
+      flush();
     }
     workers.delete(slot);
   }
+
   return {
     submit(userId: string, clip: Clip) {
       if (closed) return;
-      if (waiting.length + workers.size >= 128 || bytes + clip.bytes.length > 64 * 1024 * 1024) return warn();
+      if (order.length >= 128 || bytes + clip.bytes.length > 64 * 1024 * 1024) return warn();
+      const job = { userId, clip };
       bytes += clip.bytes.length;
-      waiting.push({ userId, clip });
+      order.push(job);
+      waiting.push(job);
       for (let slot = 0; slot < 4; slot++) {
         if (!workers.has(slot)) {
-          workers.set(slot, run(slot));
+          workers.set(slot, Promise.resolve().then(() => run(slot)));
           break;
         }
       }
@@ -121,12 +140,24 @@ export function meetingQueue(request: TranscriptStartRequest, transcribe: Transc
     async stop(drain: boolean) {
       closed = true;
       if (drain) {
-        try {
-          await untilAborted(AbortSignal.timeout(10_000), () => Promise.all(workers.values()));
-        } catch { warn(); }
+        try { await untilAborted(AbortSignal.timeout(10_000), () => Promise.all(workers.values())); }
+        catch { /* unfinished slots are reported together below */ }
       }
+      // Never accept new STT after cancellation. Skip only unfinished slots;
+      // all text already returned by STT can still be appended before onStatus.
       waiting.length = 0;
       controller.abort();
+      if (order.some(job => !job.finished)) {
+        warn();
+        for (const job of order) job.finished = true;
+      }
+      flush();
+      try {
+        await untilAborted(AbortSignal.timeout(4000), async () => {
+          while (writer) await writer;
+        });
+      } catch { warn(); }
+      deliveryEnded = true;
     },
   };
 }

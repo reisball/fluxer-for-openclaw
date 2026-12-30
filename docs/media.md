@@ -333,8 +333,11 @@ use **Meetings** or `openclaw transcripts list` to find them.
 
 **Limits.** One meeting per account, up to 20 microphones, 15-second clips,
 four concurrent STT requests and a backlog of 128 clips or 64 MiB per meeting.
-Excess audio, failed lookups, lost tracks, provider errors or more than 10 seconds
-of remaining work on stop can leave gaps (`fluxer_meeting_transcription_gap`).
+A normal stop waits up to 10 seconds for recognition. A disconnect cancels
+unfinished recognition immediately. Both skip unfinished clips and allow up
+to four more seconds to append already transcribed results in submission
+order. Unfinished speech, a stalled archive, excess audio, failed lookups,
+lost tracks or provider errors can leave gaps (`fluxer_meeting_transcription_gap`).
 One failed membership check is retried once. After a second failure or
 microphone loss, a participant may need to reconnect before being included.
 Parallel results are appended in clip submission order; use timestamps to
