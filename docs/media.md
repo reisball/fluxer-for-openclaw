@@ -163,7 +163,8 @@ unconfirmed actions through the agent.
 **Ending a share.** Stopping video does not close the tab. Ask your agent
 to close it when you’re done. If you shared during an **existing call**,
 closing the tab or losing the browser stream stops video without hanging up.
-A failed capture can be retried in that call. If sharing itself joined the
+Cancelling the request while the initial page loads also keeps that call
+connected. You can retry the share without rejoining. If sharing itself joined the
 room, losing the stream ends that call. The bot still leaves on connection
 or authorization loss, an unconfirmed video cleanup or voice-state change,
 or the 30-minute call limit. It does not rejoin automatically.

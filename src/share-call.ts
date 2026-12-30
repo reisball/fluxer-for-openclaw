@@ -55,7 +55,7 @@ export type Bridge = {
 
 type Voice = { connection_id: string; token: string; endpoint: string; p2p?: boolean; e2ee_key?: string; shard?: unknown };
 class UnmuteRefused extends Error {}
-type Phase = "join" | "connect" | "joined" | "publish" | "announce" | "sharing" | "stop" | "leave" | "closed";
+type Phase = "join" | "connect" | "joined" | "loading" | "publish" | "announce" | "sharing" | "stop" | "leave" | "closed";
 
 // Own exactly one voice connection, never the account WebSocket or the process-wide RTC runtime.
 export function createCall(gateway: WebSocketManager, bot: string, config: ShareConfig, lifetime: AbortSignal,
@@ -146,7 +146,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       phase = "joined";
       pending?.resolve(undefined);
     }
-    if (["connect", "joined", "publish"].includes(phase)) {
+    if (["connect", "joined", "loading", "publish"].includes(phase)) {
       if (d.self_stream) return fail();
       if (phase === "connect") pending?.resolve(undefined);
     }
@@ -210,7 +210,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
   }
   async function start(guard: Check, borrowed: boolean, pageUrl?: string) {
     const room = media!;
-    phase = "publish";
+    phase = "loading";
     const source = new AbortController();
     stream = source;
     const active = AbortSignal.any([signal, source.signal]);
@@ -224,6 +224,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     if (active.aborted) { input.close(); return active.throwIfAborted(); }
     capture = input;
     guard();
+    phase = "publish";
     const track = await room.publish(lost);
     if (signal.aborted) { await track.close(); return signal.throwIfAborted(); }
     video = track;
@@ -406,7 +407,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       media.listen(userId, AbortSignal.any([signal, consent]), emit, failed, options);
     }) satisfies Listen,
     signal,
-    status: () => ({ phase: closing ? "leaving" : phase, targetId: capture?.targetId }),
+    status: () => ({ phase: closing ? "leaving" : phase === "loading" ? "publish" : phase, targetId: capture?.targetId }),
     leave,
     async run(action: "join" | "start" | "stop", assertCurrent: Check, abort?: AbortSignal, pageUrl?: string) {
       if (action === "start" && config.screenShare !== true) throw new Error("Screen sharing disabled");
@@ -430,9 +431,11 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
         guard();
         return this.status();
       } catch {
-        // Never reuse an ambiguous gateway mutation, a revoked connection
-        // or a publication whose cleanup could not be confirmed.
-        if (borrowed && !bound.aborted && !pending && !closing && ["publish", "sharing"].includes(phase)) {
+        // A cancelled page load has no pending LiveKit publication. Abort its
+        // capture and recheck the call independently of the cancelled tool.
+        const recoverable = (state: Phase) => state === "loading" ||
+          (!bound.aborted && (state === "publish" || state === "sharing"));
+        if (borrowed && !pending && !closing && recoverable(phase)) {
           const restored = await stopSharing().then(() => true, () => false);
           if (restored) throw new Error("Screen sharing failed; voice call remains connected");
         }

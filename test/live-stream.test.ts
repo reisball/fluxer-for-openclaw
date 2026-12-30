@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { streaming } from "../src/live-stream.ts";
-import { createCall } from "../src/share-call.ts";
+import { createCall, type Bridge } from "../src/share-call.ts";
 
 let sdk = false;
 try { import.meta.resolve("openclaw/plugin-sdk/realtime-voice-audio-queue"); sdk = true; } catch { /* optional peer */ }
@@ -125,7 +125,7 @@ test("late publication is released without playing after abort", { skip: !sdk },
 });
 
 const noop = () => {};
-function connection(t: TestContext, liveSpeakerId?: string, video = { fault: "", lost: noop }) {
+function connection(t: TestContext, liveSpeakerId?: string, video = { fault: "", lost: noop }, firstCapture?: Bridge["capture"]) {
   const states: boolean[][] = [];
   const wire = new EventEmitter();
   function dispatch(type: string, data: object) {
@@ -145,7 +145,12 @@ function connection(t: TestContext, liveSpeakerId?: string, video = { fault: "",
   let active: AbortSignal;
   const call = createCall(gateway as any, "99", { guildId: "11", channelId: "22", agentId: "demo",
     mediaOrigin: "wss://rtc.invalid", screenShare: true, liveSpeakerId }, new AbortController().signal, {
-    async capture(_signal, _guard, lost) {
+    async capture(signal, guard, lost, url) {
+      if (firstCapture) {
+        const capture = firstCapture;
+        firstCapture = undefined;
+        return capture(signal, guard, lost, url);
+      }
       video.lost = lost;
       if (video.fault === "capture") { lost(); throw new Error("capture denied"); }
       return { targetId: "tab", close: noop, take: () => undefined };
@@ -188,6 +193,47 @@ test("stream needs mic opt-in and a live call; leaving revokes playback", async 
   await f.call.leave();
   assert.ok(f.active().aborted);
 });
+
+for (const reason of ["cancel", "leave", "revoked"]) {
+  test("cancel initial page load during live audio: " + reason, async t => {
+    const loading = Promise.withResolvers<AbortSignal>();
+    const late = Promise.withResolvers<void>();
+    const video = { fault: "", lost: noop };
+    let closed = 0;
+    const f = connection(t, "44", video, async (signal, _check, _lost, url) => {
+      assert.equal(url, "https://example.org/");
+      loading.resolve(signal);
+      await late.promise;
+      return { targetId: "old", close: () => { closed++; }, take: () => undefined };
+    });
+    await f.call.run("join", noop);
+    await f.call.stream!(new AbortController().signal, assert.fail);
+    const audio = f.active();
+    const turn = new AbortController();
+    const start = f.call.run("start", noop, turn.signal, "https://example.org/");
+    const capture = await loading.promise;
+    if (reason === "revoked") video.fault = "revoked";
+    if (reason === "leave") void f.call.leave();
+    turn.abort();
+    await assert.rejects(start);
+    assert.ok(capture.aborted);
+    assert.equal(audio.aborted, reason !== "cancel");
+    if (reason === "cancel") {
+      assert.equal(f.call.status().phase, "joined");
+      assert.deepEqual(f.states, [[false, false]]);
+      f.finish.resolve();
+      await f.call.run("start", noop);
+    }
+    late.resolve();
+    await setImmediate();
+    assert.equal(closed, 1);
+    if (reason === "cancel") {
+      assert.deepEqual(f.call.status(), { phase: "sharing", targetId: "tab" });
+      assert.deepEqual(f.states, [[false, false], [false, true]]);
+      assert.equal(audio.aborted, false);
+    } else assert.equal(f.call.signal.aborted, true);
+  });
+}
 
 test("consent revocation during screen publication stops audio now and remutes after the video ACK", async t => {
   const f = connection(t, "44");
