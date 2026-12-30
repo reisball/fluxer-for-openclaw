@@ -8,9 +8,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { WebSocketManager } from "@fluxerjs/ws";
 import { untilAborted } from "./abortable-wait.ts";
 
+export type ScreenOptions = { resolution?: "720p" | "1080p"; quality?: number; zoom?: number };
 export type ShareConfig = {
   agentId: string; guildId: string; channelId: string; mediaOrigin: string;
-  screenShare: boolean; liveSpeakerId?: string;
+  screenShare: boolean; video?: ScreenOptions; liveSpeakerId?: string;
 };
 
 // Pin the destination and both media grants by value, not by reference to
@@ -30,7 +31,9 @@ export function callSettings(account: Account, agentId: string | undefined): Sha
   if (mic?.enabled === true && (!Array.isArray(users) || users.length !== 1 || !isId(users[0]))) return;
   const liveSpeakerId = mic?.enabled === true ? users?.[0] : undefined;
   return { agentId, guildId: value.communityId, channelId: value.channelId, mediaOrigin: value.mediaOrigin,
-    screenShare: value.screenShare?.enabled === true, liveSpeakerId };
+    screenShare: value.screenShare?.enabled === true, liveSpeakerId,
+    video: value.screenShare?.enabled ? { resolution: value.screenShare.resolution,
+      quality: value.screenShare.quality, zoom: value.screenShare.zoom } : undefined };
 }
 
 export type Check = () => void;
@@ -47,7 +50,7 @@ export type Media = {
 };
 export type Bridge = {
   media(fail: () => void, check?: Check): Promise<Media>;
-  capture(signal: AbortSignal, check: Check, fail: () => void): Promise<Capture>;
+  capture(signal: AbortSignal, check: Check, fail: () => void, pageUrl?: string): Promise<Capture>;
 };
 
 type Voice = { connection_id: string; token: string; endpoint: string; p2p?: boolean; e2ee_key?: string; shard?: unknown };
@@ -205,7 +208,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       void call.run("stop", check).catch(fail);
     }
   }
-  async function start(guard: Check, borrowed: boolean) {
+  async function start(guard: Check, borrowed: boolean, pageUrl?: string) {
     const room = media!;
     phase = "publish";
     const source = new AbortController();
@@ -217,7 +220,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       source.abort();
       stopLostVideo();
     };
-    const input = await bridge.capture(active, guard, lost);
+    const input = await bridge.capture(active, guard, lost, pageUrl);
     if (active.aborted) { input.close(); return active.throwIfAborted(); }
     capture = input;
     guard();
@@ -405,7 +408,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     signal,
     status: () => ({ phase: closing ? "leaving" : phase, targetId: capture?.targetId }),
     leave,
-    async run(action: "join" | "start" | "stop", assertCurrent: Check, abort?: AbortSignal) {
+    async run(action: "join" | "start" | "stop", assertCurrent: Check, abort?: AbortSignal, pageUrl?: string) {
       if (action === "start" && config.screenShare !== true) throw new Error("Screen sharing disabled");
       if (busy || closing || (action === "join" && phase !== "join") ||
           (action === "stop" && phase !== "sharing") ||
@@ -420,7 +423,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
           guard();
           if (phase === "join") await join(guard);
           guard();
-          if (action === "start") await start(guard, borrowed);
+          if (action === "start") await start(guard, borrowed, pageUrl);
           if (action === "stop") await stopSharing(guard);
           guard();
         });

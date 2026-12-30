@@ -133,14 +133,15 @@ The first four settings are [behavior fields](behavior.md) and can vary by scope
 
 > **Experimental:** Screen sharing is off by default. It is separate from voice notes and text streaming.
 
-If you’re an authorized owner, send `@Bot /share` in Fluxer. The plugin
-asks OpenClaw to open a **new, blank tab in its managed browser** and
-relays the video to the configured Fluxer voice channel. Viewers see only
+As an authorized owner, ask your agent to **share a specific public page**,
+for example, “Share your screen and show me https://www.heise.de/”.
+When the agent supplies the URL at startup, OpenClaw navigates a new managed
+tab before the plugin starts streaming. A page may still be loading.
+If you send `@Bot /share` instead, the new tab starts blank. Viewers see only
 that tab, not your desktop or an existing tab. The share includes no tab
 audio, microphone or camera feed and gives viewers no remote control.
 
-Once the bot confirms sharing, ask your agent to open a public page in that
-tab. Everyone watching, including people who join later, can see the tab and
+You can ask the agent to navigate the shared tab again. Everyone watching, including people who join later, can see the tab and
 any subsequent navigation. Never open sensitive pages. A new tab still uses
 the browser profile’s cookies, so use a dedicated profile without private logins.
 
@@ -197,12 +198,22 @@ account, replacing the example values:
         "communityId": "123",
         "channelId": "456",
         "mediaOrigin": "wss://rtc.example.org",
-        "screenShare": { "enabled": true }
+        "screenShare": { "enabled": true, "resolution": "1080p", "quality": 90, "zoom": 100 }
       }
     }
   }
 }
 ```
+
+**Picture settings.** Set these per account under `voiceCall.screenShare`:
+
+- `resolution`: `1080p` (default, 1920 × 1080) or `720p` (1280 × 720) for
+  less bandwidth and processing. Viewers may receive lower quality depending on the connection.
+- `quality`: JPEG capture quality from 30 to 90 (default 90), not the video bitrate.
+- `zoom`: 50–200 percent (default 100). A smaller value fits more content;
+  a larger value makes text bigger. The plugin sizes only the new tab's viewport,
+  not the browser's zoom setting. At 80% in Full HD it fits a 2400 × 1350 layout
+  into the same 1920 × 1080 stream. Responsive pages may rearrange their layout.
 
 **Gateway and browser requirements.** Allow the optional `fluxer_browser_share`
 tool in OpenClaw’s tool policy only for trusted operators. The local Gateway
@@ -230,7 +241,8 @@ the call. The same owner and session restrictions apply.
 - If several accounts qualify, the agent must specify `accountId`. In Fluxer,
   only the originating account qualifies. The tool lists which accounts can
   share and offers `start` and `stop` only if an eligible account supports sharing.
-- `join` connects silently. `start` joins if needed and shares a fresh blank tab.
+- `join` connects silently. `start` joins if needed. Pass the requested public
+  HTTP(S) page as `url` with `start` to navigate before sharing. Omit it for a blank tab.
   To navigate, the agent uses the regular browser tool with the returned
   `targetId`, target `host` and profile `openclaw`.
 - `status` reports local state, including the `targetId` while sharing,

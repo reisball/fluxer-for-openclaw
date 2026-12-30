@@ -793,7 +793,12 @@
                     "screenShare": {
                       "type": "object",
                       "additionalProperties": false,
-                      "properties": { "enabled": {"type":"boolean","default":false} }
+                      "properties": {
+                        "enabled": {"type":"boolean","default":false},
+                        "resolution": { "type": "string", "enum": ["720p", "1080p"], "default": "1080p" },
+                        "quality": { "type": "integer", "minimum": 30, "maximum": 90, "default": 90 },
+                        "zoom": { "type": "integer", "minimum": 50, "maximum": 200, "default": 100 }
+                      }
                     },
                     "microphone": {
                       "type": "object",
@@ -2734,6 +2739,9 @@
         "accounts.*.dm.allowFrom": { "label": "Direct message sender allowlist", "help": "Use exact user IDs. Only open policy accepts and requires '*'. Allowlist policy requires at least one ID. This does not grant command access." },
         "accounts.*.voiceCall.enabled": { "label": "Enable voice calls", "help": "Enable one voice target for this account. This does not enable screen sharing or microphone input." },
         "accounts.*.voiceCall.screenShare.enabled": { "label": "Allow screen sharing" },
+        "accounts.*.voiceCall.screenShare.resolution": { "label": "Shared video resolution" },
+        "accounts.*.voiceCall.screenShare.quality": { "label": "Browser JPEG quality (30–90)" },
+        "accounts.*.voiceCall.screenShare.zoom": { "label": "Shared tab viewport zoom (%)" },
         "accounts.*.voiceCall.microphone.allowFrom": { "label": "Allowed speaker", "help": "Specify exactly one human user ID for microphone input. Listening also requires personal consent via /listen." },
         "behavior.greetings.communityJoin.enabled": { "label": "Welcome new community members", "help": "Send text when someone joins a community (off by default). Override per account or community." },
         "behavior.greetings.communityJoin.delivery": { "label": "Greeting delivery", "help": "Choose channel (default), dm, both for the same channel greeting, or separate for different messages." },

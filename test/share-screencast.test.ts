@@ -29,12 +29,12 @@ for (const mode of ["close", "lost", "denied", "late"]) {
       count++;
       assert.equal(name, "browser.request");
       assert.equal(request.path, "/screencast");
-      assert.equal(request.body.targetId, "owned-tab");
+      assert.deepEqual(request.body, { targetId: "owned-tab", maxWidth: 1920, maxHeight: 1080, quality: 90 });
       assert.equal(request.target, "host");
       assert.equal(request.query.profile, "openclaw");
       return mode === "denied" ? { ok: false } : { ok: true, payload: "local-only" };
     });
-    const ticket = hold("owned-tab", lifetime.signal, () => {}, () => { lost++; lifetime.abort(); });
+    const ticket = hold({ targetId: "owned-tab", maxWidth: 1920, maxHeight: 1080, quality: 90 }, lifetime.signal, () => {}, () => { lost++; lifetime.abort(); });
     if (mode === "late") {
       lifetime.abort();
       disconnected.resolve();

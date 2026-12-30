@@ -4,7 +4,8 @@ import { untilAborted } from "./abortable-wait.ts";
 
 type Invoke = typeof import("openclaw/plugin-sdk/agent-harness-runtime").callGatewayTool;
 type Dispatch = typeof import("openclaw/plugin-sdk/gateway-method-runtime").dispatchGatewayMethod;
-export type Hold = (targetId: string, lifetime: AbortSignal, check: () => void, lost: () => void) => Promise<unknown>;
+export type ScreenRequest = { targetId: string; maxWidth: number; maxHeight: number; quality: number };
+export type Hold = (body: ScreenRequest, lifetime: AbortSignal, check: () => void, lost: () => void) => Promise<unknown>;
 const method = "fluxer-for-openclaw.screencast";
 
 // A one-shot browser.request closes its Gateway connection before returning.
@@ -25,7 +26,7 @@ export function registerScreencast(api: OpenClawPluginApi, invoke?: Invoke, disp
     }
   }, { scope: "operator.admin" });
 
-  return async (targetId, lifetime, check, lost) => {
+  return async (body, lifetime, check, lost) => {
     const send = invoke ?? (await import("openclaw/plugin-sdk/agent-harness-runtime")).callGatewayTool;
     const route = dispatch ?? (await import("openclaw/plugin-sdk/gateway-method-runtime")).dispatchGatewayMethod;
     const id = randomUUID();
@@ -43,7 +44,7 @@ export function registerScreencast(api: OpenClawPluginApi, invoke?: Invoke, disp
       check();
       const reply = await route("browser.request", {
         method: "POST", path: "/screencast", query: { profile: "openclaw" }, target: "host",
-        body: { targetId, maxWidth: 1280, maxHeight: 720, quality: 82 },
+        body,
       }, { timeoutMs: 14000 });
       lifetime.throwIfAborted();
       check();

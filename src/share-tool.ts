@@ -7,7 +7,7 @@ import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-sna
 import { listAccountIds, resolveChannelAccount, type Account } from "./channel.ts";
 import { channel } from "./identity.ts";
 import type { Transport } from "./transport.ts";
-import { callSettings, createCall, type ShareConfig } from "./share-call.ts";
+import { callSettings, createCall, type ScreenOptions, type ShareConfig } from "./share-call.ts";
 import { registerScreencast } from "./share-screencast.ts";
 import { browserBridge } from "./share-media.ts";
 
@@ -21,7 +21,7 @@ export type VoiceCallConfig = {
   communityId?: string;
   channelId?: string;
   mediaOrigin?: string;
-  screenShare?: { enabled?: boolean };
+  screenShare?: ScreenOptions & { enabled?: boolean };
   microphone?: { enabled?: boolean; allowFrom?: string[] };
 };
 
@@ -58,18 +58,25 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
       return {
         name, label: sharing.length ? "Fluxer browser share" : "Fluxer voice channel", ownerOnly: true,
         description: "Fluxer voice channel (Sprachkanal). On explicit owner request use join to enter silently, status to check or leave to disconnect." +
-          (sharing.length ? " Screen sharing accounts: " + sharing.join(", ") + ". Use start to share a NEW blank managed host tab; use browser navigate on the returned targetId, profile openclaw, host. Everyone in the call can see subsequent navigation. Never show private pages. Use stop to end video without leaving." : ""),
+          (sharing.length ? " Screen sharing accounts: " + sharing.join(", ") + ". Use start with url for the requested public page in a NEW managed host tab. Omit url only for a blank tab. For subsequent pages use browser navigate on the returned targetId, profile openclaw, host. Everyone in the call can see subsequent navigation. Never show private pages. Use stop to end video without leaving." : ""),
         parameters: {
           type: "object", additionalProperties: false, required: ["action"],
           properties: { action: { type: "string", enum: sharing.length ? ["join", "start", "status", "stop", "leave"] : ["join", "status", "leave"] },
             accountId: { type: "string", enum: ids },
+            ...(sharing.length ? { url: { type: "string", description: "Start only: requested public HTTP(S) page to load before sharing." } } : {}),
             expectedDestination: { type: "string", description: "Internal command precondition. Omit for agent calls." } },
         } as AnyAgentTool["parameters"],
         async execute(_id: string, args: unknown, abort?: AbortSignal) {
           ctx.assertInvocationCurrent();
           abort?.throwIfAborted();
-          const { action, expectedDestination, accountId = ids.length === 1 ? ids[0] : undefined } =
-            args as { action?: string; accountId?: string; expectedDestination?: string };
+          const { action, url, expectedDestination, accountId = ids.length === 1 ? ids[0] : undefined } =
+            args as { action?: string; url?: string; accountId?: string; expectedDestination?: string };
+          if (url !== undefined) {
+            const page = typeof url === "string" && URL.parse(url);
+            if (action !== "start" || !page || !["http:", "https:"].includes(page.protocol) || page.username || page.password) {
+              throw new Error("Provide an HTTP(S) page without credentials only when starting a share");
+            }
+          }
           if (!accountId || !ids.includes(accountId)) throw new Error("Choose a configured Fluxer share account");
           const run = lookup(accountId);
           const transport = run?.transport;
@@ -124,13 +131,13 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
               guildId: policy.guildId, channelId: policy.channelId, metadata: info,
             }).voice;
             const call = createCall(transport.voiceGateway(), transport.botId, policy, transport.signal,
-              bridge(port, sessionKey, hold), checkEndpoint, confirmed => {
+              bridge(port, sessionKey, hold, policy.video), checkEndpoint, confirmed => {
                 if (run.share?.call === call) run.share = undefined;
                 if (!confirmed) api.logger.warn("fluxer_voice_cleanup_unconfirmed");
               }, undefined, voice, async (id, signal) => transport.voiceHuman?.(policy.guildId, id, signal));
             run.share = { sessionKey, call };
           }
-          return result(await run.share.call.run(action, () => ctx.assertInvocationCurrent(), abort));
+          return result(await run.share.call.run(action, () => ctx.assertInvocationCurrent(), abort, url));
         },
       };
     },

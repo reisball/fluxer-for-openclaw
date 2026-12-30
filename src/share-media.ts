@@ -2,11 +2,13 @@ import { streaming } from "./live-stream.ts";
 import { playback } from "./live-playback.ts";
 import { microphone } from "./live-voice.ts";
 import { createRequire } from "node:module";
-import type { Hold } from "./share-screencast.ts";
-import type { Bridge, Capture, Check } from "./share-call.ts";
+import type { Hold, ScreenRequest } from "./share-screencast.ts";
+import type { Bridge, Capture, Check, ScreenOptions } from "./share-call.ts";
 import { untilAborted } from "./abortable-wait.ts";
 
-const width = 1280, height = 720;
+function dimensions({ resolution }: ScreenOptions) {
+  return resolution === "720p" ? { width: 1280, height: 720 } : { width: 1920, height: 1080 };
+}
 type RequestBrowser = (method: "browser.request", options: { timeoutMs: number }, params: object,
   authority: { scopes: ["operator.admin"]; signal: AbortSignal }) => Promise<any>;
 
@@ -21,10 +23,13 @@ export function decodePacket(data: Buffer) {
   return jpeg;
 }
 
-// Use the current tool invocation for both requests. Do not pass a URL,
-// profile, target, ticket or gateway address from the model into this adapter.
+// Only the initial page can come from the tool. Always create a new managed tab;
+// its identity, profile, viewer ticket and Gateway address are never model inputs.
 export async function openCapture(url: string, requestBrowser: RequestBrowser, viewer: (url: string) => WebSocket,
-  signal: AbortSignal, check: Check, fail: () => void, sessionKey: string): Promise<Capture> {
+  signal: AbortSignal, check: Check, fail: () => void, sessionKey: string,
+  video: ScreenOptions = {}, pageUrl?: string): Promise<Capture> {
+  const { width, height } = dimensions(video);
+  const zoom = (video.zoom ?? 100) / 100;
   const first = Promise.withResolvers<void>();
   const lost = new AbortController();
   const startup = AbortSignal.any([signal, lost.signal, AbortSignal.timeout(15000)]);
@@ -59,7 +64,11 @@ export async function openCapture(url: string, requestBrowser: RequestBrowser, v
       if (tab?.resolvedProfile !== "openclaw" || typeof targetId !== "string" || !/^[0-9A-F]{32}$/.test(targetId)) {
         throw new Error("Managed tab required");
       }
-      const ticket = await request("/screencast", { targetId, maxWidth: width, maxHeight: height, quality: 82 });
+      // Set the layout before navigation so responsive pages load at the desired size.
+      await request("/act", { kind: "resize", targetId,
+        width: Math.round(width / zoom), height: Math.round(height / zoom) });
+      if (pageUrl) await request("/navigate", { targetId, url: pageUrl });
+      const ticket = await request("/screencast", { targetId, maxWidth: width, maxHeight: height, quality: video.quality ?? 90 });
       guard();
       if (ticket?.targetId !== targetId || typeof ticket.wsPath !== "string" ||
           !/^\/browser\/screencast\?token=[0-9a-f]{48}$/.test(ticket.wsPath)) throw new Error("Invalid ticket");
@@ -91,9 +100,10 @@ export async function openCapture(url: string, requestBrowser: RequestBrowser, v
   }
 }
 
-export function browserBridge(port: number, sessionKey: string, hold?: Hold): Bridge {
+export function browserBridge(port: number, sessionKey: string, hold?: Hold, video: ScreenOptions = {}): Bridge {
+  const { width, height } = dimensions(video);
   return {
-    async capture(signal, check, fail) {
+    async capture(signal, check, fail, pageUrl) {
       if (!hold) throw new Error("Screen capture unavailable");
       const { callGatewayTool } = await import("openclaw/plugin-sdk/agent-harness-runtime");
       // Only the frame viewer needs a persistent socket. Never retry with device credentials.
@@ -102,13 +112,13 @@ export function browserBridge(port: number, sessionKey: string, hold?: Hold): Br
       const stop = new AbortController();
       const lifetime = AbortSignal.any([signal, stop.signal]);
       const request: RequestBrowser = (method, options, params, authority) => {
-        const { path, body } = params as { path: string; body: { targetId: string } };
-        return path === "/screencast" ? hold(body.targetId, lifetime, check, fail)
+        const { path, body } = params as { path: string; body: ScreenRequest };
+        return path === "/screencast" ? hold(body, lifetime, check, fail)
           : callGatewayTool(method, options, params, authority);
       };
       try {
         const input = await openCapture(url, request,
-          address => new Viewer(address, { maxPayload: 2100000 }), lifetime, check, fail, sessionKey);
+          address => new Viewer(address, { maxPayload: 2100000 }), lifetime, check, fail, sessionKey, video, pageUrl);
         return { ...input, close() { stop.abort(); input.close(); } };
       } catch (error) {
         stop.abort();

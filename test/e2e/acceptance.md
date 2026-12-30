@@ -163,9 +163,12 @@ Use a dedicated empty managed browser profile, screen sharing enabled and
 one configured voice room. Record actual participants and streams, not
 just bot text. Use [video.mjs](video.mjs) with Playwright Page objects:
 call `await paint(source, "blue")` on only the newly opened about:blank
-tab, then `await sample(viewer, "blue")` on the viewing page after the
+tab, then `await sample(viewer, "blue", "1080p")` on the viewing page after the
 image settles. Repeat with orange. Require the same track ID, moving
-contrasting flanks, 1280×720 and no audio on the video stream.
+contrasting flanks, 1920×1080 and no audio on the video stream. Repeat
+with `screenShare.resolution` and the sample argument set to `720p` (1280×720).
+Separately request sharing a named public page and check that the viewer
+sees page content without a manual navigation step.
 
 1. Viewer tries /join and /share separately: denied, no state change.
    Owner tries invalid arguments: no action. Owner /join: exactly one
