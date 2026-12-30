@@ -4,6 +4,7 @@ import { channel } from "./identity.ts";
 import { behaviorOverrides } from "./behavior.ts";
 import { transcribeVoice } from "./inbound-voice.ts";
 import { awaitAccount, watchesRoom, type Roster } from "./meeting-occupancy.ts";
+import { meetingChat, meetingOptions } from "./meeting-chat.ts";
 import { meetingQueue } from "./meeting-audio.ts";
 import { callSettings, createCall, type Bridge } from "./share-call.ts";
 import { voiceBridge } from "./share-media.ts";
@@ -126,6 +127,7 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
       const account = run.account;
       const policy = callSettings(account, account.voiceCall?.agentId);
       if (!policy || guildId !== policy.guildId || channelId !== policy.channelId) return unavailable;
+      const options = meetingOptions(account.voiceCall);
       const meeting: Meeting = { source: { ...session.source, kind: "live-audio" }, sessionId: session.sessionId };
       run.meeting = meeting;
       const check = () => {
@@ -133,6 +135,7 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
         const current = resolveChannelAccount(cfg, accountId);
         if (lookup(accountId) !== run || run.meeting !== meeting || !run.ready || transport.signal.aborted ||
             cfg.transcripts?.enabled === false || cfg.tools?.media?.audio?.enabled === false ||
+            JSON.stringify(meetingOptions(current.voiceCall)) !== JSON.stringify(options) ||
             current.origin !== account.origin || current.token !== account.token ||
             JSON.stringify(callSettings(current, policy.agentId)) !== JSON.stringify(policy)) {
           throw new Error("Meeting authorization changed");
@@ -140,7 +143,8 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
       };
       const owned = !run.share;
       let call = run.share?.call;
-      let announced = false;
+      const chat = meetingChat(options, transport, channelId, check, warn);
+      let started = false;
       let close: (() => void) | undefined;
       let queue: ReturnType<typeof meetingQueue> | undefined;
       let watch: ReturnType<typeof setInterval> | undefined;
@@ -153,17 +157,13 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
           call?.signal.removeEventListener("abort", lost);
           abortSignal?.removeEventListener("abort", lost);
           if (drain) close?.();
+          else chat.cancel();
           lifetime.abort();
           const stopped = queue?.stop(drain);
           if (owned && call) await call.leave();
-          if (announced && run.ready && !transport.signal.aborted) {
-            const signal = AbortSignal.timeout(4000);
-            try {
-              await untilAborted(signal, () => transport.send(policy.channelId,
-                "⏹️ Meeting transcription stopped.", undefined, { signal, singleAttempt: true }));
-            } catch { warn("fluxer_meeting_notice_failed"); }
-          }
           await stopped;
+          if (started) await chat.finish();
+          else chat.cancel();
           if (run.meeting === meeting) run.meeting = undefined;
           if (notify) {
             try { await request.onStatus?.({ active: false, sessionId: session.sessionId, source: meeting.source }); }
@@ -186,7 +186,7 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
             bridge ?? voiceBridge(), check, confirmed => {
               if (run.share?.call === call) run.share = undefined;
               if (!confirmed) warn("fluxer_voice_cleanup_unconfirmed");
-            }, undefined, voice, (user, signal) => transport.voiceHuman!(guildId, user, signal));
+            }, undefined, voice, (user, signal, display) => transport.voiceHuman!(guildId, user, signal, display));
           // No conversation session key: a meeting-only call is never an
           // input source for /listen or a browser tool's session.
           run.share = { call };
@@ -194,19 +194,17 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
         }
         check();
         const ready = AbortSignal.any([startup, call.signal]);
-        await untilAborted(ready, () => transport.send(channelId,
-          "🔴 Meeting transcription starting. OpenClaw will transcribe and store human microphone speech in this room, including later arrivals. Participate only with consent.",
-          undefined, { signal: ready, singleAttempt: true }));
-        announced = true;
+        await chat.start(ready);
+        started = true;
         ready.throwIfAborted();
         check();
-        const gap = () => warn("fluxer_meeting_transcription_gap");
+        const gap = () => { warn("fluxer_meeting_transcription_gap"); chat.warning(); };
         queue = meetingQueue(request, async (slot, clip, signal) => {
           check();
           return transcribe(`meeting:${accountId}:${slot}`, { format: "wav", bytes: clip.bytes },
             config(), { agentId: policy.agentId, sessionKey: key }, "channel", signal, undefined, false, check);
-        }, gap);
-        close = call.meeting(lifetime.signal, queue.submit, gap);
+        }, gap, chat.posted);
+        close = call.meeting(lifetime.signal, queue.submit, gap, chat.joined);
         call.signal.addEventListener("abort", lost, { once: true });
         abortSignal?.addEventListener("abort", lost, { once: true });
         watch = setInterval(() => { try { check(); } catch { lost(); } }, 1000);

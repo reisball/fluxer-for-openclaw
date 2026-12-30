@@ -16,6 +16,8 @@ type Run = { ready: boolean; account: Account; transport?: Transport; share?: Ac
 const name = "fluxer_browser_share";
 
 export type VoiceCallConfig = {
+  transcription?: { showTranscript?: boolean; showSpeaker?: boolean; showTimestamp?: boolean };
+  transcriptionNotices?: { start?: boolean; stop?: boolean; warnings?: boolean; onJoin?: boolean };
   enabled?: boolean;
   agentId?: string;
   communityId?: string;
@@ -134,7 +136,7 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
               bridge(port, sessionKey, hold, policy.video), checkEndpoint, confirmed => {
                 if (run.share?.call === call) run.share = undefined;
                 if (!confirmed) api.logger.warn("fluxer_voice_cleanup_unconfirmed");
-              }, undefined, voice, async (id, signal) => transport.voiceHuman?.(policy.guildId, id, signal));
+              }, undefined, voice, async (id, signal, display) => transport.voiceHuman?.(policy.guildId, id, signal, display));
             run.share = { sessionKey, call };
           }
           return result(await run.share.call.run(action, () => ctx.assertInvocationCurrent(), abort, url));

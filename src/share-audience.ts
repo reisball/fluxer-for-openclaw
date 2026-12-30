@@ -1,6 +1,6 @@
 import type { VoiceBehavior } from "./behavior.ts";
 
-export type IsHuman = (userId: string, signal: AbortSignal) => Promise<boolean | undefined>;
+export type IsHuman = (userId: string, signal: AbortSignal, display?: (name: string) => void) => Promise<boolean | undefined>;
 
 // LiveKit reports Fluxer connections, not people. Track the current roster;
 // several devices belonging to one user need just one Fluxer lookup.

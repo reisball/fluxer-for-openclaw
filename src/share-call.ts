@@ -401,10 +401,11 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
         }
       }
     },
-    meeting(consent: AbortSignal, submit: (id: string, clip: Clip) => void, warn: () => void) {
+    meeting(consent: AbortSignal, submit: (id: string, clip: Clip, name?: string) => void,
+      warn: () => void, joined?: () => void) {
       check();
       if (!media || (phase !== "joined" && phase !== "sharing")) throw new Error("Voice room unavailable");
-      return watchMeeting(media, bot, isHuman, AbortSignal.any([signal, consent]), submit, warn);
+      return watchMeeting(media, bot, isHuman, AbortSignal.any([signal, consent]), submit, warn, joined);
     },
     listen: ((userId, consent, emit, failed, options) => {
       check();

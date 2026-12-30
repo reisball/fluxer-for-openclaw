@@ -314,7 +314,7 @@ notice is not a consent check. If anyone objects, stop capture.
    For example, with account `lab`, community `123` and voice room `456`, send
    `{"action":"start","providerId":"fluxer-voice","accountId":"lab","guildId":"123","channelId":"456"}`.
    Use the exact configured IDs. Joining a call alone never starts a meeting.
-4. The bot joins muted or reuses the call already in that room. It posts a
+4. The bot joins muted or reuses the call already in that room. By default it posts a
    visible transcription notice **before** subscribing for the meeting. If
    posting fails, capture does not start. Stop with
    `{"action":"stop","sessionId":"RETURNED_SESSION_ID"}`. Only a meeting-owned
@@ -327,9 +327,40 @@ not screen audio, bots or unknown users. It attributes speech to Fluxer user
 IDs with clip start and end times. Multiple devices for one user are ambiguous:
 use one connection per person. Meeting speech never becomes agent input or
 commands, and being recorded grants no access. An independently opted-in
-conversation continues under its own permissions. Only start/stop notices are
-posted for the meeting. OpenClaw handles storage, access, notes and summaries;
+conversation continues under its own permissions. Live chat text is off by default. OpenClaw handles storage, access, notes and summaries;
 use **Meetings** or `openclaw transcripts list` to find them.
+
+### Optional live meeting text and notices
+
+Configure `transcription` and `transcriptionNotices` inside the bot account’s `voiceCall`, not in the
+conversation’s `behavior.voiceCall`. Example for a room where everyone has
+agreed to transcription **and** sharing the text in chat:
+
+```json5
+{
+  transcription: { showTranscript: true, showSpeaker: true, showTimestamp: true },
+  transcriptionNotices: { start: true, stop: true, warnings: true, onJoin: true }
+}
+```
+
+- `showTranscript` (default false) posts final speech segments to **that voice
+  room’s chat** after archive delivery, not as agent requests. Everyone with
+  access to chat history can read these copies, including people without
+  archive access. Turning posting off does not delete previous messages.
+- `showSpeaker` and `showTimestamp` default to true. The display uses the member
+  nickname, display name, username or Fluxer ID, and the clip start time in UTC.
+  Names may not be unique. Hiding either field does not anonymize the archive.
+- `start`, `stop` and `warnings` default to true. The first is a required
+  announcement **if enabled**. Disabling it permits capture without a message:
+  arrange permanent disclosure and consent first. A failed start announcement
+  blocks capture. Stop and gap notices are best-effort. At most one gap warning
+  is sent per meeting; diagnostics are independent. There is no automatic pin.
+- `onJoin` (default false) reminds the room when a verified human arrives during
+  capture. It does not announce the initial roster, identify newcomers or ping
+  them. It is not a consent check or a prerequisite for subscribing.
+- Chat delivery is best-effort. Slow delivery, disconnect or a backlog of 128
+  pending posts may leave chat gaps without blocking the archive. Configure
+  before starting; changes during a meeting can end capture.
 
 **Limits.** One meeting per account, up to 20 microphones, 15-second clips,
 four concurrent STT requests and a backlog of 128 clips or 64 MiB per meeting.
@@ -354,9 +385,8 @@ In the **global** OpenClaw config, not the Fluxer channel, set
 Restart the channel and gateway after changing this rule. The gateway must
 deliver room voice states. A verified human presence triggers OpenClaw's
 native start; bot-only occupancy, other rooms and unknown identities do not.
-OpenClaw controls the empty-room grace period and session reuse. Until
-the bot joins and posts its notice, audio is not captured. Check the
-start notice before speaking; departures, startup and provider delays can
+OpenClaw controls the empty-room grace period and session reuse. With the
+default notifications, wait for the start notice before speaking; departures, startup and provider delays can
 cause gaps. Stopping a session does not disable a configured auto-start rule.
 
 ## Experimental live microphone input (one speaker)

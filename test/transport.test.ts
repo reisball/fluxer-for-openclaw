@@ -2027,3 +2027,20 @@ test("thread metadata pins the lifetime, parent and send-in-threads permission",
   room.type = 12;
   assert.equal(await inspect(), undefined);
 });
+
+test("meeting display names come only from the verified human member", async t => {
+  const profile = { nick: "Member", user: { id: "44", global_name: "Display", username: "user" } };
+  const { promise } = setup(t, { onPrivacyRead() { return Response.json(profile); } });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const names: string[] = [];
+  const check = () => transport.voiceHuman!("30", "44", new AbortController().signal, name => names.push(name));
+  await check();
+  profile.nick = "";
+  await check();
+  profile.user.id = "45";
+  await check();
+  assert.deepEqual(names, ["Member", "Display"]);
+  await transport.stop();
+});

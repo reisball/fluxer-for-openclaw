@@ -799,6 +799,25 @@
                     "agentId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
                     "communityId": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
                     "channelId": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
+                    "transcription": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "showTranscript": { "type": "boolean", "default": false },
+                        "showSpeaker": { "type": "boolean", "default": true },
+                        "showTimestamp": { "type": "boolean", "default": true }
+                      }
+                    },
+                    "transcriptionNotices": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "start": { "type": "boolean", "default": true },
+                        "stop": { "type": "boolean", "default": true },
+                        "warnings": { "type": "boolean", "default": true },
+                        "onJoin": { "type": "boolean", "default": false }
+                      }
+                    },
                     "mediaOrigin": { "type": "string", "pattern": "^wss://[^/?#@]+$" },
                     "screenShare": {
                       "type": "object",
@@ -2747,6 +2766,13 @@
         "accounts.*.dm.policy": { "label": "Direct message policy", "help": "OpenClaw access policy for incoming one-to-one Fluxer messages. Disabled by default." },
         "accounts.*.dm.outboundRecipients": { "label": "Outbound DM recipients", "help": "Exact Fluxer user IDs this bot may contact with user:<id>. Incoming DM policy is separate." },
         "accounts.*.dm.allowFrom": { "label": "Direct message sender allowlist", "help": "Use exact user IDs. Only open policy accepts and requires '*'. Allowlist policy requires at least one ID. This does not grant command access." },
+        "accounts.*.voiceCall.transcription.showTranscript": { "label": "Post meeting text to the voice chat", "help": "Anyone who can read the chat can read these copies, independently of archive permissions." },
+        "accounts.*.voiceCall.transcription.showSpeaker": { "label": "Show meeting speaker" },
+        "accounts.*.voiceCall.transcription.showTimestamp": { "label": "Show meeting timestamp (UTC)" },
+        "accounts.*.voiceCall.transcriptionNotices.start": { "label": "Announce transcription start", "help": "If disabled, arrange other notice and consent before recording." },
+        "accounts.*.voiceCall.transcriptionNotices.stop": { "label": "Announce transcription stop" },
+        "accounts.*.voiceCall.transcriptionNotices.warnings": { "label": "Warn about missing meeting text" },
+        "accounts.*.voiceCall.transcriptionNotices.onJoin": { "label": "Remind the room when a person joins" },
         "accounts.*.voiceCall.enabled": { "label": "Enable voice calls", "help": "Enable one voice target for this account. This does not enable screen sharing or microphone input." },
         "accounts.*.voiceCall.screenShare.enabled": { "label": "Allow screen sharing" },
         "accounts.*.voiceCall.screenShare.resolution": { "label": "Shared video resolution" },

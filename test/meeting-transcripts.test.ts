@@ -315,3 +315,103 @@ test("backlog is bounded; cancelled STT never publishes late results", async () 
   await tick();
   assert.deepEqual(utterances, []);
 });
+
+function chatFixture(t: TestContext, view = {}, notices = {}) {
+  const f = fixture(t);
+  const sent: string[] = [];
+  Object.assign(f.cfg.channels[channel].accounts.demo.voiceCall, {
+    transcription: view, transcriptionNotices: notices,
+  });
+  f.run.transport.send = async (target, text, reply, options) => {
+    assert.equal(target, "22");
+    assert.equal(reply, undefined);
+    assert.equal(options.singleAttempt, true);
+    assert.equal(options.linkPreview, false);
+    assert.equal(options.mentionUsers, undefined);
+    sent.push(text);
+    return "123";
+  };
+  return { ...f, sent };
+}
+
+test("meeting text is opt-in, notices are short and independently switchable", async t => {
+  for (const enabled of [true, false]) {
+    const f = chatFixture(t, {}, { start: enabled, stop: !enabled });
+    const person = f.join("101");
+    assert.ok((await f.provider.start(f.request)).ok);
+    await tick();
+    f.room.emit("activeSpeakersChanged", [person]);
+    f.frame(person, 42);
+    await tick();
+    assert.ok((await f.provider.stop(stop)).ok);
+    assert.equal(f.utterances.length, 1);
+    assert.deepEqual(f.sent, [enabled ? "🔴 Transcription starting. Text is saved." : "⏹️ Transcription stopped."]);
+  }
+});
+
+test("live chat posts verified speaker names and UTC clip times, without changing archive identities", async t => {
+  const f = chatFixture(t, { showTranscript: true }, { onJoin: true });
+  const a = f.join("101");
+  f.run.transport.voiceHuman = async (_guild, id, _signal, display) => {
+    if (id === "101") display?.("Alice**\nTest");
+    return id !== "777";
+  };
+  assert.ok((await f.provider.start(f.request)).ok);
+  await tick();
+  f.join("777");
+  f.join("99");
+  await tick();
+  assert.deepEqual(f.sent, ["🔴 Transcription starting. Text is saved and shared here."]);
+  const b = f.join("102");
+  await tick();
+  assert.equal(f.sent[1], "🔴 Transcribing. Text is saved and shared here.");
+  f.room.emit("activeSpeakersChanged", [a, b]);
+  f.frame(a, 101);
+  f.frame(b, 102);
+  await tick();
+  f.leave(a);
+  await tick(); await tick();
+  assert.equal(f.sent.length, 3);
+  assert.equal(f.sent[2], "**Alice\\*\\* Test · " + f.utterances[0].startedAt.slice(11, 19) + " UTC**\n> spoken 101");
+  assert.ok((await f.provider.stop(stop)).ok);
+  assert.match(f.sent[3], /^\*\*Fluxer 102 · \d\d:\d\d:\d\d UTC\*\*\n> spoken 102$/);
+  assert.equal(f.sent[4], "⏹️ Transcription stopped.");
+  assert.deepEqual(f.utterances.map(u => u.speaker.id), ["101", "102"]);
+});
+
+test("a borrowed call can show just text, without notices or changing conversation rights", async t => {
+  const f = chatFixture(t, { showTranscript: true, showSpeaker: false, showTimestamp: false },
+    { start: false, stop: false, warnings: false, onJoin: false });
+  const call = await f.borrow();
+  assert.ok((await f.provider.start(f.request)).ok);
+  const p = f.join("102");
+  await tick();
+  f.room.emit("activeSpeakersChanged", [p]);
+  f.frame(p, 102);
+  await tick();
+  assert.ok((await f.provider.stop(stop)).ok);
+  assert.deepEqual(f.sent, ["> spoken 102"]);
+  assert.equal(call.signal.aborted, false);
+  assert.equal(f.run.share.sessionKey, "conversation");
+});
+
+test("chat failure cannot lose archive text; user warning can be muted separately from diagnostics", async t => {
+  for (const warnings of [true, false]) {
+    const f = chatFixture(t, { showTranscript: true }, { start: false, stop: false, warnings });
+    const send = f.run.transport.send;
+    f.run.transport.send = async (...args) => {
+      if (args[1].includes("spoken")) throw new Error("not for the chat");
+      return send(...args);
+    };
+    const a = f.join("101");
+    assert.ok((await f.provider.start(f.request)).ok);
+    await tick();
+    f.room.emit("activeSpeakersChanged", [a]);
+    f.frame(a, 11);
+    await tick();
+    await f.provider.stop(stop);
+    assert.equal(f.utterances.length, 1);
+    assert.ok(f.warnings.includes("fluxer_meeting_chat_failed"));
+    assert.deepEqual(f.sent, warnings ? ["⚠️ Some transcript text may be missing."] : []);
+  }
+});

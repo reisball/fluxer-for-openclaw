@@ -6,12 +6,12 @@ import { voiceUserId, type Clip } from "./live-voice.ts";
 import { untilAborted } from "./abortable-wait.ts";
 
 type Person = { identity: string; lifetime: AbortController; finish?: () => void };
-type Submit = (userId: string, clip: Clip) => void;
+type Submit = (userId: string, clip: Clip, name?: string) => void;
 
 // This roster is independent of conversation grants. A Fluxer member lookup
 // verifies each new connection before any of its audio can reach the meeting.
 export function watchMeeting(room: Media, bot: string, isHuman: IsHuman, signal: AbortSignal,
-  submit: Submit, warn: () => void) {
+  submit: Submit, warn: () => void, joined?: () => void) {
   const listen = room.listen;
   if (!listen) throw new Error("Meeting audio unavailable");
   signal.throwIfAborted();
@@ -21,6 +21,7 @@ export function watchMeeting(room: Media, bot: string, isHuman: IsHuman, signal:
     if (!signal.aborted) person.finish?.();
     person.lifetime.abort();
   };
+  let previous: Set<string> | undefined;
   const unwatch = room.watchParticipants(identities => {
     if (signal.aborted) return;
     const roster = new Map<string, string | undefined>();
@@ -43,15 +44,21 @@ export function watchMeeting(room: Media, bot: string, isHuman: IsHuman, signal:
         person.finish = undefined;
         warn();
       };
-      void resolveMeetingMember(isHuman, id, active).then(human => {
+      const arrived = previous && !previous.has(id);
+      // Bind the display name to this verified connection, not a mutable room-wide lookup.
+      let name: string | undefined;
+      void resolveMeetingMember((user, signal) => isHuman(user, signal, value => { name = value; }),
+        id, active).then(human => {
         if (active.aborted || signal.aborted || human === false) return;
+        if (human && arrived) joined?.();
         if (human !== true || [...people.values()].filter(p => p.finish).length >= 20) return failed();
         const finish = listen(id, active, clip => {
-          if (!active.aborted && !signal.aborted) submit(id, clip);
+          if (!active.aborted && !signal.aborted) submit(id, clip, name);
         }, failed, { meeting: true });
         if (!active.aborted) person.finish = finish ?? (() => {});
       }).catch(failed);
     }
+    previous = new Set(roster.keys());
   });
   const close = () => {
     signal.removeEventListener("abort", close);
@@ -62,12 +69,13 @@ export function watchMeeting(room: Media, bot: string, isHuman: IsHuman, signal:
   return close;
 }
 
-type Job = { userId: string; clip: Clip; finished?: boolean; text?: string };
+type Job = { userId: string; clip: Clip; name?: string; finished?: boolean; text?: string };
 type Transcribe = (slot: number, clip: Clip, signal: AbortSignal) => Promise<string | undefined>;
 
 // The bounded queue includes work awaiting ordered delivery, not just STT.
 // A slow request must never tie up the other workers or discard their results.
-export function meetingQueue(request: TranscriptStartRequest, transcribe: Transcribe, warn: () => void) {
+export function meetingQueue(request: TranscriptStartRequest, transcribe: Transcribe, warn: () => void,
+  posted?: (id: string, name: string | undefined, startedAt: number, text: string) => void) {
   const controller = new AbortController();
   const signal = controller.signal;
   const waiting: Job[] = [];
@@ -90,6 +98,7 @@ export function meetingQueue(request: TranscriptStartRequest, transcribe: Transc
             endedAt: new Date(clip.startedAt + clip.durationMs).toISOString(),
             text, final: true,
           });
+          if (!deliveryEnded) posted?.(userId, job.name, clip.startedAt, text);
         } catch { warn(); }
       }
       order.shift();
@@ -123,10 +132,10 @@ export function meetingQueue(request: TranscriptStartRequest, transcribe: Transc
   }
 
   return {
-    submit(userId: string, clip: Clip) {
+    submit(userId: string, clip: Clip, name?: string) {
       if (closed) return;
       if (order.length >= 128 || bytes + clip.bytes.length > 64 * 1024 * 1024) return warn();
-      const job = { userId, clip };
+      const job = { userId, clip, name };
       bytes += clip.bytes.length;
       order.push(job);
       waiting.push(job);
