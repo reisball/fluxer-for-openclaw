@@ -12,7 +12,7 @@ export const toolIcons: Record<ToolStatus, string> = {
 };
 const cardTextLimit = 1_900;
 
-function literal(text: string, limit: number) {
+export function literal(text: string, limit: number) {
   const clean = text.replace(/[\r\n\t\u2028\u2029]/g, " ").replace(/[\p{Cc}\p{Cf}]/gu, "").trim();
   const escaped = clean.replace(/[\\`*_~|<>[\]]/g, "\\$&");
   return clipLiteral(escaped, limit);

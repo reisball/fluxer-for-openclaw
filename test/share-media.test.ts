@@ -12,7 +12,7 @@ const jpeg = (background: string) =>
 
 // Stub only room signalling. Keep the actual sharp conversion, native source,
 // local track and LiveKit reader; no server or gateway should be contacted.
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, resolution?: "720p" | "1080p") {
   let track: rtc.LocalVideoTrack;
   let options: rtc.TrackPublishOptions;
   const fail = t.mock.fn();
@@ -27,7 +27,7 @@ async function fixture(t: TestContext) {
       unpublishTrack,
     } });
   });
-  const media = await browserBridge(1, "test").media(fail);
+  const media = await browserBridge(1, "test", undefined, { resolution }).media(fail);
   await media.connect("wss://rtc.invalid", "test");
   const video = await media.publish();
   let closed = false;
@@ -40,9 +40,10 @@ async function fixture(t: TestContext) {
   return { room: connect.mock.calls[0].this as rtc.Room, track: track!, options: options!, media, video, fail, unpublishTrack, close };
 }
 
-test("a local screen track shows changing JPEGs, preserves aspect ratio and repeats a static tab",
+for (const resolution of ["720p", undefined] as const) {
+test("a local screen track shows changing JPEGs, preserves aspect ratio and repeats a static tab: " + (resolution ?? "default"),
   { timeout: 10000 }, async t => {
-    const { track, options, video } = await fixture(t);
+    const { track, options, video } = await fixture(t, resolution);
     assert.ok(track instanceof rtc.LocalVideoTrack);
     assert.equal(options.source, rtc.TrackSource.SOURCE_SCREENSHARE);
     assert.equal(options.simulcast, false);
@@ -60,10 +61,10 @@ test("a local screen track shows changing JPEGs, preserves aspect ratio and repe
       starting = false;
       assert.ok(value);
       const { width, height, data } = value.frame.convert(rtc.VideoBufferType.RGBA);
-      assert.deepEqual([width, height], [1280, 720]);
+      assert.deepEqual([width, height], resolution === "720p" ? [1280, 720] : [1920, 1080]);
       // A square page should be centered with black side bars. Allow JPEG and YUV rounding.
       function pixel(x: number) {
-        const offset = (width * (height / 2) + x) * 4;
+        const offset = (width * (height / 2) + x * width / 1280) * 4;
         return data.slice(offset, offset + 3);
       }
       for (const x of [260, 1020]) assert.ok(pixel(x).every(v => v < 20));
@@ -79,6 +80,8 @@ test("a local screen track shows changing JPEGs, preserves aspect ratio and repe
       await expectFrame(await jpeg("blue"), "blue");
     } finally { await reader.cancel(); }
   });
+
+}
 
 test("missing, corrupt and revoked frames do not reach the native source", async t => {
   const { video } = await fixture(t);

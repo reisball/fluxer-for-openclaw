@@ -126,6 +126,12 @@ test("enabled calls require a complete target and microphone input needs exactly
   assert.ok(accepts({ enabled: false }));
   assert.ok(accepts(target));
   assert.ok(accepts({ ...target, screenShare: { enabled: true }, microphone: { enabled: false } }));
+  for (const resolution of ["720p", "1080p"]) {
+    assert.ok(accepts({ ...target, screenShare: { enabled: true, resolution, quality: 90, zoom: 100 } }));
+  }
+  for (const invalid of [{ resolution: "4k" }, { quality: 29 }, { quality: 91 }, { zoom: 49 }, { zoom: 201 }]) {
+    assert.ok(!accepts({ ...target, screenShare: { enabled: true, ...invalid } }));
+  }
   assert.ok(accepts({ ...target, microphone: { enabled: true, allowFrom: ["42"] } }));
   for (const key of ["agentId", "communityId", "channelId", "mediaOrigin"]) {
     const { [key as keyof typeof target]: _removed, ...incomplete } = target;

@@ -2,7 +2,17 @@
   "id": "fluxer-for-openclaw",
   "name": "Fluxer for OpenClaw",
   "description": "Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.",
-  "contracts": { "tools": ["fluxer_browser_share"] },
+  "contracts": {
+    "tools": ["fluxer_browser_share"],
+    "gatewayMethodDispatch": ["authenticated-request"],
+    "transcriptSourceProviders": ["fluxer-voice"]
+  },
+  "transcriptSources": {
+    "fluxer-voice": {
+      "name": "Fluxer Voice",
+      "autoStart": { "accountId": "required", "guildId": "required", "channelId": "required" }
+    }
+  },
   "toolMetadata": { "fluxer_browser_share": { "optional": true, "sideEffecting": true } },
   "channels": [
     "fluxer-for-openclaw"
@@ -275,6 +285,14 @@
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
+                  "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                  "realtime": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "speakerVoice": { "type": "string", "pattern": "\\S" }
+                    }
+                  },
                   "stopShareWhenAlone": { "type": "boolean" },
                   "leaveWhenAlone": { "type": "boolean" },
                   "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -781,28 +799,65 @@
                     "agentId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
                     "communityId": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
                     "channelId": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
+                    "autoJoin": { "type": "boolean", "default": false },
+                    "transcription": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "showTranscript": { "type": "boolean", "default": false },
+                        "showSpeaker": { "type": "boolean", "default": true },
+                        "showTimestamp": { "type": "boolean", "default": true }
+                      }
+                    },
+                    "transcriptionNotices": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "start": { "type": "boolean", "default": true },
+                        "stop": { "type": "boolean", "default": true },
+                        "warnings": { "type": "boolean", "default": true },
+                        "onJoin": { "type": "boolean", "default": false }
+                      }
+                    },
                     "mediaOrigin": { "type": "string", "pattern": "^wss://[^/?#@]+$" },
+                    "maxDurationMinutes": { "type": "integer", "minimum": 1, "maximum": 35791 },
                     "screenShare": {
                       "type": "object",
                       "additionalProperties": false,
-                      "properties": { "enabled": {"type":"boolean","default":false} }
+                      "properties": {
+                        "enabled": {"type":"boolean","default":false},
+                        "resolution": { "type": "string", "enum": ["720p", "1080p"], "default": "1080p" },
+                        "quality": { "type": "integer", "minimum": 30, "maximum": 90, "default": 90 },
+                        "zoom": { "type": "integer", "minimum": 50, "maximum": 200, "default": 100 }
+                      }
                     },
                     "microphone": {
                       "type": "object",
                       "additionalProperties": false,
                       "properties": {
+                        "autoListenFrom": {
+                          "type": "array",
+                          "description": "Only speakers who explicitly opted in to automatic listening in this room. Also requires allowFrom.",
+                          "items": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
+                          "uniqueItems": true
+                        },
                         "enabled": { "type": "boolean", "default": false },
+                        "multiSpeaker": { "type": "boolean", "default": false },
                         "allowFrom": {
                           "type": "array",
                           "items": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
                           "minItems": 1,
-                          "maxItems": 1
+                          "uniqueItems": true
                         }
                       },
                       "allOf": [
                         {
                           "if": {"required":["enabled"],"properties":{"enabled":{"const":true}}},
                           "then": {"required":["allowFrom"]}
+                        },
+                        {
+                          "if": {"required":["multiSpeaker"],"properties":{"multiSpeaker":{"const":true}}},
+                          "else": {"properties":{"allowFrom":{"maxItems":1}}}
                         }
                       ]
                     }
@@ -1070,6 +1125,14 @@
                       "type": "object",
                       "additionalProperties": false,
                       "properties": {
+                        "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                        "realtime": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "speakerVoice": { "type": "string", "pattern": "\\S" }
+                          }
+                        },
                         "stopShareWhenAlone": { "type": "boolean" },
                         "leaveWhenAlone": { "type": "boolean" },
                         "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -1274,6 +1337,14 @@
                               "type": "object",
                               "additionalProperties": false,
                               "properties": {
+                                "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                                "realtime": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "speakerVoice": { "type": "string", "pattern": "\\S" }
+                                  }
+                                },
                                 "stopShareWhenAlone": { "type": "boolean" },
                                 "leaveWhenAlone": { "type": "boolean" },
                                 "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -1568,6 +1639,14 @@
                             "type": "object",
                             "additionalProperties": false,
                             "properties": {
+                              "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                              "realtime": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                  "speakerVoice": { "type": "string", "pattern": "\\S" }
+                                }
+                              },
                               "stopShareWhenAlone": { "type": "boolean" },
                               "leaveWhenAlone": { "type": "boolean" },
                               "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -1772,6 +1851,14 @@
                                     "type": "object",
                                     "additionalProperties": false,
                                     "properties": {
+                                      "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                                      "realtime": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "speakerVoice": { "type": "string", "pattern": "\\S" }
+                                        }
+                                      },
                                       "stopShareWhenAlone": { "type": "boolean" },
                                       "leaveWhenAlone": { "type": "boolean" },
                                       "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -1974,6 +2061,14 @@
                                     "type": "object",
                                     "additionalProperties": false,
                                     "properties": {
+                                      "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                                      "realtime": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "speakerVoice": { "type": "string", "pattern": "\\S" }
+                                        }
+                                      },
                                       "stopShareWhenAlone": { "type": "boolean" },
                                       "leaveWhenAlone": { "type": "boolean" },
                                       "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -2176,6 +2271,14 @@
                                     "type": "object",
                                     "additionalProperties": false,
                                     "properties": {
+                                      "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                                      "realtime": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "speakerVoice": { "type": "string", "pattern": "\\S" }
+                                        }
+                                      },
                                       "stopShareWhenAlone": { "type": "boolean" },
                                       "leaveWhenAlone": { "type": "boolean" },
                                       "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -2384,6 +2487,14 @@
                                   "type": "object",
                                   "additionalProperties": false,
                                   "properties": {
+                                    "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                                    "realtime": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "speakerVoice": { "type": "string", "pattern": "\\S" }
+                                      }
+                                    },
                                     "stopShareWhenAlone": { "type": "boolean" },
                                     "leaveWhenAlone": { "type": "boolean" },
                                     "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -2591,6 +2702,14 @@
                                   "type": "object",
                                   "additionalProperties": false,
                                   "properties": {
+                                    "mode": { "type": "string", "enum": ["stt-tts","agent-proxy","bidi"] },
+                                    "realtime": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "speakerVoice": { "type": "string", "pattern": "\\S" }
+                                      }
+                                    },
                                     "stopShareWhenAlone": { "type": "boolean" },
                                     "leaveWhenAlone": { "type": "boolean" },
                                     "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
@@ -2660,9 +2779,21 @@
         "accounts.*.dm.policy": { "label": "Direct message policy", "help": "OpenClaw access policy for incoming one-to-one Fluxer messages. Disabled by default." },
         "accounts.*.dm.outboundRecipients": { "label": "Outbound DM recipients", "help": "Exact Fluxer user IDs this bot may contact with user:<id>. Incoming DM policy is separate." },
         "accounts.*.dm.allowFrom": { "label": "Direct message sender allowlist", "help": "Use exact user IDs. Only open policy accepts and requires '*'. Allowlist policy requires at least one ID. This does not grant command access." },
+        "accounts.*.voiceCall.transcription.showTranscript": { "label": "Post meeting text to the voice chat", "help": "Anyone who can read the chat can read these copies, independently of archive permissions." },
+        "accounts.*.voiceCall.transcription.showSpeaker": { "label": "Show meeting speaker" },
+        "accounts.*.voiceCall.transcription.showTimestamp": { "label": "Show meeting timestamp (UTC)" },
+        "accounts.*.voiceCall.transcriptionNotices.start": { "label": "Announce transcription start", "help": "If disabled, arrange other notice and consent before recording." },
+        "accounts.*.voiceCall.transcriptionNotices.stop": { "label": "Announce transcription stop" },
+        "accounts.*.voiceCall.transcriptionNotices.warnings": { "label": "Warn about missing meeting text" },
+        "accounts.*.voiceCall.transcriptionNotices.onJoin": { "label": "Remind the room when a person joins" },
         "accounts.*.voiceCall.enabled": { "label": "Enable voice calls", "help": "Enable one voice target for this account. This does not enable screen sharing or microphone input." },
+        "accounts.*.voiceCall.maxDurationMinutes": { "label": "Maximum voice call duration (minutes)", "help": "Leave this unset for no call timer. Counts from the original join, including meetings and screen sharing." },
         "accounts.*.voiceCall.screenShare.enabled": { "label": "Allow screen sharing" },
-        "accounts.*.voiceCall.microphone.allowFrom": { "label": "Allowed speaker", "help": "Specify exactly one human user ID for microphone input. Listening also requires personal consent via /listen." },
+        "accounts.*.voiceCall.screenShare.resolution": { "label": "Shared video resolution" },
+        "accounts.*.voiceCall.screenShare.quality": { "label": "Browser JPEG quality (30–90)" },
+        "accounts.*.voiceCall.screenShare.zoom": { "label": "Shared tab viewport zoom (%)" },
+        "accounts.*.voiceCall.microphone.multiSpeaker": { "label": "Multiple speakers", "help": "Allow multiple listed humans to opt in separately. Realtime uses one provider connection per speaker." },
+        "accounts.*.voiceCall.microphone.allowFrom": { "label": "Allowed speakers", "help": "One human user ID by default, or distinct IDs with multiSpeaker. Each speaker must opt in via /listen." },
         "behavior.greetings.communityJoin.enabled": { "label": "Welcome new community members", "help": "Send text when someone joins a community (off by default). Override per account or community." },
         "behavior.greetings.communityJoin.delivery": { "label": "Greeting delivery", "help": "Choose channel (default), dm, both for the same channel greeting, or separate for different messages." },
         "behavior.greetings.communityJoin.timeZone": { "label": "Greeting time zone", "help": "Use a time zone such as Europe/Berlin for local time, salutations and pool windows (default UTC)." },
@@ -2675,6 +2806,8 @@
         "behavior.voiceNote.transcriptStyle": { "label": "Voice note transcript style", "help": "Use quote (default), embed or text for visible voice note transcripts. Does not enable transcript posting." },
         "behavior.voiceNote.transcriptReply": { "label": "Post voice transcripts as replies", "help": "When voice transcripts are enabled, link each transcript post to the original voice message without notifying its author (off by default)." },
         "behavior.voiceNote.includeFinalText": { "label": "Post final spoken reply text separately", "help": "After an automatic final voice reply, post the final response text as a standalone message (off by default)." },
+        "behavior.voiceCall.mode": { "label": "Live conversation mode", "help": "Use stt-tts (default), agent-proxy or bidi for voice calls. Does not enable microphone access." },
+        "behavior.voiceCall.realtime.speakerVoice": { "label": "Realtime speaker voice", "help": "Override the realtime provider's voice for calls only. Does not change voice notes." },
         "behavior.voiceCall.input.showTranscript": { "label": "Show live speech transcripts", "help": "Post live microphone transcripts in the call's chat (off by default)." },
         "behavior.voiceCall.input.transcriptStyle": { "label": "Live microphone transcript style", "help": "Use quote (default), embed or text for visible live microphone transcripts. Does not enable transcript posting." },
         "behavior.voiceCall.input.endSilenceMs": { "label": "End of live speech (ms)", "help": "Wait for this much silence before processing speech (default 1500 ms)." },

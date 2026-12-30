@@ -216,8 +216,12 @@ for (const mode of ["success", "navigation", "wrong tab", "wrong ticket", "early
         assert.deepEqual(params.body, { url: "about:blank", managedOnly: true });
         return { targetId, resolvedProfile: "openclaw" };
       }
+      if (params.path === "/act") {
+        assert.deepEqual(params.body, { kind: "resize", targetId, width: 1920, height: 1080 });
+        return { ok: true, targetId };
+      }
       assert.equal(params.path, "/screencast");
-      assert.equal(params.body.targetId, targetId);
+      assert.deepEqual(params.body, { targetId, maxWidth: 1920, maxHeight: 1080, quality: 90 });
       return { targetId, wsPath: mode === "wrong ticket" ? "//elsewhere" : "/browser/screencast?token=" + "a".repeat(48) };
     }, viewer, controller.signal, noop, () => { failed++; }, "agent:demo:main");
     if (mode === "success" || mode === "navigation" || mode === "revoked") {
@@ -388,9 +392,17 @@ test("SDK tool: owner, account, agent, caller lifetime and session are all requi
   await assert.rejects(tool.execute("id", { action: "start" }), /local Gateway/);
   config.gateway.mode = "local";
   assert.deepEqual(f.events, []);
+  for (const url of ["file:///tmp/test", "https://user:pass@example.org", "relative", 123]) {
+    await assert.rejects(tool.execute("id", { action: "start", url }), /HTTP/);
+  }
+  await assert.rejects(tool.execute("id", { action: "join", url: "https://example.org" }), /HTTP/);
+  assert.deepEqual(f.events, []);
+  const capture = t.mock.method(f.bridge, "capture");
   for (const revoke of ["screenShare", "account"]) {
     account.voiceCall = voiceAccount().voiceCall;
-    assert.equal((await tool.execute("id", { action: "start" })).details.phase, "sharing");
+    const url = revoke === "screenShare" ? "https://example.org/page" : undefined;
+    assert.equal((await tool.execute("id", { action: "start", url })).details.phase, "sharing");
+    assert.equal(capture.mock.calls.at(-1).arguments[3], url);
     assert.equal(viewerPort, 18923);
     await assert.rejects(factory.create({ ...ctx, sessionKey: "other" }).execute("id", { action: "stop" }));
     if (revoke === "account") account.enabled = false;
@@ -771,4 +783,89 @@ test("unmute time does not consume the playback pause budget", async t => {
   await cancelled;
   t.mock.timers.reset();
   assert.equal(call.signal.aborted, false);
+});
+
+test("a rejected video announcement keeps a previously joined call available", async t => {
+  const f = fixture(t);
+  const call = f.create();
+  await call.run("join", noop);
+  f.state.reject = true;
+  await assert.rejects(call.run("start", noop), /voice call remains connected/i);
+  assert.deepEqual(f.events, ["join", "connect", "publish", "close", "unpublish"]);
+  assert.equal(call.status().phase, "joined");
+  f.state.reject = false;
+  await call.run("start", noop);
+  assert.equal(call.status().phase, "sharing");
+});
+
+test("size only the new managed tab, then load the requested page before starting capture", async () => {
+  const page = "https://example.org/news";
+  for (const denied of [true, false]) {
+    const paths = [];
+    await assert.rejects(openCapture("ws://127.0.0.1:18789", async (_method, _options, { path, body }) => {
+      paths.push([path, body]);
+      if (path === "/tabs/open") return { targetId, resolvedProfile: "openclaw" };
+      if (path === "/navigate" && denied) throw new Error("denied");
+      if (path === "/screencast") throw new Error("end of probe");
+      return { ok: true, targetId };
+    }, () => { throw new Error("unexpected viewer"); }, new AbortController().signal, noop, noop, "agent:demo:main",
+    { resolution: "720p", zoom: 80, quality: 82 }, page), /Browser capture unavailable/);
+    const expected = [
+      ["/tabs/open", { url: "about:blank", managedOnly: true }],
+      ["/act", { kind: "resize", targetId, width: 1600, height: 900 }],
+      ["/navigate", { targetId, url: page }],
+    ];
+    if (!denied) expected.push(["/screencast", { targetId, maxWidth: 1280, maxHeight: 720, quality: 82 }]);
+    assert.deepEqual(paths, expected);
+  }
+});
+
+test("an active voice call has no default deadline at 30 minutes or later", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  const call = f.create();
+  await call.run("join", noop);
+  t.mock.timers.tick(2 * 60 * 60_000);
+  await setImmediate();
+  assert.equal(call.status().phase, "joined");
+  assert.equal(call.signal.aborted, false);
+  assert.deepEqual(f.events, ["join", "connect"]);
+  assert.equal(await call.leave(), true);
+});
+
+test("a bot's optional voice deadline includes time before screen sharing", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  const demo = voiceAccount();
+  const account = resolveChannelAccount({ channels: { [channel]: { accounts: { demo: {
+    ...demo, voiceCall: { ...demo.voiceCall, maxDurationMinutes: 45 },
+  } } } } }, "demo");
+  const config = callSettings(account, "demo")!;
+  const call = createCall(f.gateway as any, "99", config, f.lifetime.signal, f.bridge,
+    noop, noop, 500, {}, async () => true);
+  t.after(() => call.leave());
+  await call.run("join", noop);
+  t.mock.timers.tick(25 * 60_000);
+  await call.run("start", noop);
+  t.mock.timers.tick(20 * 60_000 - 1);
+  assert.equal(call.signal.aborted, false);
+  assert.equal(call.status().phase, "sharing");
+  t.mock.timers.tick(1);
+  assert.equal(call.signal.aborted, true);
+  assert.equal(await call.leave(), true);
+  assert.deepEqual(f.events.slice(-4), ["close", "unpublish", "leave", "disconnect"]);
+  assert.equal(f.gateway.listenerCount("dispatch"), 0);
+});
+
+test("call duration is optional and fits a positive whole-minute Node timer", { skip: !sdk }, async () => {
+  const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
+  const { readFile } = await import("node:fs/promises");
+  const manifest = JSON.parse(await readFile(new URL("../openclaw.plugin.json", import.meta.url), "utf8"));
+  const { schema } = manifest.channelConfigs[channel];
+  const accepts = (overrides: object) => validateJsonSchemaValue({
+    schema, value: { accounts: { demo: { ...voiceAccount(), voiceCall: { ...voiceCall, ...overrides } } } },
+  }).ok;
+  assert.ok(accepts({}));
+  for (const maxDurationMinutes of [1, 90, 35791]) assert.ok(accepts({ maxDurationMinutes }));
+  for (const maxDurationMinutes of [0, -1, 1.5, 35792, "30"]) assert.ok(!accepts({ maxDurationMinutes }));
 });

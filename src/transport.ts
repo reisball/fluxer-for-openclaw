@@ -84,7 +84,7 @@ export interface Transport {
   inspectThread?(message: FluxerMessage): Promise<import("./threads.ts").ThreadIdentity | undefined>;
   threadStarter?(message: FluxerMessage, account: import("./channel.ts").Account): Promise<string | undefined>;
   greetingRead?(guildId: string, resource: "guild" | "member" | "channels", signal: AbortSignal): Promise<unknown>;
-  voiceHuman?(guildId: string, userId: string, signal: AbortSignal): Promise<boolean | undefined>;
+  voiceHuman?(guildId: string, userId: string, signal: AbortSignal, display?: (name: string) => void): Promise<boolean | undefined>;
   setPresence(value: FluxerPresence | undefined): void;
   voiceGateway?(): WebSocketManager;
   readonly signal: AbortSignal;
@@ -132,6 +132,7 @@ interface TransportOptions {
   onJoin?: (member: CommunityJoin) => void;
   onMessage: (message: FluxerMessage) => void;
   onReaction?: (reaction: FluxerReaction) => void | Promise<void>;
+  onVoiceState?: (event: string, data: unknown) => void;
   onReady: () => void;
   onError: (event: string) => void;
 }
@@ -471,7 +472,7 @@ export function createStatusReader(origin: string, token: string) {
 }
 
 export async function createTransport({
-  origin, token, signal, presence, onJoin, onMessage, onReaction, onReady, onError, inboundAttachmentLimits, linkPreview = true, includeReplyContext, saveMediaStream,
+  origin, token, signal, presence, onJoin, onMessage, onReaction, onVoiceState, onReady, onError, inboundAttachmentLimits, linkPreview = true, includeReplyContext, saveMediaStream,
 }: TransportOptions): Promise<Transport> {
   const defaultPresence = presence === undefined ? undefined : gatewayPresence(presence);
   let desiredPresence = defaultPresence;
@@ -581,6 +582,7 @@ export async function createTransport({
         return;
       }
       botId = user.id;
+      if (shards === 1) onVoiceState?.("READY", payload);
       identified.add(shardId);
       markOnline(shardId);
     }));
@@ -604,6 +606,10 @@ export async function createTransport({
       if (lifetime.signal.aborted || !identified.has(shardId)) return;
       const frame = record(payload);
       if (frame?.op !== GatewayOpcodes.Dispatch) return;
+      if (shards === 1 && (frame.t === "VOICE_STATE_UPDATE" || frame.t === "GUILD_CREATE" || frame.t === "GUILD_DELETE")) {
+        onVoiceState?.(frame.t, frame.d);
+        return;
+      }
       if (frame.t === "GUILD_MEMBER_ADD" && onJoin) {
         const member = record(frame.d);
         const profile = record(member?.user);
@@ -793,14 +799,20 @@ export async function createTransport({
         const result = await request(api + path, active, token);
         if (result.status === 200 && !active.aborted) return result.data;
       },
-      async voiceHuman(guildId, userId, signal) {
+      async voiceHuman(guildId, userId, signal, display) {
         if (!snowflake(guildId) || !snowflake(userId)) return;
         const active = AbortSignal.any([lifetime.signal, signal, AbortSignal.timeout(3000)]);
         if (active.aborted) return;
         const result = await request(api + Routes.guildMember(guildId, userId), active, token);
         if (result.status !== 200 || active.aborted) return;
         const user = wireUser(record(result.data)?.user);
-        return user?.id === userId ? !user.bot : undefined;
+        if (user?.id !== userId) return;
+        if (display && !user.bot) {
+          const nick = record(result.data)?.nick;
+          const name = typeof nick === "string" && nick.trim() ? nick : user.name;
+          if (typeof name === "string") display(name);
+        }
+        return !user.bot;
       },
       signal: lifetime.signal,
       async resolveOutboundChannel(channelId, signal, textOnly) {

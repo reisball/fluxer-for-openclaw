@@ -43,9 +43,11 @@ export async function paint(page, color) {
   }
 }
 
-export async function sample(page, color) {
+export async function sample(page, color, resolution = "720p") {
   try {
-    return await page.evaluate((color) => {
+    return await page.evaluate(({ color, resolution }) => {
+      if (!["720p", "1080p"].includes(resolution)) throw new Error();
+      const scale = resolution === "1080p" ? 1.5 : 1;
       const { document } = globalThis;
       const visible = () => Array.from(document.querySelectorAll("video")).filter((v) => {
         const { width, height } = v.getBoundingClientRect();
@@ -61,7 +63,7 @@ export async function sample(page, color) {
         return players.length === 1 && players[0] === video && video.srcObject === stream &&
           tracks.length === 1 && tracks[0] === track && track.readyState === "live" &&
           track.enabled && !track.muted && track.id && !stream.getAudioTracks().length &&
-          !video.paused && video.readyState >= 2 && video.videoWidth === 1280 && video.videoHeight === 720;
+          !video.paused && video.readyState >= 2 && video.videoWidth === 1280 * scale && video.videoHeight === 720 * scale;
       }
       if (!valid() || !["blue", "orange"].includes(color)) throw new Error();
 
@@ -69,7 +71,7 @@ export async function sample(page, color) {
       canvas.width = canvas.height = 1;
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
       function pixel(x) {
-        ctx.drawImage(video, x, 360, 1, 1, 0, 0, 1, 1);
+        ctx.drawImage(video, x * scale, 360 * scale, 1, 1, 0, 0, 1, 1);
         return ctx.getImageData(0, 0, 1, 1).data;
       }
 
@@ -109,7 +111,7 @@ export async function sample(page, color) {
         }
         id = video.requestVideoFrameCallback(frame);
       });
-    }, color);
+    }, { color, resolution });
   } catch {
     throw new Error("Share video not verified");
   }

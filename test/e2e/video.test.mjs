@@ -6,12 +6,12 @@ import { paint, sample } from "./video.mjs";
 
 // Exercise the serialized page callback with deterministic frames, including
 // re-encoded stills where media time advances but the actual pixels do not.
-function viewer({ frozen, times = [0, 0.6, 1.25], change } = {}) {
+function viewer({ scale = 1, frozen, times = [0, 0.6, 1.25], change } = {}) {
   const track = { readyState: "live", enabled: true, muted: false, id: "synthetic" };
   const stream = { getVideoTracks: () => [track], getAudioTracks: () => [] };
   let index = 0, timeout, x;
   const video = {
-    srcObject: stream, paused: false, readyState: 4, videoWidth: 1280, videoHeight: 720,
+    srcObject: stream, paused: false, readyState: 4, videoWidth: 1280 * scale, videoHeight: 720 * scale,
     checkVisibility: () => true,
     getBoundingClientRect: () => ({ width: 640, height: 360 }),
     requestVideoFrameCallback(callback) {
@@ -27,7 +27,7 @@ function viewer({ frozen, times = [0, 0.6, 1.25], change } = {}) {
   };
   const players = [video];
   const ctx = {
-    drawImage(_source, left) { x = left; },
+    drawImage(_source, left) { x = left / scale; },
     getImageData() {
       if (x === 640) return { data: [32, 112, 255] };
       const white = (x < 640) === (frozen || index % 2 === 1);
@@ -48,6 +48,9 @@ function viewer({ frozen, times = [0, 0.6, 1.25], change } = {}) {
 test("sample requires sustained moving video on one stable video-only track", async () => {
   const result = await sample(viewer(), "blue");
   assert.deepEqual({ ...result }, { frames: 3, ms: 1250, trackId: "synthetic" });
+  assert.equal((await sample(viewer({ scale: 1.5 }), "blue", "1080p")).frames, 3);
+  await assert.rejects(sample(viewer(), "blue", "1080p"), /Share video not verified/);
+  await assert.rejects(sample(viewer({ scale: 1.5 }), "blue", "720p"), /Share video not verified/);
   await assert.rejects(sample(viewer(), "orange"), /Share video not verified/);
   for (const options of [
     { frozen: true },

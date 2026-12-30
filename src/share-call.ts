@@ -1,5 +1,7 @@
 import { acceptsChannel, acceptsCommunity, configurationError, isId, type Account } from "./channel.ts";
-import type { Listen } from "./live-voice.ts";
+import type { Stream } from "./live-stream.ts";
+import type { Listen, Clip } from "./live-voice.ts";
+import { watchMeeting, type ReportGap } from "./meeting-audio.ts";
 import { watchAudience, type IsHuman } from "./share-audience.ts";
 import type { VoiceBehavior } from "./behavior.ts";
 import { randomUUID } from "node:crypto";
@@ -7,9 +9,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { WebSocketManager } from "@fluxerjs/ws";
 import { untilAborted } from "./abortable-wait.ts";
 
+export type ScreenOptions = { resolution?: "720p" | "1080p"; quality?: number; zoom?: number };
 export type ShareConfig = {
+  maxDurationMinutes?: number;
   agentId: string; guildId: string; channelId: string; mediaOrigin: string;
-  screenShare: boolean; liveSpeakerId?: string;
+  screenShare: boolean; video?: ScreenOptions; liveSpeakerId?: string; liveSpeakerIds?: readonly string[];
 };
 
 // Pin the destination and both media grants by value, not by reference to
@@ -26,10 +30,21 @@ export function callSettings(account: Account, agentId: string | undefined): Sha
       !URL.canParse(value.mediaOrigin) || new URL(value.mediaOrigin).origin !== value.mediaOrigin) return;
   const mic = value.microphone;
   const users = mic?.allowFrom;
-  if (mic?.enabled === true && (!Array.isArray(users) || users.length !== 1 || !isId(users[0]))) return;
-  const liveSpeakerId = mic?.enabled === true ? users?.[0] : undefined;
+  if (mic?.enabled === true && (!Array.isArray(users) || !users.length ||
+      (mic.multiSpeaker !== true && users.length !== 1) || !users.every(id => isId(id)) ||
+      new Set(users).size !== users.length)) return;
+  const liveSpeakerIds = mic?.enabled === true ? users?.slice() : undefined;
+  const liveSpeakerId = liveSpeakerIds?.length === 1 ? liveSpeakerIds[0] : undefined;
   return { agentId, guildId: value.communityId, channelId: value.channelId, mediaOrigin: value.mediaOrigin,
-    screenShare: value.screenShare?.enabled === true, liveSpeakerId };
+    maxDurationMinutes: value.maxDurationMinutes,
+    screenShare: value.screenShare?.enabled === true, liveSpeakerId,
+    ...(liveSpeakerIds && !liveSpeakerId && { liveSpeakerIds }),
+    video: value.screenShare?.enabled ? { resolution: value.screenShare.resolution,
+      quality: value.screenShare.quality, zoom: value.screenShare.zoom } : undefined };
+}
+
+export function speakers(config: ShareConfig) {
+  return config.liveSpeakerIds ?? (config.liveSpeakerId ? [config.liveSpeakerId] : []);
 }
 
 export type Check = () => void;
@@ -37,25 +52,26 @@ export type Capture = { targetId: string; take(): Buffer | undefined; close(): v
 export type Video = { frame(jpeg: Buffer | undefined, check: Check): Promise<void>; close(): Promise<void> };
 export type Media = {
   listen?: Listen;
+  stream?: Stream;
   play?: import("./live-playback.ts").Play;
   connect(url: string, token: string): Promise<void>;
   watchParticipants(update: (ids: Iterable<string>) => void): () => void;
-  publish(): Promise<Video>;
+  publish(lost: () => void): Promise<Video>;
   disconnect(): Promise<void>;
 };
 export type Bridge = {
-  media(fail: () => void): Promise<Media>;
-  capture(signal: AbortSignal, check: Check, fail: () => void): Promise<Capture>;
+  media(fail: () => void, check?: Check): Promise<Media>;
+  capture(signal: AbortSignal, check: Check, fail: () => void, pageUrl?: string): Promise<Capture>;
 };
 
 type Voice = { connection_id: string; token: string; endpoint: string; p2p?: boolean; e2ee_key?: string; shard?: unknown };
 class UnmuteRefused extends Error {}
-type Phase = "join" | "connect" | "joined" | "publish" | "announce" | "sharing" | "stop" | "leave" | "closed";
+type Phase = "join" | "connect" | "joined" | "loading" | "publish" | "announce" | "sharing" | "stop" | "leave" | "closed";
 
 // Own exactly one voice connection, never the account WebSocket or the process-wide RTC runtime.
 export function createCall(gateway: WebSocketManager, bot: string, config: ShareConfig, lifetime: AbortSignal,
   bridge: Bridge, authorized: Check, finished: (confirmed: boolean) => void, deadline = 15000,
-  policy: VoiceBehavior = {}, isHuman: IsHuman = async () => undefined) {
+  policy: VoiceBehavior = {}, isHuman: IsHuman = async () => undefined, onAlone?: () => void) {
   const { guildId, channelId } = config;
   const shard = gateway.getShard(0);
   const session = shard?.session;
@@ -69,6 +85,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
   let media: Media | undefined, video: Video | undefined, capture: Capture | undefined;
   let stream: AbortController | undefined;
   let speech: AbortController | undefined;
+  let realtime: AbortSignal | undefined;
   let muted = true, switchingMute = false;
   let disconnected = false, joinSent = false, busy = false;
   let closing: Promise<boolean> | undefined;
@@ -80,7 +97,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
   };
   let unwatch: (() => void) | undefined;
   const audience = watchAudience(bot, policy, isHuman, signal, shouldLeave => {
-    if (shouldLeave) void leave();
+    if (shouldLeave) { if (onAlone) onAlone(); else void leave(); }
     else if (speech) speech.abort(); // stop video immediately after remute
     else void call.run("stop", check).catch(fail);
   });
@@ -97,6 +114,11 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       if (switchingMute && !muted && pending && !closing) {
         muted = true;
         return pending.reject(new UnmuteRefused("Voice unmute refused"));
+      }
+      if (phase === "announce" && pending && !closing) {
+        // An explicit NACK means there is no stream flag to roll back.
+        phase = "publish";
+        return pending.reject(new Error("Video announcement refused"));
       }
       pending?.reject(new Error("Voice request refused"));
       return fail();
@@ -135,7 +157,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       phase = "joined";
       pending?.resolve(undefined);
     }
-    if (["connect", "joined", "publish"].includes(phase)) {
+    if (["connect", "joined", "loading", "publish"].includes(phase)) {
       if (d.self_stream) return fail();
       if (phase === "connect") pending?.resolve(undefined);
     }
@@ -170,7 +192,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     } });
   }
   async function join(guard: Check) {
-    const room = await bridge.media(fail);
+    const room = await bridge.media(fail, check);
     if (signal.aborted) { await room.disconnect(); return signal.throwIfAborted(); }
     media = room;
     const grant = await exchange("join", () => { guard(); send(false); });
@@ -189,27 +211,47 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       unwatch = room.watchParticipants(audience.participants);
     }
     phase = "joined";
+    // Only the original join owns the deadline. Additional media borrow it.
+    if (config.maxDurationMinutes !== undefined) {
+      limit = setTimeout(fail, config.maxDurationMinutes * 60_000);
+    }
   }
-  async function start(guard: Check) {
+  // A share started on an existing voice call borrows it. Only a
+  // standalone /share owns the connection and should leave on video loss.
+  function stopLostVideo() {
+    if (!busy && !signal.aborted && stream?.signal.aborted && phase === "sharing") {
+      void call.run("stop", check).catch(fail);
+    }
+  }
+  async function start(guard: Check, borrowed: boolean, pageUrl?: string) {
     const room = media!;
-    phase = "publish";
+    phase = "loading";
     const source = new AbortController();
     stream = source;
     const active = AbortSignal.any([signal, source.signal]);
-    const input = await bridge.capture(active, guard, () => { if (!active.aborted) fail(); });
+    const lost = () => {
+      if (active.aborted) return;
+      if (!borrowed) return fail();
+      source.abort();
+      stopLostVideo();
+    };
+    const input = await bridge.capture(active, guard, lost, pageUrl);
     if (active.aborted) { input.close(); return active.throwIfAborted(); }
     capture = input;
     guard();
-    const track = await room.publish();
-    if (active.aborted) { await track.close(); return active.throwIfAborted(); }
+    phase = "publish";
+    const track = await room.publish(lost);
+    if (signal.aborted) { await track.close(); return signal.throwIfAborted(); }
     video = track;
-    await exchange("announce", () => { guard(); send(true); });
+    active.throwIfAborted();
+    await exchange("announce", () => { active.throwIfAborted(); guard(); send(true); });
     guard();
     phase = "sharing";
     const live = () => { active.throwIfAborted(); check(); };
     await track.frame(input.take(), () => { live(); guard(); });
+    live();
     guard();
-    // The owner started a bounded session. Subsequent frames use its own lifetime,
+    // Subsequent frames use the lifetime of the share,
     // not the already completed tool invocation. Never queue browser repaints.
     void (async () => {
       while (!active.aborted) {
@@ -217,7 +259,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
         live();
         await track.frame(input.take(), live);
       }
-    })().catch(() => { if (!active.aborted) fail(); });
+    })().catch(lost);
   }
   async function unpublish() {
     stream?.abort();
@@ -226,6 +268,14 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     capture = video = undefined;
     input?.close();
     if (track) await untilAborted(AbortSignal.timeout(2500), track.close);
+  }
+  async function stopSharing(guard: Check = check) {
+    const announced = phase === "sharing";
+    phase = "stop";
+    await unpublish();
+    if (announced) await exchange("stop", () => { guard(); send(false); });
+    check();
+    phase = "joined";
   }
   function leave() {
     if (closing) return closing;
@@ -256,7 +306,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
   for (const name of lossEvents) gateway.on(name, lost);
   lifetime.addEventListener("abort", lost, { once: true });
   const watch = setInterval(() => { try { check(); } catch { fail(); } }, 1000);
-  const limit = setTimeout(fail, 30 * 60_000);
+  let limit: ReturnType<typeof setTimeout> | undefined;
 
   // Share and mute requests use one gateway mutation slot. Preserve video
   // state during speech and never leave the bot unmuted after an error.
@@ -274,11 +324,67 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       switchingMute = false;
     }
   }
+  // A persistent stream owns audio, not the gateway mutation slot. Screen
+  // sharing can change between mute requests, including during a reply.
+  async function streamMute(value: boolean) {
+    busy = true;
+    audience.pause();
+    try { await setMuted(value); }
+    finally {
+      busy = false;
+      stopLostVideo();
+      if (!busy && !signal.aborted) audience.settled(phase === "sharing");
+    }
+  }
+  let remuting: Promise<void> | undefined;
+  async function releaseStream() {
+    // If a video mutation is in flight, run() remutes when it settles.
+    if (busy || !realtime?.aborted) return;
+    realtime = undefined;
+    if (!signal.aborted && !muted) {
+      remuting = streamMute(true);
+      try { await remuting; } finally { remuting = undefined; }
+    }
+  }
+  const openStream: Stream = async (consent, failed) => {
+    // The last speaker may still be returning the shared mute slot.
+    const previous = remuting;
+    if (previous) await untilAborted(consent, () => previous);
+    check();
+    consent.throwIfAborted();
+    const open = media?.stream;
+    if (!open || busy || realtime || closing || (phase !== "joined" && phase !== "sharing")) {
+      throw new Error("Live stream unavailable");
+    }
+    const stop = new AbortController();
+    const active = AbortSignal.any([signal, consent, stop.signal]);
+    realtime = active;
+    try {
+      await streamMute(false);
+      check();
+      active.throwIfAborted();
+      const output = await untilAborted(AbortSignal.any([active, AbortSignal.timeout(deadline)]),
+        () => open(active, () => {
+          if (active.aborted) return;
+          stop.abort();
+          failed();
+        }));
+      check();
+      active.throwIfAborted();
+      active.addEventListener("abort", () => { void releaseStream().catch(fail); }, { once: true });
+      return output;
+    } catch (error) {
+      stop.abort();
+      await releaseStream();
+      throw error;
+    }
+  };
   const call = {
+    stream: speakers(config).some(id => id !== bot) ? openStream : undefined,
     async play(pcm: Buffer, consent: AbortSignal, policy?: import("./live-floor.ts").PlaybackPolicy) {
       check();
       consent.throwIfAborted();
-      if (!media?.play || busy || closing || (phase !== "joined" && phase !== "sharing")) {
+      if (!media?.play || busy || realtime || closing || (phase !== "joined" && phase !== "sharing")) {
         throw new Error("Live playback unavailable");
       }
       busy = true;
@@ -312,25 +418,40 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
           speech = undefined;
           busy = false;
           if (stopVideo.signal.aborted && !signal.aborted) void call.run("stop", check).catch(fail);
+          else stopLostVideo();
         }
       }
     },
+    watchSpeakers(update: (ids: Iterable<string>) => void) {
+      check();
+      if (!media || (phase !== "joined" && phase !== "sharing")) throw new Error("Voice room unavailable");
+      const stop = media.watchParticipants(update);
+      if (signal.aborted) stop();
+      else signal.addEventListener("abort", stop, { once: true });
+    },
+    meeting(consent: AbortSignal, submit: (id: string, clip: Clip, name?: string) => void,
+      warn: ReportGap, joined?: () => void) {
+      check();
+      if (!media || (phase !== "joined" && phase !== "sharing")) throw new Error("Voice room unavailable");
+      return watchMeeting(media, bot, isHuman, AbortSignal.any([signal, consent]), submit, warn, joined);
+    },
     listen: ((userId, consent, emit, failed, options) => {
       check();
-      if (!media?.listen || userId === bot || config.liveSpeakerId !== userId ||
+      if (!media?.listen || userId === bot || !speakers(config).includes(userId) ||
           (phase !== "joined" && phase !== "sharing")) throw new Error("Live voice unavailable");
       media.listen(userId, AbortSignal.any([signal, consent]), emit, failed, options);
     }) satisfies Listen,
     signal,
-    status: () => ({ phase: closing ? "leaving" : phase, targetId: capture?.targetId }),
-    leave,
-    async run(action: "join" | "start" | "stop", assertCurrent: Check, abort?: AbortSignal) {
+    status: () => ({ phase: closing ? "leaving" : phase === "loading" ? "publish" : phase, targetId: capture?.targetId }),
+    leave: () => leave(),
+    async run(action: "join" | "start" | "stop", assertCurrent: Check, abort?: AbortSignal, pageUrl?: string) {
       if (action === "start" && config.screenShare !== true) throw new Error("Screen sharing disabled");
       if (busy || closing || (action === "join" && phase !== "join") ||
           (action === "stop" && phase !== "sharing") ||
           (action === "start" && phase !== "joined" && phase !== "join")) throw new Error("Invalid voice transition");
       busy = true;
       audience.pause();
+      const borrowed = action === "start" && phase === "joined";
       const bound = AbortSignal.any([signal, AbortSignal.timeout(deadline * 3), ...(abort ? [abort] : [])]);
       const guard = () => { bound.throwIfAborted(); check(); assertCurrent(); };
       try {
@@ -338,23 +459,28 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
           guard();
           if (phase === "join") await join(guard);
           guard();
-          if (action === "start") await start(guard);
-          if (action === "stop") {
-            phase = "stop";
-            await unpublish();
-            await exchange("stop", () => { guard(); send(false); });
-            phase = "joined";
-          }
+          if (action === "start") await start(guard, borrowed, pageUrl);
+          if (action === "stop") await stopSharing(guard);
           guard();
         });
         guard();
         return this.status();
       } catch {
+        // A cancelled page load has no pending LiveKit publication. Abort its
+        // capture and recheck the call independently of the cancelled tool.
+        const recoverable = (state: Phase) => state === "loading" ||
+          (!bound.aborted && (state === "publish" || state === "sharing"));
+        if (borrowed && !pending && !closing && recoverable(phase)) {
+          const restored = await stopSharing().then(() => true, () => false);
+          if (restored) throw new Error("Screen sharing failed; voice call remains connected");
+        }
         const confirmed = await leave();
         throw new Error(confirmed ? "Voice action failed" : "Voice action failed; cleanup unconfirmed");
       } finally {
         busy = false;
-        if (!signal.aborted) audience.settled(this.status().phase === "sharing");
+        if (realtime?.aborted) await releaseStream();
+        stopLostVideo();
+        if (!busy && !signal.aborted) audience.settled(this.status().phase === "sharing");
       }
     },
   };

@@ -8,6 +8,7 @@ export type FluxerStreaming = {
 };
 
 export type TranscriptStyle = "embed" | "quote" | "text";
+export type LiveVoiceMode = "stt-tts" | "agent-proxy" | "bidi";
 export type LiveVoiceOutput = "text" | "voice" | "call" | "both";
 export type InterruptionSettings = {
   liveVoiceInterruption?: "pause" | "cancel" | "ignore";
@@ -32,6 +33,8 @@ export type Behavior = InterruptionSettings & {
   showVoiceTranscript?: boolean;
   showLiveTranscript?: boolean;
   captionedFinalText?: boolean;
+  liveVoiceMode?: LiveVoiceMode;
+  liveSpeakerVoice?: string;
   liveVoiceOutput?: LiveVoiceOutput;
   liveTranscriptStyle?: TranscriptStyle;
   voice?: VoiceBehavior;
@@ -124,6 +127,8 @@ export type BehaviorSettings = {
   };
   voiceNote?: Transcript & { transcriptReply?: boolean; includeFinalText?: boolean };
   voiceCall?: VoiceBehavior & {
+    mode?: LiveVoiceMode;
+    realtime?: { speakerVoice?: string };
     input?: Transcript & { endSilenceMs?: number };
     output?: {
       mode?: "text" | "voiceNote" | "call" | "textAndCall";
@@ -184,7 +189,7 @@ const outputModes = { text: "text", voiceNote: "voice", call: "call", textAndCal
 
 function deliveryOptions(settings: BehaviorSettings): Behavior {
   const { requireMention, messages, streaming, statusCard: card, reactions, reactionMenus, voiceNote, voiceCall } = settings;
-  const { input, output, ...voice } = voiceCall ?? {};
+  const { mode, realtime, input, output, ...voice } = voiceCall ?? {};
   const { toolProgressMessages, ...stream } = streaming ?? {};
   const { commands, ...menu } = reactionMenus ?? {};
   const result: Behavior = present({
@@ -199,6 +204,8 @@ function deliveryOptions(settings: BehaviorSettings): Behavior {
     voiceTranscriptStyle: voiceNote?.transcriptStyle,
     voiceTranscriptReply: voiceNote?.transcriptReply,
     captionedFinalText: voiceNote?.includeFinalText,
+    liveVoiceMode: mode,
+    liveSpeakerVoice: realtime?.speakerVoice,
     showLiveTranscript: input?.showTranscript,
     liveTranscriptStyle: input?.transcriptStyle,
     liveVoiceEndSilenceMs: input?.endSilenceMs,

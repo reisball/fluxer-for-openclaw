@@ -42,7 +42,7 @@ The Fluxer plugin adds four commands for authorized owners. Use the same bot and
 
 **Setup:** [Enable voice calls](media.md#share-a-new-browser-tab-in-a-voice-channel) first. Both sharing commands also require `voiceCall.screenShare.enabled`.
 
-Only the designated speaker can use [`@Bot /listen` and `@Bot /unlisten`](media.md#experimental-live-microphone-input-one-speaker) in the voice room’s chat. Owning the bot does not automatically make you the speaker.
+Only individually authorized speakers can use [`@Bot /listen` and `@Bot /unlisten`](media.md#experimental-live-microphone-input-one-speaker) in the voice room’s chat. Owning the bot does not automatically make you the speaker.
 
 The bot’s replies to all six commands name the configured voice room. Acknowledgements use the invoking chat's
 inherited `messages.replyToMode`: `off` posts without a reference, `first` links the

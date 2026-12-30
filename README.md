@@ -37,7 +37,8 @@
 **Experimental features** (off by default)
 
 - **[Screen sharing](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/media.md#share-a-new-browser-tab-in-a-voice-channel)** — Let your agent share a new tab from OpenClaw’s managed browser in a Fluxer voice channel. Viewers see only that tab, not your desktop. The stream has no tab audio.
-- **[Live microphone input](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/media.md#experimental-live-microphone-input-one-speaker)** — Talk to your agent in a Fluxer voice channel using OpenClaw’s speech transcription. Once the bot joins, the designated speaker can opt in with `@Bot /listen` in the channel chat and stop input with `@Bot /unlisten`.
+- **[Live voice](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/media.md#experimental-live-microphone-input-one-speaker)** — Talk to your agent alone or with other approved speakers. Each speaker can start or stop their own input. For [hands-free calls](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/media.md#hands-free-voice-room), configure automatic joining and each speaker’s prior consent separately.
+- **[Meeting transcripts](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/media.md#experimental-meeting-transcripts)** — Capture speaker-attributed notes in OpenClaw without giving the agent spoken instructions. Optionally show live text in the room chat.
 - **[Spoken replies](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/media.md#replies-to-live-speech)** — Hear your agent’s replies in the call. OpenClaw generates the speech and the plugin plays it for everyone in the voice channel. By default, playback pauses when someone speaks.
 
 <a name="requirements"></a>
