@@ -21,7 +21,7 @@ export async function resolveMeetingMember(verify: IsHuman, user: string, signal
   return verify(user, signal);
 }
 
-// Only retain a roster for an explicitly configured whenOccupied source.
+// A configured conversation may also use this roster without a transcript source.
 // OpenClaw owns auto-start, empty-room grace, resume and shutdown policy.
 export function watchesRoom(cfg: Config, target?: Target) {
   return cfg.transcripts?.enabled !== false && cfg.transcripts?.autoStart?.some(rule =>
@@ -74,7 +74,7 @@ export function meetingRoster({ guildId, channelId }: Target) {
       online = value;
       changed();
     },
-    subscribe(request: TranscriptOccupancyWatchRequest, bot: string, verify: IsHuman, lifetime: AbortSignal) {
+    subscribe(request: Pick<TranscriptOccupancyWatchRequest, "onOccupied" | "onEmpty" | "abortSignal">, bot: string, verify: IsHuman, lifetime: AbortSignal) {
       const signal = request.abortSignal ? AbortSignal.any([lifetime, request.abortSignal]) : lifetime;
       signal.throwIfAborted();
       const tracked = new Map<string, { controller: AbortController; human?: boolean }>();

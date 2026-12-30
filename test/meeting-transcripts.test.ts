@@ -8,6 +8,8 @@ import { channel } from "../src/identity.ts";
 import { resolveChannelAccount } from "../src/channel.ts";
 import { microphone, type Clip } from "../src/live-voice.ts";
 import { callSettings, createCall } from "../src/share-call.ts";
+import { autoJoinRoom } from "../src/auto-voice.ts";
+import { meetingRoster } from "../src/meeting-occupancy.ts";
 import { liveIngress } from "../src/live-ingress.ts";
 import { conversationCall, fluxerMeetings } from "../src/meeting-transcripts.ts";
 import { transcribeVoice } from "../src/inbound-voice.ts";
@@ -160,7 +162,7 @@ function fixture(t: TestContext, conversation = false, recognize?: typeof transc
     lifetime.abort();
     await tick();
   });
-  return { provider, request, cfg, run, room, frame, join, leave, borrow, events, readers, statuses,
+  return { provider, request, cfg, run, room, frame, join, leave, borrow, events, readers, statuses, bridge,
     utterances, warnings, peak: () => peak };
 }
 
@@ -437,9 +439,9 @@ test("explicit listen-only capture handles 20 overlapping microphones, speaker t
   assert.equal(f.run.meeting, undefined);
 });
 
-function liveCommands(f: ReturnType<typeof fixture>, inputs: any[], realtime?) {
+function liveCommands(f: ReturnType<typeof fixture>, inputs: any[], realtime?, hooks?) {
   const receive = liveIngress(f.run.transport, f.run.account, () => f.run.account,
-    () => conversationCall(f.run), msg => inputs.push(msg), assert.fail, realtime)!;
+    () => conversationCall(f.run), msg => inputs.push(msg), assert.fail, realtime, hooks)!;
   let id = 100;
   return (command: string, senderId = "101") => receive({
     id: String(++id), guildId: "11", channelId: "22", senderId, senderIsBot: false,
@@ -666,4 +668,186 @@ test("backlog is bounded; cancelled STT never publishes late results", async () 
   pending.resolve("private");
   await tick();
   assert.deepEqual(utterances, []);
+});
+
+function automatic(t: TestContext, autoJoin = true, autoListenFrom = ["101"], realtime?) {
+  const f = fixture(t, true);
+  const { run } = f;
+  run.account.behaviorConfig.account = { voiceCall: { aloneTimeoutSeconds: 0,
+    mode: realtime ? "agent-proxy" : "stt-tts", input: { endSilenceMs: 0 } } };
+  run.account.voiceCall.autoJoin = autoJoin;
+  run.account.voiceCall.microphone.autoListenFrom = autoListenFrom;
+  const inputs: any[] = [], notices: string[] = [];
+  run.transport.send = async (_, text) => { notices.push(text); return "123"; };
+  const hooks = new Set();
+  const command = liveCommands(f, inputs, realtime, hooks);
+  run.voiceConnected = call => { for (const hook of hooks) hook(call); };
+  const roster = meetingRoster(source);
+  run.autoJoin = autoJoinRoom(run, run.transport, roster, () => run.account, e => f.warnings.push(e), f.bridge);
+  roster.ready(true);
+  const state = (user_id = "101", channel_id: string | null = "22") =>
+    roster.dispatch("VOICE_STATE_UPDATE", { guild_id: "11", channel_id, user_id, connection_id: "one" });
+  return { ...f, inputs, notices, command, state };
+}
+
+test("auto-join and prior consent deliver a live turn without a meeting and leave the empty room", async t => {
+  const f = automatic(t);
+  f.state("777");
+  f.state("99");
+  f.state("101", "23");
+  await tick();
+  assert.deepEqual(f.events, []);
+  const p = f.join("101");
+  f.state();
+  await tick();
+  assert.deepEqual(f.events, ["join", "connect", "user_101_device:true"]);
+  assert.match(f.notices[0], /Auto-listening.*101.*unlisten/);
+  assert.equal(f.run.meeting, undefined);
+  assert.equal(f.run.share.sessionKey, undefined);
+  await assert.rejects(f.run.share.call.run("start", noop), /Screen sharing disabled/);
+  f.room.emit("activeSpeakersChanged", [p]);
+  f.frame(p, 123);
+  await tick();
+  f.room.emit("activeSpeakersChanged", []);
+  await tick();
+  assert.equal(f.inputs.length, 1);
+  assert.equal(f.inputs[0].senderId, "101");
+  assert.equal(f.inputs[0].voiceMessage.live.take().readInt16LE(44), 123);
+  f.leave(p);
+  assert.ok(f.inputs[0].voiceMessage.live.signal.aborted);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(f.events.slice(-2), ["leave", "disconnect"]);
+  assert.equal(f.run.share, undefined);
+  assert.equal(f.room.listenerCount("participantConnected"), 0);
+  assert.deepEqual(f.utterances, []);
+});
+
+test("auto-join alone is silent and still allows manual opt-in", async t => {
+  const f = automatic(t, true, []);
+  f.join("101");
+  f.state();
+  await tick();
+  assert.deepEqual(f.events, ["join", "connect"]);
+  assert.deepEqual(f.notices, []);
+  assert.ok(f.command("listen"));
+  await tick();
+  assert.equal(f.readers.size, 1);
+});
+
+test("late speaker waits for a successful notice; unlisten overrides standing consent across arrivals", async t => {
+  const f = automatic(t);
+  f.join("102");
+  f.state("102");
+  await tick();
+  assert.equal(f.readers.size, 0);
+  const gate = Promise.withResolvers<string>();
+  f.run.transport.send = async (_, text) => text.includes("Auto-listening") ? gate.promise : "123";
+  const first = f.join("101");
+  await tick();
+  assert.equal(f.readers.size, 0);
+  assert.ok(f.command("unlisten"));
+  gate.resolve("123");
+  await tick();
+  f.leave(first);
+  f.join("101", "user_101_next");
+  await tick();
+  assert.equal(f.readers.size, 0);
+  assert.ok(f.command("listen"));
+  await tick();
+  assert.equal(f.readers.size, 1);
+  assert.ok(f.command("unlisten"));
+  assert.equal(f.readers.size, 0);
+});
+
+test("a missing automatic notice or multiple devices cannot start capture", async t => {
+  const f = automatic(t);
+  f.join("101");
+  const extra = f.join("101", "user_101_next");
+  f.state();
+  await tick();
+  assert.equal(f.notices.length, 0);
+  f.run.transport.send = async (_, text) => {
+    f.notices.push(text);
+    if (text.includes("Auto-listening")) throw new Error("forbidden");
+    return "123";
+  };
+  f.leave(extra);
+  await tick();
+  assert.match(f.notices[0], /Auto-listening/);
+  assert.equal(f.readers.size, 0);
+  assert.equal(f.events.includes("user_101_device:true"), false);
+});
+
+test("auto-listen is independent of auto-join and starts on a meeting-owned call", async t => {
+  const f = automatic(t, false);
+  f.join("101");
+  f.state();
+  await tick();
+  assert.equal(f.run.autoJoin, undefined);
+  assert.deepEqual(f.events, []);
+  assert.ok((await f.provider.start(f.request)).ok);
+  await tick();
+  assert.ok(f.notices.some(text => text.includes("Auto-listening")));
+  assert.ok((await f.provider.stop(stop)).ok);
+  assert.equal(f.readers.size, 0);
+});
+
+test("concurrent meeting and auto-join share one connection; meeting stop leaves realtime active", async t => {
+  const frames: number[] = [];
+  const f = automatic(t, true, ["101"], async ({ userId, signal, stream }) => {
+    assert.equal(userId, "101");
+    assert.equal(typeof stream, "function");
+    return { status: "agent-proxy", frame: data => { if (!signal.aborted) frames.push(data[0]); } };
+  });
+  const p = f.join("101");
+  f.state();
+  assert.ok((await f.provider.start(f.request)).ok);
+  await tick();
+  assert.equal(f.events.filter(e => e === "join").length, 1);
+  assert.ok((await f.provider.stop(stop)).ok);
+  f.frame(p, 85);
+  await tick();
+  assert.deepEqual(frames, [85]);
+  assert.ok(f.command("unlisten"));
+  assert.equal(f.readers.size, 0);
+  assert.equal(f.run.share.call.signal.aborted, false);
+});
+
+test("standing consent cannot override a room sender denial; withdrawal blocks queued audio", async t => {
+  const f = automatic(t);
+  f.run.account.channelAllowFrom["22"] = ["102"];
+  const first = f.join("101");
+  f.join("102");
+  f.state("102");
+  await tick();
+  assert.deepEqual(f.events, ["join", "connect"]);
+  f.leave(first);
+  f.run.account.channelAllowFrom["22"] = ["101"];
+  const next = f.join("101", "user_101_new");
+  await tick();
+  f.room.emit("activeSpeakersChanged", [next]);
+  f.frame(next, 111);
+  await tick();
+  f.room.emit("activeSpeakersChanged", []);
+  await tick();
+  assert.equal(f.inputs.length, 1);
+  f.run.account.voiceCall.microphone.autoListenFrom = [];
+  assert.equal(f.inputs[0].voiceMessage.live.take(), undefined);
+  assert.equal(f.inputs[0].voiceMessage.live.signal.aborted, true);
+});
+
+test("an empty room cancels a late metadata lookup; a new arrival can try again", async t => {
+  const f = automatic(t);
+  const gate = Promise.withResolvers<{ kind: string }>();
+  f.run.transport.resolveCommunityChannelMetadata = () => gate.promise;
+  f.state();
+  await tick();
+  f.state("101", null);
+  gate.resolve({ kind: "voice" });
+  await tick();
+  assert.deepEqual(f.events, []);
+  f.join("101");
+  f.state();
+  await tick();
+  assert.equal(f.events.filter(e => e === "join").length, 1);
 });

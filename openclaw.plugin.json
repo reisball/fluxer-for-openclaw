@@ -799,6 +799,7 @@
                     "agentId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
                     "communityId": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
                     "channelId": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
+                    "autoJoin": { "type": "boolean", "default": false },
                     "transcription": {
                       "type": "object",
                       "additionalProperties": false,
@@ -833,6 +834,12 @@
                       "type": "object",
                       "additionalProperties": false,
                       "properties": {
+                        "autoListenFrom": {
+                          "type": "array",
+                          "description": "Only speakers who explicitly opted in to automatic listening in this room. Also requires allowFrom.",
+                          "items": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
+                          "uniqueItems": true
+                        },
                         "enabled": { "type": "boolean", "default": false },
                         "allowFrom": {
                           "type": "array",

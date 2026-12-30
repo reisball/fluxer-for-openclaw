@@ -7,7 +7,8 @@ import { createCommunityGreetings } from "./community-greetings.ts";
 import type { CommunityJoin } from "./transport.ts";
 import { waitingSupport, type ProgressEvents } from "./waiting-progress.ts";
 import { realtimeStart } from "./live-realtime.ts";
-import { liveIngress } from "./live-ingress.ts";
+import { autoJoinRoom } from "./auto-voice.ts";
+import { liveIngress, type SpeakerHooks } from "./live-ingress.ts";
 import { registerBrowserShare, type ActiveShare } from "./share-tool.ts";
 import { meetingRoster, watchesRoom, type Roster } from "./meeting-occupancy.ts";
 import { conversationCall, fluxerMeetings, type Meeting } from "./meeting-transcripts.ts";
@@ -84,6 +85,8 @@ let greetingCompletion: Parameters<typeof createCommunityGreetings>[0]["complete
 type AccountRun = {
   log: ReturnType<typeof createLogger>;
   share?: ActiveShare;
+  autoJoin?: (startup: AbortSignal) => Promise<ActiveShare["call"]>;
+  voiceConnected?: (call: ActiveShare["call"]) => void;
   meeting?: Meeting;
   roster?: Roster;
   reactions?: ReturnType<typeof createApprovalReactions>;
@@ -353,7 +356,9 @@ function voiceHints(account: Account) {
   }
   if (call.liveSpeakerId) {
     hints.push(
-      "- Only the configured speaker can enable or revoke listening with @Bot /listen or @Bot /unlisten in the voice channel chat. Leaving, reconnecting or microphone track loss or replacement requires fresh consent.",
+      account.voiceCall?.microphone?.autoListenFrom?.length
+        ? "- Only configured speakers with prior consent can start automatically. Use @Bot /unlisten to stop or @Bot /listen to resume in the voice room chat."
+        : "- Only the configured speaker can enable or revoke listening with @Bot /listen or @Bot /unlisten in the voice channel chat. Leaving, reconnecting or microphone track loss or replacement requires fresh consent.",
       "- Reply normally to live speech. Fluxer handles text and spoken output automatically. Everyone in the call can hear spoken replies.",
     );
   }
@@ -539,7 +544,7 @@ export const plugin = {
       const voiceRoom = ctx.account.voiceCall;
       if (voiceRoom?.enabled && voiceRoom.communityId && voiceRoom.channelId) {
         const target = { accountId, guildId: voiceRoom.communityId, channelId: voiceRoom.channelId };
-        if (watchesRoom(ctx.cfg, target)) state.roster = meetingRoster(target);
+        if (voiceRoom.autoJoin === true || watchesRoom(ctx.cfg, target)) state.roster = meetingRoster(target);
       }
       accountRuns.set(accountId, state);
       log("info", "channel_starting");
@@ -636,7 +641,7 @@ export const plugin = {
           },
         }, undefined, recovery);
         state.transport = run;
-        if (state.roster && meetingAccounts.listenerCount(accountId)) meetingAccounts.emit(accountId);
+        const hooks: SpeakerHooks = new Set();
         receive = liveIngress(run, ctx.account, () => {
           const cfg = getRuntimeConfigSnapshot() ?? ctx.cfg;
           if (!state.ready || cfg.tools?.media?.audio?.enabled === false) return;
@@ -644,7 +649,23 @@ export const plugin = {
         }, () => conversationCall(state), enqueue, () => log("warn", "live_voice_notice_failed"), realtimeStart({
           config: () => getRuntimeConfigSnapshot() ?? ctx.cfg,
           run: input => voiceAgent!(input, ctx.runtime),
-        }));
+        }), hooks);
+        if (hooks.size) {
+          const seen = new WeakSet<ActiveShare["call"]>();
+          state.voiceConnected = call => {
+            if (seen.has(call)) return;
+            seen.add(call);
+            for (const hook of hooks) {
+              try { hook(call); } catch { log("warn", "voice_auto_listen_failed"); }
+            }
+          };
+        }
+        if (state.roster && voiceRoom?.autoJoin === true) {
+          state.autoJoin = autoJoinRoom(state, run, state.roster,
+            () => current() ? resolveChannelAccount(getRuntimeConfigSnapshot() ?? ctx.cfg, accountId) : undefined,
+            event => log("warn", event));
+        }
+        if (state.roster && meetingAccounts.listenerCount(accountId)) meetingAccounts.emit(accountId);
         if (interactive) {
           if (sdk.runtimeContexts?.register) {
             const { registerChannelRuntimeContext } = await import("openclaw/plugin-sdk/channel-runtime-context");
@@ -657,7 +678,7 @@ export const plugin = {
         for (const msg of startupMessages.splice(0)) {
           // The transport isolates live handler errors per message; keep that
           // boundary when replaying messages received before queue creation.
-          try { enqueue(msg); } catch (error) { log("warn", "transport_event_failed", { reason: failureReason(error) }); }
+          try { if (!hooks.size || !receive?.(msg)) enqueue(msg); } catch (error) { log("warn", "transport_event_failed", { reason: failureReason(error) }); }
         }
         if (await finished) throw new Error("Fluxer gateway disconnected permanently");
       } catch (error) {

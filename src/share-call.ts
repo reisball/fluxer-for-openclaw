@@ -401,6 +401,13 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
         }
       }
     },
+    watchSpeakers(update: (ids: Iterable<string>) => void) {
+      check();
+      if (!media || (phase !== "joined" && phase !== "sharing")) throw new Error("Voice room unavailable");
+      const stop = media.watchParticipants(update);
+      if (signal.aborted) stop();
+      else signal.addEventListener("abort", stop, { once: true });
+    },
     meeting(consent: AbortSignal, submit: (id: string, clip: Clip, name?: string) => void,
       warn: ReportGap, joined?: () => void) {
       check();

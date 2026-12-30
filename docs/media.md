@@ -407,9 +407,61 @@ OpenClaw controls the empty-room grace period and session reuse. With the
 default notifications, wait for the start notice before speaking; departures, startup and provider delays can
 cause gaps. Stopping a session does not disable a configured auto-start rule.
 
+## Hands-free voice room
+
+Use the account’s single configured voice destination. Joining, listening and
+[meeting transcripts](#experimental-meeting-transcripts) are independent. The defaults are
+manual. For a personal room, adapt the account in the example below:
+
+```json
+{
+  "accounts": {
+    "lab": {
+      "enabled": true,
+      "origin": "https://fluxer.example.org",
+      "token": { "source": "env", "provider": "default", "id": "FLUXER_LAB_TOKEN" },
+      "access": { "communityIds": ["123"], "channelIds": ["333"], "channelAllowFrom": { "333": ["789"] } },
+      "voiceCall": {
+        "enabled": true,
+        "agentId": "demo",
+        "communityId": "123",
+        "channelId": "333",
+        "mediaOrigin": "wss://rtc.example.org",
+        "autoJoin": true,
+        "microphone": { "enabled": true, "allowFrom": ["789"], "autoListenFrom": ["789"] }
+      },
+      "behavior": { "voiceCall": { "input": { "showTranscript": false }, "output": { "mode": "call" } } }
+    }
+  }
+}
+```
+
+Keep the agent binding and speech input/output setup from the manual guide.
+Do not add a room rule to `transcripts.autoStart` for conversation alone.
+Speech still goes through the configured speech service and agent session;
+this is not a private or off-the-record mode. Everyone in the call can hear replies.
+
+- **Join:** `voiceCall.autoJoin` joins once on verified human occupancy, including
+  an occupied startup snapshot. It needs gateway voice states and one shard.
+  Other bots cannot trigger it. The bot leaves after the room is empty for
+  `aloneTimeoutSeconds` (default 10 seconds). An owner can use `/leave`; the
+  bot waits for a new occupancy transition. No browser control is granted.
+- **Listen:** Only add an ID to `microphone.autoListenFrom` after that person
+  explicitly agrees to automatic listening on each visit to this room.
+  `microphone.enabled`, `allowFrom` and the normal sender rules still apply.
+  Use one device. Wait for the room notice before speaking. If the notice
+  fails, automatic listening does not start. Without auto-join this also works
+  when a manual call or a meeting opens the room. Omit the list to require
+  `@Bot /listen` every time.
+- **Stop:** `@Bot /unlisten` suspends your automatic input, even on re-entry,
+  until a manual `@Bot /listen` in the call or an account restart. Remove the ID
+  from the configuration to withdraw standing consent permanently. A separate
+  meeting may still record you. If both automations run, stopping the meeting
+  leaves the automatic conversation connected.
+
 ## Experimental live microphone input (one speaker)
 
-If you’re the configured speaker, wait for an owner to bring the bot into
+For manual use, if you’re the configured speaker, wait for an owner to bring the bot into
 the call. Send `@Bot /listen` in the voice room’s chat to speak to your
 agent. The plugin sends your audio clips to OpenClaw for transcription.
 Your agent receives the text. By default, the bot posts the reply in the
@@ -418,7 +470,7 @@ room chat rather than playing it aloud.
 **Setup and consent.** Live input is off by default. Configure OpenClaw audio
 transcription as for incoming voice notes. Set `voiceCall.microphone.enabled`
 to `true` and list exactly one consenting human’s Fluxer user ID in
-`voiceCall.microphone.allowFrom`. This lets that person opt in; it does not
+`voiceCall.microphone.allowFrom`. By itself this lets that person opt in; it does not
 start recording when the bot joins. Use the same
 [call destination, tool policy and owner-only join](#share-a-new-browser-tab-in-a-voice-channel);
 screen sharing is not required. The speaker still needs access and a matching
@@ -476,7 +528,7 @@ This example connects one bot to an existing agent. Replace all IDs and origins,
    turn. It does not automatically interpret speech as commands.
 4. Send `@Bot /unlisten` to revoke consent without ending video or the call.
    Only the configured speaker can opt in or revoke consent. An owner can
-   end both video and the call with `/leave`. If you leave, reconnect, lose
+   end both video and the call with `/leave`. Without standing consent, if you leave, reconnect, lose
    your microphone track or replace it, you must opt in again. The bot
    discards pending audio but cannot undo processing that has already occurred.
 

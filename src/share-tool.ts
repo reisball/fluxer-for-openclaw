@@ -11,11 +11,12 @@ import { callSettings, createCall, type ScreenOptions, type ShareConfig } from "
 import { registerScreencast } from "./share-screencast.ts";
 import { browserBridge } from "./share-media.ts";
 
-export type ActiveShare = { sessionKey?: string; call: ReturnType<typeof createCall> };
-type Run = { ready: boolean; account: Account; transport?: Transport; share?: ActiveShare };
+export type ActiveShare = { sessionKey?: string; automatic?: boolean; call: ReturnType<typeof createCall> };
+type Run = { voiceConnected?: (call: ActiveShare["call"]) => void; ready: boolean; account: Account; transport?: Transport; share?: ActiveShare };
 const name = "fluxer_browser_share";
 
 export type VoiceCallConfig = {
+  autoJoin?: boolean;
   transcription?: { showTranscript?: boolean; showSpeaker?: boolean; showTimestamp?: boolean };
   transcriptionNotices?: { start?: boolean; stop?: boolean; warnings?: boolean; onJoin?: boolean };
   enabled?: boolean;
@@ -24,7 +25,7 @@ export type VoiceCallConfig = {
   channelId?: string;
   mediaOrigin?: string;
   screenShare?: ScreenOptions & { enabled?: boolean };
-  microphone?: { enabled?: boolean; allowFrom?: string[] };
+  microphone?: { autoListenFrom?: string[]; enabled?: boolean; allowFrom?: string[] };
 };
 
 // A command can cross a Gateway reload before tools.invoke reaches this factory.
@@ -96,7 +97,10 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
             }
           };
           current();
-          if (run.share && run.share.sessionKey !== sessionKey) throw new Error("Another session owns this call");
+          if (run.share && run.share.sessionKey !== sessionKey &&
+              !(run.share.automatic && (action === "leave" || action === "status"))) {
+            throw new Error("Another session owns this call");
+          }
           const result = (state: object) => jsonResult({ accountId, guildId: policy.guildId, channelId: policy.channelId, ...state });
           if (action === "status") return result(run.share?.call.status() ?? { phase: "idle" });
           if (action === "leave") {
@@ -139,7 +143,10 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
               }, undefined, voice, async (id, signal, display) => transport.voiceHuman?.(policy.guildId, id, signal, display));
             run.share = { sessionKey, call };
           }
-          return result(await run.share.call.run(action, () => ctx.assertInvocationCurrent(), abort, url));
+          const { call } = run.share;
+          const state = await call.run(action, () => ctx.assertInvocationCurrent(), abort, url);
+          if (action !== "stop") run.voiceConnected?.(call);
+          return result(state);
         },
       };
     },

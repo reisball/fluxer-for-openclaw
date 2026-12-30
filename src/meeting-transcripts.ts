@@ -21,7 +21,11 @@ export type Meeting = {
   liveCall?: ActiveShare["call"];
   stop?: () => Promise<void>;
 };
-type Run = { ready: boolean; account: Account; transport?: Transport; share?: ActiveShare; meeting?: Meeting; roster?: Roster };
+type Run = {
+  autoJoin?: (startup: AbortSignal) => Promise<ActiveShare["call"]>;
+  voiceConnected?: (call: ActiveShare["call"]) => void;
+  ready: boolean; account: Account; transport?: Transport; share?: ActiveShare; meeting?: Meeting; roster?: Roster;
+};
 type Dependencies = {
   available?: import("node:events").EventEmitter;
   lookup(id: string): Run | undefined;
@@ -35,10 +39,11 @@ const id = "fluxer-voice";
 const unavailable = { ok: false, error: "Fluxer voice meeting unavailable; check the account, voice room and transcription settings." } as const;
 
 // Only liveIngress may use the meeting-owned call, after the notice and
-// capture setup. It still checks each original /listen and speaker grant.
+// capture setup. Automatic conversations have separate ownership and consent.
 export function conversationCall(run: Pick<Run, "share" | "meeting">) {
   const share = run.share;
-  if (share && (share.sessionKey || share.call === run.meeting?.liveCall)) return share.call;
+  if (share && (share.sessionKey || (share.automatic && share.call.status().phase === "joined") ||
+      share.call === run.meeting?.liveCall)) return share.call;
 }
 
 export function fluxerMeetings({ lookup, config, warn, bridge, available, transcribe = transcribeVoice,
@@ -150,7 +155,9 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
           throw new Error("Meeting authorization changed");
         }
       };
-      const owned = !run.share;
+      // In an auto-join room the conversation owns the connection, even if
+      // both occupancy callbacks race. Meeting stop only detaches its reader.
+      const owned = !run.share && !run.autoJoin;
       let call = run.share?.call;
       const chat = meetingChat(options, transport, channelId, check, warn);
       let started = false;
@@ -188,7 +195,13 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
         const info = await untilAborted(startup, async () => transport.resolveCommunityChannelMetadata?.(channelId, guildId));
         startup.throwIfAborted();
         check();
-        if (info?.kind !== "voice" || run.share?.call !== call) throw new Error("Voice room changed");
+        if (info?.kind !== "voice") throw new Error("Voice room changed");
+        if (run.autoJoin && (!call || run.share?.automatic)) {
+          const join = run.autoJoin;
+          call = await untilAborted(startup, () => join(startup));
+          check();
+        }
+        if (run.share?.call !== call) throw new Error("Voice room changed");
         if (!call) {
           const voice = behaviorOverrides(account.behaviorConfig, { guildId, channelId, metadata: info }).voice;
           call = createCall(transport.voiceGateway!(), transport.botId,
@@ -228,7 +241,10 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
         call.signal.addEventListener("abort", lost, { once: true });
         abortSignal?.addEventListener("abort", lost, { once: true });
         watch = setInterval(() => { try { check(); } catch { lost(); } }, 1000);
-        if (owned) meeting.liveCall = call;
+        if (owned) {
+          meeting.liveCall = call;
+          run.voiceConnected?.(call);
+        }
         meeting.stop = () => finish(true, false);
         return { ok: true, session: { ...session, source: meeting.source } };
       } catch {

@@ -7,6 +7,8 @@ import type { FluxerMessage, Transport } from "./transport.ts";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
 import type { RealtimeStart } from "./live-realtime.ts";
 import type { CaptureOptions, Listen } from "./live-voice.ts";
+import { voiceUserId } from "./live-voice.ts";
+import { resolveMeetingMember } from "./meeting-occupancy.ts";
 import { callSettings } from "./share-call.ts";
 import { acceptsCommunitySender, isId, type Account } from "./channel.ts";
 
@@ -21,17 +23,26 @@ export type LiveInput = {
 };
 type Call = { signal: AbortSignal; listen: Listen; stream?: import("./live-stream.ts").Stream; play?: Play };
 
-// Only consume original MESSAGE_CREATE events. A model/tool invocation cannot
-// manufacture the speaker's opt-in. The bot must already be in this room.
+type ConnectedCall = Call & { watchSpeakers(update: (ids: Iterable<string>) => void): void };
+export type SpeakerHooks = Set<(call: ConnectedCall) => void>;
+
+// Manual consent only comes from original MESSAGE_CREATE events. Never
+// synthesize a user command (or a message ID) for standing room consent.
 export function liveIngress(transport: Transport, account: Account, current: () => Account | undefined,
   getCall: () => Call | undefined, enqueue: (msg: FluxerMessage) => void, warn: () => void,
-  realtime?: RealtimeStart) {
+  realtime?: RealtimeStart, hooks?: SpeakerHooks) {
   const settings = callSettings(account, account.voiceCall?.agentId);
   if (!settings?.liveSpeakerId) return;
   const { guildId, channelId, liveSpeakerId: userId } = settings;
+  const agentId = settings.agentId;
   const bot = transport.botId;
   let listening: AbortController | undefined;
   let latest = 0n;
+  let revoked = false;
+  const optedIn = (a?: Account) => {
+    const ids = a?.voiceCall?.microphone?.autoListenFrom;
+    return Array.isArray(ids) && ids.includes(userId);
+  };
   let status: (() => string) | undefined;
   const allowed = () => {
     const active = current();
@@ -56,6 +67,30 @@ export function liveIngress(transport: Transport, account: Account, current: () 
     await transport.send(channelId, text, mode === "off" ? undefined : commandId,
       { signal: transport.signal, singleAttempt: true });
   };
+  if (optedIn(account) && transport.voiceHuman && userId !== bot) {
+    hooks?.add(call => {
+      // Only a new, unique LiveKit connection can initiate a start. A
+      // microphone replacement or an unrelated arrival cannot re-arm it.
+      let identity: string | undefined;
+      let presence: AbortController | undefined;
+      call.watchSpeakers(ids => {
+        const matches = [...ids].filter(id => voiceUserId(id) === userId);
+        const next = matches.length === 1 ? matches[0] : undefined;
+        if (next === identity) return;
+        presence?.abort();
+        identity = next;
+        if (!next || revoked || listening) return;
+        presence = new AbortController();
+        const active = AbortSignal.any([presence.signal, call.signal, transport.signal]);
+        void resolveMeetingMember((id, signal) => transport.voiceHuman!(guildId, id, signal), userId, active)
+          .then(human => {
+            if (human && !active.aborted && !revoked && !listening && optedIn(current()) &&
+                allowed() && getCall() === call) enable(call, undefined, active);
+          }).catch(() => { if (!active.aborted) warn(); });
+      });
+    });
+  }
+
   return (msg: FluxerMessage) => {
     if (msg.scope === "direct" || msg.guildId !== guildId || msg.channelId !== channelId ||
         msg.senderId !== userId || msg.senderIsBot || userId === bot || !msg.mentionedIds.includes(bot) ||
@@ -76,6 +111,7 @@ export function liveIngress(transport: Transport, account: Account, current: () 
     }
     latest = BigInt(msg.id);
     if (match[2] === "unlisten") {
+      revoked = true;
       listening?.abort();
       void announce(`🔇 Live microphone disabled in <#${channelId}>.`, msg.id).catch(warn);
       return true;
@@ -86,10 +122,15 @@ export function liveIngress(transport: Transport, account: Account, current: () 
       void announce("Join the configured voice room with the bot first.", msg.id).catch(warn);
       return true;
     }
-    if (listening) return true;
+    revoked = false;
+    if (!listening) enable(call, msg);
+    return true;
+  };
+
+  function enable(call: Call, msg?: FluxerMessage, presence?: AbortSignal) {
     const controller = new AbortController();
     listening = controller;
-    const signal = AbortSignal.any([controller.signal, call.signal, transport.signal]);
+    const signal = AbortSignal.any([controller.signal, call.signal, transport.signal, ...(presence ? [presence] : [])]);
     const turns = liveTurns(signal);
     const pending = turns.clips;
     const fail = () => {
@@ -98,7 +139,7 @@ export function liveIngress(transport: Transport, account: Account, current: () 
       void announce("Live voice stopped or unavailable. Check your connection before opting in again.").catch(warn);
     };
     const check = () => {
-      try { if (getCall() === call && allowed()) return true; } catch { /* stop below */ }
+      try { if (getCall() === call && allowed() && (msg || (!revoked && optedIn(current())))) return true; } catch { /* stop below */ }
       fail();
       return false;
     };
@@ -156,7 +197,7 @@ export function liveIngress(transport: Transport, account: Account, current: () 
           },
           take: takeOnce(pending, id, check),
         };
-        enqueue({ id, guildId, channelId, senderId: userId, senderName: msg.senderName, senderIsBot: false,
+        enqueue({ id, guildId, channelId, senderId: userId, senderName: msg?.senderName, senderIsBot: false,
           text: "", mentionedIds: [bot], voiceMessage: { live } });
       }, fail, options);
       const categoryId = lookup ? (await lookup)?.categoryId : undefined;
@@ -184,7 +225,7 @@ export function liveIngress(transport: Transport, account: Account, current: () 
         };
         try {
           if (!realtime) throw new Error("Missing voice runtime");
-          const session = await realtime({ behavior, guildId, channelId, userId, agentId: settings.agentId,
+          const session = await realtime({ behavior, guildId, channelId, userId, agentId,
             signal, account, failed: fail, stream: call.stream, post });
           if (signal.aborted || !check()) return;
           options.realtimeFrame = session.frame;
@@ -192,16 +233,22 @@ export function liveIngress(transport: Transport, account: Account, current: () 
         } catch {
           if (signal.aborted) return;
           controller.abort();
-          void announce("Realtime unavailable. Check talk.realtime.provider, credentials, audio output, SDK and agent binding.", msg.id).catch(warn);
+          void announce("Realtime unavailable. Check talk.realtime.provider, credentials, audio output, SDK and agent binding.", msg?.id).catch(warn);
           return;
         }
       }
+      if (!msg) {
+        // Never feed automatic audio to a provider before the room can see
+        // the notice. Revocation cancels the pending subscription as well.
+        await transport.send(channelId, `🎙️ Auto-listening to ${userId}. Mention me with /unlisten to stop.`,
+          undefined, { signal, singleAttempt: true });
+        if (signal.aborted || !check()) return;
+      }
       subscribe?.();
-      void announce(`🎙️ Live microphone enabled in <#${channelId}>.`, msg.id, signal, categoryId).catch(warn);
+      if (msg) void announce(`🎙️ Live microphone enabled in <#${channelId}>.`, msg.id, signal, categoryId).catch(warn);
     };
     void start().catch(fail);
-    return true;
-  };
+  }
 }
 
 function takeOnce(pending: ReturnType<typeof liveTurns>["clips"], id: string, check: () => boolean) {
