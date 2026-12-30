@@ -371,11 +371,30 @@ Automatic chat replies follow the room’s reply mode and target the first
 published transcript part. Without a visible transcript they have no reply
 reference. Neither the transcript nor the answer links to the opt-in command.
 
+### Multiple speakers (experimental)
+
+To admit more than one person, change the microphone object in the example
+above to `"microphone": { "enabled": true, "multiSpeaker": true, "allowFrom": ["789", "790"] }`.
+Use distinct human user IDs. Without `multiSpeaker`, only one ID is accepted.
+An entry is permission to opt in, not permission to listen automatically.
+Each person sends their own `@Bot /listen` in the voice chat, can check their
+own `@Bot /voice status` and revokes only their own input with `@Bot /unlisten`.
+A lost microphone or failed provider connection requires that speaker to opt
+in again. A room disconnect ends all inputs.
+
+All three modes use the same room agent session. Do not share a room with
+people who should not see or hear its context. Each turn uses the speaker's
+identity, not the bot owner's. Realtime keeps a separate provider connection
+and direct history for each consenting speaker. Voice selection applies to
+that connection. Concurrent replies share one outgoing audio track; they
+play in turn rather than mixing. More speakers can increase provider usage
+and cost. This is not a meeting recorder.
+
 ### Realtime voice (experimental)
 
 The default `behavior.voiceCall.mode` is `stt-tts`: segmented microphone clips and
 synthesized replies as described below. Voice notes are always independent.
-To stream continuous audio, complete the single-speaker setup above and configure
+To stream continuous audio, complete the microphone setup above and configure
 [OpenClaw Talk](https://docs.openclaw.ai/nodes/talk) on the Gateway. Select
 `talk.realtime.provider` explicitly. Keep credentials, model and default
 `speakerVoice` in `talk.realtime.providers.<id>`. Use a provider with a server
@@ -515,7 +534,7 @@ answer, change voice notes or undo agent actions.
   and pending question detection (default 15, range 1–300). Expiry discards
   the remaining audio, not the call. Keep the quiet interval shorter than this.
 
-Only LiveKit's active-speaker events are used for other participants. The bot
+Only LiveKit's active-speaker events are used for participants who have not opted in. The bot
 ignores its own track. No extra microphones are subscribed. Actual timing
 depends on speaker events, buffering and network latency; resume is estimated
 from the local audio queue, not a remote playback acknowledgment.

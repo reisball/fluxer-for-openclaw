@@ -22,7 +22,7 @@ export type VoiceCallConfig = {
   channelId?: string;
   mediaOrigin?: string;
   screenShare?: ScreenOptions & { enabled?: boolean };
-  microphone?: { enabled?: boolean; allowFrom?: string[] };
+  microphone?: { enabled?: boolean; multiSpeaker?: boolean; allowFrom?: string[] };
 };
 
 // A command can cross a Gateway reload before tools.invoke reaches this factory.

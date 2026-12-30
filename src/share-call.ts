@@ -11,7 +11,7 @@ import { untilAborted } from "./abortable-wait.ts";
 export type ScreenOptions = { resolution?: "720p" | "1080p"; quality?: number; zoom?: number };
 export type ShareConfig = {
   agentId: string; guildId: string; channelId: string; mediaOrigin: string;
-  screenShare: boolean; video?: ScreenOptions; liveSpeakerId?: string;
+  screenShare: boolean; video?: ScreenOptions; liveSpeakerId?: string; liveSpeakerIds?: readonly string[];
 };
 
 // Pin the destination and both media grants by value, not by reference to
@@ -28,12 +28,20 @@ export function callSettings(account: Account, agentId: string | undefined): Sha
       !URL.canParse(value.mediaOrigin) || new URL(value.mediaOrigin).origin !== value.mediaOrigin) return;
   const mic = value.microphone;
   const users = mic?.allowFrom;
-  if (mic?.enabled === true && (!Array.isArray(users) || users.length !== 1 || !isId(users[0]))) return;
-  const liveSpeakerId = mic?.enabled === true ? users?.[0] : undefined;
+  if (mic?.enabled === true && (!Array.isArray(users) || !users.length ||
+      (mic.multiSpeaker !== true && users.length !== 1) || !users.every(id => isId(id)) ||
+      new Set(users).size !== users.length)) return;
+  const liveSpeakerIds = mic?.enabled === true ? users?.slice() : undefined;
+  const liveSpeakerId = liveSpeakerIds?.length === 1 ? liveSpeakerIds[0] : undefined;
   return { agentId, guildId: value.communityId, channelId: value.channelId, mediaOrigin: value.mediaOrigin,
     screenShare: value.screenShare?.enabled === true, liveSpeakerId,
+    ...(liveSpeakerIds && !liveSpeakerId && { liveSpeakerIds }),
     video: value.screenShare?.enabled ? { resolution: value.screenShare.resolution,
       quality: value.screenShare.quality, zoom: value.screenShare.zoom } : undefined };
+}
+
+export function speakers(config: ShareConfig) {
+  return config.liveSpeakerIds ?? (config.liveSpeakerId ? [config.liveSpeakerId] : []);
 }
 
 export type Check = () => void;
@@ -358,7 +366,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     }
   };
   const call = {
-    stream: config.liveSpeakerId && config.liveSpeakerId !== bot ? openStream : undefined,
+    stream: speakers(config).some(id => id !== bot) ? openStream : undefined,
     async play(pcm: Buffer, consent: AbortSignal, policy?: import("./live-floor.ts").PlaybackPolicy) {
       check();
       consent.throwIfAborted();
@@ -402,7 +410,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     },
     listen: ((userId, consent, emit, failed, options) => {
       check();
-      if (!media?.listen || userId === bot || config.liveSpeakerId !== userId ||
+      if (!media?.listen || userId === bot || !speakers(config).includes(userId) ||
           (phase !== "joined" && phase !== "sharing")) throw new Error("Live voice unavailable");
       media.listen(userId, AbortSignal.any([signal, consent]), emit, failed, options);
     }) satisfies Listen,

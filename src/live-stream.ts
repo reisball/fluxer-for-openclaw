@@ -5,13 +5,15 @@ import { untilAborted } from "./abortable-wait.ts";
 export type Stream = (signal: AbortSignal, failed: () => void) => Promise<{
   write(pcm: Buffer): void;
   clear(): void;
+  endTurn?(): void;
+  drain?(): Promise<void>;
 }>;
 
 // The SDK's pending-input queue caps both chunks (320) and bytes (1 MiB).
 // For output a fast model can exceed both during ordinary playback. Use
 // Node's byte stream with two minutes of headroom independent of delta size.
-const maxBacklog = 120 * 24000 * 2;
-const maxDelta = 1024 * 1024;
+export const maxBacklog = 120 * 24000 * 2;
+export const maxDelta = 1024 * 1024;
 
 // Keep one microphone publication across replies. Unlike file playback, the
 // provider can interrupt a chunk already being fed to LiveKit and start anew.
@@ -35,6 +37,7 @@ export function streaming(room: Room, rtc: typeof import("@livekit/rtc-node"), f
     let publishing: Promise<LocalTrackPublication> | undefined;
     let sid: string | undefined;
     let generation = 0, writing = false;
+    let feeding = Promise.resolve();
 
     function clear() {
       generation++;
@@ -98,9 +101,13 @@ export function streaming(room: Room, rtc: typeof import("@livekit/rtc-node"), f
           if (signal.aborted || !pcm.length) return;
           if (pcm.length % 2 || pcm.length > maxDelta || queue.readableLength + pcm.length > maxBacklog) return broken();
           queue.push(Buffer.from(pcm));
-          if (!writing) void pump();
+          if (!writing) feeding = pump();
         },
         clear() { if (!signal.aborted) clear(); },
+        async drain() {
+          await feeding;
+          if (!signal.aborted) await source.waitForPlayout();
+        },
       };
     } catch (error) {
       stop.abort();

@@ -7,7 +7,8 @@ import type { FluxerMessage, Transport } from "./transport.ts";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
 import type { RealtimeStart } from "./live-realtime.ts";
 import type { CaptureOptions, Listen } from "./live-voice.ts";
-import { callSettings } from "./share-call.ts";
+import { callSettings, speakers, type ShareConfig } from "./share-call.ts";
+import { roomStream } from "./room-stream.ts";
 import { acceptsCommunitySender, isId, type Account } from "./channel.ts";
 
 export type LiveInput = {
@@ -27,8 +28,27 @@ export function liveIngress(transport: Transport, account: Account, current: () 
   getCall: () => Call | undefined, enqueue: (msg: FluxerMessage) => void, warn: () => void,
   realtime?: RealtimeStart) {
   const settings = callSettings(account, account.voiceCall?.agentId);
-  if (!settings?.liveSpeakerId) return;
-  const { guildId, channelId, liveSpeakerId: userId } = settings;
+  if (!settings || !speakers(settings).length) return;
+  // Each consent owns its own command sequence, speech queue, provider and
+  // abort signal. Only the bot's outbound audio track belongs to the room.
+  const inputs = new Map<string, (msg: FluxerMessage) => boolean>();
+  const streams = new WeakMap<Call, Call["stream"]>();
+  const outputFor = (call: Call) => {
+    if (!call.stream || !settings.liveSpeakerIds) return call.stream;
+    if (!streams.has(call)) streams.set(call, roomStream(call.stream));
+    return streams.get(call);
+  };
+  for (const id of speakers(settings)) {
+    inputs.set(id, speakerIngress(transport, account, current, getCall, enqueue, warn,
+      settings, id, outputFor, realtime));
+  }
+  return (msg: FluxerMessage) => inputs.get(msg.senderId)?.(msg) ?? false;
+}
+
+function speakerIngress(transport: Transport, account: Account, current: () => Account | undefined,
+  getCall: () => Call | undefined, enqueue: (msg: FluxerMessage) => void, warn: () => void,
+  settings: ShareConfig, userId: string, outputFor: (call: Call) => Call["stream"], realtime?: RealtimeStart) {
+  const { guildId, channelId } = settings;
   const bot = transport.botId;
   let listening: AbortController | undefined;
   let latest = 0n;
@@ -38,7 +58,7 @@ export function liveIngress(transport: Transport, account: Account, current: () 
     if (!active || active.token !== account.token || active.origin !== account.origin) return false;
     const policy = callSettings(active, settings.agentId);
     return policy?.channelId === channelId && policy.guildId === guildId &&
-      policy.mediaOrigin === settings.mediaOrigin && policy.liveSpeakerId === userId &&
+      policy.mediaOrigin === settings.mediaOrigin && speakers(policy).includes(userId) &&
       acceptsCommunitySender(active, channelId, userId);
   };
   const categoryLookup = () => current()?.behaviorConfig.communities?.[guildId]?.categories
@@ -185,7 +205,7 @@ export function liveIngress(transport: Transport, account: Account, current: () 
         try {
           if (!realtime) throw new Error("Missing voice runtime");
           const session = await realtime({ behavior, guildId, channelId, userId, agentId: settings.agentId,
-            signal, account, failed: fail, stream: call.stream, post });
+            signal, account, failed: fail, stream: outputFor(call), post });
           if (signal.aborted || !check()) return;
           options.realtimeFrame = session.frame;
           status = () => session.status;
