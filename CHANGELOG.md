@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.0 — 2026-12-30
+
+### Added
+
+- **[Realtime voice](docs/media.md#realtime-voice-experimental):** Choose `agent-proxy` or `bidi` for live calls using OpenClaw Talk. Check your microphone and mode with `@Bot /voice status`. Voice notes are unchanged ([#439](https://github.com/reisball/fluxer-for-openclaw/issues/439)).
+- **[Multiple speakers](docs/media.md#multiple-speakers-experimental):** Enable `microphone.multiSpeaker` and list the people allowed to talk. Each speaker controls their own input with `@Bot /listen` and `@Bot /unlisten`. Realtime sessions are separate per speaker; spoken replies share the room ([#442](https://github.com/reisball/fluxer-for-openclaw/issues/442)).
+- **[Meeting transcripts](docs/media.md#experimental-meeting-transcripts):** Use OpenClaw’s `fluxer-voice` source to capture a meeting with speaker names and timestamps, without sending spoken instructions to the agent. Start manually or on room occupancy. Live text in the room chat is optional and visible to everyone who can read it. Configure start, stop, warning and arrival notices independently ([#443](https://github.com/reisball/fluxer-for-openclaw/issues/443)).
+- **[Hands-free conversations](docs/media.md#hands-free-voice-room):** The bot can join an occupied voice room and leave when it empties. Configure `autoJoin` and the separate `microphone.autoListenFrom` consent list to talk without commands or a meeting transcript. Joining alone does not grant microphone access ([#448](https://github.com/reisball/fluxer-for-openclaw/issues/448)).
+
+### Changed
+
+- **[Call duration](docs/media.md#share-a-new-browser-tab-in-a-voice-channel):** The plugin no longer disconnects calls after 30 minutes by default. An optional limit runs from the original join, not from the start of sharing or meeting capture ([#446](https://github.com/reisball/fluxer-for-openclaw/issues/446)).
+- **[Screen sharing](docs/media.md#share-a-new-browser-tab-in-a-voice-channel):** Capture defaults to 1080p and JPEG quality 90. Adjust resolution, quality and zoom per account. When given a public URL, the agent can open it before streaming starts. Cancelling the initial page load no longer ends an existing voice conversation.
+
+### Upgrading
+
+No mandatory migration. To keep the old call deadline, set `voiceCall.maxDurationMinutes` to `30` on each affected account. For lower bandwidth, use `voiceCall.screenShare.resolution` set to `720p`. Manual single-speaker input and `stt-tts` remain the defaults for configured microphones. Automatic listening, additional speakers and meeting capture require explicit configuration. Obtain consent before enabling them. Speech services can incur charges, including for concurrent sessions and longer calls.
+
+### Known Issues
+
+See [Known issues](docs/known-issues.md).
+
 ## 0.5.9 — 2026-12-29
 
 ### Added

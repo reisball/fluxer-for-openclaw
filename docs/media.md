@@ -501,7 +501,7 @@ room chat rather than playing it aloud.
 
 **Setup and consent.** Live input is off by default. Configure OpenClaw audio
 transcription as for incoming voice notes. Set `voiceCall.microphone.enabled`
-to `true` and list exactly one consenting human’s Fluxer user ID in
+to `true` and, for the single-speaker default, list one consenting human’s Fluxer user ID in
 `voiceCall.microphone.allowFrom`. By itself this lets that person opt in; it does not
 start recording when the bot joins. Use the same
 [call destination, tool policy and owner-only join](#share-a-new-browser-tab-in-a-voice-channel);
@@ -777,4 +777,4 @@ notes. The plugin does not post the microphone recording to Fluxer.
 
 Check that the first and last syllables come through, the bot does not
 receive a bystander’s microphone track and a new connection requires fresh
-consent. This prototype does not mix speakers or support simultaneous capture.
+consent. With [multiple speakers](#multiple-speakers-experimental), each approved microphone has its own input stream.
