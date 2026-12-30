@@ -136,9 +136,13 @@ export function fluxerMeetings({ lookup, config, warn, bridge, available, transc
       const { session, abortSignal } = request;
       const { accountId, guildId, channelId, providerId } = session.source;
       if (!accountId) return unavailable;
-      // Bind even the account/metadata wait to the current owner's leave.
-      const departure = lookup(accountId)?.autoJoin?.signal;
-      const run = await awaitAccount(() => lookup(accountId), request);
+      // Startup can precede registration. Keep the first room signal even if /leave rotates it.
+      let departure: AbortSignal | undefined;
+      const run = await awaitAccount(() => {
+        const current = lookup(accountId);
+        departure ??= current?.autoJoin?.signal;
+        return current;
+      }, request);
       if (!run || run.meeting || !run.ready || providerId !== id ||
           abortSignal?.aborted || !run.transport?.voiceGateway || !run.transport.voiceHuman) return unavailable;
       const transport = run.transport;

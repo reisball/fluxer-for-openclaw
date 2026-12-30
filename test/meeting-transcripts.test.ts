@@ -1200,3 +1200,24 @@ test("failed membership verification after resume is not proof of vacancy", { sk
   await tick();
   assert.equal(f.run.share, undefined);
 });
+
+test("owner leave cancels a source start that waited for account registration", { skip: !sdk }, async t => {
+  const f = automatic(t);
+  const leave = await ownerLeave(f);
+  const resolving = Promise.withResolvers<void>();
+  const key = Promise.withResolvers<string>();
+  let registered = false;
+  const provider = fluxerMeetings({
+    config: () => f.cfg, lookup: () => registered ? f.run : undefined, bridge: f.bridge, warn: assert.fail,
+    sessionKey: () => { resolving.resolve(); return key.promise; },
+  });
+  const start = provider.start({ ...f.request, startupWaitMs: 5000 });
+  registered = true;
+  f.join("101");
+  await resolving.promise;
+  await leave();
+  key.resolve("channel-key");
+  assert.equal((await start).ok, false);
+  assert.equal(f.events.includes("join"), false);
+  assert.equal(f.readers.size, 0);
+});
