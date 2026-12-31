@@ -1034,12 +1034,12 @@ export function createInboundQueue(
       const { enqueueKeyedTask } = await import("openclaw/plugin-sdk/keyed-async-queue");
       const route = await resolveInboundRoute(current, resolveInboundPeer(message), message, log);
       if (!route || transport.signal.aborted) return;
-      // Reuse ordinary ingress dedupe, but do not wait behind the turn
-      // asking the question or replay an answer as a new request.
-      if (slot.question && slot.body && !await couldBeNativeCommand(slot.body, current.cfg)) {
-        return { completion: slot.question(slot.body, route.sessionKey).catch(error =>
-          log("warn", "question_answer_failed", { reason: failureReason(error) })) };
-      }
+      // Start resolution before waiting on the asking turn. Preserve this
+      // slot's order and dedupe if it needs ordinary, freshly authorized dispatch.
+      const question = slot.question && slot.body && !await couldBeNativeCommand(slot.body, current.cfg)
+        ? slot.question(slot.body, route.sessionKey).catch(error => {
+          log("warn", "question_answer_failed", { reason: failureReason(error) });
+        }) : undefined;
       const keys = [conversationKey(message), JSON.stringify([route.agentId, route.sessionKey])];
       const sdk = await (intake ??= createIntake());
       const item: Intake = {
@@ -1059,7 +1059,10 @@ export function createInboundQueue(
       };
       // Only admission holds the keys. Completion still owns the lease,
       // duplicate protection, error reporting and per-message cleanup.
-      const admitted = enqueueKeyedTask({ tails, keys, signal: transport.signal, task: () => sdk.enqueue(item) });
+      const admitted = enqueueKeyedTask({ tails, keys, signal: transport.signal, task: async () => {
+        if (question && await question !== "dispatch") return;
+        await sdk.enqueue(item);
+      } });
       return { completion: admitted.then(() => item.completion) };
     });
     registering = registration.then(() => {}, () => {});

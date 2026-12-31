@@ -250,6 +250,102 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
   const legacy = /^2026\.(11\.|12\.([1-5]$|6-beta\.[12]$))/.test(version);
   const modes = ["standalone", "direct standalone", "click", "direct", "direct text", "missing permissions", "multi-select", "split", "expired"];
   if (!legacy) modes.push("participant click", "participant reply", "participant after voice note");
+  for (const direct of [false, true]) {
+    const cases = ["reload", "reset", "reroute", "denied", "terminal", "uncertain"];
+    if (!direct && !legacy) cases.push("denied tap", "accepted tap");
+    for (const scenario of cases) await t.test(`standalone ingress: ${direct ? "DM" : "channel"} ${scenario}`, async t => {
+      const controller = new AbortController();
+      const done = Promise.withResolvers<void>();
+      const sent = Promise.withResolvers<void>();
+      const tapping = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      t.after(() => { release.resolve(); done.resolve(); controller.abort(); });
+      const transport = {
+        signal: controller.signal, botId: "99", async typing() {}, async setOwnReaction() {},
+        async isHumanReviewer() { return true; }, async send() { return "101"; }, async deleteMessage() {},
+      } as Transport;
+      const engine = createReactionEngine(transport);
+      const questions = createQuestionReactions(engine, () => version, () => true);
+      const questionId = "ask_" + "f".repeat(32);
+      const calls: string[] = [], received: string[] = [], warnings: string[] = [];
+      const message: FluxerMessage = direct ? { ...msg, scope: "direct", guildId: undefined } : msg;
+      let key = direct ? "agent:fixture:fluxer-for-openclaw:lab:direct:40" : sessionKey;
+      let config = cfg, revision = "one";
+      t.mock.method(sdk, "registerChannelDelivery", () => {});
+      t.mock.method(sdk, "resolveOption", async (params: any) => {
+        assert.equal(params.questionId, questionId);
+        calls.push(params.optionValue);
+        if (params.caller?.senderId === "42") {
+          tapping.resolve();
+          await release.promise;
+          return { status: scenario === "denied tap" ? "denied" : "answered" };
+        }
+        if (scenario === "uncertain") throw new Error("receipt unavailable");
+        if (scenario === "terminal") return { status: "already-terminal" };
+        return { status: scenario === "denied" ? "denied" : "answered" };
+      });
+      const ctx = { cfg, account: resolveAccount(cfg, {}, "lab"), channelRuntime: {
+        routing: { resolveAgentRoute: () => ({ sessionKey: key,
+          agentId: config.channels[channel].accounts.lab.agentId, matchedBy: "binding.channel" }) },
+        inbound: {
+          ingress: { resolveStable: async () => ({ ingress: { admission: "dispatch" } }) },
+          buildContext: (input: any) => ({ SessionKey: key, body: input.message.rawBody }),
+          async dispatch({ delivery, replyOptions, ctxPayload }: any) {
+            await replyOptions.turnAdoptionLifecycle.onAdopted();
+            if (ctxPayload.body !== msg.text) { received.push(ctxPayload.body); return; }
+            await delivery.deliver({
+              channelData: { askUser: { questionId } },
+              presentation: { blocks: [{ type: "text", text: "Which?" }, { type: "buttons", buttons: [
+                ...options.map(({ label }) => ({ label, action: { type: "question", questionId, optionValue: label } })),
+                { label: "Other", action: { type: "question", questionId, intent: "custom-input" } },
+              ] }] },
+            }, { kind: "tool" });
+            sent.resolve();
+            await done.promise;
+          },
+        },
+      } };
+      const enqueue = createInboundQueue(ctx, transport, (_, event) => { warnings.push(event); }, () => false,
+        undefined, undefined, { questions, readConfig: () => config,
+          readSession: async () => ({ sessionId: "one", lifecycleRevision: revision }) });
+      enqueue(message);
+      await sent.promise;
+      assert.ok(questions.standalone(message));
+      if (scenario === "reload") config = { ...cfg };
+      if (scenario === "reset") revision = "two";
+      if (scenario === "reroute") {
+        config = structuredClone(cfg);
+        config.channels[channel].accounts.lab.agentId = "other";
+        key = key.replace("agent:fixture:", "agent:other:");
+      }
+      const tap = scenario.endsWith(" tap") ? engine.react({ ...event, userId: "42" }) : undefined;
+      if (tap) await tapping.promise;
+      const answer = { ...message, id: "11", text: "What now?" };
+      enqueue(answer);
+      enqueue(answer);
+      await nextTurn();
+      if (tap) {
+        assert.deepEqual(calls, ["Green"]);
+        assert.deepEqual(received, []);
+        release.resolve();
+        await tap;
+        await nextTurn();
+        assert.deepEqual(calls, scenario === "denied tap" ? ["Green", answer.text] : ["Green"]);
+        assert.deepEqual(received, []);
+      } else if (scenario === "terminal" || scenario === "uncertain") {
+        assert.deepEqual(calls, [answer.text]);
+        assert.deepEqual(received, []);
+        assert.equal(warnings.includes("question_answer_failed"), scenario === "uncertain");
+      } else {
+        enqueue({ ...message, id: "12", text: "Next request" });
+        await nextTurn();
+        assert.deepEqual(received, [answer.text, "Next request"]);
+        assert.deepEqual(calls, scenario === "denied" ? received : []);
+      }
+      done.resolve();
+      await nextTurn();
+    });
+  }
   for (const mode of modes) await t.test(mode, async t => {
     const free = mode === "standalone" ? "What would that change?" : mode === "direct standalone" ? "Wait, let’s discuss the budget first." : undefined;
     let dispatches = 0;
