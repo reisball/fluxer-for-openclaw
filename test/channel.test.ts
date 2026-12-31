@@ -1962,6 +1962,94 @@ for (const mode of ["partial", "block"]) test(mode + " finalization respects rep
   }
 });
 
+test("only confirmed handoffs without visible progress get one source acknowledgement", {
+  skip: !hasProgressSdk,
+}, async t => {
+  for (const [result, expected, mode = "progress", link = "all"] of [
+    [{ deferredToActiveRun: "steer" }, "Your message was passed to the ongoing task."],
+    [{ deferredToActiveRun: "followup" }, "Your message was queued for a separate turn."],
+    [{}, ""],
+    [{ deferredToActiveRun: "steer", sendPolicyDenied: true }, ""],
+    [{ deferredToActiveRun: "steer", observedReplyDelivery: true }, ""],
+    [{ deferredToActiveRun: "steer", settledReceipt: { anyVisibleDelivered: true } }, ""],
+    [{ deferredToActiveRun: "steer", settledReceipt: { hasPendingDelivery: true } }, ""],
+    [{ deferredToActiveRun: "steer" }, "", "off"],
+    [{ deferredToActiveRun: "steer" }, "Your message was passed to the ongoing task.", "progress", "off"],
+  ] as const) {
+    const f = queuedDmFixture();
+    t.after(() => f.controller.abort());
+    const cfg = labConfig({ behavior: { streaming: { mode }, messages: { replyToMode: link } } });
+    const ctx = { ...f.ctx, cfg, account: resolveAccount(cfg) };
+    const posts: any[] = [];
+    f.transport.send = async (...args: any[]) => { posts.push(args); return "800"; };
+    let calls = 0;
+    ctx.channelRuntime.inbound.dispatch = async () => {
+      calls++;
+      return { dispatchResult: result } as any;
+    };
+    const enqueue = createInboundQueue(ctx, f.transport, () => {}, () => false, undefined, name => ({ label: name }));
+    enqueue(message);
+    await setImmediate();
+    enqueue(message);
+    await setImmediate();
+    assert.equal(calls, 1);
+    assert.deepEqual(posts.map(args => args.slice(0, 3)), expected ? [[message.channelId, expected, link === "off" ? undefined : message.id]] : []);
+    if (expected) assert.equal(posts[0][3].singleAttempt, true);
+  }
+});
+
+test("handoff notices respect cancellation and do not retry failed sends", { skip: !hasProgressSdk }, async t => {
+  for (const cancel of [true, false]) {
+    const f = queuedDmFixture();
+    t.after(() => f.controller.abort());
+    const cfg = labConfig({ behavior: { streaming: { mode: "progress" } } });
+    const ctx = { ...f.ctx, cfg, account: resolveAccount(cfg) };
+    let calls = 0;
+    f.transport.send = async () => { calls++; throw new Error("offline"); };
+    ctx.channelRuntime.inbound.dispatch = async () => {
+      if (cancel) f.controller.abort();
+      return { dispatchResult: { deferredToActiveRun: "steer" } } as any;
+    };
+    const enqueue = createInboundQueue(ctx, f.transport, (_, event) => { f.events.push(event); },
+      () => false, undefined, name => ({ label: name }));
+    enqueue(message);
+    await setImmediate();
+    assert.equal(calls, cancel ? 0 : 1);
+    assert.equal(f.events.includes("dispatch_notice_failed"), !cancel);
+  }
+});
+
+test("steering does not add a post beside an already visible working card", {
+  skip: !hasProgressSdk,
+}, async t => {
+  const f = queuedDmFixture();
+  t.after(() => { f.waitingTurn.resolve(); f.controller.abort(); });
+  const cfg = labConfig({ behavior: { streaming: { mode: "progress", progress: { toolProgress: true } } } });
+  const ctx = { ...f.ctx, cfg, account: resolveAccount(cfg) };
+  const posts: string[] = [];
+  f.transport.send = async (_: string, text: string) => { posts.push(text); return "800"; };
+  f.transport.deleteMessage = async () => {};
+  const seen: string[] = [];
+  ctx.channelRuntime.inbound.dispatch = async ({ ctxPayload, replyOptions: o }: any) => {
+    seen.push(ctxPayload.messageId);
+    if (seen.length === 2) return { dispatchResult: { deferredToActiveRun: "steer" } } as any;
+    await o.turnAdoptionLifecycle.onAdopted();
+    o.onPreparedAgentRunStart({ runId: "active" });
+    o.onItemEvent({ kind: "tool", phase: "start", name: "read", toolCallId: "a", status: "running" });
+    await f.waitingTurn.promise;
+  };
+  const enqueue = createInboundQueue(ctx, f.transport, () => {}, () => false, undefined, name => ({ label: name }));
+  enqueue(message);
+  await setImmediate();
+  assert.equal(posts.length, 1);
+  enqueue({ ...message, id: "102" });
+  await setImmediate();
+  assert.deepEqual(seen, ["101", "102"]);
+  assert.equal(posts.length, 1);
+  f.waitingTurn.resolve();
+  await setImmediate();
+});
+
 test("late queue eviction replies once to A, not the sender B who displaced it", async () => {
   const f = queuedDmFixture();
   const posts: any[] = [];

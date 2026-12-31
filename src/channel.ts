@@ -879,7 +879,11 @@ export async function prepareApprovalActor(ctx: any, cfg: RoutingConfig, transpo
 
 type Admission = Parameters<typeof import("openclaw/plugin-sdk/channel-outbound").bindIngressLifecycleToReplyOptions>[0];
 
-type StopTarget = { claim(): void; owns(): boolean; release(): void };
+type StopTarget = {
+  claim(): void; owns(): boolean; release(): void;
+  watchCard(visible: () => boolean): void;
+  hasVisibleCard(): boolean;
+};
 
 type TurnReservation = {
   admission: Admission;
@@ -907,7 +911,7 @@ export function createInboundQueue(
 ) {
   // Only an active turn from this bot and native conversation is a stop target.
   // Explicit DM scopes or identity links can still share a session key.
-  type ActiveTurn = { message: FluxerMessage; route: CommandRoute; stop: () => boolean };
+  type ActiveTurn = { message: FluxerMessage; route: CommandRoute; stop: () => boolean; cardVisible?: () => boolean };
   // These are stop handles, not scheduled work. An earlier run can finish
   // while the next input is still downloading media for this conversation.
   const active = new Map<string, ActiveTurn[]>();
@@ -944,13 +948,16 @@ export function createInboundQueue(
     }
     await dispatchPreparedInbound(current, transport, message, log, allowBot, transcriber, toolPresentation, direct, commands,
       (route, stop) => {
-        const current = { message, route, stop };
+        const current: ActiveTurn = { message, route, stop };
         const key = conversationKey(message);
         const others = () => active.get(key)?.filter(turn => turn !== current) ?? [];
         active.set(key, [...(active.get(key) ?? []), current]);
         return {
           claim: () => active.set(key, [current, ...others()]),
           owns: () => currentTurn(message) === current,
+          // Visibility only suppresses redundant feedback; it never grants ownership.
+          watchCard(visible) { current.cardVisible = visible; },
+          hasVisibleCard: () => active.get(key)?.some(turn => turn.cardVisible?.()) ?? false,
           release() {
             const remaining = others();
             if (remaining.length) active.set(key, remaining);
@@ -1799,6 +1806,9 @@ async function dispatchInboundTurn(
       if (!handoffPending || live || expected || message.senderIsBot || message.voiceMessage ||
           message.inboundAttachments || message.stickers?.length || hasConfirmedPost || finalStarted ||
           deliveryError || isApprovalDecision(message, cfg, trigger.body)) return;
+      await reportHandoff("I couldn’t confirm that your message was processed. Check the result before repeating any action. If this continues, contact the bot administrator.");
+    }
+    async function reportHandoff(text: string) {
       try {
         if (nativeStopAtHandoff() || !await admissionCurrent()) return;
         if (peer.kind === "channel") {
@@ -1806,10 +1816,9 @@ async function dispatchInboundTurn(
           if (!current || !sameRoute(current, route) ||
               !await resolveInboundTrigger(message, lifecycle?.baseAccount ?? account, transport, { log, diagnostic, handoff: true })) return;
         }
-        if (abortSignal.aborted || !handoffPending) return;
+        if (abortSignal.aborted || (!handoffPending && (card?.visible || target?.hasVisibleCard()))) return;
         assertCommandCurrent();
-        await transport.send(message.channelId,
-          "I couldn’t confirm that your message was processed. Check the result before repeating any action. If this continues, contact the bot administrator.",
+        await transport.send(message.channelId, text,
           replyPlan ? replyPlan.peek() : anchor, { signal: AbortSignal.any([abortSignal, AbortSignal.timeout(5000)]), singleAttempt: true });
       } catch (error) {
         if (!abortSignal.aborted) log("warn", "dispatch_notice_failed", diagnostic.fields(failureReason(error), "delivery"));
@@ -1819,6 +1828,7 @@ async function dispatchInboundTurn(
     let endDispatch: (() => void) | undefined;
     // From here the dispatcher (or the SDK follow-up) owns cleanup.
     const target = lifecycle?.stopTarget;
+    if (card && mode === "progress") target?.watchCard(() => card.visible);
     if (lifecycle) lifecycle.stopTarget = undefined;
     let phase: "dispatch" | "queued" | "draining" | "closed" = "dispatch";
     const endScope = () => {
@@ -2223,6 +2233,17 @@ async function dispatchInboundTurn(
       const result = turn?.dispatchResult;
       if (result?.deferredToActiveRun === "followup" && phase === "dispatch") phase = "queued";
       const receipt = result?.settledReceipt;
+      // Core confirms the disposition, not which run owns the receiving card.
+      const handoff = result?.deferredToActiveRun;
+      if ((handoff === "steer" || handoff === "followup") && card && mode === "progress" &&
+          peer.kind === "channel" && !live && !expected && message.senderIsBot === false &&
+          !result.sendPolicyDenied && !result.observedReplyDelivery && !result.noVisibleReplyFallbackDelivered &&
+          !result.queuedFinal && !receipt?.anyVisibleDelivered && !receipt?.hasPendingDelivery &&
+          !hasConfirmedPost && !finalStarted && !deliveryError) {
+        await reportHandoff(handoff === "steer"
+          ? "Your message was passed to the ongoing task."
+          : "Your message was queued for a separate turn.");
+      }
       allowWait = !!result && !result.sendPolicyDenied && !result.deferredToActiveRun &&
         !result.noVisibleReplyFallbackDelivered && !finalStarted && !hasConfirmedPost && !deliveryError &&
         !receipt?.hasPendingDelivery && !receipt?.counts?.final?.delivered;
