@@ -8,6 +8,10 @@ import type { ReactionEngine } from "./reaction-engine.ts";
 
 type QuestionTarget = Pick<FluxerMessage, "channelId" | "guildId" | "scope"> & { senderId?: string };
 
+// Only an unsubmitted standalone message may continue as ordinary input.
+type AnswerResult = "dispatch" | void;
+type Choice = { optionValue: string; senderId: string; standalone?: boolean } | { text: string };
+
 type Turn = {
   cfg: OpenClawConfig;
   accountId: string;
@@ -30,7 +34,9 @@ function resolverMode(version: string) {
 export function createQuestionReactions(engine: ReactionEngine, runtimeVersion: () => string, current: () => boolean) {
   // One prompt per active turn. Finishing another chat must not release its slot.
   const pending = new Map<QuestionTarget, {
-    reply(message: FluxerMessage, body: string): Promise<void> | undefined;
+    matches(message: FluxerMessage): boolean;
+    standalone?: (text: string, sessionKey: string) => Promise<AnswerResult>;
+    reply(message: FluxerMessage, body: string): Promise<AnswerResult> | undefined;
     close(): void;
   }>();
 
@@ -85,8 +91,19 @@ export function createQuestionReactions(engine: ReactionEngine, runtimeVersion: 
     if (!original) return;
     const mode = resolverMode(runtimeVersion());
     const { message, accountId, senderId: requester, cfg, signal } = turn;
-    const hint = requester ? "to answer in text." : "with the option number. Only numbered choices work here.";
-    const text = binding ? original + "\n\nTap " + emojis.join(" ") + " below or use Reply " + hint : original;
+    // Only an explicit custom-input action on this single-choice question
+    // permits an unreferenced answer. Never infer it from the prompt text.
+    const custom = binding?.questionId === questionId && payload.presentation?.blocks.some(block =>
+      block.type === "buttons" && block.buttons.some(({ action }) => action?.type === "question" &&
+        action.questionId === questionId && "intent" in action && action.intent === "custom-input"));
+    // Replace only the SDK's standard single-choice footer. Keep option
+    // descriptions, unfamiliar formats and multi-question instructions.
+    const options = original.replace(/(?:\nOther: reply with your own answer\.)?\n\nReply with the number, the option text, or your own answer\.$/, "");
+    const hint = !requester ? "use Reply with the option number. Only numbered choices work here."
+      : custom ? "type your answer here. Mention me if required."
+      : "use Reply on this question to answer in text.";
+    const text = binding ? options + "\n\nTap " + emojis.join(" ") + " below or " + hint
+      : requester ? original + "\n\nUse Reply on this question to type your answer." : original;
     const { channelId, guildId } = message;
     // Core finalizes on answer, expiry or cancellation. The SDK's reaction
     // target retention is only an upper bound if a terminal callback is lost.
@@ -108,33 +125,38 @@ export function createQuestionReactions(engine: ReactionEngine, runtimeVersion: 
       close();
       if (current() && !signal.aborted) turn.onAnswered?.();
     }
-    let resolving = false;
-    async function answer(choice: { optionValue: string; senderId: string } | { text: string }) {
-      if (resolving || !active()) return;
-      resolving = true;
-      try {
-        if ("text" in choice) {
-          const { claimPendingAgentQuestionAnswer } = await import("openclaw/plugin-sdk/agent-harness-runtime");
-          if (!await authorize()) return;
-          const claimed = await claimPendingAgentQuestionAnswer({
-            sessionKey: turn.sessionKey, text: choice.text,
-            authority: { kind: "run", assertCurrent() {
-              if (!active()) throw new Error("Fluxer question is no longer active");
-            } },
-          });
-          if (claimed) answered();
-          return;
-        }
+    let resolving: Promise<AnswerResult> | undefined;
+    function answer(choice: Choice) {
+      if (resolving || !active()) return Promise.resolve();
+      resolving = resolve(choice).finally(() => { resolving = undefined; });
+      return resolving;
+    }
+    async function resolve(choice: Choice): Promise<AnswerResult> {
+      if ("text" in choice) {
+        const { claimPendingAgentQuestionAnswer } = await import("openclaw/plugin-sdk/agent-harness-runtime");
         if (!await authorize()) return;
-        const { senderId } = choice;
-        const params = { cfg, questionId, optionValue: choice.optionValue, authorize };
-        const native = { ...params, version: 2 as const, caller: { channelId: channel, accountId, senderId } };
-        const result = await (mode === "legacy"
-          ? sdk.resolveOption({ ...params, senderId })
-          : sdk.resolveOption(native));
-        if (result.status === "answered") answered();
-        else if (result.status === "already-terminal") close();
-      } finally { resolving = false; }
+        const claimed = await claimPendingAgentQuestionAnswer({
+          sessionKey: turn.sessionKey, text: choice.text,
+          authority: { kind: "run", assertCurrent() {
+            if (!active()) throw new Error("Fluxer question is no longer active");
+          } },
+        });
+        if (claimed) answered();
+        return;
+      }
+      // A stale asking turn can fail its local check (e.g. after a config
+      // reload). A failed Gateway write, in contrast, may have committed.
+      const check = choice.standalone ? () => authorize().catch(() => false) : authorize;
+      if (!await check()) return choice.standalone && active() ? "dispatch" : undefined;
+      const { senderId } = choice;
+      const params = { cfg, questionId, optionValue: choice.optionValue, authorize: check };
+      const native = { ...params, version: 2 as const, caller: { channelId: channel, accountId, senderId } };
+      const result = await (mode === "legacy"
+        ? sdk.resolveOption({ ...params, senderId })
+        : sdk.resolveOption(native));
+      if (result.status === "answered") answered();
+      else if (result.status === "already-terminal") close();
+      else if (result.status === "denied" && choice.standalone && active()) return "dispatch";
     }
 
     // Only the native option resolver checks a caller. Never use run authority
@@ -155,6 +177,17 @@ export function createQuestionReactions(engine: ReactionEngine, runtimeVersion: 
       pending.get(message)?.close();
       pending.set(message, {
         close,
+        matches: input => !!requester && input.senderId === message.senderId && input.channelId === channelId &&
+          input.guildId === guildId && input.scope === message.scope && active(),
+        // The Gateway validates custom values and resolves the exact question
+        // ID. A session-only text claim could answer a replacement instead.
+        standalone: custom && requester ? async (text, sessionKey) => {
+          if (sessionKey !== turn.sessionKey) return "dispatch";
+          // Another participant's tap may still be denied. Wait for its
+          // receipt and let answer() recheck this exact prompt, never a new one.
+          while (resolving) await resolving.catch(() => {});
+          return answer({ optionValue: text, senderId: requester, standalone: true });
+        } : undefined,
         reply(reply, body) {
           if (reply.referenceId !== messageId || reply.channelId !== channelId || reply.guildId !== guildId ||
               reply.scope !== message.scope || !active()) return;
@@ -177,6 +210,17 @@ export function createQuestionReactions(engine: ReactionEngine, runtimeVersion: 
 
   return {
     deliver, prepareRoute, claimRoute,
+    standalone(message: FluxerMessage) {
+      // Snapshot the sole prompt at ingress, before any async routing. Never
+      // switch to a newer prompt if this one expires during authorization.
+      let match;
+      for (const prompt of pending.values()) {
+        if (!prompt.matches(message)) continue;
+        if (match) return;
+        match = prompt;
+      }
+      return match?.standalone;
+    },
     reply(message: FluxerMessage, body: string) {
       for (const prompt of pending.values()) {
         const answer = prompt.reply(message, body);

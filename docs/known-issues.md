@@ -24,9 +24,11 @@ In an isolated test with OpenClaw 2026.12.21 and the Fluxer for OpenClaw 0.5.9 c
 
 ## A typed answer starts another request
 
-For a custom answer to an [agent question](reactions.md#agent-questions), use **Reply** on the question itself. A separate message can wait in the queue and reach the agent later as a new request. Only the original sender can submit a custom answer, and OpenClaw must identify that sender. If the question lets you select a single option, try a numbered reaction instead.
+In 0.6.1 and earlier, a separate message can reach the agent as a new request instead of answering its question. In 0.6.2, the original requester can [answer directly](reactions.md#agent-questions) when exactly one matching question accepts free text. If several questions are open, use **Reply** on the intended question. To choose a numbered option, use a reaction or **Reply** rather than sending the number on its own.
 
-[Track free-text answers in #379](https://github.com/reisball/fluxer-for-openclaw/issues/379)
+Use one answer method at a time. If someone reacts while you use **Reply**, the bot may miss your reply. Check whether the question is still open before trying again.
+
+[Free-text answers in #379](https://github.com/reisball/fluxer-for-openclaw/issues/379) · [Scope of the change in #463](https://github.com/reisball/fluxer-for-openclaw/pull/463)
 
 ## A result is missing after work resumes in a DM
 

@@ -6,7 +6,7 @@ import { client } from "./client.mjs";
 import config from "./config.example.json" with { type: "json" };
 test('bind only the exact synthetic choice and reject approval prompts', () => {
     const token = 'QA0123456789ab';
-    const text = 'Obst ' + token + '?\n1. Apfel\n2. Birne\nTap 1️⃣ 2️⃣ below or use Reply to answer in text.';
+    const text = 'Obst ' + token + '?\n1. Apfel\n2. Birne\nTap 1️⃣ 2️⃣ below or type your answer here. Mention me if required.';
     assert.ok(isQuestion(text, token));
     for (const wrong of ['Exec approval ' + text, text.replace(token, 'QA000000000000'), text.replace('Birne', 'Apfel'), text.replace('Tap', '3. Nein\nTap'), text.replace('1.', '2.')])
         assert.ok(!isQuestion(wrong, token));
@@ -21,7 +21,7 @@ test("an accepted choice removes only its prompt and keeps one linked answer aft
   const message = (id, author, content) => ({ id, channel_id: "401", author: { id: author }, content });
   const earlier = message("9", "300", "An earlier question");
   const input = message("10", "200", "QA-Test " + nonce);
-  const prompt = message("11", "300", "Obst " + nonce + "?\n1. Apfel\n2. Birne\nTap 1️⃣ 2️⃣ below or use Reply to answer in text.");
+  const prompt = message("11", "300", "Obst " + nonce + "?\n1. Apfel\n2. Birne\nTap 1️⃣ 2️⃣ below or type your answer here. Mention me if required.");
   const answer = { ...message("12", "300", nonce + " Birne"), message_reference: { channel_id: "401", message_id: "10" } };
   const render = items => items.map(m => `
     <article id="chat-messages-${m.channel_id}-${m.id}" data-message-id="${m.id}" data-flx-author-id="${m.author.id}">

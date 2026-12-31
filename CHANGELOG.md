@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.6.2 — 2026-12-31
+## 0.6.2 — 2027-01-01
+
+### Added
+
+- You can now [answer an agent’s question](docs/reactions.md#agent-questions) by typing a message in the same DM or community channel, without using **Reply**. This works when you made the request and exactly one matching question accepts free text. Mention the bot if the channel requires it. To select an option by number, use a numbered reaction or **Reply** ([#379](https://github.com/reisball/fluxer-for-openclaw/issues/379)).
 
 ### Fixed
 

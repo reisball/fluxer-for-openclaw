@@ -43,7 +43,7 @@ test("the synthetic question cannot select a different prompt or a verbose menu"
   const nonce = "QA0123456789ab";
   await p.setContent('<article id="test" data-flx-author-id="4"><button class="reactionButton">2️⃣</button>' +
     '<div class="messageContent"><div class="markup">Obst ' + nonce + '?<ol><li>Apfel</li><li>Birne</li></ol>' +
-    'Tap 1️⃣ 2️⃣ below or use Reply to answer in text.</div></div></article>');
+    'Tap 1️⃣ 2️⃣ below or type your answer here. Mention me if required.</div></div></article>');
   const article = p.locator("article");
   const handle = await env.pin(await env.reaction(article, "2️⃣"));
   await assert.rejects(env.click(handle, article));

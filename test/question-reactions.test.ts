@@ -139,10 +139,216 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
     await engine.react({ ...event, messageId: "103" });
     assert.deepEqual(cleaned, ["101", "102"]);
   });
+  await t.test("standalone text needs one current custom-input prompt; never retarget a captured answer", async t => {
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const { signal } = controller;
+    const engine = createReactionEngine({ signal, botId: "99", async setOwnReaction() {} });
+    const questions = createQuestionReactions(engine, () => version, () => true);
+    const calls: string[][] = [];
+    const cleaned: string[] = [];
+    const finalizers = new Map<string, () => void>();
+    t.mock.method(sdk, "registerChannelDelivery", (p: any) => finalizers.set(p.questionId, p.finalize));
+    t.mock.method(sdk, "resolveOption", async (p: any) => {
+      assert.ok(await p.authorize());
+      calls.push([p.questionId, p.optionValue]);
+      return { status: "answered" };
+    });
+    const open = async (id: string, letter: string, custom = true) => {
+      const questionId = "ask_" + letter.repeat(32);
+      const buttons = ["A", "B"].map(label => ({
+        label, action: { type: "question" as const, questionId, optionValue: label },
+      }));
+      await questions.deliver({
+        channelData: { askUser: { questionId } },
+        presentation: { blocks: [{ type: "text", text: "Which?" }, { type: "buttons", buttons: [
+          ...buttons, ...(custom ? [{ label: "Other", action: { type: "question" as const, questionId, intent: "custom-input" as const } }] : []),
+        ] }] },
+      }, { cfg, message: { ...msg }, accountId: "lab", senderId: "40", sessionKey, signal,
+        authorize: async () => true, onAnswered: () => { cleaned.push(id); } }, async () => id);
+      return questionId;
+    };
+    const first = await open("101", "a");
+    const stale = questions.standalone(msg)!;
+    assert.ok(stale);
+    for (const change of [{ senderId: "41" }, { channelId: "21" }, { guildId: "31" }, { scope: "direct" as const }]) {
+      assert.equal(questions.standalone({ ...msg, ...change }), undefined);
+    }
+    await stale("wrong session", sessionKey + "-other");
+    const second = await open("102", "b");
+    assert.equal(questions.standalone(msg), undefined);
+    await questions.reply({ ...msg, referenceId: "102" }, "2");
+    assert.deepEqual(calls, [[second, "B"]]);
+    finalizers.get(first)!();
+    const third = await open("103", "c");
+    await stale("too late", sessionKey);
+    const answer = questions.standalone(msg)!;
+    await Promise.all([answer("Pause for now", sessionKey), engine.react({ ...event, messageId: "103" })]);
+    assert.deepEqual(calls, [[second, "B"], [third, "Pause for now"]]);
+    assert.deepEqual(cleaned, ["102", "103"]);
+    const fixed = await open("104", "d", false);
+    assert.equal(questions.standalone(msg), undefined);
+    finalizers.get(fixed)!();
+    await open("105", "e");
+    const cancelled = questions.standalone(msg)!;
+    controller.abort();
+    await cancelled("too late", sessionKey);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(cleaned, ["102", "103"]);
+  });
+
+  await t.test("ordinary ingress keeps commands, other people and unrelated replies out of standalone answers", async t => {
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const posts: string[] = [];
+    const transport = {
+      signal: controller.signal, botId: "99", async typing() {}, async setOwnReaction() {},
+      async send(_: string, text: string) { posts.push(text); return "901"; },
+    } as Transport;
+    const questions = createQuestionReactions(createReactionEngine(transport), () => version, () => true);
+    const questionId = "ask_" + "f".repeat(32);
+    t.mock.method(sdk, "registerChannelDelivery", () => {});
+    const calls: string[] = [];
+    t.mock.method(sdk, "resolveOption", async (params: any) => {
+      calls.push(params.optionValue);
+      return { status: "answered" };
+    });
+    const buttons = options.map(({ label }) => ({ label, action: { type: "question" as const, questionId, optionValue: label } }));
+    await questions.deliver({
+      channelData: { askUser: { questionId } },
+      presentation: { blocks: [{ type: "text", text: "Which?" }, { type: "buttons", buttons: [
+        ...buttons, { label: "Other", action: { type: "question", questionId, intent: "custom-input" } },
+      ] }] },
+    }, { cfg, message: msg, accountId: "lab", senderId: "40", sessionKey, signal: controller.signal,
+      authorize: async () => true }, async () => "801");
+    const received: string[] = [];
+    const ctx = { cfg, account: resolveAccount(cfg, {}, "lab"), channelRuntime: {
+      routing: { resolveAgentRoute: () => ({ sessionKey, agentId: "fixture", matchedBy: "binding.channel" }) },
+      inbound: {
+        buildContext: (input: any) => ({ SessionKey: sessionKey, body: input.message.rawBody }),
+        async dispatch({ ctxPayload }: any) { received.push(ctxPayload.body); },
+      },
+    } };
+    const enqueue = createInboundQueue(ctx, transport, () => {}, () => false, undefined, undefined,
+      { questions, readConfig: () => cfg });
+    const unrelated = [
+      { text: "/followup later" }, { text: "!other" }, { text: "someone else", senderId: "42" },
+      { text: "quoted", referenceId: "700", referencedAuthorId: "99" },
+      { text: "<@42> hello", mentionedIds: ["42"] },
+    ];
+    unrelated.forEach((change, i) => enqueue({ ...msg, ...change, id: String(20 + i) }));
+    enqueue({ ...msg, id: "30", text: "bot", senderIsBot: true });
+    await nextTurn();
+    assert.deepEqual(received, unrelated.map(item => item.text));
+    assert.deepEqual(calls, []);
+    assert.deepEqual(posts, []);
+    enqueue({ ...msg, id: "31", text: "<@99> What now?", mentionedIds: ["99"] });
+    await nextTurn();
+    assert.deepEqual(calls, ["What now?"]);
+  });
+
   const legacy = /^2026\.(11\.|12\.([1-5]$|6-beta\.[12]$))/.test(version);
-  const modes = ["click", "direct", "direct text", "missing permissions", "multi-select", "split", "expired"];
+  const modes = ["standalone", "direct standalone", "click", "direct", "direct text", "missing permissions", "multi-select", "split", "expired"];
   if (!legacy) modes.push("participant click", "participant reply", "participant after voice note");
+  for (const direct of [false, true]) {
+    const cases = ["reload", "reset", "reroute", "denied", "terminal", "uncertain"];
+    if (!direct && !legacy) cases.push("denied tap", "accepted tap");
+    for (const scenario of cases) await t.test(`standalone ingress: ${direct ? "DM" : "channel"} ${scenario}`, async t => {
+      const controller = new AbortController();
+      const done = Promise.withResolvers<void>();
+      const sent = Promise.withResolvers<void>();
+      const tapping = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      t.after(() => { release.resolve(); done.resolve(); controller.abort(); });
+      const transport = {
+        signal: controller.signal, botId: "99", async typing() {}, async setOwnReaction() {},
+        async isHumanReviewer() { return true; }, async send() { return "101"; }, async deleteMessage() {},
+      } as Transport;
+      const engine = createReactionEngine(transport);
+      const questions = createQuestionReactions(engine, () => version, () => true);
+      const questionId = "ask_" + "f".repeat(32);
+      const calls: string[] = [], received: string[] = [], warnings: string[] = [];
+      const message: FluxerMessage = direct ? { ...msg, scope: "direct", guildId: undefined } : msg;
+      let key = direct ? "agent:fixture:fluxer-for-openclaw:lab:direct:40" : sessionKey;
+      let config = cfg, revision = "one";
+      t.mock.method(sdk, "registerChannelDelivery", () => {});
+      t.mock.method(sdk, "resolveOption", async (params: any) => {
+        assert.equal(params.questionId, questionId);
+        calls.push(params.optionValue);
+        if (params.caller?.senderId === "42") {
+          tapping.resolve();
+          await release.promise;
+          return { status: scenario === "denied tap" ? "denied" : "answered" };
+        }
+        if (scenario === "uncertain") throw new Error("receipt unavailable");
+        if (scenario === "terminal") return { status: "already-terminal" };
+        return { status: scenario === "denied" ? "denied" : "answered" };
+      });
+      const ctx = { cfg, account: resolveAccount(cfg, {}, "lab"), channelRuntime: {
+        routing: { resolveAgentRoute: () => ({ sessionKey: key,
+          agentId: config.channels[channel].accounts.lab.agentId, matchedBy: "binding.channel" }) },
+        inbound: {
+          ingress: { resolveStable: async () => ({ ingress: { admission: "dispatch" } }) },
+          buildContext: (input: any) => ({ SessionKey: key, body: input.message.rawBody }),
+          async dispatch({ delivery, replyOptions, ctxPayload }: any) {
+            await replyOptions.turnAdoptionLifecycle.onAdopted();
+            if (ctxPayload.body !== msg.text) { received.push(ctxPayload.body); return; }
+            await delivery.deliver({
+              channelData: { askUser: { questionId } },
+              presentation: { blocks: [{ type: "text", text: "Which?" }, { type: "buttons", buttons: [
+                ...options.map(({ label }) => ({ label, action: { type: "question", questionId, optionValue: label } })),
+                { label: "Other", action: { type: "question", questionId, intent: "custom-input" } },
+              ] }] },
+            }, { kind: "tool" });
+            sent.resolve();
+            await done.promise;
+          },
+        },
+      } };
+      const enqueue = createInboundQueue(ctx, transport, (_, event) => { warnings.push(event); }, () => false,
+        undefined, undefined, { questions, readConfig: () => config,
+          readSession: async () => ({ sessionId: "one", lifecycleRevision: revision }) });
+      enqueue(message);
+      await sent.promise;
+      assert.ok(questions.standalone(message));
+      if (scenario === "reload") config = { ...cfg };
+      if (scenario === "reset") revision = "two";
+      if (scenario === "reroute") {
+        config = structuredClone(cfg);
+        config.channels[channel].accounts.lab.agentId = "other";
+        key = key.replace("agent:fixture:", "agent:other:");
+      }
+      const tap = scenario.endsWith(" tap") ? engine.react({ ...event, userId: "42" }) : undefined;
+      if (tap) await tapping.promise;
+      const answer = { ...message, id: "11", text: "What now?" };
+      enqueue(answer);
+      enqueue(answer);
+      await nextTurn();
+      if (tap) {
+        assert.deepEqual(calls, ["Green"]);
+        assert.deepEqual(received, []);
+        release.resolve();
+        await tap;
+        await nextTurn();
+        assert.deepEqual(calls, scenario === "denied tap" ? ["Green", answer.text] : ["Green"]);
+        assert.deepEqual(received, []);
+      } else if (scenario === "terminal" || scenario === "uncertain") {
+        assert.deepEqual(calls, [answer.text]);
+        assert.deepEqual(received, []);
+        assert.equal(warnings.includes("question_answer_failed"), scenario === "uncertain");
+      } else {
+        enqueue({ ...message, id: "12", text: "Next request" });
+        await nextTurn();
+        assert.deepEqual(received, [answer.text, "Next request"]);
+        assert.deepEqual(calls, scenario === "denied" ? received : []);
+      }
+      done.resolve();
+      await nextTurn();
+    });
+  }
   for (const mode of modes) await t.test(mode, async t => {
+    const free = mode === "standalone" ? "What would that change?" : mode === "direct standalone" ? "Wait, let’s discuss the budget first." : undefined;
+    let dispatches = 0;
     const participant = mode.startsWith("participant");
     const direct = mode.startsWith("direct");
     const split = mode === "split";
@@ -224,6 +430,10 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
         ingress: { resolveStable: async () => ({ ingress: { admission: admitted ? "dispatch" : "denied" } }) },
         buildContext: () => ({ SessionKey: sessionKey }),
         async dispatch({ delivery }: any) {
+          if (++dispatches > 1) {
+            finished.reject(new Error("a question answer started another turn"));
+            return;
+          }
           await delivery.deliver({ text: "1. Red\n2. Green\n3. Blue" }, { kind: "block" });
           const tool = createAskUserTool({
             sessionKey,
@@ -281,7 +491,15 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
       assert.equal(questions.reply(other, "2"), undefined);
       await engine.react({ ...click, userId: "42" });
     }
+    if (free) {
+      assert.match(posts.at(-1)!, /below or type your answer here/);
+      assert.doesNotMatch(posts.at(-1)!, /Other: reply|Reply with the number/);
+    }
     entry.lifecycleRevision = "new";
+    if (free) {
+      await questions.standalone(message)!("stale", sessionKey);
+      assert.deepEqual(calls, []);
+    }
     await engine.react({ ...click, userId: "42" });
     await engine.react(click);
     entry.lifecycleRevision = "rev";
@@ -301,7 +519,9 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
       assert.deepEqual(removed, []);
       return;
     }
-    if (participant) {
+    if (free) {
+      enqueue({ ...message, id: "11", text: free });
+    } else if (participant) {
       await engine.react({ ...click, userId: "42", emoji: "1️⃣" });
       assert.equal(calls.length, 1);
       assert.equal(calls[0].version, 2);
@@ -315,13 +535,20 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
       enqueue({ ...message, id: "11", referenceId: "101", referencedAuthorId: "99", text: multi ? "1, 3" : direct ? "Green" : "2" });
     }
     assert.deepEqual(await finished.promise, { status: "answered", answers: { answers: {
-      color: multi ? ["Red", "Blue"] : ["Green"],
+      color: multi ? ["Red", "Blue"] : [free ?? "Green"],
     } } });
     await engine.react(click);
     finalize!();
     await nextTurn();
     assert.deepEqual(removed, split ? ["20:101", "20:102"] : ["20:101"]);
     assert.deepEqual(warnings, split ? ["question_cleanup_failed"] : []);
+    if (free) {
+      assert.equal(calls[0].optionValue, free);
+      assert.equal(calls[0].questionId, request.id);
+      enqueue({ ...message, id: "11", text: free });
+      await nextTurn();
+      assert.equal(dispatches, 1);
+    }
     const textAnswer = multi || mode === "direct text";
     assert.equal(calls.length, textAnswer ? 0 : participant ? 2 : 1);
     if (!textAnswer) {
