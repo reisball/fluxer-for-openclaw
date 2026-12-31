@@ -1155,14 +1155,15 @@ export default defineChannelPluginEntry({
       const target = normalizeTarget(ctx.conversationId);
       if (!target) return;
       const run = accountRuns.get(ctx.accountId);
-      if (event.kind === "tool" && event.payload.channelData?.askUser && isId(target) &&
-          !("messageId" in ctx && ctx.messageId)) {
+      if (event.kind !== "final") {
+        if ("messageId" in ctx && ctx.messageId) return; // Local dispatcher owns delivery.
         const senderId = "senderId" in ctx ? ctx.senderId : undefined;
         if (senderId !== undefined && typeof senderId !== "string") return;
-        const payload = await run?.questions?.prepareRoute(event.payload, target, event.sessionKey, senderId);
-        if (payload) return { payload };
+        const payload = run?.dmReplies?.prepareRunReply(target, event.sessionKey, event.runId, senderId, event.payload)
+          ?? (event.kind === "tool" && event.payload.channelData?.askUser && isId(target)
+            ? await run?.questions?.prepareRoute(event.payload, target, event.sessionKey, senderId) : undefined);
+        return payload ? { payload } : undefined;
       }
-      if (event.kind !== "final") return;
       const payload = await run?.dmReplies?.prepareFinal(
         getRuntimeConfigSnapshot() ?? api.config, target, event.sessionKey, event.payload);
       if (payload) return { payload };

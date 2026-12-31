@@ -615,6 +615,29 @@ test("native Fluxer text approvals", {
     }
   });
 
+  await t.test("Core routes non-final DM replies only for the exact live run", async () => {
+    const { createDmReplyAuthority } = await import("../src/dm-reply-authority.ts");
+    const replies = createDmReplyAuthority(account, new AbortController().signal, resolveStableChannelMessageIngress,
+      { remember() {}, participant: () => "33" }, () => assert.fail());
+    const turn = { target: "77", senderId: "33", requesterId: "33", senderIsBot: false,
+      agentId: "fixture", anchor: "101", sessionKey, runId: "running" };
+    const end = replies.beginTurn(turn)!;
+    const prepare = () => replies.prepareRunReply("77", sessionKey, turn.runId, "33", { text: "Progress" });
+    const payload = prepare();
+    assert.ok(payload);
+    const send = (key?: string) => replies.resolveSend(cfg, "77", undefined, payload, false, key)!;
+    assert.throws(() => send());
+    assert.throws(() => send("other"));
+    assert.throws(() => replies.resolveSend(cfg, "77", undefined, { text: "Unrelated" }, false, sessionKey));
+    const guard = send(sessionKey);
+    await guard.checkPolicy();
+    guard.assertCurrent();
+    end();
+    assert.throws(guard.assertCurrent);
+    assert.throws(() => send(sessionKey));
+    assert.equal(prepare(), undefined);
+  });
+
   await t.test("only the current DM turn can receive its own forwarded exec prompt", async () => {
     const { createDmReplyAuthority } = await import("../src/dm-reply-authority.ts");
     const { fluxerApprovals } = await import("../src/approvals.ts");
