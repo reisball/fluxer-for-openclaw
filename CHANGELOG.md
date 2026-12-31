@@ -2,17 +2,21 @@
 
 ## 0.6.0 — 2026-12-30
 
-### Added
+### Highlight: Realtime Voice (experimental)
 
-- **[Realtime voice](docs/media.md#realtime-voice-experimental):** Choose `agent-proxy` or `bidi` for live calls using OpenClaw Talk. Check your microphone and mode with `@Bot /voice status`. Voice notes are unchanged ([#439](https://github.com/reisball/fluxer-for-openclaw/issues/439)).
+[Realtime Voice](docs/media.md#realtime-voice-experimental) streams microphone audio to an OpenClaw Talk provider instead of waiting for a complete speech clip. Choose `agent-proxy` for agent-led replies or `bidi` for direct conversation with the provider. With GPT-Live, the provider decides when to consult the agent in either mode. Check the active mode and microphone with `@Bot /voice status` ([#439](https://github.com/reisball/fluxer-for-openclaw/issues/439)).
+
+**This is an optional addition, not a replacement.** The default `stt-tts` mode still transcribes each clip, sends the text to your agent and can speak the reply. Existing calls do not switch modes when you upgrade. Voice notes are unchanged.
+
+#### More voice room features
+
+These improvements also work without Realtime Voice:
+
 - **[Multiple speakers](docs/media.md#multiple-speakers-experimental):** Enable `microphone.multiSpeaker` and list the people allowed to talk. Each speaker controls their own input with `@Bot /listen` and `@Bot /unlisten`. Realtime sessions are separate per speaker; spoken replies share the room ([#442](https://github.com/reisball/fluxer-for-openclaw/issues/442)).
-- **[Meeting transcripts](docs/media.md#experimental-meeting-transcripts):** Use OpenClaw’s `fluxer-voice` source to capture a meeting with speaker names and timestamps, without sending spoken instructions to the agent. Start manually or on room occupancy. Live text in the room chat is optional and visible to everyone who can read it. Configure start, stop, warning and arrival notices independently ([#443](https://github.com/reisball/fluxer-for-openclaw/issues/443)).
 - **[Hands-free conversations](docs/media.md#hands-free-voice-room):** The bot can join an occupied voice room and leave when it empties. Configure `autoJoin` and the separate `microphone.autoListenFrom` consent list to talk without commands or a meeting transcript. Joining alone does not grant microphone access ([#448](https://github.com/reisball/fluxer-for-openclaw/issues/448)).
-
-### Changed
-
-- **[Call duration](docs/media.md#share-a-new-browser-tab-in-a-voice-channel):** The plugin no longer disconnects calls after 30 minutes by default. An optional limit runs from the original join, not from the start of sharing or meeting capture ([#446](https://github.com/reisball/fluxer-for-openclaw/issues/446)).
+- **[Meeting transcripts](docs/media.md#experimental-meeting-transcripts):** Use OpenClaw’s `fluxer-voice` source to capture a meeting with speaker names and timestamps, without sending spoken instructions to the agent. Start manually or on room occupancy. Live text in the room chat is optional and visible to everyone who can read it. Configure start, stop, warning and arrival notices independently ([#443](https://github.com/reisball/fluxer-for-openclaw/issues/443)).
 - **[Screen sharing](docs/media.md#share-a-new-browser-tab-in-a-voice-channel):** Capture defaults to 1080p and JPEG quality 90. Adjust resolution, quality and zoom per account. When given a public URL, the agent can open it before streaming starts. Cancelling the initial page load no longer ends an existing voice conversation.
+- **[Call duration](docs/media.md#share-a-new-browser-tab-in-a-voice-channel):** The plugin no longer disconnects calls after 30 minutes by default. An optional limit runs from the original join, not from the start of sharing or meeting capture ([#446](https://github.com/reisball/fluxer-for-openclaw/issues/446)).
 
 ### Upgrading
 
