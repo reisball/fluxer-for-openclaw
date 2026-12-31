@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunMediaUnderstandingFileParams, RunMediaUnderstandingFileResult } from "openclaw/plugin-sdk/media-understanding-runtime";
 import { tagFailure, type FailureReason } from "./failure.ts";
+import type { InboundStage } from "./inbound-diagnostics.ts";
 import { channel } from "./identity.ts";
 import { inboundTransferDeadline } from "./attachment-limits.ts";
 import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
@@ -203,14 +204,15 @@ type TranscribeParams = RunMediaUnderstandingFileParams & { capability: "audio" 
 export type AudioBudgetReader = (params: { cfg: TranscribeParams["cfg"] }) =>
   Promise<{ enabled: false } | { enabled: true; maxBytes: number }>;
 
-export function voiceNoteNotice(reason: FailureReason, download: boolean) {
+export function voiceNoteNotice(reason: FailureReason, stage: InboundStage) {
   switch (reason) {
     case "oversize": return "Voice message too large for transcription. Please split it or send text.";
     case "invalid_attachment": return "Invalid voice attachment. Please record a new voice message.";
     case "disabled": return "Voice transcription is disabled. Please send text.";
     case "scope_denied": return "Voice transcription is not allowed here. Please send text.";
-    case "timeout": return download ? "Voice download timed out. Please resend the message."
-      : "Transcription timed out. Please retry or send text.";
+    case "timeout":
+      if (stage === "voice_download") return "Voice download timed out. Please resend the message.";
+      if (stage === "voice_transcription") return "Transcription timed out. Please retry or send text.";
   }
 }
 

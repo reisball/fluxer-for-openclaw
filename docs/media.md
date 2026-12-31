@@ -120,8 +120,8 @@ byte count during transfer and passes the full text returned by OpenClaw
 to the agent. Splitting a visible transcript into chat posts does not shorten it.
 
 Downloads have separate transfer deadlines. Each bot account transcribes
-one recording at a time. If a provider ignores its timeout, use `/stop` to
-stop waiting. Late results are discarded. Until that provider finishes,
+one recording at a time. If a provider ignores its timeout, use `/stop` in
+the original chat to stop waiting. Late results are discarded. Until it finishes,
 the bot asks the next sender to retry later or send text.
 
 **Get a voice note from your agent.** Ask your agent to send a voice note.

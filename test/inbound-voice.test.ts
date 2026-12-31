@@ -593,6 +593,26 @@ test("channel settings can suppress the global echo or override a community opt-
   }
 });
 
+for (const failureAt of [1, 2]) {
+  test("a DM admission timeout does not blame transcription, recheck " + failureAt, async () => {
+    const p = pipeline();
+    Object.assign(p.account, { dmPolicy: "allowlist", allowFrom: [voice.senderId] });
+    p.route.sessionKey = "agent:voice-agent:fluxer-for-openclaw:fixture:direct:33";
+    let rechecks = 0;
+    Object.assign(p.ctx.channelRuntime.inbound, { ingress: { resolveStable: async () => {
+      if (p.calls.includes("download") && ++rechecks === failureAt) throw new DOMException("private", "TimeoutError");
+      return { ingress: { admission: "dispatch" } };
+    } } });
+    const failures: unknown[] = [];
+    await dispatchInbound(p.ctx, p.transport, { ...voice, scope: "direct", guildId: undefined },
+      (_level, _event, fields) => failures.push(fields), undefined, async () => assert.fail("not admitted"));
+    assert.equal(p.sent.length, 1);
+    assert.doesNotMatch(String(p.sent[0][1]), /transcription timed out/i);
+    assert.deepEqual(failures, [{ inputKind: "voice", stage: "admission", reason: "timeout" }]);
+    assert.deepEqual(p.dispatched, []);
+  });
+}
+
 for (const dmOverride of [undefined, false]) {
   test("admitted DM voice keeps the bound session and respects DM override: " + dmOverride, async () => {
     const p = pipeline({ echoTranscript: true });

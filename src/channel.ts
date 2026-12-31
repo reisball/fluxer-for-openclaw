@@ -1452,7 +1452,9 @@ async function dispatchInboundTurn(
           const cached = prepared ? await untilAborted(abortSignal, () => prepared) : null;
           transcript = cached === null
             ? await withTranscription(abortSignal, async () => {
+              diagnostic.stage = "admission";
               if (!await admissionCurrent()) return;
+              diagnostic.stage = "voice_transcription";
               return transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber, true, assertCommandCurrent,
                 decision => { if (!live && decision.outcome === "scope-deny") reason = "scope_denied"; }, live ? "clip" : "note");
             })
@@ -1478,7 +1480,7 @@ async function dispatchInboundTurn(
       try {
         const notice = failure === "voice_transcription_busy"
           ? "Transcription is still busy. Please resend this voice message later or send text."
-          : (!live ? voiceNoteNotice(reason, voiceFailure.stage === "voice_download") : undefined)
+          : (!live ? voiceNoteNotice(reason, voiceFailure.stage) : undefined)
             ?? "I couldn’t transcribe this voice message. Please try again or send text.";
         await transport.send(message.channelId, notice, anchor, { signal: abortSignal });
       } catch (error) {
