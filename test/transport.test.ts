@@ -72,6 +72,7 @@ const message = {
 };
 
 function setup(t: TestContext, overrides: {
+  resolveAudioInputBudget?: import("../src/inbound-voice.ts").AudioBudgetReader;
   origin?: string;
   api?: string;
   gateway?: string;
@@ -157,6 +158,7 @@ function setup(t: TestContext, overrides: {
   t.after(() => controller.abort());
   const storedBytes: Buffer[] = [];
   const promise = createTransport({
+    resolveAudioInputBudget: overrides.resolveAudioInputBudget ?? (async () => ({ enabled: true, maxBytes: 20 * 1024 * 1024 })),
     saveMediaStream: overrides.saveMediaStream ?? (async (stream, contentType) => {
       const chunks: Buffer[] = [];
       for await (const chunk of stream) chunks.push(Buffer.from(chunk as Uint8Array));
@@ -1034,6 +1036,49 @@ test("admitted turns get one safe attachment failure notice while usable input s
   assert.deepEqual(contexts[0].media.map((item: any) => item.fileName), ["60.txt"]);
 });
 
+test("native voice resolves the current SDK budget before fetching and allows an eligible fallback", async t => {
+  const wav = nativeWav();
+  const cfg = { tools: { media: { audio: { maxBytes: 1 }, models: [
+    { provider: "first", capabilities: ["audio"] },
+    { provider: "fallback", capabilities: ["audio"], maxBytes: wav.length },
+  ] } } };
+  const lookup = t.mock.fn(async ({ cfg: current }: { cfg: typeof cfg }) => {
+    assert.equal(current, cfg);
+    return { enabled: true as const, maxBytes: wav.length };
+  });
+  const { calls, messages, promise } = setup(t, {
+    resolveAudioInputBudget: lookup,
+    media: () => new Response(new Uint8Array(wav), { headers: { "content-type": "audio/wav" } }),
+  });
+  await nextTurn();
+  const [socket] = Socket.sockets;
+  socket.ready();
+  const transport = await promise;
+  const audio = { id: "55", filename: "voice.wav", content_type: "audio/wav", size: wav.length,
+    url: origin + "/media/attachments/20/55/voice.wav" };
+  socket.dispatch("MESSAGE_CREATE", { ...message, content: "", flags: 8192, attachments: [audio] });
+  const get = () => transport.downloadVoice(messages[0], transport.signal, cfg);
+  assert.equal(lookup.mock.callCount(), 0);
+  const before = calls.length;
+  assert.deepEqual(await get(), { format: "wav", bytes: wav });
+  lookup.mock.mockImplementation(async () => ({ enabled: true, maxBytes: wav.length - 1 }));
+  await assert.rejects(get());
+  lookup.mock.mockImplementation(async () => ({ enabled: false }));
+  await assert.rejects(get());
+  lookup.mock.mockImplementation(async () => { throw new Error("no budget"); });
+  await assert.rejects(get());
+  const pending = Promise.withResolvers<{ enabled: true; maxBytes: number }>();
+  lookup.mock.mockImplementation(() => pending.promise);
+  const stop = new AbortController();
+  const stopped = transport.downloadVoice(messages[0], stop.signal, cfg);
+  stop.abort();
+  await assert.rejects(stopped, { name: "AbortError" });
+  pending.resolve({ enabled: true, maxBytes: wav.length });
+  await nextTurn();
+  assert.equal(lookup.mock.callCount(), 5);
+  assert.equal(calls.length, before + 1);
+});
+
 test("voice gateway detection needs the native flag and empty text; approved downloads isolate auth", async (t) => {
   const wav = nativeWav();
   const clientBase = origin + "/client/api";
@@ -1063,11 +1108,11 @@ test("voice gateway detection needs the native flag and empty text; approved dow
     ["53", true, true, true], ["54", true, false, true], ["55", true, true, true],
   ]);
   assert.equal(calls.length, 2); // Normalization and policy checks never touch media.
-  assert.equal(await transport.downloadVoice(messages[0]), undefined);
-  assert.deepEqual(await transport.downloadVoice(messages[3]), { format: "wav", bytes: wav });
-  assert.equal(await transport.downloadVoice(messages[4]), undefined);
-  assert.deepEqual(await transport.downloadVoice(messages[5]), { format: "wav", bytes: wav });
-  assert.equal(await transport.downloadVoice({ ...messages[5], id: "70" }), undefined);
+  assert.equal(await transport.downloadVoice(messages[0], transport.signal, {}), undefined);
+  assert.deepEqual(await transport.downloadVoice(messages[3], transport.signal, {}), { format: "wav", bytes: wav });
+  assert.equal(await transport.downloadVoice(messages[4], transport.signal, {}), undefined);
+  assert.deepEqual(await transport.downloadVoice(messages[5], transport.signal, {}), { format: "wav", bytes: wav });
+  assert.equal(await transport.downloadVoice({ ...messages[5], id: "70" }, transport.signal, {}), undefined);
   assert.deepEqual(calls.slice(2).map(({ url, init }) => [
     url, new Headers(init.headers).get("authorization"), init.redirect, init.credentials,
   ]), [
@@ -1124,8 +1169,8 @@ test("only the official instance may use its pinned separate media host", async 
     url: audio.url.replace("fluxerusercontent.com", "alternate.invalid") }] });
   assert.ok(messages[0].voiceMessage?.attachment);
   assert.equal(messages[1].voiceMessage?.attachment, undefined);
-  assert.ok(await transport.downloadVoice(messages[0]));
-  assert.equal(await transport.downloadVoice(messages[1]), undefined);
+  assert.ok(await transport.downloadVoice(messages[0], transport.signal, {}));
+  assert.equal(await transport.downloadVoice(messages[1], transport.signal, {}), undefined);
   assert.equal(calls.length, 3);
   assert.equal(calls[2].url, audio.url);
   assert.equal(new Headers(calls[2].init.headers).get("authorization"), null);

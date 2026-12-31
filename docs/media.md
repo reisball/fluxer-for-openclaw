@@ -110,14 +110,19 @@ OpenClaw for transcription. Your agent receives the text as your message. Postin
 in chat is optional. If you attach an audio file instead, the ordinary
 file rules apply.
 
-**Transcription setup and limits.** Configure audio transcription in OpenClaw.
-Native WAV/M4A recordings must declare a size from 1 byte to 10 MiB and
-download completely at that exact size before transcription. The plugin keeps
-up to 16,000 transcript characters and allows one transcription at a time
-per bot account. A note from another chat waits for that transcription, not for
-the agent’s reply. If the provider is still busy after `/stop` or the 60-second
-timeout, the bot asks the next sender to resend later or use text. It neither
-queues that recording nor passes a late transcript to the agent.
+**Transcription settings.** Incoming WAV and M4A voice notes use
+[OpenClaw audio settings](https://docs.openclaw.ai/nodes/audio)
+(`tools.media.audio` and overrides in `tools.media.models`). OpenClaw defaults to
+20 MiB, 60 seconds per attempt and no transcript character cap. The timeout
+is for processing, not recording length. The plugin checks the size against
+the largest eligible audio budget before downloading, verifies the exact
+byte count during transfer and passes the full text returned by OpenClaw
+to the agent. Splitting a visible transcript into chat posts does not shorten it.
+
+Downloads have separate transfer deadlines. Each bot account transcribes
+one recording at a time. If a provider ignores its timeout, use `/stop` to
+stop waiting. Late results are discarded. Until that provider finishes,
+the bot asks the next sender to retry later or send text.
 
 **Get a voice note from your agent.** Ask your agent to send a voice note.
 Transcribing your message does not by itself enable spoken replies. For an

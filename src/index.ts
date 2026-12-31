@@ -78,6 +78,7 @@ function parseMessageMutation({ action, params, toolContext }: ChannelMessageAct
 
 type CommunityTurn = Parameters<NonNullable<FluxerCommandIngress["onAdmittedCommunityDispatch"]>>[0];
 let runtimeVersion = "";
+let resolveAudioInputBudget: import("./inbound-voice.ts").AudioBudgetReader;
 let voiceAgent: ((input: any, env: any) => Promise<any>) | undefined;
 let progressEvents: ProgressEvents | undefined;
 let ingressState: (() => IngressState) | undefined;
@@ -556,6 +557,7 @@ export const plugin = {
           origin: ctx.account.origin, token: ctx.account.token, signal: ctx.abortSignal,
           linkPreview: ctx.account.linkPreview,
           inboundAttachmentLimits: ctx.account.inboundAttachmentLimits,
+          resolveAudioInputBudget,
           includeReplyContext: true, saveMediaStream,
           onVoiceState: state.roster?.dispatch,
           onReady: () => {
@@ -1131,6 +1133,7 @@ export default defineChannelPluginEntry({
   id: channel, name: displayName, description: "Use Fluxer as a native OpenClaw channel. Route community channels to different agents across multiple Fluxer instances.", plugin,
   setRuntime(runtime) {
     runtimeVersion = runtime?.version ?? "";
+    resolveAudioInputBudget = params => runtime.mediaUnderstanding.resolveAudioInputBudget(params);
     voiceAgent = (input, env) => runtime.agent.runCommandFromIngress(input, env);
     progressEvents = runtime?.events;
     ingressState = () => runtime.state;
