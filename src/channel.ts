@@ -907,7 +907,10 @@ export function createInboundQueue(
   // Only an active turn from this bot and native conversation is a stop target.
   // Explicit DM scopes or identity links can still share a session key.
   type ActiveTurn = { message: FluxerMessage; route: CommandRoute; stop: () => boolean };
-  const active = new Map<string, ActiveTurn>();
+  // These are stop handles, not scheduled work. An earlier run can finish
+  // while the next input is still downloading media for this conversation.
+  const active = new Map<string, ActiveTurn[]>();
+  const currentTurn = (message: FluxerMessage) => active.get(conversationKey(message))?.[0];
   const tails = new Map<string, Promise<void>>();
   transport.signal.addEventListener("abort", () => {
     tails.clear();
@@ -942,12 +945,24 @@ export function createInboundQueue(
       (route, stop) => {
         const current = { message, route, stop };
         const key = conversationKey(message);
-        // An input being offered to a busy run is not a replacement run.
-        if (!active.has(key)) active.set(key, current);
+        const register = (first: boolean) => {
+          const turns = active.get(key) ?? [];
+          if (first) turns.unshift(current);
+          else turns.push(current);
+          active.set(key, turns);
+        };
+        const release = () => {
+          const turns = active.get(key);
+          if (!turns) return;
+          const index = turns.indexOf(current);
+          if (index >= 0) turns.splice(index, 1);
+          if (!turns.length) active.delete(key);
+        };
+        register(false);
         return {
-          claim() { active.set(key, current); },
-          owns: () => active.get(key) === current,
-          release() { if (active.get(key) === current) active.delete(key); },
+          claim() { release(); register(true); },
+          owns: () => currentTurn(message) === current,
+          release,
         };
       }, isStop, ctx.cfg, diagnostic, reserved, binding === undefined ? undefined : async (body, route) =>
         bindingDigest(route) === binding && await ordinary(message, current.cfg, body, route));
@@ -1106,7 +1121,7 @@ export function createInboundQueue(
     if (message.scope === "direct" && !inboundSnapshotContext(ctx, sender.cfg, true)) return;
     // Never acquire a new target after admission. The original turn may have
     // finished (or never existed), even if work is running in this chat now.
-    const matches = target && active.get(conversationKey(message)) === target &&
+    const matches = target && currentTurn(message) === target &&
       target.message.channelId === message.channelId && target.message.scope === message.scope &&
       sameRoute(target.route, route);
     const feedback = !matches ? "No matching active Fluxer request to stop here. Background work may still be running." :
@@ -1197,14 +1212,14 @@ export function createInboundQueue(
     // authorization. Never send an unaddressed candidate to ordinary dispatch.
     if (isBareCommunityStop(message)) {
       if (triggerCandidate(message, inbound.account, transport.botId, "pending", undefined, "stop")) {
-        stop({ id: message.id, message, target: active.get(conversationKey(message)) });
+        stop({ id: message.id, message, target: currentTurn(message) });
       }
       return;
     }
     if (message.publicThread) {
       // Thread inspection can outlast the turn that was active on receipt.
       if (triggerCandidate(message, inbound.account, transport.botId, "pending")) {
-        admitPrivate({ id: message.id, message, target: active.get(conversationKey(message)) });
+        admitPrivate({ id: message.id, message, target: currentTurn(message) });
       }
       return;
     }
@@ -1214,7 +1229,7 @@ export function createInboundQueue(
       const current = inbound.cfg;
       const route = community ? resolveBaseInboundRoute(inbound, resolveInboundPeer(message), message) : undefined;
       if (isStop(trigger.body, current, route, community)) {
-        stop({ id: message.id, message, target: active.get(conversationKey(message)) });
+        stop({ id: message.id, message, target: currentTurn(message) });
         return;
       }
     }
@@ -1316,7 +1331,7 @@ async function dispatchPreparedInbound(
     }
   }
   const turnStop = registerStop ? new AbortController() : undefined;
-  const target = registerStop?.(route, () => {
+  let preparing = registerStop?.(route, () => {
     if (!turnStop || turnStop.signal.aborted || abortSignal.aborted) return false;
     turnStop.abort();
     return true;
@@ -1332,20 +1347,23 @@ async function dispatchPreparedInbound(
       message.thread ? threadDelivery(turnTransport, message) : turnTransport, message, log, route, trigger, transcriber, toolPresentation, {
       sender, command, suppress: !mayInterpretCommand, isStop,
     }, undefined, commands, direct?.channelIngress, {
-      turnStop, target, diagnostic, reserved, baseAccount: account,
+      turnStop, diagnostic, reserved, baseAccount: account,
+      takeStopTarget() {
+        const target = preparing;
+        preparing = undefined;
+        return target;
+      },
       // DM reply authority begins only at handoff, never while preparing media.
       onDispatch() {
         const admit = direct ? commands?.onAdmittedDmDispatch : commands?.onAdmittedCommunityDispatch;
-        const endAdmission = admit?.({
+        return admit?.({
           target: message.channelId, anchor: message.id, senderId: message.senderId, senderIsBot: message.senderIsBot,
           requesterId: sender.id, agentId: route.agentId, sessionKey: route.sessionKey,
         });
-        // Do not acknowledge stops after SDK completion during card cleanup.
-        return () => { target?.release(); endAdmission?.(); };
       },
     });
   } finally {
-    target?.release();
+    preparing?.release();
   }
 }
 
@@ -1404,7 +1422,7 @@ async function dispatchInboundTurn(
   }; suppress?: boolean; isStop?: StopDetector },
   expected?: FluxerCommandSession, deps?: FluxerCommandIngress,
   channelIngress?: Awaited<ReturnType<typeof resolveStableChannelMessageIngress>>,
-  lifecycle?: { baseAccount: Account; diagnostic: InboundDiagnostic; reserved?: TurnReservation; target?: StopTarget; turnStop?: AbortController; onDispatch?: () => () => void },
+  lifecycle?: { baseAccount: Account; diagnostic: InboundDiagnostic; reserved?: TurnReservation; takeStopTarget?: () => StopTarget | undefined; turnStop?: AbortController; onDispatch?: () => (() => void) | undefined },
 ) {
   const { account, channelRuntime: runtime, cfg } = ctx;
   const diagnostic = lifecycle?.diagnostic ?? new InboundDiagnostic().begin(message, "preparation");
@@ -1820,7 +1838,14 @@ async function dispatchInboundTurn(
     }
     let unwatch: (() => void) | undefined;
     let endDispatch: (() => void) | undefined;
-    let target = lifecycle?.target;
+    const target = lifecycle?.takeStopTarget?.();
+    const source: { phase: "dispatch" | "queued" | "draining" | "closed" } = { phase: "dispatch" };
+    const endScope = () => {
+      target?.release();
+      endDispatch?.();
+      endDispatch = undefined;
+      abortSignal.removeEventListener("abort", endScope);
+    };
     try {
       abortSignal.addEventListener("abort", stopTyping, { once: true });
       if (trace) trace("info", "dispatch_started");
@@ -1828,7 +1853,7 @@ async function dispatchInboundTurn(
       if (abortSignal.aborted) return;
       const beginDispatch = () => {
         endDispatch ??= lifecycle?.onDispatch?.();
-        if (card && !expected && !live && !message.senderIsBot && !isApprovalDecision(message, cfg, trigger.body)) {
+        if (source.phase === "dispatch" && card && !expected && !live && !message.senderIsBot && !isApprovalDecision(message, cfg, trigger.body)) {
           unwatch ??= deps?.watchApprovals?.(message.channelId, route.sessionKey, card.approval);
         }
       };
@@ -2103,11 +2128,24 @@ async function dispatchInboundTurn(
           ...observations?.options,
           ...card?.options, ...reactions?.options, abortSignal,
           ...(lifecycle?.reserved && outbound.bindIngressLifecycleToReplyOptions({ ...lifecycle.reserved.admission, abortSignal })),
-          ...(target && !target.owns() && {
+          ...(target && {
+            // The presentation hooks can belong to the runner that drains
+            // the queue. Correlations travel with the actual source, including
+            // retries and collected messages. Only a run start claims rights.
+            queuedDeliveryCorrelations: [...(observations?.options.queuedDeliveryCorrelations ?? []), {
+              begin() {
+                source.phase = "draining";
+                return () => {
+                  source.phase = "closed";
+                  endScope();
+                };
+              },
+            }],
             onPreparedAgentRunStart(start: Parameters<NonNullable<GetReplyOptions["onPreparedAgentRunStart"]>>[0]) {
-              if (target && !abortSignal.aborted) {
-                target.claim();
+              if (source.phase !== "closed" && !abortSignal.aborted) {
+                if (!target.owns()) target.claim();
                 beginDispatch();
+                if (source.phase !== "dispatch") abortSignal.addEventListener("abort", endScope, { once: true });
               }
               return (reactions?.options ?? card?.options)?.onPreparedAgentRunStart?.(start);
             },
@@ -2190,6 +2228,7 @@ async function dispatchInboundTurn(
       // The observer qualifies the content; the SDK's completed dispatch result
       // also rejects a later failed, partial, or transport-pending final.
       const result = turn?.dispatchResult;
+      if (result?.deferredToActiveRun === "followup" && source.phase === "dispatch") source.phase = "queued";
       const receipt = result?.settledReceipt;
       allowWait = !!result && !result.sendPolicyDenied && !result.deferredToActiveRun &&
         !result.noVisibleReplyFallbackDelivered && !finalStarted && !hasConfirmedPost && !deliveryError &&
@@ -2243,11 +2282,12 @@ async function dispatchInboundTurn(
         throw error;
       }
     } finally {
-      target = undefined; // A retained follow-up callback must not reclaim a settled dispatch.
+      // Idle queue entries hold neither an abort target nor tool authority.
+      if (source.phase === "dispatch") source.phase = "closed";
+      if (source.phase !== "draining") endScope();
       deps?.questions?.close(message);
       reactions?.finish(abortSignal.aborted ? "aborted" : reactionResult);
       unwatch?.();
-      endDispatch?.();
       abortSignal.removeEventListener("abort", stopTyping);
       stopTyping();
       const previousStage = diagnostic.stage;

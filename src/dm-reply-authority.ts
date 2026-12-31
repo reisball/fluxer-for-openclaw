@@ -211,10 +211,20 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     return { payload, settle };
   }
 
+  // Core can route a follow-up final while its own run or a side question
+  // is active. Only an exact final from the same human and route may overlap.
+  function conflictsWithFinal(proof: Pick<Proof, "target" | "senderId" | "agentId" | "sessionKey">) {
+    for (const turn of active.values()) {
+      if (turn.target === proof.target && (turn.senderIsBot || turn.senderId !== proof.senderId ||
+          turn.agentId !== proof.agentId || turn.sessionKey !== proof.sessionKey)) return true;
+    }
+    return false;
+  }
+
   // A routed final carries its producing session and can also bind queued reply links.
   async function prepareFinal(cfg: Config, target: string, sessionKey: string, payload: ReplyPayload) {
     const senderId = established.participant(target);
-    if (!resolveIngress || signal.aborted || !senderId || activeFor(target) || payload.replyToId) return;
+    if (!resolveIngress || signal.aborted || !senderId || payload.replyToId) return;
     let queuedAnchor: string | undefined;
     let linkAll = false;
     if (payload.channelData && Object.hasOwn(payload.channelData, proofKey)) {
@@ -232,7 +242,9 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     if (!route || route.sessionKey !== sessionKey) return;
     // Shared or identity-linked keys do not uniquely identify this account and person.
     if (!isExactFinalSession(cfg, senderId, route.agentId, sessionKey)) return;
-    return attachProof(payload, { final: true, target, senderId, agentId: route.agentId, sessionKey, queuedAnchor, linkAll });
+    const binding = { target, senderId, agentId: route.agentId, sessionKey };
+    if (conflictsWithFinal(binding)) return;
+    return attachProof(payload, { final: true, ...binding, queuedAnchor, linkAll });
   }
 
   function isExactFinalSession(cfg: Config, senderId: string, agentId: string, sessionKey: string) {
@@ -272,7 +284,7 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
           ((replyToId ?? undefined) !== proof.replyToId && !(implicit && replyToId && replyToId === proof.queuedAnchor)) ||
           (proof.approvalExpiresAt != null && Date.now() >= proof.approvalExpiresAt) ||
           (turn && (turn.senderIsBot || proof.approvalExpiresAt != null) && active.get(turn.anchor) !== turn) ||
-          (!turn && activeFor(target))) throw dmSendDenied();
+          (!turn && (proof.final ? conflictsWithFinal(proof) : activeFor(target)))) throw dmSendDenied();
     };
     return {
       ...policyGuard(config, proof, assertProof, resolve),

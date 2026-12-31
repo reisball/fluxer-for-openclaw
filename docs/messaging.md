@@ -16,7 +16,9 @@ the same conversation or sharing an agent session reach OpenClaw in order.
 Once OpenClaw accepts a message, the next one can reach it before the first
 reply finishes. OpenClaw's [queue mode](https://docs.openclaw.ai/concepts/queue)
 and the active runtime decide whether a correction joins the current run or
-waits for another turn. Access checks and control commands keep their separate
+waits for another turn. In shared chats, OpenClaw’s
+`messages.queue.allowCollaborativeSteering` controls whether another sender
+can steer that run. Access checks and control commands keep their separate
 bounded queues.
 
 With [text commands](commands.md) enabled and authorized, use `/steer <text>`
