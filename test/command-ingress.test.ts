@@ -1837,3 +1837,70 @@ test("only authorized side questions carry Core's active-run-safe command metada
   assert.equal(dispatched.at(-1).ctxPayload.command, undefined);
   assert.equal(dispatched.at(-1).ctxPayload.access.commands.authorized, false);
 });
+
+test("a retained waiting card and its independent continuation are not local /stop targets", {
+  timeout: 15000, skip: !sdkRoot,
+}, async t => {
+  const { ctx, transport, deps } = harness({ channels: channelsFor({
+    ...lab, behavior: { streaming: { mode: "progress", progress: { toolProgress: true } } },
+  }) });
+  const held = Promise.withResolvers<void>();
+  t.after(() => held.resolve());
+  const inputs: any[] = [];
+  const replies: string[][] = [];
+  const updates: string[] = [];
+  const visible = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  const removed: string[] = [];
+  const handlers = new Set<Parameters<NonNullable<typeof deps.waiting>["subscribe"]>[0]>();
+  deps.waiting = {
+    subscribe(fn) { handlers.add(fn); return () => { handlers.delete(fn); }; },
+    isWaiting: data => data.yielded === true,
+  };
+  function emit(runId: string, data: Record<string, unknown>, execSourceRunId?: string) {
+    for (const fn of handlers) fn({ stream: "lifecycle", runId, sessionKey: route.sessionKey, data, execSourceRunId });
+  }
+  transport.send = async (_, text, replyTo) => {
+    if (replyTo) replies.push([replyTo, text]);
+    else { updates.push(text); visible.resolve(); }
+    return "201";
+  };
+  transport.editText = async (_, _id, text) => { updates.push(text); if (text.includes("Waiting for background work")) waiting.resolve(); };
+  transport.deleteMessage = async (_, id) => { removed.push(id); };
+  ctx.channelRuntime.inbound.dispatch = async (input: any) => {
+    inputs.push(input);
+    if (inputs.length > 1) return held.promise;
+    await input.replyOptions.onPreparedAgentRunStart({ runId: "source" });
+    await input.replyOptions.onItemEvent({
+      itemId: "tool:probe", toolCallId: "probe", kind: "tool", name: "read", phase: "start", status: "running",
+    });
+    await visible.promise;
+    emit("source", { phase: "end", executionSettled: true, yielded: true, livenessState: "paused" });
+    return { dispatchResult: {} } as any;
+  };
+  const enqueue = createInboundQueue(ctx, transport, log, text => text === "/stop", undefined, name => ({ label: name }), deps);
+  async function send(id: string, text: string) {
+    enqueue({ ...message, id, text: "<@44> " + text });
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await send("101", "background work");
+  await waiting.promise;
+  assert.match(updates.at(-1) ?? "", /Waiting for background work/);
+  await send("102", "/stop");
+  await send("102", "/stop");
+  emit("resume", { phase: "start" }, "source");
+  await send("103", "/stop");
+  assert.match(updates.at(-1) ?? "", /Continuing background work/);
+  assert.deepEqual(replies, [["102", noStopTarget], ["103", noStopTarget]]);
+  assert.equal(inputs.length, 1);
+  assert.equal(inputs[0].replyOptions.abortSignal.aborted, false);
+  await send("104", "new work");
+  emit("resume", { phase: "end", executionSettled: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(removed, ["201"]);
+  assert.equal(inputs.length, 2);
+  assert.equal(inputs[1].replyOptions.abortSignal.aborted, false);
+  await send("105", "/stop");
+  assert.equal(inputs[1].replyOptions.abortSignal.aborted, true);
+  assert.deepEqual(replies.at(-1), ["105", "Stop requested."]);
+});

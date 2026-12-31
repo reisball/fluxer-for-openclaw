@@ -115,7 +115,7 @@ For each authorized stop request, the bot reports what it could do in the curren
 - **Stop already requested.** The same request is still active and has already received a stop signal.
 - **No matching active Fluxer request to stop here. Background work may still be running.** There was no matching request when the command arrived, or it ended or changed before the plugin could signal it.
 
-A delayed stop never transfers to the next request, including in a thread. Separate background jobs and later replies from them can continue. See [#421](https://github.com/reisball/fluxer-for-openclaw/issues/421).
+A delayed stop never transfers to the next request, including in a thread. Separate background jobs and later replies from them can continue. A “Waiting for background work” or “Continuing background work” card shows activity, not control over that job. To stop an independent job, use the tool that started it. See [#421](https://github.com/reisball/fluxer-for-openclaw/issues/421).
 
 **Example: two requests in one thread.** You send `/stop` while the bot is preparing a file for request A. While the plugin checks thread access, A finishes and request B starts. The bot reports no matching request for your stop. B continues. Send another `/stop` only if you also want to interrupt B.
 
