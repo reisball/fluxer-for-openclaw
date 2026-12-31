@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.1 — 2026-12-31
+
+### Fixed
+
+- Incoming [voice notes](docs/media.md#voice-notes) now follow OpenClaw’s audio size limits and per-model timeouts. The plugin no longer cuts transcripts off at 16,000 characters. The bot explains known failures, such as a recording that exceeds the audio limit ([#441](https://github.com/reisball/fluxer-for-openclaw/issues/441)).
+
+### Known Issues
+
+[Known issues](docs/known-issues.md)
+
 ## 0.6.0 — 2026-12-31
 
 ### Highlight: Realtime Voice (experimental)
