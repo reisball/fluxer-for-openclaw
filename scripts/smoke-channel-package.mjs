@@ -435,6 +435,13 @@ assert.notEqual(oldRoute.sessionKey, route.sessionKey);
 const controller = new AbortController();
 let status = {};
 const inbound = Promise.withResolvers();
+// Register the host audio service before starting the packaged account,
+// just as the Gateway does. Exercise the pinned SDK, not a local size cap.
+const resolveAudioInputBudget = await (await nativeFixture(sdkPath))("runtime", "resolveAudioInputBudget");
+entry.register({
+  registrationMode: "full", config: cfg, runtime: { version, mediaUnderstanding: { resolveAudioInputBudget } },
+  registerChannel() {}, registerTool() {}, registerCommand() {}, on() {},
+});
 const resolved = plugin.config.resolveAccount(cfg);
 assert.equal(resolved.showVoiceTranscript, false);
 assert.equal(resolved.behaviorConfig.account?.streaming, undefined);

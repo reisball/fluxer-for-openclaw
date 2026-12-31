@@ -9,8 +9,8 @@ const known = {
 } as const;
 
 type Known = keyof typeof known;
-type Reason = Known | "timeout" | "aborted" | "network" | "filesystem" | "permission" | "type" | "syntax" | "unknown";
-export type FailureReason = Reason | "empty" | "busy" | "unavailable";
+type Reason = Known | "oversize" | "disabled" | "timeout" | "aborted" | "network" | "filesystem" | "permission" | "type" | "syntax" | "unknown";
+export type FailureReason = Reason | "empty" | "busy" | "unavailable" | "invalid_attachment" | "scope_denied";
 
 // Preserve public error identity and retry semantics without retaining
 // the provider exception or any of its untrusted fields.

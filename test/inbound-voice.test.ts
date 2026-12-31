@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import test from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { createInboundQueue, createLogger, createQueue, dispatchInbound, inboundTrigger, resolveAccount, textChunkLimit } from "../src/channel.ts";
-import { downloadVoice, MAX_VOICE_BYTES, normalizeVoiceAttachment, transcribeVoice, type VoiceTranscriber } from "../src/inbound-voice.ts";
+import { downloadVoice, normalizeVoiceAttachment, transcribeVoice, type VoiceTranscriber } from "../src/inbound-voice.ts";
 import type { FluxerMessage, Transport } from "../src/transport.ts";
 import { transferClock } from "./fixtures/transfer-clock.ts";
 import { failVoiceCleanup, mp4SoundContainer, nativeWav } from "./fixtures/voice.ts";
@@ -40,12 +40,43 @@ test("voice normalizes only a bounded attachment on trusted exact paths", () => 
     { url: url + "?ex=00000001&is=00000000&hm=" + "a".repeat(64) },
     { url: url + "?ex=ffffffff&is=00000000&hm=" + "a".repeat(64) + "&uc=dp" },
     { url: undefined, proxy_url: url },
-    { size: undefined }, { size: "1" }, { size: MAX_VOICE_BYTES + 1 }, { size: 0 }, { size: 11.5 },
+    { size: undefined }, { size: "1" }, { size: Number.MAX_SAFE_INTEGER + 1 }, { size: 0 }, { size: 11.5 },
     { expired: true }, { expires_at: "2020-01-01T00:00:00Z" },
     { filename: "../voice.wav" }, { content_type: "text/html" },
   ]) assert.equal(normalizeVoiceAttachment({ ...raw, ...patch }, endpoints, scope), undefined);
   const signed = url + "?ex=ffffffff&is=00000000&hm=" + "a".repeat(64);
   assert.equal(normalizeVoiceAttachment({ ...raw, url: signed }, endpoints, scope)?.url, signed);
+});
+
+test("a native WAV above 10 MiB reaches transcription at the exact SDK budget, not one byte over", async t => {
+  const bytes = nativeWav(656);
+  assert.ok(bytes.length > 10 * 1024 * 1024);
+  const candidate = normalizeVoiceAttachment({ ...raw, size: bytes.length }, endpoints, scope);
+  assert.ok(candidate);
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    new Response(new Uint8Array(bytes), { headers: { "content-type": "audio/wav" } }));
+  for (const maxBytes of [bytes.length - 1, bytes.length]) {
+    const p = pipeline();
+    const reasons: unknown[] = [];
+    p.transport.downloadVoice = (_message, signal) =>
+      downloadVoice(candidate, endpoints, scope, "test-hidden", signal ?? p.controller.signal, maxBytes);
+    await dispatchInbound(p.ctx, p.transport, { ...voice, voiceMessage: { attachment: candidate } },
+      (_level, _event, details) => { reasons.push(details?.reason); }, undefined, async ({ filePath }) => {
+        assert.equal((await stat(filePath)).size, bytes.length);
+        return { text: "whole note" };
+      });
+    if (maxBytes < bytes.length) {
+      assert.equal(fetch.mock.callCount(), 0);
+      assert.deepEqual(reasons, ["oversize"]);
+      assert.equal(p.sent.length, 1);
+      assert.match(String(p.sent[0][1]), /too large/i);
+      assert.equal(p.sent[0][2], voice.id);
+      assert.equal(p.dispatched.length, 0);
+    } else {
+      assert.equal(fetch.mock.callCount(), 1);
+      assert.equal(p.dispatched.length, 1);
+    }
+  }
 });
 
 test("voice download rejects malformed bytes, status, MIME and bad stream bounds", async (t) => {
@@ -61,7 +92,7 @@ test("voice download rejects malformed bytes, status, MIME and bad stream bounds
     return new Response(new Uint8Array(bytes), { status, headers });
   });
   const signal = new AbortController().signal;
-  const get = (value = attachment) => downloadVoice(value, endpoints, scope, "test-hidden", signal);
+  const get = (value = attachment) => downloadVoice(value, endpoints, scope, "test-hidden", signal, wav.length);
   assert.deepEqual(await get(), { format: "wav", bytes: wav });
   status = 302;
   assert.equal(await get(), undefined);
@@ -94,7 +125,7 @@ test("WAV markers require exact bytes, including the high bit", async (t) => {
   for (const offset of [0, 8, 12, 36]) {
     bytes = Buffer.from(wav);
     bytes[offset] |= 0x80;
-    assert.ok(!(await downloadVoice(attachment, endpoints, scope, "test-hidden", new AbortController().signal)),
+    assert.ok(!(await downloadVoice(attachment, endpoints, scope, "test-hidden", new AbortController().signal, wav.length)),
       `expected rejection at byte ${offset}`);
   }
 });
@@ -107,7 +138,7 @@ test("M4A must have a bounded audio-only container, not an MP4 video or just a M
     ...raw, url: url.replace(".wav", ".m4a"), filename: "voice.m4a",
     content_type: "audio/mp4;codecs=mp4a.40.2", size: bytes.length,
   }, endpoints, scope)!;
-  const get = () => downloadVoice(candidate, endpoints, scope, "test-hidden", new AbortController().signal);
+  const get = () => downloadVoice(candidate, endpoints, scope, "test-hidden", new AbortController().signal, candidate.size);
   assert.deepEqual(await get(), { format: "m4a", bytes });
   bytes = mp4SoundContainer("vide");
   assert.equal(await get(), undefined);
@@ -150,7 +181,7 @@ for (const scenario of ["baseline", "idle", "absolute", "oversized", "cancelled"
       }, { highWaterMark: 0 }), { headers: { "content-type": "audio/wav" } });
     });
     p.transport.downloadVoice = (_message, signal) =>
-      downloadVoice(candidate, endpoints, scope, "test-hidden", signal ?? p.controller.signal);
+      downloadVoice(candidate, endpoints, scope, "test-hidden", signal ?? p.controller.signal, bytes.length);
     const transcribe = t.mock.fn(async () => ({ text: "voice received" }));
     await dispatchInbound(p.ctx, p.transport, { ...voice, voiceMessage: { attachment: candidate } },
       p.log, undefined, transcribe);
@@ -160,6 +191,10 @@ for (const scenario of ["baseline", "idle", "absolute", "oversized", "cancelled"
     if (scenario === "oversized") {
       assert.equal(offset, bytes.length);
       assert.equal(stoppedAt, undefined);
+    }
+    if (scenario === "idle" || scenario === "absolute") {
+      assert.equal(p.sent.length, 1);
+      assert.match(String(p.sent[0][1]), /download timed out/i);
     }
     if (scenario === "idle") assert.equal(stoppedAt, 11_000);
     if (scenario === "absolute") assert.equal(stoppedAt, 52_000); // First tick beyond the size budget.
@@ -365,11 +400,25 @@ test("an admitted unavailable or disabled voice sends one linked failure, with n
       p.log, undefined, transcription);
     assert.deepEqual(p.dispatched, []);
     assert.deepEqual(p.contexts, []);
-    assert.deepEqual(p.sent, [["22", "I couldn’t transcribe this voice message. Please try again or send text.", "101", { signal: p.transport.signal }]]);
+    const notice = scenario === "invalid" ? "Invalid voice attachment. Please record a new voice message."
+      : scenario === "disabled" ? "Voice transcription is disabled. Please send text."
+      : "I couldn’t transcribe this voice message. Please try again or send text.";
+    assert.deepEqual(p.sent, [["22", notice, "101", { signal: p.transport.signal }]]);
     assert.deepEqual(p.logs, ["inbound_voice_unavailable"]);
     assert.deepEqual(p.calls, scenario === "invalid" || scenario === "disabled" ? [] : ["download"]);
     if (scratch) await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
   }
+});
+
+test("a scope denial uses a safe reason and never starts an agent turn", async () => {
+  const p = pipeline();
+  const rows: unknown[] = [];
+  await dispatchInbound(p.ctx, p.transport, voice, (_level, _event, fields) => rows.push(fields),
+    undefined, async () => ({ decision: { capability: "audio", outcome: "scope-deny", attachments: [] } }));
+  assert.deepEqual(rows, [{ inputKind: "voice", stage: "voice_transcription", reason: "scope_denied" }]);
+  assert.equal(p.sent.length, 1);
+  assert.match(String(p.sent[0][1]), /not allowed here/);
+  assert.equal(p.dispatched.length, 0);
 });
 
 test("shutdown cancels in-flight transcription, removes scratch and sends no reply", async () => {
@@ -394,23 +443,43 @@ test("shutdown cancels in-flight transcription, removes scratch and sends no rep
   await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
 });
 
-test("the transcription deadline produces one failure rather than dispatching a late transcript", async (t) => {
+test("voice notes keep OpenClaw's per-attempt timeouts and full returned text, independent of chat chunks", async (t) => {
+  const timers = t.mock.method(AbortSignal, "timeout", () => new AbortController().signal);
+  for (const timeoutSeconds of [undefined, 5, 120]) {
+    const p = pipeline({ showVoiceTranscript: true });
+    const text = "a".repeat(17_000) + " final marker";
+    if (timeoutSeconds) Object.assign(p.cfg.tools.media.audio, { timeoutSeconds });
+    if (timeoutSeconds === 5) Object.assign(p.cfg.tools.media.audio, { maxChars: 50 });
+    const expected = timeoutSeconds === 5 ? text.slice(0, 50) : text;
+    p.ctx.channelRuntime.text.chunkText = (body, limit) => {
+      const chunks = [];
+      for (let i = 0; i < body.length; i += limit) chunks.push(body.slice(i, i + limit));
+      return chunks;
+    };
+    await dispatchInbound(p.ctx, p.transport, voice, p.log, undefined, async (params, execution) => {
+      assert.equal(params.cfg, p.cfg);
+      assert.equal(params.cfg.tools?.media?.audio?.timeoutSeconds, timeoutSeconds);
+      assert.equal("timeoutSeconds" in params, false);
+      execution.assertCurrent();
+      return { text: text.slice(0, params.cfg.tools?.media?.audio?.maxChars) };
+    });
+    assert.equal(p.contexts[0]?.message.body, "[Fluxer voice message; untrusted transcript]\n" + expected);
+    assert.equal(p.dispatched.length, 1);
+    assert.equal(p.sent.map(post => String(post[1]).replace(/^> 🎙️ /, "")).join(""), expected);
+    assert.ok(p.sent.every(post => String(post[1]).length <= textChunkLimit));
+  }
+  assert.equal(timers.mock.callCount(), 0);
+});
+
+test("an SDK transcription timeout produces one linked failure and cleans up", async () => {
   const p = pipeline();
-  const timeout = new AbortController();
-  t.mock.method(AbortSignal, "timeout", (ms: number) => {
-    assert.equal(ms, 60_000);
-    return timeout.signal;
-  });
   let scratch!: string;
-  const transcribe: VoiceTranscriber = async ({ filePath }, execution) => {
+  await dispatchInbound(p.ctx, p.transport, voice, p.log, undefined, async ({ filePath }) => {
     scratch = filePath;
-    execution.assertCurrent();
-    timeout.abort();
-    assert.ok(execution.signal.aborted);
-    return { text: "late transcript" };
-  };
-  await dispatchInbound(p.ctx, p.transport, voice, p.log, undefined, transcribe);
+    throw new DOMException("private details", "TimeoutError");
+  });
   assert.equal(p.sent.length, 1);
+  assert.match(String(p.sent[0][1]), /transcription timed out/i);
   assert.equal(p.sent[0][2], voice.id);
   assert.deepEqual(p.dispatched, []);
   await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
@@ -455,11 +524,9 @@ test("unsettled transcription survives an account restart without blocking anoth
   }
 });
 
-test("a provider that ignores abort does not retain scratch or block the inbound queue", { timeout: 2000 }, async (t) => {
+test("a provider that ignores abort does not retain scratch or block the inbound queue", { timeout: 2000 }, async () => {
   const p = pipeline();
-  const timeout = new AbortController();
-  let deadlines = 0;
-  t.mock.method(AbortSignal, "timeout", () => ++deadlines === 1 ? timeout.signal : new AbortController().signal);
+  const stop = new AbortController();
   const entered = Promise.withResolvers<void>();
   const drained = Promise.withResolvers<void>();
   const stalled = Promise.withResolvers<Awaited<ReturnType<VoiceTranscriber>>>();
@@ -469,11 +536,12 @@ test("a provider that ignores abort does not retain scratch or block the inbound
     if (++calls > 1) return Promise.resolve({ text: "available again" });
     scratch = filePath;
     execution.signal.addEventListener("abort", () => entered.resolve(), { once: true });
-    timeout.abort();
+    stop.abort();
     return stalled.promise;
   };
   const queue = createQueue(p.controller.signal, async (msg) => {
-    await dispatchInbound(p.ctx, p.transport, msg, p.log, undefined, transcribe);
+    const transport = msg.id === "101" ? { ...p.transport, signal: stop.signal } : p.transport;
+    await dispatchInbound(p.ctx, transport, msg, p.log, undefined, transcribe);
     if (msg.id === "103") drained.resolve();
   }, p.log);
   queue(voice);
@@ -484,7 +552,8 @@ test("a provider that ignores abort does not retain scratch or block the inbound
     await drained.promise;
     await assert.rejects(stat(dirname(scratch)), { code: "ENOENT" });
     assert.equal(calls, 1);
-    assert.deepEqual(p.sent.map((reply) => reply[2]), ["101", "102"]);
+    assert.deepEqual(p.sent.map((reply) => reply[2]), ["102"]);
+    assert.match(String(p.sent[0][1]), /still busy/i);
     assert.deepEqual(p.contexts.map((ctx) => ctx.message.body), ["next text"]);
     stalled.reject(new Error("late private provider failure"));
     await nextTurn();
@@ -492,7 +561,7 @@ test("a provider that ignores abort does not retain scratch or block the inbound
     assert.equal(calls, 2);
     assert.deepEqual(p.contexts.map((ctx) => ctx.message.body),
       ["next text", "[Fluxer voice message; untrusted transcript]\navailable again"]);
-    assert.equal(p.sent.length, 2);
+    assert.equal(p.sent.length, 1);
   } finally {
     stalled.resolve({ text: "late" });
   }
@@ -508,7 +577,7 @@ test("accepts PCM WAV with padded LIST metadata before audio", async (t) => {
   t.mock.method(globalThis, "fetch", async () =>
     new Response(new Uint8Array(bytes), { headers: { "content-type": "audio/wav" } }));
   assert.deepEqual(await downloadVoice({ ...attachment, size: bytes.length }, endpoints, scope,
-    "test-hidden", new AbortController().signal), { format: "wav", bytes });
+    "test-hidden", new AbortController().signal, bytes.length), { format: "wav", bytes });
 });
 
 test("channel settings can suppress the global echo or override a community opt-out", async () => {
@@ -523,6 +592,26 @@ test("channel settings can suppress the global echo or override a community opt-
     assert.deepEqual(p.sent.map(post => post[1]), visible ? ["> 🎙️ Hello"] : []);
   }
 });
+
+for (const failureAt of [1, 2]) {
+  test("a DM admission timeout does not blame transcription, recheck " + failureAt, async () => {
+    const p = pipeline();
+    Object.assign(p.account, { dmPolicy: "allowlist", allowFrom: [voice.senderId] });
+    p.route.sessionKey = "agent:voice-agent:fluxer-for-openclaw:fixture:direct:33";
+    let rechecks = 0;
+    Object.assign(p.ctx.channelRuntime.inbound, { ingress: { resolveStable: async () => {
+      if (p.calls.includes("download") && ++rechecks === failureAt) throw new DOMException("private", "TimeoutError");
+      return { ingress: { admission: "dispatch" } };
+    } } });
+    const failures: unknown[] = [];
+    await dispatchInbound(p.ctx, p.transport, { ...voice, scope: "direct", guildId: undefined },
+      (_level, _event, fields) => failures.push(fields), undefined, async () => assert.fail("not admitted"));
+    assert.equal(p.sent.length, 1);
+    assert.doesNotMatch(String(p.sent[0][1]), /transcription timed out/i);
+    assert.deepEqual(failures, [{ inputKind: "voice", stage: "admission", reason: "timeout" }]);
+    assert.deepEqual(p.dispatched, []);
+  });
+}
 
 for (const dmOverride of [undefined, false]) {
   test("admitted DM voice keeps the bound session and respects DM override: " + dmOverride, async () => {

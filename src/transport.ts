@@ -22,7 +22,8 @@ import { storeAttachments, normalizeAttachments } from "./inbound-attachments.ts
 import type { MediaStreamWriter } from "./inbound-attachments.ts";
 import type { AttachmentLimits } from "./attachment-limits.ts";
 import { downloadVoice, normalizeVoiceAttachment } from "./inbound-voice.ts";
-import type { DownloadedVoice, VoiceAttachment, VoiceEndpoints } from "./inbound-voice.ts";
+import { untilAborted } from "./abortable-wait.ts";
+import type { AudioBudgetReader, DownloadedVoice, VoiceAttachment, VoiceEndpoints } from "./inbound-voice.ts";
 import { voiceLimitsFromDiscovery, type VoiceLimits } from "./outbound-voice.ts";
 import { attachmentUploadTimeoutMs, mediaTransferTimeoutMs, type OutboundAttachmentTiming } from "./attachment-limits.ts";
 import { OutboundAttachmentError } from "./outbound-attachment-error.ts";
@@ -116,7 +117,7 @@ export interface Transport {
     replyToId?: string, options?: SendOptions): Promise<string>;
   typing(channelId: string): Promise<void>;
   storeAttachments(message: FluxerMessage, signal?: AbortSignal): ReturnType<typeof storeAttachments>;
-  downloadVoice(message: FluxerMessage, signal?: AbortSignal): Promise<DownloadedVoice | undefined>;
+  downloadVoice(message: FluxerMessage, signal: AbortSignal, cfg: Parameters<AudioBudgetReader>[0]["cfg"]): Promise<DownloadedVoice | undefined>;
   stop(): Promise<void>;
 }
 
@@ -124,6 +125,7 @@ interface TransportOptions {
   presence?: FluxerPresence;
   saveMediaStream: MediaStreamWriter;
   inboundAttachmentLimits?: AttachmentLimits;
+  resolveAudioInputBudget: AudioBudgetReader;
   linkPreview?: boolean;
   includeReplyContext?: boolean;
   origin: string;
@@ -472,7 +474,7 @@ export function createStatusReader(origin: string, token: string) {
 }
 
 export async function createTransport({
-  origin, token, signal, presence, onJoin, onMessage, onReaction, onVoiceState, onReady, onError, inboundAttachmentLimits, linkPreview = true, includeReplyContext, saveMediaStream,
+  origin, token, signal, presence, onJoin, onMessage, onReaction, onVoiceState, onReady, onError, inboundAttachmentLimits, resolveAudioInputBudget, linkPreview = true, includeReplyContext, saveMediaStream,
 }: TransportOptions): Promise<Transport> {
   const defaultPresence = presence === undefined ? undefined : gatewayPresence(presence);
   let desiredPresence = defaultPresence;
@@ -1151,11 +1153,13 @@ export async function createTransport({
           message.channelId, signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal, saveMediaStream, inboundAttachmentLimits,
         );
       },
-      async downloadVoice(message, signal) {
-        if (message.voiceMessage?.attachment) {
-          return downloadVoice(message.voiceMessage.attachment, voiceEndpoints,
-            { channelId: message.channelId, messageId: message.id }, token, signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal);
-        }
+      async downloadVoice(message, signal, cfg) {
+        if (!message.voiceMessage?.attachment) return;
+        const active = AbortSignal.any([lifetime.signal, signal]);
+        const budget = await untilAborted(active, () => resolveAudioInputBudget({ cfg }));
+        if (!budget.enabled) throw tagFailure(new Error(), "disabled");
+        return downloadVoice(message.voiceMessage.attachment, voiceEndpoints,
+          { channelId: message.channelId, messageId: message.id }, token, active, budget.maxBytes);
       },
       async stop() { stopNow(); },
     };

@@ -20,7 +20,7 @@ import { hasNativeHumanAuthor, messageTextLimit, type FluxerMessage, type Fluxer
 import { attachmentFailureNotice, attachmentLimitNotice, discardStoredAttachments, releaseStoredAttachments } from "./inbound-attachments.ts";
 import { resolveAttachmentLimits, resolveOutboundAttachmentSettings } from "./attachment-limits.ts";
 import type { StoredAttachment } from "./inbound-attachments.ts";
-import { transcribeVoice, VoiceTranscriptionBusy } from "./inbound-voice.ts";
+import { transcribeVoice, voiceNoteNotice, VoiceTranscriptionBusy } from "./inbound-voice.ts";
 import type { VoiceTranscriber } from "./inbound-voice.ts";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { inspectVoiceWav, deliverVoicePayload, resolveVoiceMediaLoadTimeoutSeconds, voiceMediaOptions } from "./outbound-voice.ts";
@@ -1433,13 +1433,17 @@ async function dispatchInboundTurn(
     let failure = "voice_input_unavailable";
     let reason: FailureReason = "unavailable";
     try {
-      if (cfg.tools?.media?.audio?.enabled !== false && (live || message.voiceMessage.attachment)) {
+      if (cfg.tools?.media?.audio?.enabled === false) {
+        if (!live) reason = "disabled";
+      } else if (!live && !message.voiceMessage.attachment) {
+        reason = "invalid_attachment";
+      } else {
         diagnostic.stage = "voice_download";
         failure = "voice_download_failed";
         const prepared = live?.prepared?.(voiceScope, abortSignal);
         const bytes = live?.take();
         if (live && !bytes) return;
-        const audio = bytes ? { format: "wav" as const, bytes } : await transport.downloadVoice(message, abortSignal);
+        const audio = bytes ? { format: "wav" as const, bytes } : await transport.downloadVoice(message, abortSignal, cfg);
         if (audio) diagnostic.stage = "admission";
         if (audio && await admissionCurrent()) {
           diagnostic.stage = "voice_transcription";
@@ -1448,8 +1452,11 @@ async function dispatchInboundTurn(
           const cached = prepared ? await untilAborted(abortSignal, () => prepared) : null;
           transcript = cached === null
             ? await withTranscription(abortSignal, async () => {
+              diagnostic.stage = "admission";
               if (!await admissionCurrent()) return;
-              return transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber, true, assertCommandCurrent);
+              diagnostic.stage = "voice_transcription";
+              return transcribeVoice(accountId, audio, cfg, route, peer.kind, abortSignal, transcriber, true, assertCommandCurrent,
+                decision => { if (!live && decision.outcome === "scope-deny") reason = "scope_denied"; }, live ? "clip" : "note");
             })
             : cached;
         }
@@ -1473,7 +1480,8 @@ async function dispatchInboundTurn(
       try {
         const notice = failure === "voice_transcription_busy"
           ? "Transcription is still busy. Please resend this voice message later or send text."
-          : "I couldn’t transcribe this voice message. Please try again or send text.";
+          : (!live ? voiceNoteNotice(reason, voiceFailure.stage) : undefined)
+            ?? "I couldn’t transcribe this voice message. Please try again or send text.";
         await transport.send(message.channelId, notice, anchor, { signal: abortSignal });
       } catch (error) {
         if (!abortSignal.aborted) log("error", "reply_delivery_failed", diagnostic.fields(failureReason(error), "delivery"));

@@ -2,14 +2,17 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunMediaUnderstandingFileParams, RunMediaUnderstandingFileResult } from "openclaw/plugin-sdk/media-understanding-runtime";
+import { tagFailure, type FailureReason } from "./failure.ts";
+import type { InboundStage } from "./inbound-diagnostics.ts";
 import { channel } from "./identity.ts";
 import { inboundTransferDeadline } from "./attachment-limits.ts";
 import { attachmentExpiry, publicMediaUrl } from "./attachment-url.ts";
 import { cleanupVoiceDirectory } from "./voice-cleanup.ts";
 
-export const MAX_VOICE_BYTES = 10 * 1024 * 1024;
-const TRANSCRIPTION_TIMEOUT_MS = 60_000;
-const MAX_TRANSCRIPT_CHARS = 16_000;
+// Only live calls and meeting clips use these bounds. Native voice notes
+// inherit the host's per-model timeouts and returned transcript length.
+const CLIP_TIMEOUT_MS = 60_000;
+const MAX_CLIP_CHARS = 16_000;
 const ID = /^[1-9][0-9]{0,19}$/;
 const FORMATS = {
   wav: { mime: "audio/wav", types: ["audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"] },
@@ -67,7 +70,7 @@ export function normalizeVoiceAttachment(raw: unknown, endpoints: VoiceEndpoints
   // single safe ASCII basename; scratch files use a fixed, unrelated name.
   if (typeof id !== "string" || !ID.test(id) || typeof filename !== "string" ||
       !/^[a-z0-9_-][a-z0-9_.-]{0,249}\.(?:wav|m4a)$/i.test(filename) ||
-      typeof size !== "number" || !Number.isSafeInteger(size) || size < 1 || size > MAX_VOICE_BYTES ||
+      typeof size !== "number" || !Number.isSafeInteger(size) || size < 1 ||
       (expired !== undefined && expired !== null && expired !== false) || typeof url !== "string") return;
   const format = filename.toLowerCase().endsWith(".wav") ? "wav" : "m4a";
   const expiresAt = attachmentExpiry(expires_at);
@@ -136,17 +139,21 @@ export async function downloadVoice(
   scope: AttachmentScope,
   token: string,
   lifetime: AbortSignal,
+  maxBytes: number,
 ): Promise<DownloadedVoice | undefined> {
   // Revalidate URL, metadata and expiry on dequeue, not just at ingress.
   if (lifetime.aborted || (attachment.expiresAt !== undefined && attachment.expiresAt <= Date.now()) ||
       !ID.test(scope.channelId) || !ID.test(scope.messageId) || !ID.test(attachment.id) ||
       (attachment.format !== "wav" && attachment.format !== "m4a") ||
       !/^[a-z0-9_-][a-z0-9_.-]{0,249}\.(?:wav|m4a)$/i.test(attachment.fileName) ||
-      !Number.isSafeInteger(attachment.size) || attachment.size < 1 || attachment.size > MAX_VOICE_BYTES) return;
+      !Number.isSafeInteger(attachment.size) || attachment.size < 1) return;
   const { id, fileName, size, format, url } = attachment;
+  if (!Number.isFinite(maxBytes) || maxBytes <= 0) return;
+  if (size > maxBytes) throw tagFailure(new Error(), "oversize");
   const destination = voiceDestination(url, endpoints, scope, id, fileName);
   if (!destination) return;
-  const { signal, waitForProgress, stopIdleTimer } = inboundTransferDeadline(size, lifetime);
+  const deadline = inboundTransferDeadline(size, lifetime);
+  const { signal, waitForProgress, stopIdleTimer } = deadline;
   try {
     const response = await fetch(destination.url, {
       signal, redirect: "error", credentials: "omit",
@@ -162,6 +169,7 @@ export async function downloadVoice(
         (encoding !== null && encoding.toLowerCase() !== "identity") ||
         (declared !== null && (!/^\d+$/.test(declared) || Number(declared) !== size))) {
       void response.body?.cancel().catch(() => {});
+      signal.throwIfAborted();
       return;
     }
     const reader = response.body.getReader();
@@ -171,8 +179,9 @@ export async function downloadVoice(
       while (!signal.aborted) {
         waitForProgress();
         const { done, value } = await reader.read();
+        signal.throwIfAborted();
         if (done) {
-          if (!signal.aborted && offset === size && (format === "wav" ? isNativeWav(bytes) : isNativeM4a(bytes))) {
+          if (offset === size && (format === "wav" ? isNativeWav(bytes) : isNativeM4a(bytes))) {
             return { format, bytes };
           }
           return;
@@ -188,9 +197,25 @@ export async function downloadVoice(
     }
   } catch { /* Don't propagate URLs, redirects, or HTTP error details. */ }
   finally { stopIdleTimer(); }
+  if (deadline.timedOut) throw tagFailure(new Error(), "timeout");
 }
 
 type TranscribeParams = RunMediaUnderstandingFileParams & { capability: "audio" };
+export type AudioBudgetReader = (params: { cfg: TranscribeParams["cfg"] }) =>
+  Promise<{ enabled: false } | { enabled: true; maxBytes: number }>;
+
+export function voiceNoteNotice(reason: FailureReason, stage: InboundStage) {
+  switch (reason) {
+    case "oversize": return "Voice message too large for transcription. Please split it or send text.";
+    case "invalid_attachment": return "Invalid voice attachment. Please record a new voice message.";
+    case "disabled": return "Voice transcription is disabled. Please send text.";
+    case "scope_denied": return "Voice transcription is not allowed here. Please send text.";
+    case "timeout":
+      if (stage === "voice_download") return "Voice download timed out. Please resend the message.";
+      if (stage === "voice_transcription") return "Transcription timed out. Please retry or send text.";
+  }
+}
+
 type Execution = { signal: AbortSignal; assertCurrent: () => void };
 export type VoiceTranscriber = (params: TranscribeParams, execution: Execution) => Promise<RunMediaUnderstandingFileResult>;
 
@@ -239,9 +264,10 @@ export async function transcribeVoice(
   preserveLines = false,
   assertCurrent?: () => void,
   onEmpty?: (decision: NonNullable<RunMediaUnderstandingFileResult["decision"]>) => void,
+  source: "clip" | "note" = "clip",
 ) {
   if (transcribingAccounts.has(accountId)) throw new VoiceTranscriptionBusy();
-  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(TRANSCRIPTION_TIMEOUT_MS)]);
+  const signal = source === "note" ? lifetime : AbortSignal.any([lifetime, AbortSignal.timeout(CLIP_TIMEOUT_MS)]);
   signal.throwIfAborted();
   const dir = await mkdtemp(join(tmpdir(), `${channel}-voice-`));
   try {
@@ -253,7 +279,7 @@ export async function transcribeVoice(
       scopeContext: { channel, chatType, sessionKey: route.sessionKey },
     }, signal, transcribe, assertCurrent);
     signal.throwIfAborted();
-    const raw: string | undefined = result?.text?.slice(0, MAX_TRANSCRIPT_CHARS);
+    const raw = source === "note" ? result?.text : result?.text?.slice(0, MAX_CLIP_CHARS);
     const lines = preserveLines ? raw?.replace(/\r\n?/g, "\n") : raw;
     const transcript = lines?.replace(/[\p{Cc}\p{Cf}]/gu, c => preserveLines && c === "\n" ? c : " ").trim();
     if (!transcript && result?.decision) onEmpty?.(result.decision);
