@@ -44,7 +44,7 @@
     "marked": "18.4.2",
     "semver": "7.8.6",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.76.0"
+    "typescript-eslint": "8.77.0"
   },
   "openclaw": {
     "setupEntry": "./dist/setup-entry.js",
