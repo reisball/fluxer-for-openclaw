@@ -947,7 +947,6 @@ try {
                 assert.ok(sent.delivered, sent.error);
                 assert.equal(posts.length, before + 1);
                 const { fields } = posts.at(-1);
-                assert.ok(fields.content.startsWith(payload.text));
                 const id = payload.channelData.askUser.questionId;
                 const close = status => { resolved({ id, status }); waiting.resolve({ status }); };
                 if (mode === "invalid sender" || mode === "wrong session") {
@@ -955,7 +954,10 @@ try {
                   assert.equal(questionEmoji.length, start);
                   return close("expired");
                 }
-                assert.match(fields.content, /Tap 1️⃣ 2️⃣ below or use Reply/);
+                const questionText = payload.text.replace(/(?:\nOther: reply with your own answer\.)?\n\nReply with the number, the option text, or your own answer\.$/, "");
+                const hint = event ? "use Reply with the option number. Only numbered choices work here."
+                  : "type your answer here. Mention me if required.";
+                assert.equal(fields.content, questionText + "\n\nTap 1️⃣ 2️⃣ below or " + hint);
                 await waitFor(() => questionEmoji.length >= start + 2, "Queued question reactions");
                 assert.deepEqual(questionEmoji.slice(start), ["1️⃣", "2️⃣"].map(emoji => ["beta", sent.messageId, emoji]));
                 const click = (user, room = "20", name = "2️⃣") => betaSocket.frame({ op: 0, t: "MESSAGE_REACTION_ADD", s: 200 + before,

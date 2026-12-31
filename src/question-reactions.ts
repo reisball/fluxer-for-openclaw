@@ -30,6 +30,8 @@ function resolverMode(version: string) {
 export function createQuestionReactions(engine: ReactionEngine, runtimeVersion: () => string, current: () => boolean) {
   // One prompt per active turn. Finishing another chat must not release its slot.
   const pending = new Map<QuestionTarget, {
+    matches(message: FluxerMessage): boolean;
+    standalone?: (text: string, sessionKey: string) => Promise<void>;
     reply(message: FluxerMessage, body: string): Promise<void> | undefined;
     close(): void;
   }>();
@@ -85,8 +87,19 @@ export function createQuestionReactions(engine: ReactionEngine, runtimeVersion: 
     if (!original) return;
     const mode = resolverMode(runtimeVersion());
     const { message, accountId, senderId: requester, cfg, signal } = turn;
-    const hint = requester ? "to answer in text." : "with the option number. Only numbered choices work here.";
-    const text = binding ? original + "\n\nTap " + emojis.join(" ") + " below or use Reply " + hint : original;
+    // Only an explicit custom-input action on this single-choice question
+    // permits an unreferenced answer. Never infer it from the prompt text.
+    const custom = binding?.questionId === questionId && payload.presentation?.blocks.some(block =>
+      block.type === "buttons" && block.buttons.some(({ action }) => action?.type === "question" &&
+        action.questionId === questionId && "intent" in action && action.intent === "custom-input"));
+    // Replace only the SDK's standard single-choice footer. Keep option
+    // descriptions, unfamiliar formats and multi-question instructions.
+    const options = original.replace(/(?:\nOther: reply with your own answer\.)?\n\nReply with the number, the option text, or your own answer\.$/, "");
+    const hint = !requester ? "use Reply with the option number. Only numbered choices work here."
+      : custom ? "type your answer here. Mention me if required."
+      : "use Reply on this question to answer in text.";
+    const text = binding ? options + "\n\nTap " + emojis.join(" ") + " below or " + hint
+      : requester ? original + "\n\nUse Reply on this question to type your answer." : original;
     const { channelId, guildId } = message;
     // Core finalizes on answer, expiry or cancellation. The SDK's reaction
     // target retention is only an upper bound if a terminal callback is lost.
@@ -155,6 +168,13 @@ export function createQuestionReactions(engine: ReactionEngine, runtimeVersion: 
       pending.get(message)?.close();
       pending.set(message, {
         close,
+        matches: input => !!requester && input.senderId === message.senderId && input.channelId === channelId &&
+          input.guildId === guildId && input.scope === message.scope && active(),
+        // The Gateway validates custom values and resolves the exact question
+        // ID. A session-only text claim could answer a replacement instead.
+        standalone: custom && requester ? async (text, sessionKey) => {
+          if (sessionKey === turn.sessionKey) await answer({ optionValue: text, senderId: requester });
+        } : undefined,
         reply(reply, body) {
           if (reply.referenceId !== messageId || reply.channelId !== channelId || reply.guildId !== guildId ||
               reply.scope !== message.scope || !active()) return;
@@ -177,6 +197,17 @@ export function createQuestionReactions(engine: ReactionEngine, runtimeVersion: 
 
   return {
     deliver, prepareRoute, claimRoute,
+    standalone(message: FluxerMessage) {
+      // Snapshot the sole prompt at ingress, before any async routing. Never
+      // switch to a newer prompt if this one expires during authorization.
+      let match;
+      for (const prompt of pending.values()) {
+        if (!prompt.matches(message)) continue;
+        if (match) return;
+        match = prompt;
+      }
+      return match?.standalone;
+    },
     reply(message: FluxerMessage, body: string) {
       for (const prompt of pending.values()) {
         const answer = prompt.reply(message, body);

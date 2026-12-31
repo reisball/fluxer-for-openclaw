@@ -7,7 +7,7 @@ export function isQuestion(text, nonce) {
     const numbered = lines.filter(x => /^(?:[1-9]️?⃣|🔟|[0-9]+[.)])/.test(x));
     return text.includes('Obst ' + nonce + '?') && numbered.length === 2 &&
         /^(?:1️⃣|1[.)]) Apfel$/.test(numbered[0]) && /^(?:2️⃣|2[.)]) Birne$/.test(numbered[1]) &&
-        text.endsWith('Tap 1️⃣ 2️⃣ below or use Reply to answer in text.') && !/approve|approval|exec|allow.once|deny/i.test(text);
+        text.endsWith('Tap 1️⃣ 2️⃣ below or type your answer here. Mention me if required.') && !/approve|approval|exec|allow.once|deny/i.test(text);
 }
 export async function question(env) {
     const c = await client(env, 'commands'), nonce = tag();

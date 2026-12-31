@@ -984,7 +984,9 @@ export function createInboundQueue(
       : await resolveInboundRoute(current, resolveInboundPeer(message), message, log);
     return !!route && bindingDigest(route) === binding && (commands?.readConfig?.() ?? ctx.cfg) === current.cfg;
   }
+  type Question = ReturnType<NonNullable<FluxerCommandIngress["questions"]>["standalone"]>;
   type Slot = { id: string; lease?: DispatchLease; directRoute?: CommandRoute; restored?: FluxerMessage; message?: FluxerMessage; cfg?: RoutingConfig; body?: string;
+    question?: Question;
     admission?: Promise<"volatile" | "persistent" | "skip"> };
   let admissions = Promise.resolve();
   async function admit(slot: Slot, store: IngressRecovery) {
@@ -1032,6 +1034,12 @@ export function createInboundQueue(
       const { enqueueKeyedTask } = await import("openclaw/plugin-sdk/keyed-async-queue");
       const route = await resolveInboundRoute(current, resolveInboundPeer(message), message, log);
       if (!route || transport.signal.aborted) return;
+      // Reuse ordinary ingress dedupe, but do not wait behind the turn
+      // asking the question or replay an answer as a new request.
+      if (slot.question && slot.body && !await couldBeNativeCommand(slot.body, current.cfg)) {
+        return { completion: slot.question(slot.body, route.sessionKey).catch(error =>
+          log("warn", "question_answer_failed", { reason: failureReason(error) })) };
+      }
       const keys = [conversationKey(message), JSON.stringify([route.agentId, route.sessionKey])];
       const sdk = await (intake ??= createIntake());
       const item: Intake = {
@@ -1070,7 +1078,7 @@ export function createInboundQueue(
     if (slot.message && recovery?.precedes(message.channelId, slot.directRoute && bindingDigest(slot.directRoute))) return false;
     slot.lease = reserve(key);
     if (!slot.lease) return false;
-    if (recovery && slot.message) {
+    if (recovery && slot.message && !slot.question) {
       // Serialize writes in admission order but never wait for an agent turn.
       slot.admission = admissions.then(() => admit(slot, recovery)).catch(error => {
         if (!transport.signal.aborted) log("warn", "ingress_admission_failed", { reason: failureReason(error) });
@@ -1150,7 +1158,11 @@ export function createInboundQueue(
   const approvals = createQueue(transport.signal, (message, diagnostic) => consume(message, diagnostic, true),
     (level, event, details) => log(level, event === "inbound_queue_full" ? "approval_queue_full" :
       event === "inbound_dispatch_failed" ? "approval_dispatch_failed" : event, details));
-  function enqueueAdmitted(message: FluxerMessage, cfg: RoutingConfig, body: string, directRoute?: CommandRoute) {
+  function pendingQuestion(message: FluxerMessage) {
+    return plainText(message) && message.mentionedIds.every(id => id === transport.botId)
+      ? commands?.questions?.standalone(message) : undefined;
+  }
+  function enqueueAdmitted(message: FluxerMessage, cfg: RoutingConfig, body: string, pending: Question, directRoute?: CommandRoute) {
     if (isApprovalDecision(message, cfg, body)) {
       return approvals(message);
     }
@@ -1162,7 +1174,8 @@ export function createInboundQueue(
         return "queued";
       }
     }
-    const result = dispatch({ id: message.id, message, ...(recovery ? { cfg, body, directRoute } : {}) });
+    const question = /^[/!]/.test(body) ? undefined : pending;
+    const result = dispatch({ id: message.id, message, question, body, ...(recovery ? { cfg, directRoute } : {}) });
     if (result === "queued") message.voiceMessage?.live?.admitted?.(trackRead);
     if (result === "full") {
       message.voiceMessage?.live?.discard?.();
@@ -1175,19 +1188,21 @@ export function createInboundQueue(
     return result;
   }
   // Keep unverified DM admission and pairing separate from admitted turns.
-  const admitDirect = createQueue(transport.signal, async (message, diagnostic) => {
+  const admitDirect = createQueue(transport.signal, async ({ message, question }: {
+    id: string; message: FluxerMessage; question?: Question;
+  }, diagnostic) => {
     diagnostic.begin(message, "admission");
     const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
     if (!current) return;
     const direct = await prepareDirectIngress(current, transport, message, log);
     // Allow replay if the downstream queue did not take ownership.
     const trigger = direct && inboundTrigger(message, current.account, transport.botId);
-    if (trigger && enqueueAdmitted(message, current.cfg, trigger.body, direct?.route) === "full") return "retry";
+    if (trigger && enqueueAdmitted(message, current.cfg, trigger.body, question, direct?.route) === "full") return "retry";
   }, (level, _event, details) => log(level, level === "warn" ? "dm_admission_queue_full" : "dm_admission_failed", details));
   // Unverified chatter must never consume the queue reserved for admitted
   // messages. Reuse the bounded admission pattern without caching permissions.
-  const admitPrivate = createQueue(transport.signal, async ({ message, target }: {
-    id: string; message: FluxerMessage; target?: ActiveTurn;
+  const admitPrivate = createQueue(transport.signal, async ({ message, target, question }: {
+    id: string; message: FluxerMessage; target?: ActiveTurn; question?: Question;
   }, diagnostic) => {
     diagnostic.begin(message, "admission");
     const current = inboundSnapshotContext(ctx, commands?.readConfig?.() ?? ctx.cfg);
@@ -1198,7 +1213,7 @@ export function createInboundQueue(
       stop({ id: message.id, message, target });
       return;
     }
-    if (trigger && enqueueAdmitted(message, current.cfg, trigger.body) === "full") return "retry";
+    if (trigger && enqueueAdmitted(message, current.cfg, trigger.body, question) === "full") return "retry";
   }, (level, event, details) => log(level, event === "inbound_queue_full"
     ? "private_channel_admission_queue_full" : "private_channel_admission_failed", details));
   return (message: FluxerMessage) => {
@@ -1219,7 +1234,7 @@ export function createInboundQueue(
     if (message.publicThread) {
       // Thread inspection can outlast the turn that was active on receipt.
       if (triggerCandidate(message, inbound.account, transport.botId, "pending")) {
-        admitPrivate({ id: message.id, message, target: currentTurn(message) });
+        admitPrivate({ id: message.id, message, target: currentTurn(message), question: pendingQuestion(message) });
       }
       return;
     }
@@ -1233,9 +1248,10 @@ export function createInboundQueue(
         return;
       }
     }
-    if (message.scope === "direct") admitDirect(message);
-    else if (trigger.needsPrivateVisibility) admitPrivate({ id: message.id, message });
-    else enqueueAdmitted(message, inbound.cfg, trigger.body);
+    const question = pendingQuestion(message);
+    if (message.scope === "direct") admitDirect({ id: message.id, message, question });
+    else if (trigger.needsPrivateVisibility) admitPrivate({ id: message.id, message, question });
+    else enqueueAdmitted(message, inbound.cfg, trigger.body, question);
   };
 }
 
