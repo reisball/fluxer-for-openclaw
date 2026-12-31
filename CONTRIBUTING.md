@@ -83,7 +83,7 @@ on the beta line. Neither path should retry the upload or replay the answer.
 
 #### Queued attachment references
 
-OpenClaw 2026.11.33, .34 and .35 share a [router](https://github.com/openclaw/openclaw/blob/v2026.11.35/src/auto-reply/reply/route-reply.ts#L305-L322)
+OpenClaw 2026.11.33–.36 share a [router](https://github.com/openclaw/openclaw/blob/v2026.11.36/src/auto-reply/reply/route-reply.ts#L305-L322)
 that does not apply the implicit reply target. Check that Fluxer supplies the target, that
 the attachments arrive without the implicit reference on these builds, and that explicit
 replies still work. Do not extend the list to unverified patches. See [known issues](docs/known-issues.md).

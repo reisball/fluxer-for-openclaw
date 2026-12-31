@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 // These Extended Stable builds share the same route-reply implementation.
 // Do not assume that future patches also ignore queued implicit references.
 export function ignoresQueuedImplicitReply(version) {
-  return ["2026.11.33", "2026.11.34", "2026.11.35"].includes(version);
+  return ["2026.11.33", "2026.11.34", "2026.11.35", "2026.11.36"].includes(version);
 }
 
 export async function nativeFixture(root) {
