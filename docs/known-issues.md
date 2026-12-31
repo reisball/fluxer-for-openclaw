@@ -12,9 +12,7 @@ The plugin sends a stop signal only to the request active in the current convers
 
 ## A follow-up message gets no immediate acknowledgement
 
-If you send a message during background work, OpenClaw may add it to the running task or queue it for later. You may see neither a new [working card](live-status-cards.md#progress-cards) nor a confirmation. Check the original task before repeating a request that could run twice.
-
-[Track follow-up feedback in #431](https://github.com/reisball/fluxer-for-openclaw/issues/431)
+In 0.6.1 and earlier, you may see neither a new working card nor a confirmation when OpenClaw accepts your message during background work. Check the original task before repeating a request that could run twice. See [handoff feedback](messaging.md#incoming-message-order) and [#431](https://github.com/reisball/fluxer-for-openclaw/issues/431).
 
 ## A question never appears after a subagent finishes
 

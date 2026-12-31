@@ -21,6 +21,13 @@ waits for another turn. In shared chats, OpenClaw’s
 can steer that run. Access checks and control commands keep their separate
 bounded queues.
 
+In community chats with [progress cards](live-status-cards.md#progress-cards)
+enabled, Fluxer acknowledges a confirmed handoff when no active card or other
+reply already provides feedback. It tells you whether your message joined the
+ongoing task or was queued for a separate turn. This confirms acceptance, not
+completion. OpenClaw does not identify the receiving run, so Fluxer cannot
+attach a new card to it.
+
 With [text commands](commands.md) enabled and authorized, use `/steer <text>`
 to guide the current run, `/btw <question>` for a separate side question, or
 `/followup <text>` for a later turn. To answer a pending

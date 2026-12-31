@@ -320,6 +320,7 @@ export function createStatusCard(params: SummaryOptions & {
   return {
     options, approval,
     get terminalOutcome() { return terminalOutcome; },
+    get visible() { return current.visible; },
     retireProgress() {
       // Core can notify without awaiting us. Freeze this draft synchronously,
       // then let clear() serialize cleanup with any in-flight write and close().
