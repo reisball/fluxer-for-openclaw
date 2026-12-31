@@ -1,10 +1,23 @@
-# Files and voice notes
+<a name="files-and-voice-notes"></a>
+
+# Files, Voice Notes and Voice Channels
 
 [Documentation](README.md)
 
-[Send and receive files](#send-and-receive-files) · [Use voice notes and transcripts](#use-voice-notes-and-transcripts) · [Meeting transcripts](#experimental-meeting-transcripts)
+- [Files](#files)
+- [Voice Notes](#voice-notes)
+- [Voice Channels](#voice-channels)
+  - [Setup and permissions](#setup-and-permissions) · [Joining and leaving](#joining-and-leaving)
+  - [Screen Sharing](#screen-sharing)
+  - [Live Voice](#live-voice)
+    - [Standard Voice](#standard-voice) · [Realtime Voice](#realtime-voice) · [Start a conversation](#start-a-conversation)
+    - [Multiple speakers](#multiple-speakers) · [Spoken replies](#spoken-replies) · [Interruptions](#live-interruptions) · [Live transcripts](#live-transcripts)
+  - [Auto-Join and Auto-Listen](#auto-join-and-auto-listen)
+  - [Meeting Transcripts](#meeting-transcripts)
 
-## Send and receive files
+<a name="send-and-receive-files"></a>
+
+## Files
 
 Attach files to your Fluxer message and tell your agent what to do with them.
 To get a file back, ask your agent to send it. Your agent can include it in an
@@ -18,7 +31,7 @@ and `attachments.outbound` for files it sends. For example,
 `"attachments": {"inbound": {"maxCount": 4, "maxFileBytes": 8388608}}`
 accepts up to four files of 8 MiB each. All limits are inclusive integers.
 Keep `maxFileBytes` at or below `maxTotalBytes`, even when one uses its default.
-Native voice notes have [separate limits](#use-voice-notes-and-transcripts).
+Native voice notes have [separate limits](#voice-notes).
 
 | Setting | Default | Range |
 | --- | ---: | ---: |
@@ -78,7 +91,7 @@ reply ID applies to each file; an implicit `first` reference applies only
 to the first post when the host passes that reference. A long caption can
 also produce separate text posts.
 
-The [limits above](#send-and-receive-files) apply **per upload**:
+The [limits above](#files) apply **per upload**:
 `maxCount` counts files, `maxFileBytes` checks each file and `maxTotalBytes`
 counts their combined bytes. The plugin stages the whole batch before posting.
 If file two fails preparation, no file in that batch is uploaded; an automatic
@@ -87,7 +100,9 @@ can already have a confirmed message ID when the second fails. A routed
 result can therefore report delivery and an error together. Check which
 files arrived before retrying; do not resend a confirmed post.
 
-## Use voice notes and transcripts
+<a name="use-voice-notes-and-transcripts"></a>
+
+## Voice Notes
 
 **Send a voice note to your agent.** Record a native voice note in Fluxer.
 After checking access and mentions, the plugin passes the recording to
@@ -129,50 +144,16 @@ The first four settings are [behavior fields](behavior.md) and can vary by scope
 | `behavior.voiceNote.includeFinalText` | `false` | The bot posts the agent’s final text separately after an automatic spoken reply. If no voice is produced or preparation fails, it posts text alone. This does not affect explicit sends, transcripts or ACP streaming/order. |
 | `attachments.voice.loadTimeoutSeconds` | `15` | Source audio read/download deadline for explicit and automatic voice (integer, 1–2,147,483). Independent of synthesis, conversion, upload and ordinary attachments. |
 
-## Share a new browser tab in a voice channel
+## Voice Channels
 
-> **Experimental:** Screen sharing is off by default. It is separate from voice notes and text streaming.
+> **Experimental:** Voice channel support is off by default. It is separate from voice notes and text streaming.
 
-As an authorized owner, ask your agent to **share a specific public page**,
-for example, “Share your screen and show me https://www.heise.de/”.
-When the agent supplies the URL at startup, OpenClaw navigates a new managed
-tab before the plugin starts streaming. A page may still be loading.
-If you send `@Bot /share` instead, the new tab starts blank. Viewers see only
-that tab, not your desktop or an existing tab. The share includes no tab
-audio, microphone or camera feed and gives viewers no remote control.
+### Setup and permissions
 
-You can ask the agent to navigate the shared tab again. Everyone watching, including people who join later, can see the tab and
-any subsequent navigation. Never open sensitive pages. A new tab still uses
-the browser profile’s cookies, so use a dedicated profile without private logins.
-
-**Call controls.** Only an authorized owner can use these Fluxer-only OpenClaw
-text commands. Use an unsandboxed session with host browser control allowed.
-Stay in the same chat and use the same bot account: only the session that
-started the call can control it. Mention the bot if required (for example,
-`@Bot /join`). The commands take no arguments, URLs or destination overrides.
-They run without model generation. The bot does not retry denied or
-unconfirmed actions through the agent.
-
-| Command | Effect |
-| --- | --- |
-| `/join` | The bot joins the configured voice channel muted, without sharing or subscribing to incoming tracks. |
-| `/share` | The bot joins if needed and shares a new blank managed tab. |
-| `/unshare` | The bot stops the video but stays in the call. |
-| `/leave` | The bot ends the call, including any active video. |
-
-**Ending a share.** Stopping video does not close the tab. Ask your agent
-to close it when you’re done. If you shared during an **existing call**,
-closing the tab or losing the browser stream stops video without hanging up.
-Cancelling the request while the initial page loads also keeps that call
-connected. You can retry the share without rejoining. If sharing itself joined the
-room, losing the stream ends that call. The bot still leaves on connection
-or authorization loss, an unconfirmed video cleanup or voice-state change,
-or when a configured call deadline expires. It does not rejoin automatically.
-If it cannot confirm departure, check the voice channel.
-
-**Account setup.** Calls, screen sharing and conversational microphone input are **three
-separate switches**, all off by default. Configure one `voiceCall` destination
-per account:
+Configure one voice channel per bot account. The account’s `voiceCall` settings
+control where the bot connects and whether it can share a screen or listen
+to speakers. Enable each capability separately. Use `behavior.voiceCall`
+to choose how the bot handles speech and delivers replies.
 
 - Set `voiceCall.enabled` to `true`. Choose one existing `voiceCall.agentId`
   consistent with the optional account `agentId` and [bindings](accounts.md#binding-precedence).
@@ -183,28 +164,33 @@ per account:
   `access.channelIds` when set. An agent or access conflict blocks the
   call, not the bot’s text channels. The plugin never extends filters automatically.
 - Use a dedicated bot with a single gateway shard and no other voice client.
-  Grant it **View Channel** and **Connect**. For sharing, also grant **Stream**
-  and set `voiceCall.screenShare.enabled` to `true`.
+  Grant it **View Channel** and **Connect**. For replies in the call, also grant **Speak**.
 
-Merge this fragment into the channel configuration for an existing, bound
-account, replacing the example values:
+For a complete example, see [Standard Voice](#standard-voice). A bot that
+only takes [meeting transcripts](#meeting-transcripts) needs neither screen
+sharing nor conversational microphone access.
 
-```json
-{
-  "accounts": {
-    "lab": {
-      "voiceCall": {
-        "enabled": true,
-        "agentId": "demo",
-        "communityId": "123",
-        "channelId": "456",
-        "mediaOrigin": "wss://rtc.example.org",
-        "screenShare": { "enabled": true, "resolution": "1080p", "quality": 90, "zoom": 100 }
-      }
-    }
-  }
-}
-```
+**Gateway and browser requirements.** Allow the optional `fluxer_browser_share`
+tool in OpenClaw’s tool policy only for trusted operators. The local Gateway
+must authorize `tools.invoke` for the text commands and `browser.request`
+for sharing. Both require `operator.admin` in the relevant context. Reload
+the plugin after enabling calls to register the text commands.
+
+### Joining and leaving
+
+Only an authorized owner can use these Fluxer call controls. Use an unsandboxed session with host browser control allowed.
+Stay in the same chat and use the same bot account: only the session that
+started the call can control it. Mention the bot if required (for example,
+`@Bot /join`). The commands take no arguments, URLs or destination overrides.
+They run without model generation. The bot does not retry denied or
+unconfirmed actions through the agent.
+
+| Command | Effect |
+| --- | --- |
+| `/join` | The bot joins the configured voice channel muted, without starting a screen share. Listening requires separate consent. |
+| `/share` | The bot joins if needed and shares a new blank managed tab. |
+| `/unshare` | The bot stops the video but stays in the call. |
+| `/leave` | The bot ends the call, including any active video. |
 
 **Call duration.** By default the plugin no longer ends calls after 30 minutes.
 To set a limit, add `"maxDurationMinutes": 90` under the account’s `voiceCall`
@@ -215,60 +201,13 @@ or a meeting on that call does not reset the clock. At the deadline the bot
 leaves, ending all media and any attached meeting. To avoid losing unfinished
 speech, stop transcription before the deadline.
 
-Provider sessions and browser streams have separate lifetimes. The screen
-capture request still has a 31-minute timeout. Losing the stream during a
-call started with `/join` stops video only; a standalone `/share` leaves.
+#### When the last person leaves
 
-**Picture settings.** Set these per account under `voiceCall.screenShare`:
-
-- `resolution`: `1080p` (default, 1920 × 1080) or `720p` (1280 × 720) for
-  less bandwidth and processing. Viewers may receive lower quality depending on the connection.
-- `quality`: JPEG capture quality from 30 to 90 (default 90), not the video bitrate.
-- `zoom`: 50–200 percent (default 100). A smaller value fits more content;
-  a larger value makes text bigger. The plugin sizes only the new tab's viewport,
-  not the browser's zoom setting. At 80% in Full HD it fits a 2400 × 1350 layout
-  into the same 1920 × 1080 stream. Responsive pages may rearrange their layout.
-
-**Gateway and browser requirements.** Allow the optional `fluxer_browser_share`
-tool in OpenClaw’s tool policy only for trusted operators. The local Gateway
-must authorize `tools.invoke` for the text commands and `browser.request`
-for sharing. Both require `operator.admin` in the relevant context. Reload
-the plugin after enabling calls to register the text commands.
-
-The `fluxer_browser_share` tool opens the tab with OpenClaw’s `callGatewayTool`.
-The plugin’s `fluxer-for-openclaw.screencast` method keeps the authenticated
-Gateway request open while sharing. It requests the
-[browser stream](https://docs.openclaw.ai/tools/browser-control#screencast-stream)
-with the caller’s existing scopes. This requires authenticated Gateway method
-dispatch and `operator.admin`. Direct calls cannot select a tab or get a stream ticket.
-The plugin does not pair a device or start a separate operator client.
-It requires a local, non-TLS loopback Gateway without an
-`OPENCLAW_GATEWAY_URL` override. The viewer uses the SDK-resolved Gateway port,
-including `OPENCLAW_GATEWAY_PORT`. Sharing also requires the managed host
-profile `openclaw` with Chromium and Playwright, and native LiveKit and Sharp
-support. Node-routed browsers, existing-session profiles, peer-to-peer calls
-and encrypted grants are not supported.
-
-**Agent tool reference.** You can also explicitly ask your agent to control
-the call. The same owner and session restrictions apply.
-
-- If several accounts qualify, the agent must specify `accountId`. In Fluxer,
-  only the originating account qualifies. The tool lists which accounts can
-  share and offers `start` and `stop` only if an eligible account supports sharing.
-- `join` connects silently. `start` joins if needed. Pass the requested public
-  HTTP(S) page as `url` with `start` to navigate before sharing. Omit it for a blank tab.
-  To navigate, the agent uses the regular browser tool with the returned
-  `targetId`, target `host` and profile `openclaw`.
-- `status` reports local state, including the `targetId` while sharing,
-  not whether viewers receive the stream.
-  `stop` ends video without leaving. `leave` ends both video and the call.
-
-### When the last person leaves
-
-By default, ten seconds after the last human leaves, the bot stops sharing
-but stays in the call. Closing the viewer does not count as leaving. Returning
-before the deadline cancels the timer; returning later does not restart video.
-A new share in an already empty channel gets the same grace period.
+On a manual call, ten seconds after the last human leaves, the bot stops
+sharing but stays in the call by default. [Auto-Join](#auto-join-and-auto-listen)
+calls leave when the room empties. Closing the viewer does not count as leaving.
+Returning before the deadline cancels the timer; returning later does not
+restart video. A new share in an already empty channel gets the same grace period.
 
 Set `behavior.voiceCall` on a bot or use the existing [behavior precedence](behavior.md#behavior-precedence).
 Each field inherits independently from shared defaults through bot, community,
@@ -306,14 +245,542 @@ Example: leave after 30 seconds in the configured room, but only stop video else
 }
 ```
 
-## Experimental meeting transcripts
+<a name="share-a-new-browser-tab-in-a-voice-channel"></a>
+
+### Screen Sharing
+
+Grant the bot **Stream** and set `voiceCall.screenShare.enabled` to `true`.
+Use the [account setup](#setup-and-permissions) above. Sharing a browser
+tab does not require Live Voice.
+
+As an authorized owner, ask your agent to **share a specific public page**,
+for example, “Share your screen and show me https://www.heise.de/”.
+When the agent supplies the URL at startup, OpenClaw navigates a new managed
+tab before the plugin starts streaming. A page may still be loading.
+If you send `@Bot /share` instead, the new tab starts blank. Viewers see only
+that tab, not your desktop or an existing tab. The share includes no tab
+audio, microphone or camera feed and gives viewers no remote control.
+
+You can ask the agent to navigate the shared tab again. Everyone watching, including people who join later, can see the tab and
+any subsequent navigation. Never open sensitive pages. A new tab still uses
+the browser profile’s cookies, so use a dedicated profile without private logins.
+
+**Ending a share.** Stopping video does not close the tab. Ask your agent
+to close it when you’re done. If you shared during an **existing call**,
+closing the tab or losing the browser stream stops video without hanging up.
+Cancelling the request while the initial page loads also keeps that call
+connected. You can retry the share without rejoining. If sharing itself joined the
+room, losing the stream ends that call. The bot still leaves on connection
+or authorization loss, an unconfirmed video cleanup or voice-state change,
+or when a configured call deadline expires. It does not rejoin automatically.
+If it cannot confirm departure, check the voice channel.
+
+Provider sessions and browser streams have separate lifetimes. The screen
+capture request still has a 31-minute timeout. Losing the stream during a
+call started with `/join` stops video only; a standalone `/share` leaves.
+
+#### Screen sharing settings
+
+Merge this fragment into the channel configuration for an existing, bound
+account, replacing the example values:
+
+```json
+{
+  "accounts": {
+    "lab": {
+      "voiceCall": {
+        "enabled": true,
+        "agentId": "demo",
+        "communityId": "123",
+        "channelId": "456",
+        "mediaOrigin": "wss://rtc.example.org",
+        "screenShare": { "enabled": true, "resolution": "1080p", "quality": 90, "zoom": 100 }
+      }
+    }
+  }
+}
+```
+
+**Picture settings.** Set these per account under `voiceCall.screenShare`:
+
+- `resolution`: `1080p` (default, 1920 × 1080) or `720p` (1280 × 720) for
+  less bandwidth and processing. Viewers may receive lower quality depending on the connection.
+- `quality`: JPEG capture quality from 30 to 90 (default 90), not the video bitrate.
+- `zoom`: 50–200 percent (default 100). A smaller value fits more content;
+  a larger value makes text bigger. The plugin sizes only the new tab's viewport,
+  not the browser's zoom setting. At 80% in Full HD it fits a 2400 × 1350 layout
+  into the same 1920 × 1080 stream. Responsive pages may rearrange their layout.
+
+#### Browser and agent tools
+
+The `fluxer_browser_share` tool opens the tab with OpenClaw’s `callGatewayTool`.
+The plugin’s `fluxer-for-openclaw.screencast` method keeps the authenticated
+Gateway request open while sharing. It requests the
+[browser stream](https://docs.openclaw.ai/tools/browser-control#screencast-stream)
+with the caller’s existing scopes. This requires authenticated Gateway method
+dispatch and `operator.admin`. Direct calls cannot select a tab or get a stream ticket.
+The plugin does not pair a device or start a separate operator client.
+It requires a local, non-TLS loopback Gateway without an
+`OPENCLAW_GATEWAY_URL` override. The viewer uses the SDK-resolved Gateway port,
+including `OPENCLAW_GATEWAY_PORT`. Sharing also requires the managed host
+profile `openclaw` with Chromium and Playwright, and native LiveKit and Sharp
+support. Node-routed browsers, existing-session profiles, peer-to-peer calls
+and encrypted grants are not supported.
+
+**Agent tool reference.** You can also explicitly ask your agent to control
+the call. The same owner and session restrictions apply.
+
+- If several accounts qualify, the agent must specify `accountId`. In Fluxer,
+  only the originating account qualifies. The tool lists which accounts can
+  share and offers `start` and `stop` only if an eligible account supports sharing.
+- `join` connects silently. `start` joins if needed. Pass the requested public
+  HTTP(S) page as `url` with `start` to navigate before sharing. Omit it for a blank tab.
+  To navigate, the agent uses the regular browser tool with the returned
+  `targetId`, target `host` and profile `openclaw`.
+- `status` reports local state, including the `targetId` while sharing,
+  not whether viewers receive the stream.
+  `stop` ends video without leaving. `leave` ends both video and the call.
+
+<a name="experimental-live-microphone-input-one-speaker"></a>
+
+### Live Voice
+
+To talk to your OpenClaw agent, start with **Standard Voice**. You can hear
+the agent reply in the call without a realtime model. Choose **Realtime Voice**
+if you want to stream audio as you speak and let a provider detect turns.
+
+#### Microphone setup
+
+Both paths use the same [voice channel and permissions](#setup-and-permissions).
+Set `voiceCall.microphone.enabled` to `true` and add one consenting person’s
+Fluxer user ID to `voiceCall.microphone.allowFrom`. This lets them opt in;
+it does not start listening. The speaker needs access and a matching agent
+binding in the voice chat. Screen sharing is not required.
+
+The bot joins muted and publishes no audio by default. Use a dedicated room
+with informed participants. A microphone can pick up other voices. Consider
+the speech provider, chat visibility and the agent’s tool privileges
+before enabling live input.
+
+#### Choose a voice mode
+
+Set `behavior.voiceCall.mode` for the conversation and
+`behavior.voiceCall.output.mode` for [where replies go](#spoken-replies).
+
+| Voice mode | What happens when you speak | What you need |
+| --- | --- | --- |
+| [Standard Voice](#standard-voice) (`stt-tts`, default) | After a pause, OpenClaw transcribes the clip and your agent answers. | Audio transcription. Add speech synthesis and FFmpeg for spoken replies. |
+| [Realtime Voice](#realtime-voice) (`agent-proxy` or `bidi`) | A provider receives a continuous audio stream and can speak the reply. The mode determines the agent’s role. | A compatible OpenClaw Talk provider and realtime model. |
+
+#### Standard Voice
+
+Configure [audio transcription](https://docs.openclaw.ai/nodes/audio) in
+OpenClaw and leave `behavior.voiceCall.mode` unset or set it to `stt-tts`.
+By default the bot replies in the room chat. To hear the answer as well,
+configure OpenClaw speech synthesis, install FFmpeg on the Gateway and
+set `behavior.voiceCall.output.mode` to `textAndCall`, as shown below.
+For speech only, use `call`.
+
+This example connects one bot to an existing agent. Replace all IDs and origins, configure the token reference and grant the owner [command access](commands.md). Channel 222 is for text and 333 is the voice destination. This example explicitly posts both voice note and live speech transcripts in chat. Screen sharing, other bots and DMs stay off.
+
+```json
+{
+  "channels": {
+    "fluxer-for-openclaw": {
+      "enabled": true,
+      "behavior": { "messages": { "replyToMode": "all" }, "streaming": { "mode": "progress" } },
+      "accounts": {
+        "lab": {
+          "enabled": true,
+          "origin": "https://fluxer.example.org",
+          "token": { "source": "env", "provider": "default", "id": "FLUXER_LAB_TOKEN" },
+          "access": { "communityIds": ["123"], "channelIds": ["222", "333"] },
+          "voiceCall": {
+            "enabled": true,
+            "agentId": "demo",
+            "communityId": "123",
+            "channelId": "333",
+            "mediaOrigin": "wss://rtc.example.org",
+            "microphone": { "enabled": true, "allowFrom": ["789"] }
+          },
+          "behavior": {
+            "voiceNote": { "showTranscript": true, "transcriptReply": true },
+            "voiceCall": { "input": { "showTranscript": true }, "output": { "mode": "textAndCall" } }
+          }
+        }
+      }
+    }
+  },
+  "bindings": [
+    { "agentId": "demo", "match": { "channel": "fluxer-for-openclaw", "accountId": "lab" } }
+  ]
+}
+```
+
+You’re ready to [start a conversation](#start-a-conversation) with `@Bot /join`
+and `@Bot /listen`. You can skip the Realtime Voice setup.
+
+<a name="realtime-voice-experimental"></a>
+
+#### Realtime Voice
+
+Keep the same microphone and account setup. For realtime conversations,
+[OpenClaw Talk](https://docs.openclaw.ai/nodes/talk) handles audio instead of
+the clip transcription and speech synthesis used by Standard Voice. Choose
+one of two values for `behavior.voiceCall.mode`:
+
+- `agent-proxy`: OpenClaw processes final user transcripts in the bound agent's
+  account-scoped room conversation. The realtime provider speaks the answer.
+- `bidi`: the provider converses directly and can consult the same agent using
+  the SDK's consult tool. Direct conversation history lasts for this connection.
+- **GPT-Live exception for both modes:** the provider controls timing,
+  interruption and when to consult the agent. Even in `agent-proxy` not every
+  transcript is forwarded. The SDK still applies the selected mode's tool
+  policy. With `talk.realtime.brain: "none"`, native delegation is disabled.
+  This setting also disables agent tools for ordinary `bidi` providers and
+  prevents starting an `agent-proxy` session that requires forced delegation.
+  Microphone permission does not grant owner privileges.
+
+On the Gateway, select `talk.realtime.provider` explicitly. Keep credentials, model and default
+`speakerVoice` in `talk.realtime.providers.<id>`. Use a provider with a server
+bridge supporting 24 kHz mono PCM16, final transcripts and the chosen mode.
+An API account or additional charges may be required.
+
+For [GPT-Live](https://docs.openclaw.ai/providers/openai/voice-and-speech)
+with a ChatGPT subscription, sign in to OpenAI on the Gateway for the bound
+agent. Set `talk.realtime.provider` to `openai` and `talk.realtime.model` to
+`gpt-live-1.1-codex` (ChatGPT sign-in only, no Platform API key fallback).
+Use a compatible GPT-Live voice or omit the voice override. Fluxer uses
+OpenClaw's Gateway relay; it does not read OAuth credentials. This requires
+a host with GPT-Live relay support (SDK tested on OpenClaw 2026.12.24).
+
+For a realtime model that supports `cedar`, merge this room override into
+the Fluxer channel configuration. Replace the community and channel keys with
+your own IDs (community `123` and room `333` in the Standard Voice example).
+The mode and optional speaker voice inherit independently.
+
+```json
+{
+  "accounts": {
+    "lab": {
+      "communities": {
+        "222": {
+          "channels": {
+            "333": {
+              "behavior": {
+                "voiceCall": {
+                  "mode": "agent-proxy",
+                  "realtime": {
+                    "speakerVoice": "cedar"
+                  },
+                  "input": {
+                    "showTranscript": true
+                  },
+                  "output": {
+                    "mode": "textAndCall",
+                    "interruption": "cancel"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+**Audio and privacy.** After you opt in, audio including background sounds
+from your microphone can reach the provider. Everyone in the call can hear
+playback. Disconnecting or revoking consent closes the session; already
+submitted work cannot be undone. Retry with a fresh `@Bot /listen` after
+correcting a provider, binding or SDK error. The plugin does not silently
+fall back to another mode.
+
+**Voice changes during a call.** In `agent-proxy`, ask **by voice** to list
+available voices or switch to one by name. A typed request is not bound to
+the call. This needs native voice selection, a provider voice catalog and
+permission to use OpenClaw's `talk_voice` tool. The read-only `bidi` policy
+excludes this tool. The selection is scoped
+to this listening session. A switch opens a replacement provider session
+without rejoining the room or changing saved settings. Direct provider chat
+history may reset; the agent keeps the same room session. Check the active
+voice with `@Bot /voice status`.
+
+#### Start a conversation
+
+Use the same commands for either mode. To skip the manual steps with prior
+consent, see [Auto-Join and Auto-Listen](#auto-join-and-auto-listen).
+
+1. An authorized owner sends `@Bot /join` if the bot is not already in the room.
+   As the configured speaker, join the same voice room on one device.
+2. In **that voice room’s chat**, send `@Bot /listen` with a real bot mention.
+   Only your current connection qualifies. The bot can wait for your device
+   to publish its microphone track. The confirmation alone does not prove
+   the bot is receiving audio.
+3. Enable your microphone, speak a short sentence, pause and check for the
+   reply. The bot uses your identity and the mention from `/listen` for each
+   turn. It does not automatically interpret speech as commands.
+4. Send `@Bot /unlisten` to revoke consent without ending video or the call.
+   Only the configured speaker can opt in or revoke consent. An owner can
+   end both video and the call with `/leave`. Without standing consent, if you leave, reconnect, lose
+   your microphone track or replace it, you must opt in again. The bot
+   discards pending audio but cannot undo processing that has already occurred.
+
+Send `@Bot /voice status` in the voice room chat to check your connection and mode.
+
+<a name="multiple-speakers-experimental"></a>
+
+#### Multiple speakers
+
+To admit more than one person, change the microphone object in the
+[Standard Voice example](#standard-voice) to `"microphone": { "enabled": true, "multiSpeaker": true, "allowFrom": ["789", "790"] }`.
+Use distinct human user IDs. Without `multiSpeaker`, only one ID is accepted.
+An entry is permission to opt in, not permission to listen automatically.
+Each person sends their own `@Bot /listen` in the voice chat, can check their
+own `@Bot /voice status` and revokes only their own input with `@Bot /unlisten`.
+With manual consent, a lost microphone or failed provider connection requires
+that speaker to opt in again. A room disconnect ends all inputs.
+
+**What can speakers follow up on?** Everyone shares one OpenClaw agent
+session for the room. Each request uses the speaker’s identity, not the bot
+owner’s. What the agent knows depends on which turns reach it:
+
+- **Standard Voice (`stt-tts`):** Each speaker’s microphone is transcribed
+  separately. The transcripts go to the same agent, so one person can ask
+  “Will it rain in Berlin today?” and another can follow up with “And tomorrow?”
+- **Realtime Voice (`agent-proxy`):** The agent normally receives each final
+  transcript and the provider speaks the answer. GPT-Live is an exception.
+- **Realtime Voice (`bidi`) and GPT-Live in either mode:** The provider
+  decides when to consult the agent. If it answers the first question
+  directly, the next speaker may need to repeat the topic and location.
+
+Realtime Voice opens a separate provider connection for each speaker.
+Each has its own conversation history and voice selection. Hearing a reply
+in the room does not add it to another speaker’s provider history. More
+connections can increase costs.
+
+Spoken replies play one at a time on a shared audio track. Only invite
+people who may see or hear the room’s context. For a record of the meeting,
+use [Meeting Transcripts](#meeting-transcripts) separately.
+
+<a name="replies-to-live-speech"></a>
+
+#### Spoken replies
+
+When you speak after opting in, the bot can post your agent’s answer in chat,
+play it in the call or do both. Set `behavior.voiceCall.output.mode` directly
+on the account, or override it in the configured destination’s
+[behavior scope](behavior.md#behavior-precedence). This setting applies only
+to ordinary final answers to live microphone input. It does not reroute
+voice notes, explicit attachments, commands or tools.
+
+| `behavior.voiceCall.output.mode` | Where the answer goes | Standard Voice | Realtime Voice |
+| --- | --- | --- | --- |
+| `text` | Room chat only | Default | Supported |
+| `call` | Played in the call only | Supported | Default |
+| `textAndCall` | Both chat and call, without an extra voice note | Supported | Supported |
+| `voiceNote` | One native voice note in the room chat | Supported | Not supported |
+
+For `call` and `textAndCall`, grant the bot **Speak**. Everyone in the
+call, including late arrivals, can hear the answer. Use headphones to avoid
+feeding the answer back into your microphone. [Live transcripts](#live-transcripts)
+are independent of where the answer goes.
+
+**Realtime Voice.** The provider supplies the audio. Chat replies are
+standalone posts. For provider-generated answers, text output requires
+final assistant transcripts from the provider.
+
+**Standard Voice.** Chat replies follow the room’s reply policy.
+Spoken modes require OpenClaw speech synthesis and FFmpeg. The plugin reuses
+speech that OpenClaw has already generated for the reply. Otherwise it asks
+OpenClaw to synthesize the reply in the configured voice, even if automatic
+text-to-speech (TTS) is off. This can send answer text to the configured provider and incur its
+normal costs. Automatic TTS may still incur costs in text mode; its audio is
+not posted. Before requesting speech, the plugin truncates long answers to OpenClaw’s speech limit.
+Each clip is limited to 180 seconds and 10 MiB. A speech failure
+posts a neutral notice instead of redirecting a call-only answer into chat. With `textAndCall`, text goes first.
+
+For playback, the bot temporarily unmutes its
+own connection, publishes a synthesized audio track (never a local microphone), waits up to
+five seconds for a subscriber, plays the speech and remutes. Stop listening or leave to cancel playback. Wait for the answer to
+finish before starting or stopping a screen share.
+
+#### Live interruptions
+
+**Realtime Voice** uses provider turn detection. Both `pause` and `cancel`
+request an interruption and clear queued audio when someone speaks. Playback
+does not resume. `ignore` requests no interruption. Support depends on the provider.
+
+**Standard Voice.** If someone speaks while the bot is answering aloud, the bot pauses by default
+and resumes after the room goes quiet. The following settings under `behavior`
+apply to room playback (`call` and `textAndCall`). They do not retract a text
+answer, change voice notes or undo agent actions.
+
+- `voiceCall.output.interruption`: `pause` (default) yields to remote speakers and
+  resumes the same audio near the point of interruption. `cancel` waits to
+  start but drops the rest if interrupted. `ignore` speaks over other people.
+- `voiceCall.output.resumeSilenceMs`: continuous quiet needed after all remote speakers
+  stop, including before the first frame (default 1500, range 0–60000).
+- `voiceCall.output.resumeTimeoutSeconds`: maximum wait per pause, including quiet
+  and pending question detection (default 15, range 1–300). Expiry discards
+  the remaining audio, not the call. Keep the quiet interval shorter than this.
+
+Only LiveKit's active-speaker events are used for participants who have not opted in. The bot
+ignores its own track. No extra microphones are subscribed. Actual timing
+depends on speaker events, buffering and network latency; resume is estimated
+from the local audio queue, not a remote playback acknowledgment.
+
+During `pause`, the plugin may ask OpenClaw to transcribe the consenting
+speaker’s next accepted clip before the agent handles it. If the transcript
+contains a question mark or starts with a common German or English question
+opening, the plugin stops the older reply’s playback. This is a heuristic,
+not semantic detection. Other people can pause playback but cannot submit
+questions through their unsubscribed microphones. Agent turns remain ordered.
+A new clip still follows normal dispatch, including short interjections.
+
+#### Live transcripts
+
+These settings show what a speaker says to the agent. They do not control
+[voice notes](#voice-notes) or [meeting transcripts](#meeting-transcripts).
+
+To let everyone in the room chat read what you say, enable
+`behavior.voiceCall.input.showTranscript` (default `false`). The bot posts
+live transcripts independently of `behavior.voiceNote.showTranscript`. Set
+`behavior.voiceCall.input.transcriptStyle` to `quote` (default, a Markdown block quote),
+`embed` (a teal card) or `text` (a regular chat message). All three start with 🎙️ **Speaker:** and the first words
+on the same line. Provider line breaks are preserved; the client wraps text
+to fit. Each part of a long transcript repeats the speaker label. The style
+inherits [like other behavior fields](behavior.md#behavior-precedence).
+For example, set `"transcriptStyle": "embed"` in
+`communities.<id>.channels.<id>.behavior.voiceCall.input` to change only one room. It does not
+enable recording or transcript posting, or change ordinary voice notes.
+
+Visible live transcripts are standalone posts labeled with the speaker.
+In Standard Voice, automatic chat replies follow the room’s reply mode and target the first
+published transcript part. Without a visible transcript they have no reply
+reference. Neither the transcript nor the answer links to the opt-in command.
+
+To keep live speech out of the room chat, set `behavior.voiceCall.input.showTranscript`
+to `false` and `behavior.voiceCall.output.mode` to `call`. This does not disable
+control notices, provider processing or the agent's own history.
+
+##### Standard Voice clip timing
+
+LiveKit active-speaker changes delimit 48 kHz mono PCM with up to 500 ms of
+in-memory lead-in. Set `behavior.voiceCall.input.endSilenceMs` (0–10000 ms, default
+1500) to wait after the last inactive-speaker signal. Speaking again before
+the timer expires keeps the same clip open. Zero closes immediately; 300
+restores the shorter tail. Longer waits also delay transcription. The setting
+inherits down to the room and is resolved at `/listen`. It does not change
+`behavior.voiceCall.output.resumeSilenceMs`: in pause mode playback waits for both quiet and any
+pending clip/question check, not the sum of the two timers.
+
+The plugin splits continuous speech into 60-second clips and keeps at most
+three waiting clips before it stops receiving audio. It passes each clip as
+a temporary WAV to the same OpenClaw transcription service used for voice
+notes. The plugin does not post the microphone recording to Fluxer.
+
+Check that the first and last syllables come through, the bot does not
+receive a bystander’s microphone track and a new connection requires fresh
+consent unless [Auto-Listen](#auto-join-and-auto-listen) is configured.
+With [multiple speakers](#multiple-speakers), each approved microphone has its own input stream.
+
+<a name="hands-free-voice-room"></a>
+
+### Auto-Join and Auto-Listen
+
+Use `voiceCall.autoJoin` to bring the bot into the room when someone arrives.
+Use `voiceCall.microphone.autoListenFrom` to let consenting speakers talk
+without sending `@Bot /listen` each time. Both are optional and independent of
+[meeting transcripts](#meeting-transcripts).
+
+For a personal room, keep the agent binding and speech setup from
+[Standard Voice](#standard-voice). This example plays replies in the call
+and keeps live speech out of the chat. Add a user ID to `autoListenFrom` only
+with that person’s explicit consent to automatic listening on each visit.
+
+```json
+{
+  "accounts": {
+    "lab": {
+      "enabled": true,
+      "origin": "https://fluxer.example.org",
+      "token": { "source": "env", "provider": "default", "id": "FLUXER_LAB_TOKEN" },
+      "access": { "communityIds": ["123"], "channelIds": ["333"], "channelAllowFrom": { "333": ["789"] } },
+      "voiceCall": {
+        "enabled": true,
+        "agentId": "demo",
+        "communityId": "123",
+        "channelId": "333",
+        "mediaOrigin": "wss://rtc.example.org",
+        "autoJoin": true,
+        "microphone": { "enabled": true, "allowFrom": ["789"], "autoListenFrom": ["789"] }
+      },
+      "behavior": { "voiceCall": { "input": { "showTranscript": false }, "output": { "mode": "call" } } }
+    }
+  }
+}
+```
+
+Do not add a room rule to `transcripts.autoStart` for conversation alone.
+Speech still goes through the configured speech service and agent session;
+this is not a private or off-the-record mode. Everyone in the call can hear replies.
+
+- **Join:** `voiceCall.autoJoin` joins once on verified human occupancy, including
+  an occupied startup snapshot. It needs gateway voice states and one shard.
+  Other bots cannot trigger it. The bot leaves after the room is empty for
+  `aloneTimeoutSeconds` (default 10 seconds). If someone returns as that
+  timer expires, the bot waits for confirmed cleanup before rejoining once.
+  An owner’s `/leave` cancels pending automatic joins, even during disconnect
+  or participant verification. A gateway reconnect, missing roster or
+  unresolved identity is not proof of vacancy. Automatic joining resumes
+  only after a confirmed empty room and a new human arrival. The pause is
+  scoped to the running account, not persisted across restarts. The call
+  duration limit also requires a new occupancy transition. No browser
+  control is granted.
+- **Meetings after leave:** In an auto-join room, `/leave` also withdraws
+  occupancy from OpenClaw's `whenOccupied` watcher before disconnecting.
+  This cancels scheduled retries. An operator can still start a separate
+  transcript without restarting automatic conversation. This is not a
+  global recording switch: continuous rules do not use occupancy, and
+  the SDK does not identify the trigger of a start already dispatched
+  by Core but not yet received by the plugin.
+- **Listen:** Only add an ID to `microphone.autoListenFrom` after that person
+  explicitly agrees to automatic listening on each visit to this room.
+  `microphone.enabled`, `allowFrom` and the normal sender rules still apply.
+  During a device handover, automatic conversation pauses while two devices
+  overlap. Once only one remains, the bot checks standing consent and sender
+  access again, even if you last enabled the microphone manually. A manual
+  opt-in alone never transfers to another device.
+  Wait for the new room notice before speaking. If the notice
+  fails, automatic listening does not start. Without auto-join this also works
+  when a manual call or a meeting opens the room. Omit the list to require
+  `@Bot /listen` every time.
+- **Stop:** `@Bot /unlisten` suspends your automatic input, even on re-entry,
+  until a manual `@Bot /listen` in the call or an account restart. Remove the ID
+  from the configuration to withdraw standing consent permanently. A separate
+  meeting may still record you. If both automations run, stopping the meeting
+  leaves the automatic conversation connected.
+
+<a name="experimental-meeting-transcripts"></a>
+
+### Meeting Transcripts
+
+Use OpenClaw’s built-in meeting transcription to capture conversations in
+Fluxer voice channels, with speaker names and timestamps. The plugin supplies
+the audio through the `fluxer-voice` source. You do not need Live Voice or
+a realtime model.
 
 **Get consent before starting.** Use a dedicated voice room, inform everyone
 (including later arrivals) and agree on who can access the transcript, the
 STT provider and retention. A microphone may pick up bystanders. The room
 notice is not a consent check. If anyone objects, stop capture.
 
-1. Enable the [voice destination](#share-a-new-browser-tab-in-a-voice-channel)
+#### Start and stop a meeting
+
+1. Enable the [voice destination](#setup-and-permissions)
    for a connected account. The bot needs **View Channel**, **Connect**, access
    to member lookups and permission to send messages in the voice room.
    Leave `voiceCall.screenShare` and `voiceCall.microphone` off for a silent
@@ -347,7 +814,22 @@ commands, and being recorded grants no access. An independently opted-in
 conversation continues under its own permissions. Live chat text is off by default. OpenClaw handles storage, access, notes and summaries;
 use **Meetings** or `openclaw transcripts list` to find them.
 
-### Optional live meeting text and notices
+#### Start automatically when occupied
+
+Only configure this for a dedicated
+meeting room with prior informed consent from everyone (including later
+arrivals) and a permanent notice about the archive and who can read it.
+In the **global** OpenClaw config, not the Fluxer channel, set
+`transcripts.autoStart` to an array containing
+`{"providerId":"fluxer-voice","accountId":"lab","guildId":"123","channelId":"456","whenOccupied":true}`.
+Restart the channel and gateway after changing this rule. The gateway must
+deliver room voice states. A verified human presence triggers OpenClaw's
+native start; bot-only occupancy, other rooms and unknown identities do not.
+OpenClaw controls the empty-room grace period and session reuse. With the
+default notifications, wait for the start notice before speaking; departures, startup and provider delays can
+cause gaps. Stopping a session does not disable a configured auto-start rule.
+
+#### Optional live meeting text and notices
 
 Configure `transcription` and `transcriptionNotices` inside the bot account’s `voiceCall`, not in the
 conversation’s `behavior.voiceCall`. Example for a room where everyone has
@@ -393,7 +875,9 @@ agreed to transcription **and** sharing the text in chat:
   pending posts may leave chat gaps without blocking the archive. Configure
   before starting; changes during a meeting can end capture.
 
-**Limits.** One meeting per account, up to 20 microphones, 15-second clips,
+#### Meeting limits
+
+One meeting per account, up to 20 microphones, 15-second clips,
 four concurrent STT requests and a backlog of 128 clips or 64 MiB per meeting.
 A normal stop waits up to 10 seconds for recognition. A disconnect cancels
 unfinished recognition immediately. Both skip unfinished clips and allow up
@@ -407,374 +891,3 @@ interpret overlapping speakers. Empty-room departure rules and any account
 `voiceCall.maxDurationMinutes` apply whether the meeting starts its own
 call or uses the remaining time on an existing call.
 Connection loss ends the capture. Check Meetings before restarting.
-
-**Optional automatic start when occupied.** Only configure this for a dedicated
-meeting room with prior informed consent from everyone (including later
-arrivals) and a permanent notice about the archive and who can read it.
-In the **global** OpenClaw config, not the Fluxer channel, set
-`transcripts.autoStart` to an array containing
-`{"providerId":"fluxer-voice","accountId":"lab","guildId":"123","channelId":"456","whenOccupied":true}`.
-Restart the channel and gateway after changing this rule. The gateway must
-deliver room voice states. A verified human presence triggers OpenClaw's
-native start; bot-only occupancy, other rooms and unknown identities do not.
-OpenClaw controls the empty-room grace period and session reuse. With the
-default notifications, wait for the start notice before speaking; departures, startup and provider delays can
-cause gaps. Stopping a session does not disable a configured auto-start rule.
-
-## Hands-free voice room
-
-Use the account’s single configured voice destination. Joining, listening and
-[meeting transcripts](#experimental-meeting-transcripts) are independent. The defaults are
-manual. For a personal room, adapt the account in the example below:
-
-```json
-{
-  "accounts": {
-    "lab": {
-      "enabled": true,
-      "origin": "https://fluxer.example.org",
-      "token": { "source": "env", "provider": "default", "id": "FLUXER_LAB_TOKEN" },
-      "access": { "communityIds": ["123"], "channelIds": ["333"], "channelAllowFrom": { "333": ["789"] } },
-      "voiceCall": {
-        "enabled": true,
-        "agentId": "demo",
-        "communityId": "123",
-        "channelId": "333",
-        "mediaOrigin": "wss://rtc.example.org",
-        "autoJoin": true,
-        "microphone": { "enabled": true, "allowFrom": ["789"], "autoListenFrom": ["789"] }
-      },
-      "behavior": { "voiceCall": { "input": { "showTranscript": false }, "output": { "mode": "call" } } }
-    }
-  }
-}
-```
-
-Keep the agent binding and speech input/output setup from the manual guide.
-Do not add a room rule to `transcripts.autoStart` for conversation alone.
-Speech still goes through the configured speech service and agent session;
-this is not a private or off-the-record mode. Everyone in the call can hear replies.
-
-- **Join:** `voiceCall.autoJoin` joins once on verified human occupancy, including
-  an occupied startup snapshot. It needs gateway voice states and one shard.
-  Other bots cannot trigger it. The bot leaves after the room is empty for
-  `aloneTimeoutSeconds` (default 10 seconds). If someone returns as that
-  timer expires, the bot waits for confirmed cleanup before rejoining once.
-  An owner’s `/leave` cancels pending automatic joins, even during disconnect
-  or participant verification. A gateway reconnect, missing roster or
-  unresolved identity is not proof of vacancy. Automatic joining resumes
-  only after a confirmed empty room and a new human arrival. The pause is
-  scoped to the running account, not persisted across restarts. The call
-  duration limit also requires a new occupancy transition. No browser
-  control is granted.
-- **Meetings after leave:** In an auto-join room, `/leave` also withdraws
-  occupancy from OpenClaw's `whenOccupied` watcher before disconnecting.
-  This cancels scheduled retries. An operator can still start a separate
-  transcript without restarting automatic conversation. This is not a
-  global recording switch: continuous rules do not use occupancy, and
-  the SDK does not identify the trigger of a start already dispatched
-  by Core but not yet received by the plugin.
-- **Listen:** Only add an ID to `microphone.autoListenFrom` after that person
-  explicitly agrees to automatic listening on each visit to this room.
-  `microphone.enabled`, `allowFrom` and the normal sender rules still apply.
-  During a device handover, automatic conversation pauses while two devices
-  overlap. Once only one remains, the bot checks standing consent and sender
-  access again, even if you last enabled the microphone manually. A manual
-  opt-in alone never transfers to another device.
-  Wait for the new room notice before speaking. If the notice
-  fails, automatic listening does not start. Without auto-join this also works
-  when a manual call or a meeting opens the room. Omit the list to require
-  `@Bot /listen` every time.
-- **Stop:** `@Bot /unlisten` suspends your automatic input, even on re-entry,
-  until a manual `@Bot /listen` in the call or an account restart. Remove the ID
-  from the configuration to withdraw standing consent permanently. A separate
-  meeting may still record you. If both automations run, stopping the meeting
-  leaves the automatic conversation connected.
-
-## Experimental live microphone input (one speaker)
-
-For manual use, if you’re the configured speaker, wait for an owner to bring the bot into
-the call. Send `@Bot /listen` in the voice room’s chat to speak to your
-agent. The plugin sends your audio clips to OpenClaw for transcription.
-Your agent receives the text. By default, the bot posts the reply in the
-room chat rather than playing it aloud.
-
-**Setup and consent.** Live input is off by default. Configure OpenClaw audio
-transcription as for incoming voice notes. Set `voiceCall.microphone.enabled`
-to `true` and list exactly one consenting human’s Fluxer user ID in
-`voiceCall.microphone.allowFrom`. By itself this lets that person opt in; it does not
-start recording when the bot joins. Use the same
-[call destination, tool policy and owner-only join](#share-a-new-browser-tab-in-a-voice-channel);
-screen sharing is not required. The speaker still needs access and a matching
-agent binding in the voice chat.
-
-The bot joins muted and publishes no audio by default. Use a dedicated room
-with informed participants. A microphone can pick up other voices. Consider
-the transcription provider, chat visibility and the agent’s tool privileges
-before enabling live input.
-
-This example connects one bot to an existing agent. Replace all IDs and origins, configure the token reference and grant the owner [command access](commands.md). Channel 222 is for text and 333 is the voice destination. Both transcripts are visible by explicit choice. Screen sharing, other bots and DMs stay off.
-
-```json
-{
-  "channels": {
-    "fluxer-for-openclaw": {
-      "enabled": true,
-      "behavior": { "messages": { "replyToMode": "all" }, "streaming": { "mode": "progress" } },
-      "accounts": {
-        "lab": {
-          "enabled": true,
-          "origin": "https://fluxer.example.org",
-          "token": { "source": "env", "provider": "default", "id": "FLUXER_LAB_TOKEN" },
-          "access": { "communityIds": ["123"], "channelIds": ["222", "333"] },
-          "voiceCall": {
-            "enabled": true,
-            "agentId": "demo",
-            "communityId": "123",
-            "channelId": "333",
-            "mediaOrigin": "wss://rtc.example.org",
-            "microphone": { "enabled": true, "allowFrom": ["789"] }
-          },
-          "behavior": {
-            "voiceNote": { "showTranscript": true, "transcriptReply": true },
-            "voiceCall": { "input": { "showTranscript": true }, "output": { "mode": "textAndCall" } }
-          }
-        }
-      }
-    }
-  },
-  "bindings": [
-    { "agentId": "demo", "match": { "channel": "fluxer-for-openclaw", "accountId": "lab" } }
-  ]
-}
-```
-
-1. An authorized owner sends `@Bot /join`. If you’re the configured speaker,
-   join the same voice room on one device.
-2. In **that voice room’s chat**, send `@Bot /listen` with a real bot mention.
-   Only your current connection qualifies. The bot can wait for your device
-   to publish its microphone track. The confirmation alone does not prove
-   the bot is receiving audio.
-3. Enable your microphone, speak a short sentence, pause and check for the
-   reply. The bot uses your identity and the mention from `/listen` for each
-   turn. It does not automatically interpret speech as commands.
-4. Send `@Bot /unlisten` to revoke consent without ending video or the call.
-   Only the configured speaker can opt in or revoke consent. An owner can
-   end both video and the call with `/leave`. Without standing consent, if you leave, reconnect, lose
-   your microphone track or replace it, you must opt in again. The bot
-   discards pending audio but cannot undo processing that has already occurred.
-
-Visible live transcripts are standalone posts labeled with the speaker.
-Automatic chat replies follow the room’s reply mode and target the first
-published transcript part. Without a visible transcript they have no reply
-reference. Neither the transcript nor the answer links to the opt-in command.
-
-### Multiple speakers (experimental)
-
-To admit more than one person, change the microphone object in the example
-above to `"microphone": { "enabled": true, "multiSpeaker": true, "allowFrom": ["789", "790"] }`.
-Use distinct human user IDs. Without `multiSpeaker`, only one ID is accepted.
-An entry is permission to opt in, not permission to listen automatically.
-Each person sends their own `@Bot /listen` in the voice chat, can check their
-own `@Bot /voice status` and revokes only their own input with `@Bot /unlisten`.
-A lost microphone or failed provider connection requires that speaker to opt
-in again. A room disconnect ends all inputs.
-
-All three modes use the same room agent session. Do not share a room with
-people who should not see or hear its context. Each turn uses the speaker's
-identity, not the bot owner's. Realtime keeps a separate provider connection
-and direct history for each consenting speaker. Voice selection applies to
-that connection. Concurrent replies share one outgoing audio track; they
-play in turn rather than mixing. More speakers can increase provider usage
-and cost. This is not a meeting recorder.
-
-### Realtime voice (experimental)
-
-The default `behavior.voiceCall.mode` is `stt-tts`: segmented microphone clips and
-synthesized replies as described below. Voice notes are always independent.
-To stream continuous audio, complete the microphone setup above and configure
-[OpenClaw Talk](https://docs.openclaw.ai/nodes/talk) on the Gateway. Select
-`talk.realtime.provider` explicitly. Keep credentials, model and default
-`speakerVoice` in `talk.realtime.providers.<id>`. Use a provider with a server
-bridge supporting 24 kHz mono PCM16, final transcripts and the chosen mode.
-An API account or additional charges may be required.
-
-For [GPT-Live](https://docs.openclaw.ai/providers/openai/voice-and-speech)
-with a ChatGPT subscription, sign in to OpenAI on the Gateway for the bound
-agent. Set `talk.realtime.provider` to `openai` and `talk.realtime.model` to
-`gpt-live-1.1-codex` (ChatGPT sign-in only, no Platform API key fallback).
-Use a compatible GPT-Live voice or omit the voice override. Fluxer uses
-OpenClaw's Gateway relay; it does not read OAuth credentials. This requires
-a host with GPT-Live relay support (SDK tested on OpenClaw 2026.12.24).
-
-For a standard Realtime model using `cedar`, merge this room override into the Fluxer channel configuration.
-The mode and optional speaker voice inherit independently.
-
-```json
-{
-  "accounts": {
-    "lab": {
-      "communities": {
-        "222": {
-          "channels": {
-            "333": {
-              "behavior": {
-                "voiceCall": {
-                  "mode": "agent-proxy",
-                  "realtime": {
-                    "speakerVoice": "cedar"
-                  },
-                  "input": {
-                    "showTranscript": true
-                  },
-                  "output": {
-                    "mode": "textAndCall",
-                    "interruption": "cancel"
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}
-```
-
-- `agent-proxy`: OpenClaw processes final user transcripts in the bound agent's
-  account-scoped room conversation. The realtime provider speaks the answer.
-- `bidi`: the provider converses directly and can consult the same agent using
-  the SDK's consult tool. Direct conversation history lasts for this connection.
-- **GPT-Live exception for both modes:** the provider controls timing,
-  interruption and when to consult the agent. Even in `agent-proxy` not every
-  transcript is forwarded. The SDK still applies the selected mode's tool
-  policy. With `talk.realtime.brain: "none"`, native delegation is disabled.
-  This setting also disables agent tools for ordinary `bidi` providers and
-  prevents starting an `agent-proxy` session that requires forced delegation.
-  Microphone permission does not grant owner privileges.
-- Use the existing join and consent commands above. The configured speaker can
-  send `@Bot /voice status` in that room. Only after opting in, audio including
-  background sounds from that microphone can reach the provider. Everyone in
-  the call can hear playback. Disconnecting or revoking consent closes the
-  session; already submitted work cannot be undone. Retry with a fresh
-  `@Bot /listen` after correcting a provider, binding or SDK error.
-- Realtime defaults to `call`. Choose `textAndCall` or `text` for standalone
-  chat posts (provider-generated answers need final assistant transcripts).
-  Visible user transcripts are optional. `voiceNote` output requires `stt-tts`.
-  Provider turn detection replaces batch silence timers. Realtime `pause`
-  and `cancel` request interruption and clear queued audio on provider
-  barge-in, not resumable batch playback. `ignore` requests no interruption.
-  Support depends on the provider. No silent fallback to another mode.
-
-**Voice changes during a call.** In `agent-proxy`, ask **by voice** to list
-available voices or switch to one by name. A typed request is not bound to
-the call. This needs native voice selection, a provider voice catalog and
-permission to use OpenClaw's `talk_voice` tool. The read-only `bidi` policy
-excludes this tool. The selection is scoped
-to this listening session. A switch opens a replacement provider session
-without rejoining the room or changing saved settings. Direct provider chat
-history may reset; the agent keeps the same room session. Check the active
-voice with `@Bot /voice status`.
-
-To keep live speech out of the room chat, set `behavior.voiceCall.input.showTranscript`
-to `false` and `behavior.voiceCall.output.mode` to `call`. This does not disable
-control notices, provider processing or the agent's own history.
-
-### Replies to live speech
-
-> **Experimental:** The bot can answer live speech aloud in the call. Everyone in the call can hear it.
-
-When you speak after opting in, the bot can post your agent’s answer in chat,
-play it in the call or do both. Set `behavior.voiceCall.output.mode` directly
-on the account, or override it in the configured destination’s
-[behavior scope](behavior.md#behavior-precedence). This setting applies only
-to ordinary final answers to live microphone input. It does not reroute
-voice notes, explicit attachments, commands or tools.
-
-- `text` (default): post the answer in the room chat.
-- `voiceNote`: send one native voice note in the room chat.
-- `call`: play synthesized speech in the call without posting the answer.
-- `textAndCall`: post the text and play speech in the call, without an extra voice note.
-
-Chat replies follow the room's reply policy. Transcript visibility is independent.
-Spoken modes require OpenClaw speech synthesis and FFmpeg. The plugin reuses
-speech that OpenClaw has already generated for the reply. Otherwise it asks
-OpenClaw to synthesize the reply in the configured voice, even if automatic
-text-to-speech (TTS) is off. This can send answer text to the configured provider and incur its
-normal costs. Automatic TTS may still incur costs in text mode; its audio is
-not posted. Before requesting speech, the plugin truncates long answers to OpenClaw’s speech limit.
-Each clip is limited to 180 seconds and 10 MiB. A speech failure
-posts a neutral notice instead of redirecting a call-only answer into chat. With `textAndCall`, text goes first.
-
-For `call` and `textAndCall`, grant the bot permission to speak. Everyone in the
-call, including late arrivals, can hear the answer. Use headphones to avoid
-feeding the answer back into your microphone. The bot temporarily unmutes its
-own connection, publishes a synthesized audio track (never a local microphone), waits up to
-five seconds for a subscriber, plays the speech and remutes. Stop listening or leave to cancel playback. Wait for the answer to
-finish before starting or stopping a screen share.
-
-### Live interruptions
-
-> **Experimental:** The bot can pause, resume or cancel a spoken reply when someone talks.
-
-If someone speaks while the bot is answering aloud, the bot pauses by default
-and resumes after the room goes quiet. The following settings under `behavior`
-apply to room playback (`call` and `textAndCall`). They do not retract a text
-answer, change voice notes or undo agent actions.
-
-- `voiceCall.output.interruption`: `pause` (default) yields to remote speakers and
-  resumes the same audio near the point of interruption. `cancel` waits to
-  start but drops the rest if interrupted. `ignore` speaks over other people.
-- `voiceCall.output.resumeSilenceMs`: continuous quiet needed after all remote speakers
-  stop, including before the first frame (default 1500, range 0–60000).
-- `voiceCall.output.resumeTimeoutSeconds`: maximum wait per pause, including quiet
-  and pending question detection (default 15, range 1–300). Expiry discards
-  the remaining audio, not the call. Keep the quiet interval shorter than this.
-
-Only LiveKit's active-speaker events are used for participants who have not opted in. The bot
-ignores its own track. No extra microphones are subscribed. Actual timing
-depends on speaker events, buffering and network latency; resume is estimated
-from the local audio queue, not a remote playback acknowledgment.
-
-During `pause`, the plugin may ask OpenClaw to transcribe the consenting
-speaker’s next accepted clip before the agent handles it. If the transcript
-contains a question mark or starts with a common German or English question
-opening, the plugin stops the older reply’s playback. This is a heuristic,
-not semantic detection. Other people can pause playback but cannot submit
-questions through their unsubscribed microphones. Agent turns remain ordered.
-A new clip still follows normal dispatch, including short interjections.
-
-### Live transcripts
-
-> **Experimental:** This section covers live microphone input, not transcription of ordinary voice notes.
-
-To let everyone in the room chat read what you say, enable
-`behavior.voiceCall.input.showTranscript` (default `false`). The bot posts
-live transcripts independently of `behavior.voiceNote.showTranscript`. Set
-`behavior.voiceCall.input.transcriptStyle` to `quote` (default, a Markdown block quote),
-`embed` (a teal card) or `text` (a regular chat message). All three start with 🎙️ **Speaker:** and the first words
-on the same line. Provider line breaks are preserved; the client wraps text
-to fit. Each part of a long transcript repeats the speaker label. The style
-inherits [like other behavior fields](behavior.md#behavior-precedence).
-For example, set `"transcriptStyle": "embed"` in
-`communities.<id>.channels.<id>.behavior.voiceCall.input` to change only one room. It does not
-enable recording or transcript posting, or change ordinary voice notes.
-
-LiveKit active-speaker changes delimit 48 kHz mono PCM with up to 500 ms of
-in-memory lead-in. Set `behavior.voiceCall.input.endSilenceMs` (0–10000 ms, default
-1500) to wait after the last inactive-speaker signal. Speaking again before
-the timer expires keeps the same clip open. Zero closes immediately; 300
-restores the shorter tail. Longer waits also delay transcription. The setting
-inherits down to the room and is resolved at `/listen`. It does not change
-`behavior.voiceCall.output.resumeSilenceMs`: in pause mode playback waits for both quiet and any
-pending clip/question check, not the sum of the two timers.
-
-The plugin splits continuous speech into 60-second clips and keeps at most
-three waiting clips before it stops receiving audio. It passes each clip as
-a temporary WAV to the same OpenClaw transcription service used for voice
-notes. The plugin does not post the microphone recording to Fluxer.
-
-Check that the first and last syllables come through, the bot does not
-receive a bystander’s microphone track and a new connection requires fresh
-consent. This prototype does not mix speakers or support simultaneous capture.

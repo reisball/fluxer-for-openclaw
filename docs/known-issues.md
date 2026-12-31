@@ -1,5 +1,13 @@
 # Known issues
 
+## An automatic conversation may not resume after a meeting
+
+In 0.6.0, if an operator starts a meeting after an owner uses `/leave` and that meeting spans an empty room and a new visit, the bot may remain in meeting-only mode. After the meeting ends, a new empty-to-occupied transition may be needed. For an immediate conversation, ask the owner to bring the bot into the call and use `@Bot /listen`. See [hands-free voice rooms](media.md#hands-free-voice-room) and [#449](https://github.com/reisball/fluxer-for-openclaw/pull/449).
+
+## A long incoming voice note is unavailable or incomplete
+
+In 0.6.0 the plugin still applies its own size, time and text limits to incoming voice notes. A recording over 10 MiB may be rejected before transcription and a transcript can be truncated at 16,000 characters. Send shorter recordings or split the note. This is separate from live calls and meeting capture. See [#441](https://github.com/reisball/fluxer-for-openclaw/issues/441).
+
 ## Background work may continue after `/stop`
 
 The plugin sends a stop signal only to the request active in the current conversation when you sent `/stop`. A [stop acknowledgement](commands.md#stopping-a-request) does not confirm that all work has ended. Separate background jobs can still finish and trigger another reply. Check the original job before starting it again.
