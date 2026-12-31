@@ -14,6 +14,7 @@ import { behaviorCommunity, behaviorOverrides, mergeBehavior, type BehaviorConfi
 import { untilAborted } from "./abortable-wait.ts";
 import { randomUUID } from "node:crypto";
 import { chunkFluxerMarkdown } from "./markdown-chunks.ts";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import type { ResolvedAgentRoute, RoutePeer } from "openclaw/plugin-sdk/routing";
 import type { resolveStableChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { hasNativeHumanAuthor, messageTextLimit, type FluxerMessage, type FluxerReaction, type Transport } from "./transport.ts";
@@ -51,7 +52,7 @@ export type FluxerCommandSession = {
   lifecycleRevision?: string;
 };
 type CommandRoute = { agentId: string; sessionKey: string; matchedBy?: string };
-type CommandCandidate = { name: FluxerMenuCommand | "status" | "stop" | "approve"; body: string; hasArgs: boolean };
+type CommandCandidate = { name: FluxerMenuCommand | "status" | "stop" | "approve" | "btw"; body: string; hasArgs: boolean };
 type CommandMessage = Pick<FluxerMessage, "channelId" | "guildId" | "senderId" | "id" | "senderIsBot">;
 type CommandSender = { id: string; cfg: RoutingConfig; assertCurrent: () => void };
 type CommandAdmission = { senderIsOwner?: boolean; sender: CommandSender; assertAuthorizedCurrent: () => void };
@@ -875,7 +876,12 @@ export async function prepareApprovalActor(ctx: any, cfg: RoutingConfig, transpo
   return admission;
 }
 
+type Admission = Parameters<typeof import("openclaw/plugin-sdk/channel-outbound").bindIngressLifecycleToReplyOptions>[0];
+
+type StopTarget = { claim(): void; owns(): boolean; release(): void };
+
 type TurnReservation = {
+  admission: Admission;
   handoff: () => void;
   route: CommandRoute;
   tails: Map<string, Promise<void>>;
@@ -936,8 +942,13 @@ export function createInboundQueue(
       (route, stop) => {
         const current = { message, route, stop };
         const key = conversationKey(message);
-        active.set(key, current);
-        return () => { if (active.get(key) === current) active.delete(key); };
+        // An input being offered to a busy run is not a replacement run.
+        if (!active.has(key)) active.set(key, current);
+        return {
+          claim() { active.set(key, current); },
+          owns: () => active.get(key) === current,
+          release() { if (active.get(key) === current) active.delete(key); },
+        };
       }, isStop, ctx.cfg, diagnostic, reserved, binding === undefined ? undefined : async (body, route) =>
         bindingDigest(route) === binding && await ordinary(message, current.cfg, body, route));
   }
@@ -976,6 +987,22 @@ export function createInboundQueue(
   }
   // Register both scheduling keys before the next slot. Never wait for
   // a previous turn or storage write while registering an unrelated chat.
+  type Intake = { run: (admission: Admission) => Promise<void>; completion?: Promise<void> };
+  async function createIntake() {
+    const { createChannelInboundDebouncer } = await import("openclaw/plugin-sdk/channel-inbound");
+    return createChannelInboundDebouncer<Intake>({
+      cfg: ctx.cfg, channel, debounceMsOverride: 0,
+      // enqueueKeyedTask already orders BOTH keys. Use the SDK flush for
+      // adoption, not a second single-key queue or a text batching window.
+      buildKey: () => undefined,
+      onFlush([item], createFlush) {
+        const flush = createFlush({ lifecycle: { abortSignal: transport.signal }, dispatch: item.run });
+        item.completion = flush.completion;
+        return flush;
+      },
+    }).debouncer;
+  }
+  let intake: ReturnType<typeof createIntake> | undefined;
   let registering = Promise.resolve();
   let taking = Promise.resolve();
   const reserve = createDispatchBudget();
@@ -991,12 +1018,12 @@ export function createInboundQueue(
       const route = await resolveInboundRoute(current, resolveInboundPeer(message), message, log);
       if (!route || transport.signal.aborted) return;
       const keys = [conversationKey(message), JSON.stringify([route.agentId, route.sessionKey])];
-      return { completion: enqueueKeyedTask({
-        tails, keys, signal: transport.signal,
-        task: async () => {
+      const sdk = await (intake ??= createIntake());
+      const item: Intake = {
+        async run(admission) {
           const mode = slot.admission && await slot.admission;
           if (mode === "skip" || transport.signal.aborted) return;
-          const reserved = { route, tails, handoff() { slot.lease!.handoff(); refill(); } };
+          const reserved = { route, tails, admission, handoff() { slot.lease!.handoff(); refill(); } };
           if (recovery && (!slot.message || mode === "persistent")) {
             // One shared SDK drain: never overlap its passes. Complete a
             // claim only when this conversation can actually start the turn.
@@ -1006,7 +1033,11 @@ export function createInboundQueue(
             if (ready && !transport.signal.aborted) await consume(ready.message, diagnostic, false, reserved, ready.binding);
           } else if (slot.message) await consume(slot.message, diagnostic, false, reserved);
         },
-      }) };
+      };
+      // Only admission holds the keys. Completion still owns the lease,
+      // duplicate protection, error reporting and per-message cleanup.
+      const admitted = enqueueKeyedTask({ tails, keys, signal: transport.signal, task: () => sdk.enqueue(item) });
+      return { completion: admitted.then(() => item.completion) };
     });
     registering = registration.then(() => {}, () => {});
     try { await (await registration)?.completion; }
@@ -1219,7 +1250,7 @@ async function dispatchPreparedInbound(
   toolPresentation?: (name: string) => StatusToolPresentation | undefined,
   direct?: Awaited<ReturnType<typeof prepareDirectIngress>>,
   commands?: FluxerCommandIngress,
-  registerStop?: (route: CommandRoute, stop: () => boolean) => () => void,
+  registerStop?: (route: CommandRoute, stop: () => boolean) => StopTarget,
   isStop?: StopDetector, launchCfg: RoutingConfig = ctx.cfg,
   diagnostic = new InboundDiagnostic().begin(message, "routing"),
   reserved?: TurnReservation,
@@ -1244,10 +1275,13 @@ async function dispatchPreparedInbound(
   }
   const literal = message.senderIsBot || message.voiceMessage || message.inboundAttachments;
   const menu = route.sessionKey && !literal ? parseMenuCommand(trigger.body) : undefined;
+  const sideQuestion = !literal && route.sessionKey && trigger.body.startsWith("/") &&
+    (await import("openclaw/plugin-sdk/command-auth-native")).maybeResolveTextAlias(trigger.body) === "/btw";
   const candidate = isApprovalDecision(message, cfg, trigger.body)
     ? { name: "approve" as const, body: trigger.body, hasArgs: true }
     : peer.kind === "channel" && route.sessionKey && !literal && /^\/status$/i.test(trigger.body)
     ? { name: "status" as const, body: "/status", hasArgs: false }
+    : sideQuestion ? { name: "btw" as const, body: trigger.body, hasArgs: true }
     : peer.kind === "direct" && menu?.hasArgs ? undefined : menu;
   diagnostic.stage = "sender";
   const commandSyntax = !literal && !!(candidate || /[/!]/.test(trigger.body));
@@ -1262,26 +1296,27 @@ async function dispatchPreparedInbound(
   let command: { candidate: CommandCandidate; assertAuthorizedCurrent: () => void } | undefined;
   if (candidate) {
     diagnostic.stage = "command";
-    // Core exempts authorized /approve turns from foreground reply ordering.
-    // Otherwise an acknowledgement holds the approval queue behind the turn it must unblock.
+    // Core needs authorized command metadata before it reserves reply order
+    // so approvals and side questions can answer while another turn is busy.
     const admission = await authorizeTextCommand(ctx, message, candidate, sender, commands?.authorize, peer.kind);
     if (abortSignal.aborted || (!admission && candidate.name === "approve")) return;
     if (admission) {
       const { assertAuthorizedCurrent } = admission;
       assertAuthorizedCurrent();
       // DM text fallback keeps the original native command handling.
-      if (peer.kind === "channel" || candidate.name === "approve") command = { candidate, assertAuthorizedCurrent };
+      if (peer.kind === "channel" || candidate.name === "approve" || candidate.name === "btw") {
+        command = { candidate, assertAuthorizedCurrent };
+      }
       const menus = trigger.behavior?.fluxer?.reactionMenus ?? {};
-      if (!message.thread && menus.enabled !== false && candidate.name !== "status" && candidate.name !== "approve" &&
-          !candidate.hasArgs && menus[candidate.name] !== false && await commands?.onMenu?.({
-            name: candidate.name, commandSenderId: sender.id, message, route, assertAuthorizedCurrent,
+      if (!message.thread && menus.enabled !== false && menu && !menu.hasArgs && menus[menu.name] !== false && await commands?.onMenu?.({
+            name: menu.name, commandSenderId: sender.id, message, route, assertAuthorizedCurrent,
             timeoutSeconds: menus.timeoutSeconds ?? 120,
             replyToMode: trigger.behavior?.replyToMode ?? account.replyToMode,
           })) return;
     }
   }
   const turnStop = registerStop ? new AbortController() : undefined;
-  const unregisterStop = registerStop?.(route, () => {
+  const target = registerStop?.(route, () => {
     if (!turnStop || turnStop.signal.aborted || abortSignal.aborted) return false;
     turnStop.abort();
     return true;
@@ -1297,7 +1332,7 @@ async function dispatchPreparedInbound(
       message.thread ? threadDelivery(turnTransport, message) : turnTransport, message, log, route, trigger, transcriber, toolPresentation, {
       sender, command, suppress: !mayInterpretCommand, isStop,
     }, undefined, commands, direct?.channelIngress, {
-      turnStop, diagnostic, reserved, baseAccount: account,
+      turnStop, target, diagnostic, reserved, baseAccount: account,
       // DM reply authority begins only at handoff, never while preparing media.
       onDispatch() {
         const admit = direct ? commands?.onAdmittedDmDispatch : commands?.onAdmittedCommunityDispatch;
@@ -1306,11 +1341,11 @@ async function dispatchPreparedInbound(
           requesterId: sender.id, agentId: route.agentId, sessionKey: route.sessionKey,
         });
         // Do not acknowledge stops after SDK completion during card cleanup.
-        return () => { unregisterStop?.(); endAdmission?.(); };
+        return () => { target?.release(); endAdmission?.(); };
       },
     });
   } finally {
-    unregisterStop?.();
+    target?.release();
   }
 }
 
@@ -1369,7 +1404,7 @@ async function dispatchInboundTurn(
   }; suppress?: boolean; isStop?: StopDetector },
   expected?: FluxerCommandSession, deps?: FluxerCommandIngress,
   channelIngress?: Awaited<ReturnType<typeof resolveStableChannelMessageIngress>>,
-  lifecycle?: { baseAccount: Account; diagnostic: InboundDiagnostic; reserved?: TurnReservation; turnStop?: AbortController; onDispatch?: () => () => void },
+  lifecycle?: { baseAccount: Account; diagnostic: InboundDiagnostic; reserved?: TurnReservation; target?: StopTarget; turnStop?: AbortController; onDispatch?: () => () => void },
 ) {
   const { account, channelRuntime: runtime, cfg } = ctx;
   const diagnostic = lifecycle?.diagnostic ?? new InboundDiagnostic().begin(message, "preparation");
@@ -1785,15 +1820,19 @@ async function dispatchInboundTurn(
     }
     let unwatch: (() => void) | undefined;
     let endDispatch: (() => void) | undefined;
+    let target = lifecycle?.target;
     try {
       abortSignal.addEventListener("abort", stopTyping, { once: true });
       if (trace) trace("info", "dispatch_started");
       else log("debug", "inbound_dispatched");
       if (abortSignal.aborted) return;
-      endDispatch = lifecycle?.onDispatch?.();
-      if (card && !expected && !live && !message.senderIsBot && !isApprovalDecision(message, cfg, trigger.body)) {
-        unwatch = deps?.watchApprovals?.(message.channelId, route.sessionKey, card.approval);
-      }
+      const beginDispatch = () => {
+        endDispatch ??= lifecycle?.onDispatch?.();
+        if (card && !expected && !live && !message.senderIsBot && !isApprovalDecision(message, cfg, trigger.body)) {
+          unwatch ??= deps?.watchApprovals?.(message.channelId, route.sessionKey, card.approval);
+        }
+      };
+      if (!target || target.owns()) beginDispatch();
       reactions = startReactions?.(card?.options);
       diagnostic.stage = "dispatch";
       const dispatchToHost = () => runtime.inbound.dispatch({
@@ -2063,6 +2102,16 @@ async function dispatchInboundTurn(
         replyOptions: {
           ...observations?.options,
           ...card?.options, ...reactions?.options, abortSignal,
+          ...(lifecycle?.reserved && outbound.bindIngressLifecycleToReplyOptions({ ...lifecycle.reserved.admission, abortSignal })),
+          ...(target && !target.owns() && {
+            onPreparedAgentRunStart(start: Parameters<NonNullable<GetReplyOptions["onPreparedAgentRunStart"]>>[0]) {
+              if (target && !abortSignal.aborted) {
+                target.claim();
+                beginDispatch();
+              }
+              return (reactions?.options ?? card?.options)?.onPreparedAgentRunStart?.(start);
+            },
+          }),
           // A source delivery observation can stop progress, but contains no
           // final post receipt. Keep summary eligibility on the settled path.
           ...(card && mode === "progress" && !live && !expected && {
@@ -2194,6 +2243,7 @@ async function dispatchInboundTurn(
         throw error;
       }
     } finally {
+      target = undefined; // A retained follow-up callback must not reclaim a settled dispatch.
       deps?.questions?.close(message);
       reactions?.finish(abortSignal.aborted ? "aborted" : reactionResult);
       unwatch?.();

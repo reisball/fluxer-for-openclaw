@@ -837,6 +837,42 @@ test("/stop cancels only the active conversation dispatch and remembers idle rep
   } finally { running.resolve(); }
 });
 
+test("an overlapping steer cannot displace the active stop or community reply scope", { timeout: 10000 }, async t => {
+  const { ctx, transport, deps } = harness();
+  const hold = Promise.withResolvers<void>();
+  t.after(() => hold.resolve());
+  const inputs: any[] = [];
+  const anchors = new Set<string>();
+  deps.onAdmittedCommunityDispatch = turn => {
+    anchors.add(turn.anchor);
+    return () => { anchors.delete(turn.anchor); };
+  };
+  ctx.channelRuntime.inbound.dispatch = async (input: any) => {
+    inputs.push(input);
+    await input.replyOptions.turnAdoptionLifecycle.onAdopted();
+    if (inputs.length === 1) await hold.promise;
+    else return { dispatchResult: { deferredToActiveRun: "steer" } } as any;
+  };
+  const notices: string[] = [];
+  transport.send = async (_, text) => { notices.push(text); return "9345"; };
+  const enqueue = createInboundQueue(ctx, transport, log, text => text === "/stop", undefined, undefined, deps);
+  enqueue({ ...message, text: "<@44> work" });
+  enqueue({ ...message, id: "102", text: "<@44> /steer correction" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(inputs.length, 2);
+  // A queued callback can outlive its own dispatch. It must not reopen that scope.
+  await inputs[1].replyOptions.onPreparedAgentRunStart?.({ runId: "late" });
+  assert.deepEqual([...anchors], ["101"]);
+  enqueue({ ...message, id: "103", text: "<@44> /stop" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(notices, ["Stop requested."]);
+  assert.equal(inputs[0].replyOptions.abortSignal.aborted, true);
+  assert.equal(inputs[1].replyOptions.abortSignal.aborted, false);
+  hold.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(anchors.size, 0);
+});
+
 test("parallel chats keep approval, delayed stop and the replacement turn separate", { timeout: 5000 }, async t => {
   const { ctx, transport, deps } = harness({
     channels: channelsFor({ ...lab, access: { communityIds: ["11"] } }),
@@ -1656,4 +1692,29 @@ test("ordinary saturation does not consume stop or approval capacity", async t =
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual([...calls.keys()], ["101", "102"]);
   assert.equal(calls.get("101")!.aborted, true);
+});
+
+test("only authorized side questions carry Core's active-run-safe command metadata", async () => {
+  const { ctx, transport, deps, state, dispatched } = harness({
+    channels: channelsFor({ ...lab, dm: { policy: "allowlist", allowFrom: ["33"] } }),
+  });
+  Object.assign(ctx.channelRuntime.inbound, { ingress: {
+    resolveStable: async () => ({ ingress: { admission: "dispatch" } }),
+  } });
+  deps.onMenu = async () => assert.fail("side questions are not menus");
+  for (const input of [
+    { ...message, text: "/btw question" },
+    { ...message, scope: "direct" as const, guildId: undefined, text: "/side question" },
+  ]) {
+    const { text } = input;
+    await dispatchInbound(ctx, transport, input, log, undefined, undefined, undefined, deps);
+    assert.deepEqual(dispatched.at(-1).ctxPayload.command, {
+      kind: "text-slash", name: "btw", body: text, authorized: true,
+    });
+  }
+  state.allowed = false;
+  await dispatchInbound(ctx, transport, { ...message, text: "/btw question" }, log, undefined, undefined, undefined, deps);
+  assert.equal(dispatched.length, 3);
+  assert.equal(dispatched.at(-1).ctxPayload.command, undefined);
+  assert.equal(dispatched.at(-1).ctxPayload.access.commands.authorized, false);
 });
