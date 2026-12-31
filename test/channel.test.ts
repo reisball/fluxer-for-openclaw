@@ -1085,6 +1085,37 @@ function queuedDmFixture(onDispatch?: (id: string) => void) {
   return { ctx, controller, transport, waitingTurn, dispatched, checked, effects, events, dm, enqueue, revoke: () => { approved = false; } };
 }
 
+for (const [body, disposition] of [
+  ["correction", "onAdopted"], ["/steer correction", "onAdopted"],
+  ["/btw question", "onAdopted"], ["/followup later", "onDeferred"],
+] as const) test(`same-session ${body} reaches Core after ${disposition}, before reply completion`, async t => {
+  const f = queuedDmFixture();
+  t.after(() => { f.controller.abort(); f.waitingTurn.resolve(); });
+  let admission: any;
+  const dispatch = f.ctx.channelRuntime.inbound.dispatch;
+  f.ctx.channelRuntime.inbound.dispatch = async (input: any) => {
+    if (input.ctxPayload.messageId === message.id) admission = input.replyOptions.turnAdoptionLifecycle;
+    await dispatch(input);
+  };
+  const enqueue = createInboundQueue(f.ctx, f.transport, () => {}, () => false, undefined, undefined,
+    { readConfig: () => f.ctx.cfg, authorize: async () => ({
+      providerId: channel, isAuthorizedSender: true, ownerList: [], senderIsOwner: false, assertAuthorizedCurrent() {},
+    }) });
+  enqueue(message);
+  const next = { ...message, id: "102", text: "<@44> " + body };
+  enqueue(next);
+  await setImmediate();
+  assert.deepEqual(f.dispatched, [message.id]);
+  assert.equal(admission?.admission, "exclusive");
+  await admission[disposition]();
+  await setImmediate();
+  assert.deepEqual(f.dispatched, [message.id, next.id]);
+  enqueue(message);
+  f.waitingTurn.resolve();
+  await setImmediate();
+  assert.deepEqual(f.dispatched, [message.id, next.id]);
+});
+
 test("same-account DM reaches Core while a community turn is still held", async t => {
   const started = new Map<string, number>();
   const f = queuedDmFixture(id => started.set(id, performance.now()));

@@ -12,10 +12,20 @@ show how your agent uses OpenClaw’s `message` tool, not what to type in chat.
 
 If you send a DM while another chat is waiting for a reply or
 [downloading files](media.md), the DM can still reach OpenClaw. Messages in
-the same conversation or sharing an agent session run in the order the plugin
-admits them. OpenClaw schedules the work. The plugin does not limit concurrent
-turns or media messages across chats once admitted. The separate queues for
-access checks and control commands remain bounded.
+the same conversation or sharing an agent session reach OpenClaw in order.
+Once OpenClaw accepts a message, the next one can reach it before the first
+reply finishes. OpenClaw's [queue mode](https://docs.openclaw.ai/concepts/queue)
+and the active runtime decide whether a correction joins the current run or
+waits for another turn. In shared chats, OpenClaw’s
+`messages.queue.allowCollaborativeSteering` controls whether another sender
+can steer that run. Access checks and control commands keep their separate
+bounded queues.
+
+With [text commands](commands.md) enabled and authorized, use `/steer <text>`
+to guide the current run, `/btw <question>` for a separate side question, or
+`/followup <text>` for a later turn. To answer a pending
+[agent question](reactions.md#agent-questions), use **Reply** on the question
+or tap an offered number instead.
 
 If you change a binding while a message is waiting, the plugin won’t forward
 that message to a different agent or session. Send it again if its destination

@@ -837,6 +837,161 @@ test("/stop cancels only the active conversation dispatch and remembers idle rep
   } finally { running.resolve(); }
 });
 
+test("an overlapping steer cannot displace the active stop or community reply scope", { timeout: 10000 }, async t => {
+  const { ctx, transport, deps } = harness();
+  const hold = Promise.withResolvers<void>();
+  t.after(() => hold.resolve());
+  const inputs: any[] = [];
+  const anchors = new Set<string>();
+  deps.onAdmittedCommunityDispatch = turn => {
+    anchors.add(turn.anchor);
+    return () => { anchors.delete(turn.anchor); };
+  };
+  ctx.channelRuntime.inbound.dispatch = async (input: any) => {
+    inputs.push(input);
+    await input.replyOptions.turnAdoptionLifecycle.onAdopted();
+    if (inputs.length === 1) await hold.promise;
+    else return { dispatchResult: { deferredToActiveRun: "steer" } } as any;
+  };
+  const notices: string[] = [];
+  transport.send = async (_, text) => { notices.push(text); return "9345"; };
+  const enqueue = createInboundQueue(ctx, transport, log, text => text === "/stop", undefined, undefined, deps);
+  enqueue({ ...message, text: "<@44> work" });
+  enqueue({ ...message, id: "102", text: "<@44> /steer correction" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(inputs.length, 2);
+  // A queued callback can outlive its own dispatch. It must not reopen that scope.
+  await inputs[1].replyOptions.onPreparedAgentRunStart?.({ runId: "late" });
+  assert.deepEqual([...anchors], ["101"]);
+  enqueue({ ...message, id: "103", text: "<@44> /stop" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(notices, ["Stop requested."]);
+  assert.equal(inputs[0].replyOptions.abortSignal.aborted, true);
+  assert.equal(inputs[1].replyOptions.abortSignal.aborted, false);
+  hold.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(anchors.size, 0);
+});
+
+test("a deferred follow-up owns its scope and /stop from actual run start until settlement", { timeout: 10000 }, async t => {
+  const { ctx, transport, deps } = harness();
+  const hold = Promise.withResolvers<void>();
+  t.after(() => hold.resolve());
+  const inputs: any[] = [];
+  const anchors = new Set<string>();
+  deps.onAdmittedCommunityDispatch = turn => {
+    anchors.add(turn.anchor);
+    return () => { anchors.delete(turn.anchor); };
+  };
+  ctx.channelRuntime.inbound.dispatch = async (input: any) => {
+    inputs.push(input);
+    const lifecycle = input.replyOptions.turnAdoptionLifecycle;
+    if (inputs.length === 1) {
+      await lifecycle.onAdopted();
+      await hold.promise;
+    } else {
+      lifecycle.onDeferred();
+      return { dispatchResult: { deferredToActiveRun: "followup" } } as any;
+    }
+  };
+  const notices: string[] = [];
+  transport.send = async (_, text) => { notices.push(text); return "9345"; };
+  const enqueue = createInboundQueue(ctx, transport, log, text => text === "/stop", undefined, undefined, deps);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  enqueue({ ...message, text: "<@44> work" });
+  enqueue({ ...message, id: "102", text: "<@44> /followup later" });
+  await tick();
+  assert.equal(inputs.length, 2);
+  assert.deepEqual([...anchors], ["101"]);
+  hold.resolve();
+  await tick();
+  assert.equal(anchors.size, 0);
+  const opts = inputs[1].replyOptions;
+  await opts.turnAdoptionLifecycle.onAdopted();
+  await opts.onPreparedAgentRunStart?.({ runId: "next" });
+  assert.deepEqual([...anchors], ["102"]);
+  enqueue({ ...message, id: "103", text: "<@44> /stop" });
+  await tick();
+  assert.deepEqual(notices, ["Stop requested."]);
+  assert.equal(opts.abortSignal.aborted, true);
+  assert.equal(inputs[0].replyOptions.abortSignal.aborted, false);
+  await opts.onQueuedFollowupSettled?.();
+  assert.equal(anchors.size, 0);
+});
+
+test("queued admission releases the source scope after delivery, including a dropped input", async () => {
+  const { ctx, transport, deps } = harness();
+  const inputs: any[] = [];
+  const anchors = new Set<string>();
+  deps.onAdmittedCommunityDispatch = turn => {
+    anchors.add(turn.anchor);
+    return () => { anchors.delete(turn.anchor); };
+  };
+  ctx.channelRuntime.inbound.dispatch = async (input: any) => {
+    inputs.push(input);
+    input.replyOptions.turnAdoptionLifecycle.onDeferred();
+    return { dispatchResult: { deferredToActiveRun: "followup" } } as any;
+  };
+  const notices: string[] = [];
+  transport.send = async (_, text) => { notices.push(text); return "9345"; };
+  const enqueue = createInboundQueue(ctx, transport, log, text => text === "/stop", undefined, undefined, deps);
+  enqueue({ ...message, text: "<@44> first" });
+  enqueue({ ...message, id: "102", text: "<@44> later" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(anchors.size, 0);
+  assert.equal(inputs.length, 2);
+  const [first, second] = inputs.map(i => i.replyOptions);
+  const finish = first.queuedDeliveryCorrelations[0].begin();
+  await first.turnAdoptionLifecycle.onAdopted();
+  first.onPreparedAgentRunStart({ runId: "first" });
+  assert.deepEqual([...anchors], ["101"]);
+  second.queuedDeliveryCorrelations[0].begin()({ visibleReplySent: false, failed: true });
+  second.onPreparedAgentRunStart({ runId: "stale" });
+  assert.deepEqual([...anchors], ["101"]);
+  finish({ completed: true, failed: false, visibleReplySent: true });
+  first.onPreparedAgentRunStart({ runId: "stale" });
+  assert.equal(anchors.size, 0);
+  enqueue({ ...message, id: "103", text: "<@44> /stop" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(notices, [noStopTarget]);
+});
+
+test("/stop reaches overlapping attachment preparation after the first run finishes", { timeout: 10000 }, async t => {
+  const { ctx, transport, deps } = harness();
+  const first = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<AbortSignal>();
+  const release = Promise.withResolvers<void>();
+  t.after(() => { first.resolve(); release.resolve(); });
+  const calls: string[] = [];
+  ctx.channelRuntime.inbound.dispatch = async (input: any) => {
+    calls.push(input.ctxPayload.messageId);
+    await input.replyOptions.turnAdoptionLifecycle.onAdopted();
+    await first.promise;
+  };
+  transport.storeAttachments = async (_message, signal) => {
+    started.resolve(signal!);
+    await release.promise;
+    return { stored: [], failures: new Set() };
+  };
+  const notices: string[] = [];
+  transport.send = async (_, text) => { notices.push(text); return "9345"; };
+  const enqueue = createInboundQueue(ctx, transport, log, text => text === "/stop", undefined, undefined, deps);
+  enqueue({ ...message, text: "<@44> work" });
+  enqueue({ ...message, id: "102", text: "<@44> media", inboundAttachments: {
+    attachments: [{ id: "77", url: "https://fluxer.example/test", size: 1, kind: "file", fileName: "fixture.txt",
+      contentType: "text/plain" }], failures: new Set<never>() } });
+  const signal = await started.promise;
+  first.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  enqueue({ ...message, id: "103", text: "<@44> /stop" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(notices, ["Stop requested."]);
+  assert.ok(signal.aborted);
+  release.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["101"]);
+});
+
 test("parallel chats keep approval, delayed stop and the replacement turn separate", { timeout: 5000 }, async t => {
   const { ctx, transport, deps } = harness({
     channels: channelsFor({ ...lab, access: { communityIds: ["11"] } }),
@@ -1656,4 +1811,29 @@ test("ordinary saturation does not consume stop or approval capacity", async t =
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual([...calls.keys()], ["101", "102"]);
   assert.equal(calls.get("101")!.aborted, true);
+});
+
+test("only authorized side questions carry Core's active-run-safe command metadata", async () => {
+  const { ctx, transport, deps, state, dispatched } = harness({
+    channels: channelsFor({ ...lab, dm: { policy: "allowlist", allowFrom: ["33"] } }),
+  });
+  Object.assign(ctx.channelRuntime.inbound, { ingress: {
+    resolveStable: async () => ({ ingress: { admission: "dispatch" } }),
+  } });
+  deps.onMenu = async () => assert.fail("side questions are not menus");
+  for (const input of [
+    { ...message, text: "/btw question" },
+    { ...message, scope: "direct" as const, guildId: undefined, text: "/side question" },
+  ]) {
+    const { text } = input;
+    await dispatchInbound(ctx, transport, input, log, undefined, undefined, undefined, deps);
+    assert.deepEqual(dispatched.at(-1).ctxPayload.command, {
+      kind: "text-slash", name: "btw", body: text, authorized: true,
+    });
+  }
+  state.allowed = false;
+  await dispatchInbound(ctx, transport, { ...message, text: "/btw question" }, log, undefined, undefined, undefined, deps);
+  assert.equal(dispatched.length, 3);
+  assert.equal(dispatched.at(-1).ctxPayload.command, undefined);
+  assert.equal(dispatched.at(-1).ctxPayload.access.commands.authorized, false);
 });

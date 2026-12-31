@@ -6,7 +6,7 @@ import type { ChannelMessageActionAdapter } from "openclaw/plugin-sdk/channel-co
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { resolveStableChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
-import { accountCommandScope, boundDirectRoute, configurationError, isId, normalizeTarget, readFluxerCommandSession, resolveChannelAccount, type Account } from "./channel.ts";
+import { accountCommandScope, boundDirectRoute, configurationError, isId, normalizeTarget, readFluxerCommandSession, resolveChannelAccount, type Account, type AdmittedFluxerTurn as Turn } from "./channel.ts";
 import { channel } from "./identity.ts";
 
 import type { establishedDms } from "./established-dms.ts";
@@ -14,17 +14,9 @@ import type { establishedDms } from "./established-dms.ts";
 type ResolveIngress = typeof resolveStableChannelMessageIngress;
 export type PrepareSend = NonNullable<ChannelMessageActionAdapter["prepareSendPayload"]>;
 type Config = Parameters<typeof boundDirectRoute>[0];
-type Turn = {
-  target: string;
-  anchor: string;
-  senderIsBot: boolean;
-  senderId: string;
-  requesterId: string;
-  agentId: string;
-  sessionKey: string;
-};
 type Proof = Pick<Turn, "target" | "senderId" | "agentId" | "sessionKey"> & {
   turn?: Turn;
+  runId?: string;
   final?: true;
   queuedAnchor?: string;
   sourceOnly?: true;
@@ -211,10 +203,32 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     return { payload, settle };
   }
 
+  // The host hook knows the producing run; the outbound adapter does not.
+  // Non-final replies are valid only during that exact human turn.
+  function prepareRunReply(target: string, sessionKey: string, runId: string | undefined, senderId: unknown, payload: ReplyPayload) {
+    if (!runId || signal.aborted || payload.replyToId || Object.hasOwn(payload.channelData ?? {}, proofKey)) return;
+    for (const turn of active.values()) {
+      if (turn.runId !== runId || turn.target !== target || turn.sessionKey !== sessionKey || turn.senderIsBot ||
+          (senderId != null && senderId !== turn.requesterId)) continue;
+      return attachProof(payload, { turn, target, sessionKey, runId, senderId: turn.senderId,
+        agentId: turn.agentId, requesterId: turn.requesterId });
+    }
+  }
+
+  // Core can route a follow-up final while its own run or a side question
+  // is active. Only an exact final from the same human and route may overlap.
+  function conflictsWithFinal(proof: Pick<Proof, "target" | "senderId" | "agentId" | "sessionKey">) {
+    for (const turn of active.values()) {
+      if (turn.target === proof.target && (turn.senderIsBot || turn.senderId !== proof.senderId ||
+          turn.agentId !== proof.agentId || turn.sessionKey !== proof.sessionKey)) return true;
+    }
+    return false;
+  }
+
   // A routed final carries its producing session and can also bind queued reply links.
   async function prepareFinal(cfg: Config, target: string, sessionKey: string, payload: ReplyPayload) {
     const senderId = established.participant(target);
-    if (!resolveIngress || signal.aborted || !senderId || activeFor(target) || payload.replyToId) return;
+    if (!resolveIngress || signal.aborted || !senderId || payload.replyToId) return;
     let queuedAnchor: string | undefined;
     let linkAll = false;
     if (payload.channelData && Object.hasOwn(payload.channelData, proofKey)) {
@@ -232,7 +246,9 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     if (!route || route.sessionKey !== sessionKey) return;
     // Shared or identity-linked keys do not uniquely identify this account and person.
     if (!isExactFinalSession(cfg, senderId, route.agentId, sessionKey)) return;
-    return attachProof(payload, { final: true, target, senderId, agentId: route.agentId, sessionKey, queuedAnchor, linkAll });
+    const binding = { target, senderId, agentId: route.agentId, sessionKey };
+    if (conflictsWithFinal(binding)) return;
+    return attachProof(payload, { final: true, ...binding, queuedAnchor, linkAll });
   }
 
   function isExactFinalSession(cfg: Config, senderId: string, agentId: string, sessionKey: string) {
@@ -271,8 +287,9 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
           // With "first", only the first part carries the source reference.
           ((replyToId ?? undefined) !== proof.replyToId && !(implicit && replyToId && replyToId === proof.queuedAnchor)) ||
           (proof.approvalExpiresAt != null && Date.now() >= proof.approvalExpiresAt) ||
-          (turn && (turn.senderIsBot || proof.approvalExpiresAt != null) && active.get(turn.anchor) !== turn) ||
-          (!turn && activeFor(target))) throw dmSendDenied();
+          (proof.runId && (coreSession !== proof.sessionKey || turn?.runId !== proof.runId)) ||
+          (turn && (proof.runId || turn.senderIsBot || proof.approvalExpiresAt != null) && active.get(turn.anchor) !== turn) ||
+          (!turn && (proof.final ? conflictsWithFinal(proof) : activeFor(target)))) throw dmSendDenied();
     };
     return {
       ...policyGuard(config, proof, assertProof, resolve),
@@ -338,5 +355,5 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     return !!turn && !turn.senderIsBot && turn.sessionKey === sessionKey && !signal.aborted;
   }
   return { beginTurn, searchGuard, hasApprovalTurn, participant: (target: string) => activeFor(target)?.senderId ?? established.participant(target),
-    prepareQueued, prepareFinal, prepareSystemApproval, prepareApproval, prepareApprovalResult, prepareSendPayload, resolveSend };
+    prepareQueued, prepareRunReply, prepareFinal, prepareSystemApproval, prepareApproval, prepareApprovalResult, prepareSendPayload, resolveSend };
 }

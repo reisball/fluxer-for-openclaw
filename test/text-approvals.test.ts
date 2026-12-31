@@ -590,6 +590,54 @@ test("native Fluxer text approvals", {
     end();
   });
 
+  await t.test("a queued DM final survives a side question only in the same human conversation", async () => {
+    const { createDmReplyAuthority } = await import("../src/dm-reply-authority.ts");
+    const replies = createDmReplyAuthority(account, new AbortController().signal, resolveStableChannelMessageIngress,
+      { remember() {}, participant: () => "33" }, () => assert.fail());
+    const source = { target: "77", senderId: "33", agentId: "fixture", anchor: "101", sessionKey };
+    const side = { ...source, senderIsBot: false, requesterId: "33", anchor: "102" };
+    const end = replies.beginTurn(side)!;
+    const queued = replies.prepareQueued({ ...source, linkAll: false }, { text: "Queued reply" });
+    const final = await replies.prepareFinal(cfg, source.target, sessionKey, queued);
+    assert.ok(final);
+    const proof = replies.resolveSend(cfg, "77", "101", final, true)!;
+    await proof.checkPolicy();
+    proof.assertCurrent();
+    assert.throws(() => replies.resolveSend(cfg, "77", "102", final, true));
+    end();
+    proof.assertCurrent();
+    for (const mismatch of [{ senderIsBot: true }, { senderId: "34" }, { agentId: "other" }, { sessionKey: "other" }]) {
+      const close = replies.beginTurn({ ...side, ...mismatch })!;
+      assert.throws(proof.assertCurrent);
+      const next = replies.prepareQueued({ ...source, linkAll: false }, { text: "Queued reply" });
+      assert.equal(await replies.prepareFinal(cfg, source.target, sessionKey, next), undefined);
+      close();
+    }
+  });
+
+  await t.test("Core routes non-final DM replies only for the exact live run", async () => {
+    const { createDmReplyAuthority } = await import("../src/dm-reply-authority.ts");
+    const replies = createDmReplyAuthority(account, new AbortController().signal, resolveStableChannelMessageIngress,
+      { remember() {}, participant: () => "33" }, () => assert.fail());
+    const turn = { target: "77", senderId: "33", requesterId: "33", senderIsBot: false,
+      agentId: "fixture", anchor: "101", sessionKey, runId: "running" };
+    const end = replies.beginTurn(turn)!;
+    const prepare = () => replies.prepareRunReply("77", sessionKey, turn.runId, "33", { text: "Progress" });
+    const payload = prepare();
+    assert.ok(payload);
+    const send = (key?: string) => replies.resolveSend(cfg, "77", undefined, payload, false, key)!;
+    assert.throws(() => send());
+    assert.throws(() => send("other"));
+    assert.throws(() => replies.resolveSend(cfg, "77", undefined, { text: "Unrelated" }, false, sessionKey));
+    const guard = send(sessionKey);
+    await guard.checkPolicy();
+    guard.assertCurrent();
+    end();
+    assert.throws(guard.assertCurrent);
+    assert.throws(() => send(sessionKey));
+    assert.equal(prepare(), undefined);
+  });
+
   await t.test("only the current DM turn can receive its own forwarded exec prompt", async () => {
     const { createDmReplyAuthority } = await import("../src/dm-reply-authority.ts");
     const { fluxerApprovals } = await import("../src/approvals.ts");

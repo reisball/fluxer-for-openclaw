@@ -1100,6 +1100,29 @@ for (const { session, binding, base, expected } of [
         assert.equal((await queued(prepare({ text: "Wrong session" }), origin, "agent:fixture:main")).delivered, false);
         assert.equal((await queued({ text: "No queue source" }, origin)).delivered, false);
         assert.equal(posts.length, before);
+
+        // A follow-up outlives the inbound dispatcher. Use the actual SDK
+        // origin route, hook, renderer and adapter, not a pre-authorized DM.
+        const finish = queuedOptions.queuedDeliveryCorrelations.map(c => c.begin());
+        try {
+          const runId = "queued-dm-question";
+          await queuedOptions.onPreparedAgentRunStart({ runId });
+          const prompt = { text: "Which option?", presentationTextMode: "fallback",
+            channelData: { askUser: { questionId: "ask_" + "a".repeat(32) } } };
+          const send = patch => routeReply({
+            cfg: soloCfg, agentId: "fixture", accountId: "solo", channel, to: channel + ":22",
+            replyKind: "tool", sessionKey: inboundKey, requesterSenderId: "40", runId,
+            payload: prompt, mirror: false, ...patch,
+          });
+          const before = posts.length;
+          for (const patch of [{ runId: "unrelated" }, { runId: undefined }, { requesterSenderId: "41" },
+            { sessionKey: "agent:fixture:main" }]) assert.equal((await send(patch)).delivered, false);
+          const sent = await send({});
+          assert.ok(sent.delivered, sent.error);
+          assert.deepEqual(postsSince(before), [["solo", "22", prompt.text, undefined]]);
+        } finally {
+          for (const settle of finish) settle?.({ completed: true, visibleReplySent: true });
+        }
       }
     } else if (finalRouting && session.dmScope === "per-peer") {
       assert.equal((await routeFinal(soloCfg, base, "solo")).delivered, false);

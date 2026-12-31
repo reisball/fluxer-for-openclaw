@@ -36,7 +36,28 @@ try {
           export const getReplyPayloadTtsSupplement = () => undefined;
           export const isReplyPayloadTerminalContent = payload => Boolean(payload.text);
         `,
+        "openclaw/plugin-sdk/command-auth-native": `
+          export function maybeResolveTextAlias(body) {
+            return ["/btw", "/side"].includes(body.split(" ")[0]) ? "/btw" : null;
+          }
+        `,
+        "openclaw/plugin-sdk/channel-inbound": `
+          // Peerless fixture: the real SDK owns the adoption boundary in all SDK lanes.
+          export function createChannelInboundDebouncer({ onFlush }) {
+            return { debouncer: { async enqueue(item) {
+              const { promise, resolve } = Promise.withResolvers();
+              const flush = onFlush([item], ({ lifecycle, dispatch }) => {
+                const completion = dispatch({ ...lifecycle, onAdopted: resolve, onDeferred: resolve });
+                return { admission: promise, completion };
+              });
+              await Promise.race([flush.admission, flush.completion]);
+            } } };
+          }
+        `,
         "openclaw/plugin-sdk/channel-outbound": `
+          export function bindIngressLifecycleToReplyOptions(lifecycle) {
+            return { turnAdoptionLifecycle: { admission: "exclusive", ...lifecycle } };
+          }
           // Peerless tests only observe the initial signal. SDK jobs exercise real timers.
           export function createTypingKeepaliveLoop({ onTick }) {
             return { tick: onTick, start() {}, stop() {} };
