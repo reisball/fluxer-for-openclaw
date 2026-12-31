@@ -543,13 +543,27 @@ own `@Bot /voice status` and revokes only their own input with `@Bot /unlisten`.
 With manual consent, a lost microphone or failed provider connection requires
 that speaker to opt in again. A room disconnect ends all inputs.
 
-All three modes use the same room agent session. Do not share a room with
-people who should not see or hear its context. Each turn uses the speaker's
-identity, not the bot owner's. Realtime keeps a separate provider connection
-and direct history for each consenting speaker. Voice selection applies to
-that connection. Concurrent replies share one outgoing audio track; they
-play in turn rather than mixing. More speakers can increase provider usage
-and cost. This is not a meeting recorder.
+**What can speakers follow up on?** Everyone shares one OpenClaw agent
+session for the room. Each request uses the speaker’s identity, not the bot
+owner’s. What the agent knows depends on which turns reach it:
+
+- **Standard Voice (`stt-tts`):** Each speaker’s microphone is transcribed
+  separately. The transcripts go to the same agent, so one person can ask
+  “Will it rain in Berlin today?” and another can follow up with “And tomorrow?”
+- **Realtime Voice (`agent-proxy`):** The agent normally receives each final
+  transcript and the provider speaks the answer. GPT-Live is an exception.
+- **Realtime Voice (`bidi`) and GPT-Live in either mode:** The provider
+  decides when to consult the agent. If it answers the first question
+  directly, the next speaker may need to repeat the topic and location.
+
+Realtime Voice opens a separate provider connection for each speaker.
+Each has its own conversation history and voice selection. Hearing a reply
+in the room does not add it to another speaker’s provider history. More
+connections can increase costs.
+
+Spoken replies play one at a time on a shared audio track. Only invite
+people who may see or hear the room’s context. For a record of the meeting,
+use [Meeting Transcripts](#meeting-transcripts) separately.
 
 <a name="replies-to-live-speech"></a>
 
