@@ -183,6 +183,11 @@ async function checkSearch(tool, target, config, p, context) {
     assert.match(page.details.messages[0].text, /EXTERNAL_UNTRUSTED_CONTENT[\s\S]*untrusted fixture/);
     const single = await read({ channelId: target, fluxerReadMode: "message", messageId: "101" });
     assert.equal(single.details.messages[0].messageId, "101");
+    if (p.ChatType === "direct") {
+      const poll = { channelId: target, fluxerReadMode: "poll", messageId: "101" };
+      await assert.rejects(read(poll));
+      await assert.rejects(action({ action: "read", params: poll }), /poll read requires/);
+    }
     await assert.rejects(read({ ...params, channelId: "23" }));
     await assert.rejects(read({ ...params, accountId: "beta" }));
     assert.deepEqual((await action({ action: "read", params, dryRun: true })).details, { dryRun: true });

@@ -2,7 +2,7 @@ import { ChannelType, PermissionFlags, Routes } from "@fluxerjs/core";
 import { channelPermissions } from "./channel-permissions.ts";
 import { acceptsAgentBinding, acceptsChannel, acceptsCommunitySender, accountConversationSessionKey,
   isId, resolveChannelAccount, type Account } from "./channel.ts";
-import { channel } from "./identity.ts";
+import { channel, channelNameFromHandle } from "./identity.ts";
 import { callSettings, speakers, type ShareConfig } from "./share-call.ts";
 import { permissionBits, record, type Transport } from "./transport.ts";
 
@@ -43,8 +43,9 @@ export async function inspectVoiceSession(policy: ShareConfig, source: string, b
   const rooms = rows.map(record).filter(r => r && r.guild_id === guildId && isId(r.id));
   const voice = rooms.find(r => r?.id === channelId);
   const target = /^<#([1-9][0-9]{0,19})>$/.exec(source)?.[1] ?? source;
+  const name = channelNameFromHandle(source) ?? source;
   const matches = rooms.filter(r => r?.type === ChannelType.GuildText &&
-    (isId(target) ? r.id === target : r.name === source.replace(/^#/, "")));
+    (isId(target) ? r.id === target : r.name === name));
   const text = matches[0];
   if (!voice || voice.type !== ChannelType.GuildVoice || matches.length !== 1 || !text ||
       !isId(text.id) || visibility(voice) !== visibility(text)) unavailable();

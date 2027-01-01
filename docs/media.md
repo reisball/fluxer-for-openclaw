@@ -226,9 +226,13 @@ automatic joins never import a text session.
 4. Send `@Bot /leave` in the chat that invited the bot. To change the
    source, leave first. Invitations never take over an active or automatic call.
 
-Natural-language invitations use the owner-only `fluxer_browser_share` tool
-with action `join` and `textSession` set to `here` or the requested text
-channel. Use Standard Voice for the most complete history. In Realtime
+Natural-language requests use one owner-only tool, `fluxer_browser_share`,
+for voice and optional screen sharing. Use `join`, `status` and `leave`
+for the call. Only screen sharing adds `start` and `stop`; stopping video does
+not leave the call. To continue a text session, use `join` with `textSession`
+set to `here` or the requested text channel (exact case for `#name`).
+
+Use Standard Voice for the most complete history. In Realtime
 Voice only turns the provider sends to the agent reach that history; direct
 provider conversation (including GPT-Live) is not synchronized.
 

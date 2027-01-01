@@ -339,6 +339,10 @@ test("voice tools advertise screen actions only for eligible accounts", { skip: 
   const video = factory.create({ ...ctx, messageChannel: channel, agentAccountId: "video" });
   assert.deepEqual(video.parameters.properties.action.enum, ["join", "start", "status", "stop", "leave"]);
   assert.match(video.description, /Never show private/);
+  assert.equal(video.name, "fluxer_browser_share");
+  assert.match(video.label, /voice.*screen/i);
+  assert.match(video.parameters.properties.action.description, /join.*leave.*start.*stop/);
+  assert.doesNotMatch(audio.parameters.properties.action.description, /screen|share|start|stop/i);
   const mixed = factory.create(ctx);
   assert.deepEqual(mixed.parameters.properties.accountId.enum, ["audio", "video"]);
   assert.deepEqual(mixed.parameters.properties.action.enum, video.parameters.properties.action.enum);

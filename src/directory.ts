@@ -3,7 +3,7 @@ import {
   acceptsChannel, acceptsCommunity, configurationError, isId, listAccountIds,
   normalizeTarget, resolveChannelAccount, type Account,
 } from "./channel.ts";
-import { targetPrefix } from "./identity.ts";
+import { channelNameFromHandle, targetPrefix } from "./identity.ts";
 import { orderedOverwrites } from "./channel-permissions.ts";
 import { createStatusReader, permissionBits } from "./transport.ts";
 
@@ -146,11 +146,11 @@ function native(input: string) {
 }
 
 function matches(all: Entry[], input: string) {
-  const key = native(input).toLowerCase();
-  return all.filter(({ name, handle, kind }) => {
-    const short = (kind === "user" ? "@" : "#") + name;
-    return short.toLowerCase() === key || handle.toLowerCase() === key;
-  });
+  const key = input.toLowerCase();
+  const short = channelNameFromHandle(key);
+  // Handles already include the @username or the full Community/#channel.
+  return all.filter(({ name, handle, kind }) => handle.toLowerCase() === key ||
+    (kind === "group" && short !== undefined && name.toLowerCase() === short));
 }
 
 export const resolver = {
@@ -175,7 +175,7 @@ export async function resolveNamedTarget(ctx: Context & { input: string; preferr
   if (!user && !input.startsWith("#") && !input.includes("/#")) return null;
   if (ctx.preferredKind && (ctx.preferredKind === "user") !== user) return null;
   const kind = user ? "user" : "group";
-  const found = matches(await entries(ctx, kind), ctx.input);
+  const found = matches(await entries(ctx, kind), input);
   if (found.length > 1) throw new Error("Ambiguous Fluxer destination; specify a community or an explicit ID");
   if (!found.length) return null;
   return { to: found[0].id, kind, display: found[0].handle, source: "directory" as const };

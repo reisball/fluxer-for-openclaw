@@ -68,16 +68,18 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
       }
       if (!ids.length) return null;
       return {
-        name, label: sharing.length ? "Fluxer browser share" : "Fluxer voice channel", ownerOnly: true,
-        description: "Fluxer voice channel (Sprachkanal). On explicit owner request use join to enter silently, status to check or leave to disconnect." +
-          (invitations ? " For an explicit request to continue a conversation in voice, use join with textSession: here from the source text chat or a text channel ID, mention or #name from the configured voice chat. Never guess a source or substitute a different voice room." : "") +
-          (sharing.length ? " Screen sharing accounts: " + sharing.join(", ") + ". Use start with url for the requested public page in a NEW managed host tab. Omit url only for a blank tab. For subsequent pages use browser navigate on the returned targetId, profile openclaw, host. Everyone in the call can see subsequent navigation. Never show private pages. Use stop to end video without leaving." : ""),
+        name, label: sharing.length ? "Fluxer voice and screen sharing" : "Fluxer voice channel", ownerOnly: true,
+        description: "Control the configured Fluxer voice channel (Sprachkanal) only on explicit owner request." +
+          (invitations ? " Never guess a source chat or substitute another voice room." : "") +
+          (sharing.length ? " Screen sharing accounts: " + sharing.join(", ") + ". Share only requested public pages in a new managed host tab. Navigate using the returned targetId, profile openclaw, host. Everyone sees subsequent navigation. Never show private pages." : ""),
         parameters: {
           type: "object", additionalProperties: false, required: ["action"],
-          properties: { action: { type: "string", enum: sharing.length ? ["join", "start", "status", "stop", "leave"] : ["join", "status", "leave"] },
-            accountId: { type: "string", enum: ids },
-            ...(sharing.length ? { url: { type: "string", description: "Start only: requested public HTTP(S) page to load before sharing." } } : {}),
-            ...(invitations ? { textSession: { type: "string", description: "Join only: here or the requested text channel (ID, mention or #name)." } } : {}),
+          properties: { action: { type: "string", enum: sharing.length ? ["join", "start", "status", "stop", "leave"] : ["join", "status", "leave"],
+              description: "join silently, status to check, leave to disconnect." +
+                (sharing.length ? " For screen sharing: start video, stop video without leaving the call." : "") },
+            accountId: { type: "string", enum: ids, description: "Choose the Fluxer bot if more than one is available." },
+            ...(sharing.length ? { url: { type: "string", description: "Start only: requested public HTTP(S) page. Omit to share a blank tab." } } : {}),
+            ...(invitations ? { textSession: { type: "string", description: "Join only, on explicit request: here from the source text chat, or its ID, mention or exact #name from the voice room chat. This does not grant microphone consent." } } : {}),
             expectedDestination: { type: "string", description: "Internal command precondition. Omit for agent calls." } },
         } as AnyAgentTool["parameters"],
         async execute(_id: string, args: unknown, abort?: AbortSignal) {
