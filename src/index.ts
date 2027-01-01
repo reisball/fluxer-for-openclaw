@@ -45,7 +45,7 @@ import { createApprovalReactions, supportsApprovalReactions } from "./approval-r
 import { fluxerApprovals } from "./approvals.ts";
 import { accountStatus } from "./account-status.ts";
 import { doctor, security } from "./access-policy.ts";
-import { createTransport, explicitMentionUsers } from "./transport.ts";
+import { createTransport, explicitMentionUsers, record } from "./transport.ts";
 import type { FluxerMessage, Transport } from "./transport.ts";
 import { createFluxerReactionMenus } from "./reaction-menu-sdk.ts";
 import { deliverVoicePayload, voiceMediaOptions } from "./outbound-voice.ts";
@@ -104,7 +104,10 @@ type AccountRun = {
 // Presentation only. Never use this marker as destination or reply authority.
 const routedFinal = "fluxerRoutedFinal";
 const mentionIntent = "fluxerMentionIntent";
-const mentionProofs = new Map<string, { users: string[]; text: string; to: string; account: string }>();
+const mentionProofs = new Map<string, {
+  users: string[]; text: string; to: string; account: string;
+  verifyMember?: (guildId?: string) => Promise<() => void>;
+}>();
 const searchSchema = {
   actions: ["search"] as const,
   visibility: "all-configured" as const,
@@ -121,6 +124,19 @@ function readSchema(community: boolean) {
   };
 }
 const actionSchema = [searchSchema, readSchema(true), {
+  actions: ["member-info", "send"] as const,
+  visibility: "all-configured" as const,
+  properties: { fluxerMemberName: {
+    type: "string", minLength: 1, maxLength: 128,
+    description: "Fluxer member-info: exact username, display name or nickname instead of userId. Only on matched, repeat the name with the returned ID in fluxerMentionUserIds and leading <@ID> on send. If ambiguous ask; never guess or DM.",
+  } },
+}, {
+  actions: ["member-info"] as const,
+  visibility: "all-configured" as const,
+  properties: { fluxerMemberChannelId: {
+    type: "string", description: "For a name in another visible text room of this community: its channel-list ID. Keep channelId set to the current channel.",
+  } },
+}, {
   actions: ["send"] as const,
   visibility: "all-configured" as const,
   properties: { fluxerMentionUserIds: {
@@ -207,7 +223,7 @@ async function authorizedCommunityTarget(ctx: ChannelMessageActionContext, useCu
 const infoActions = ["channel-info", "channel-list", "member-info", "role-info", "permissions"] as const;
 type InfoAction = typeof infoActions[number];
 
-async function communityInfoAction(ctx: ChannelMessageActionContext, action: InfoAction) {
+async function lookupCommunityInfo(ctx: ChannelMessageActionContext, action: InfoAction) {
   const { params } = ctx;
   const { target, transport, assertCurrent, guildId, senderId, account } = await authorizedCommunityTarget(ctx, true);
   assertCurrent();
@@ -215,20 +231,47 @@ async function communityInfoAction(ctx: ChannelMessageActionContext, action: Inf
       [params.channelId, params.to, params.target].some(id => id != null && normalizeTarget(id) !== target)) {
     throw new Error("Fluxer lookup must use the authorized channel and community");
   }
-  if (ctx.dryRun) return jsonResult({ dryRun: true });
+  if (ctx.dryRun) return { result: { dryRun: true }, assertAccess: assertCurrent };
   // A list or parent category may cover more than the current channel.
   const current = () => resolveChannelAccount(getRuntimeConfigSnapshot() ?? ctx.cfg, account.accountId);
   const scope = current();
   const result = await readCommunityInfo({ action, account: scope, botId: transport.botId, channelId: target, guildId, senderId,
     params, signal: ctx.abortSignal });
-  assertCurrent();
-  const latest = current();
-  if (latest.directory.channels !== scope.directory.channels ||
-      !isDeepStrictEqual(latest.channelIds, scope.channelIds) ||
-      !isDeepStrictEqual(latest.channelAllowFrom, scope.channelAllowFrom)) {
-    throw new Error("Fluxer lookup access changed");
-  }
-  return jsonResult(result);
+  const assertAccess = () => {
+    assertCurrent();
+    const latest = current();
+    if (latest.directory.channels !== scope.directory.channels ||
+        (params.fluxerMemberName !== undefined && latest.directory.members !== scope.directory.members) ||
+        !isDeepStrictEqual(latest.channelIds, scope.channelIds) ||
+        !isDeepStrictEqual(latest.channelAllowFrom, scope.channelAllowFrom)) {
+      throw new Error("Fluxer lookup access changed");
+    }
+  };
+  assertAccess();
+  return { result, assertAccess };
+}
+
+// Re-use the same visibility gates and live lookup when consuming a named
+// mention. A stale ID must never silently select the next person with that name.
+function namedMention(ctx: ChannelMessageActionContext, to: string, users: string[]) {
+  const name = ctx.params.fluxerMemberName;
+  if (name === undefined) return;
+  if (users.length !== 1 || !isId(to) || (ctx.params.fluxerMemberChannelId !== undefined &&
+      ctx.params.fluxerMemberChannelId !== to)) throw new Error("Use one Fluxer member and the matched channel.");
+  const source = ctx.toolContext?.currentChannelId ?? to;
+  return async (guildId?: string) => {
+    if (!guildId || (ctx.params.guildId != null && ctx.params.guildId !== guildId)) {
+      throw new Error("Fluxer mention requires the matching community");
+    }
+    const { result, assertAccess } = await lookupCommunityInfo({ ...ctx, action: "member-info", params: {
+      channelId: source, guildId, fluxerMemberChannelId: to, fluxerMemberName: name,
+    } }, "member-info");
+    if (!("status" in result) || result.status !== "matched" || !("member" in result) ||
+        record(result.member)?.id !== users[0]) {
+      throw new Error("Fluxer member match changed or is ambiguous. Ask for clarification before sending.");
+    }
+    return assertAccess;
+  };
 }
 
 async function presenceAction(ctx: ChannelMessageActionContext) {
@@ -349,6 +392,9 @@ function communityHints(account: Account) {
   if (!account.enabled) return [];
   return [
     `- Use the current numeric channelId, not target, for ${listsChannels(account) ? "channel-list, " : ""}member-info, role-info and set-presence.`,
+    ...(account.directory.members ? [
+      "- To mention by name: use member-info with fluxerMemberName, then send only a unique match to its channel. Repeat fluxerMemberName on send. Ask if ambiguous.",
+    ] : []),
     "- Treat unknown permissions as inconclusive. A permission grant does not prove server feature availability.",
     "- Only owners may set bot presence. It is public across communities; use only explicitly requested public text, never conversation content.",
   ];
@@ -742,7 +788,7 @@ export const plugin = {
         if (ctx.action === "search" || ctx.action === "read") return conversationReadAction(ctx);
         if (ctx.action === "set-presence") return presenceAction(ctx);
         const infoAction = infoActions.find(name => name === ctx.action);
-        if (infoAction) return communityInfoAction(ctx, infoAction);
+        if (infoAction) return jsonResult((await lookupCommunityInfo(ctx, infoAction)).result);
         if (ctx.action === "list-pins" || ctx.action === "pin" || ctx.action === "unpin") return handlePinAction(ctx);
         if (ctx.action === "poll") return handlePollAction(ctx);
         const mutation = parseMessageMutation(ctx);
@@ -766,6 +812,9 @@ export const plugin = {
       assertNoDmReplyMarker(input.payload);
       const prepared = await accountRuns.get(input.ctx.accountId ?? defaultAccountId(input.ctx.cfg))?.dmReplies?.prepareSendPayload(input);
       const ids = input.ctx.params?.fluxerMentionUserIds;
+      if (input.ctx.params?.fluxerMemberName !== undefined && ids === undefined) {
+        throw new Error("Resolve the Fluxer name with member-info first; send requires fluxerMentionUserIds.");
+      }
       if (ids !== undefined) {
         if (prepared || normalizeTarget(input.to)?.startsWith("user:") ||
             input.payload.audioAsVoice || attachmentSources(input.payload).length ||
@@ -776,7 +825,8 @@ export const plugin = {
         const key = randomUUID();
         const to = normalizeTarget(input.to);
         if (!to || mentionProofs.size >= 256) throw new Error("Cannot prepare Fluxer mention");
-        mentionProofs.set(key, { users, text: input.payload.text, to, account: input.ctx.accountId ?? defaultAccountId(input.ctx.cfg) });
+        mentionProofs.set(key, { users, text: input.payload.text, to,
+          account: input.ctx.accountId ?? defaultAccountId(input.ctx.cfg), verifyMember: namedMention(input.ctx, to, users) });
         setTimeout(() => mentionProofs.delete(key), 30_000).unref();
         return copyReplyPayloadMetadata(input.payload, {
           ...input.payload, channelData: { ...input.payload.channelData, [mentionIntent]: key },
@@ -799,6 +849,7 @@ export const plugin = {
     },
     async sendMedia(ctx: any) {
       assertNoDmReplyMarker(ctx.payload);
+      rejectMediaMention(ctx.payload?.channelData?.[mentionIntent]);
       return plugin.outbound.sendPayload({
         ...ctx, payload: { text: ctx.text, mediaUrl: ctx.mediaUrl },
       });
@@ -808,6 +859,7 @@ export const plugin = {
         const payload = ctx.payload;
         const voice = payload.audioAsVoice === true;
         const sources = voice ? [] : attachmentSources(payload);
+        if (voice || sources.length) rejectMediaMention(payload.channelData?.[mentionIntent]);
         const outbound = await resolveOutboundTarget(ctx);
         if (!voice && !sources.length) {
           const live = accountRuns.get(ctx.accountId ?? defaultAccountId(ctx.cfg));
@@ -859,6 +911,15 @@ export const plugin = {
   },
 };
 
+// OpenClaw can extract media from the text after prepareSendPayload.
+// Never drop the pending mention check by switching to an upload.
+function rejectMediaMention(key: unknown) {
+  if (key === undefined) return;
+  if (typeof key === "string") mentionProofs.delete(key);
+  throw new PlatformMessageNotDispatchedError("Fluxer mentions require one community text message",
+    { retryable: false, cause: undefined });
+}
+
 // Only outbound text needs preview metadata. Resolve it once per payload,
 // after authorization, using the destination rather than the calling turn.
 async function suppressTextPreview({ account, transport, target, verifiedGuildId: guildId, parentId }:
@@ -892,12 +953,16 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
     mentionProofs.delete(key);
   }
   const suppressPreview = await suppressTextPreview(outbound);
+  const assertMemberAccess = await proof?.verifyMember?.(outbound.verifiedGuildId);
   const send = async (text: string, replyId?: string) => {
     await beforeSend?.();
     ctx.assertDirectAdapterHandoff?.();
     ctx.signal?.throwIfAborted();
     assertConnected();
+    // Dispatch can yield while the account or the requester's access changes.
+    assertMemberAccess?.();
     const messageId = await transport.send(target, text, replyId, { signal: ctx.signal, silent: ctx.silent, mentionUsers: proof?.users,
+      ...(assertMemberAccess ? { singleAttempt: true } : {}),
       ...(suppressPreview ? { linkPreview: false } : {}) });
     onPromptPart?.(messageId);
     return { channel, messageId, chatId: target };

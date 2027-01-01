@@ -376,7 +376,10 @@ export function resolveAccount(cfg: any, _env = process.env, id = defaultAccount
     inboundRecovery: resolveRecovery(raw?.inboundRecovery),
     presence: raw?.presence as FluxerPresence | undefined,
     voiceCall: raw?.voiceCall as VoiceCallConfig | undefined,
-    directory: { channels: raw?.directory?.channels === true, dms: raw?.directory?.dms === true },
+    directory: {
+      channels: raw?.directory?.channels === true, dms: raw?.directory?.dms === true,
+      members: raw?.directory?.members === undefined || raw.directory.members === true,
+    },
     requireMention: base.requireMention ?? true,
     botAllowFrom: (access?.bots?.allowFrom ?? []) as string[],
     botRequireMention: access?.bots?.requireMention ?? true,

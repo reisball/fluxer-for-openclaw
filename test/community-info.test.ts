@@ -50,8 +50,8 @@ function fixture(t: TestContext) {
   };
   const calls: string[] = [];
   const fetch = t.mock.method(globalThis, "fetch", async (url: string) => {
-    const { origin, pathname } = new URL(url);
-    const path = pathname.replace(/^\/api\/v1/, "");
+    const { origin, pathname, search } = new URL(url);
+    const path = pathname.replace(/^\/api\/v1/, "") + search;
     calls.push(path);
     if (path === discovery) {
       return Response.json({ endpoints: { api_public: origin + "/api", gateway: origin.replace("https:", "wss:") } });
@@ -101,6 +101,129 @@ test("member-info resolves role IDs within the current guild, not names or cache
   responses[member("70")] = 404;
   await assert.rejects(lookup(), denied);
   assert.ok(!calls.includes("/users/70"));
+});
+
+const list = guild + "/members?limit=1000";
+const lookup = { fluxerMemberName: "Herbert" };
+const person = (id: string, name: string) => ({ user: { id, username: name, global_name: null }, roles: [] });
+
+test("exact member lookup reads through the empty page, verifies the ID and never returns a roster", async t => {
+  const { run, responses, account, calls } = fixture(t);
+  assert.equal(account.directory.members, true);
+  assert.equal(account.directory.dms, false);
+  responses[list] = [person("50", "herbert2"), person("60", "sender")];
+  const next = list + "&after=60";
+  const last = list + "&after=70";
+  responses[last] = [];
+  for (const candidate of [
+    person("70", "HERBERT"),
+    { ...person("70", "a"), nick: "Herbert" },
+    { user: { id: "70", username: "b", global_name: "Herbert" }, roles: [], nick: "herbert", bio: "secret" },
+  ]) {
+    responses[next] = [candidate];
+    responses[member("70")] = candidate;
+    assert.deepEqual(await run("member-info", lookup), { guildId: "10", channelId: "20", status: "matched", member: { id: "70" } });
+    assert.deepEqual(calls.slice(-4), [list, next, last, member("70")]);
+  }
+  const miss = { guildId: "10", channelId: "20", status: "no-visible-match" };
+  assert.deepEqual(await run("member-info", { fluxerMemberName: "Herb" }), miss);
+  responses[target].permission_overwrites = [{ id: "70", type: 1, allow: "0", deny: String(P.ViewChannel) }];
+  assert.deepEqual(await run("member-info", lookup), miss);
+});
+
+test("later roster data cannot contradict the caller or bot's view of either room", async t => {
+  const { run, responses } = fixture(t);
+  const candidate = person("70", "Herbert");
+  responses[member("70")] = candidate;
+  responses[list + "&after=70"] = [];
+  for (const id of ["60", "50"]) {
+    responses[member(id === "60" ? id : "@me")].roles = ["11"];
+    responses[list] = [person(id, "lost-role"), candidate];
+    for (const channelId of ["20", "21"]) {
+      responses[target] = room("20");
+      responses["/channels/21"] = room("21");
+      responses["/channels/" + channelId] = room(channelId, {
+        permission_overwrites: [rule("10", 0n, P.ViewChannel), rule("11", P.ViewChannel),
+          { id: id === "60" ? "50" : "60", type: 1, allow: String(P.ViewChannel), deny: "0" },
+          { id: "70", type: 1, allow: String(P.ViewChannel), deny: "0" }],
+      });
+      await assert.rejects(run("member-info", { ...lookup, fluxerMemberChannelId: "21" }), denied);
+    }
+  }
+});
+
+test("member lookup: ambiguity across pages, no guessing on incomplete, refused or stale data", async t => {
+  const { run, responses, calls } = fixture(t);
+  responses[list] = [person("70", "Herbert")];
+  const last = list + "&after=70";
+  responses[last] = [{ ...person("80", "other"), nick: "Herbert" }];
+  assert.deepEqual(await run("member-info", lookup), { guildId: "10", channelId: "20", status: "ambiguous",
+    clarification: "Ask for a unique name or user ID. Do not send." });
+  assert.ok(!calls.includes(member("70")));
+  for (const bad of [429, 500, {}, [{}], [person("69", "a")], responses[list],
+    [{ ...person("80", "b"), guild_id: "11" }]]) {
+    responses[last] = bad;
+    await assert.rejects(run("member-info", lookup), denied);
+  }
+  responses[last] = 403;
+  await assert.rejects(run("member-info", lookup), /Fluxer denied member lookup .*403/);
+  responses[last] = [];
+  for (const stale of [403, 404, person("70", "changed"), person("71", "Herbert")]) {
+    responses[member("70")] = stale;
+    await assert.rejects(run("member-info", lookup), denied);
+  }
+});
+
+test("member lookup is scoped to the requester, account, visible destination and verified guild", async t => {
+  const { account, run, responses, calls } = fixture(t);
+  const params = { ...lookup, fluxerMemberChannelId: "21" };
+  account.directory.members = false;
+  await assert.rejects(run("member-info", params), /plugin.*directory.members/);
+  assert.equal(calls.length, 0);
+  await run("member-info", { userId: "70" });
+  account.directory.members = true;
+  for (const bad of [{ ...params, userId: "70" }, { fluxerMemberName: " " }, { ...params, fluxerMemberChannelId: "user:70" }]) {
+    await assert.rejects(run("member-info", bad), /exact Fluxer/);
+  }
+  account.directory.channels = false;
+  await assert.rejects(run("member-info", params), /directory.channels/);
+  account.directory.channels = true;
+  const path = "/channels/21";
+  for (const invalid of [404, hidden("21", "50"), hidden("21", "60"), room("21", { guild_id: "11" }), room("21", { type: 1 })]) {
+    responses[path] = invalid;
+    await assert.rejects(run("member-info", params), denied);
+  }
+  responses[path] = room("21");
+  account.channelAllowFrom = { "21": ["80"] };
+  await assert.rejects(run("member-info", params), denied);
+  assert.ok(!calls.includes(list));
+  account.channelAllowFrom = {};
+  responses[list] = [person("70", "Herbert")];
+  responses[list + "&after=70"] = [];
+  responses[member("70")] = person("70", "Herbert");
+  assert.deepEqual(await run("member-info", params), { guildId: "10", channelId: "21", status: "matched", member: { id: "70" } });
+  const second = { ...account, origin: "https://two.invalid", token: "second-token", accountId: "two" };
+  responses[list] = [person("80", "Herbert")];
+  responses[list + "&after=80"] = [];
+  responses[member("80")] = person("80", "Herbert");
+  assert.deepEqual(await run("member-info", params, { account: second }),
+    { guildId: "10", channelId: "21", status: "matched", member: { id: "80" } });
+});
+
+test("the same name in two communities resolves independently on the same account", async t => {
+  const { run, responses } = fixture(t);
+  for (const [guildId, channelId, id] of [["10", "20", "71"], ["11", "21", "72"], ["10", "20", "71"]]) {
+    const path = "/guilds/" + guildId;
+    responses[path] = { id: guildId, owner_id: "99", roles: [role(guildId, "@everyone", P.ViewChannel)] };
+    responses[path + "/members/@me"] = person("50", "bot");
+    responses[path + "/members/60"] = person("60", "sender");
+    responses["/channels/" + channelId] = room(channelId, { guild_id: guildId });
+    responses[path + "/members?limit=1000"] = [person(id, "Herbert")];
+    responses[path + "/members?limit=1000&after=" + id] = [];
+    responses[path + "/members/" + id] = person(id, "Herbert");
+    assert.deepEqual(await run("member-info", lookup, { guildId, channelId }),
+      { guildId, channelId, status: "matched", member: { id } });
+  }
 });
 
 test("role-info preserves duplicate names, safely projects roles, and uses the scoped roles route if omitted", async t => {
