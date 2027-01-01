@@ -305,7 +305,7 @@ globalThis.fetch = async (url, init) => {
   const fields = form ? JSON.parse(form.get("payload_json")) : await new Response(init.body).json();
   const file = form?.get("files[0]");
   posts.push({ accountId, target, fields, bytes: file ? Buffer.from(await file.arrayBuffer()) : undefined });
-  return Response.json({ id: String(1000 + posts.length), channel_id: target });
+  return Response.json({ id: String(1000 + posts.length), channel_id: target, poll: fields.poll });
 };
 globalThis.fetch.mock = {};
 
@@ -1589,6 +1589,48 @@ for (const [index, [base, override]] of [
     clearRuntimeConfigSnapshot();
     setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-community-reset");
   }
+}
+// A config snapshot can change before the gateway replaces the transport.
+// Removing the outbound opt-in must not revive the startup preview default.
+{
+  const fresh = structuredClone(cfg);
+  fresh.channels[channel].accounts.alpha.behavior.messages.linkPreview = false;
+  const startup = structuredClone(fresh);
+  startup.channels[channel].accounts.alpha.outbound = { linkPreview: true };
+  const flags = [];
+  setActivePluginRegistry(registry, "fluxer-preview-reload");
+  for (const [id, direct] of [["4011", true], ["4012", false]]) {
+    setRuntimeConfigSnapshot(startup);
+    done = false;
+    const run = start("alpha", startup, async () => {}, id);
+    try {
+      await waitFor(run.connected);
+      setRuntimeConfigSnapshot(fresh);
+      const socket = sockets.get("alpha");
+      if (direct) socket.message(id, 1);
+      else socket.frame({ op: 0, t: "MESSAGE_CREATE", s: Number(id), d: {
+        id, guild_id: "30", channel_id: "20", channel_type: 0, type: 0,
+        author: { id: "40" }, content: "Hello after reload", mentions: [],
+      } });
+      await waitFor(() => done);
+      assert.equal(posts.at(-1).fields.content, "Automatic DM reply");
+      flags.push(posts.at(-1).fields.flags & 4);
+      if (!direct) {
+        for (const config of [fresh, startup]) {
+          setRuntimeConfigSnapshot(config);
+          await plugin.outbound.sendPoll({ cfg: config, accountId: "alpha", to: "20", silent: true,
+            poll: { question: "When?", options: ["Now", "Later"] }, content: "Visit https://example.org/" });
+          flags.push(posts.at(-1).fields.flags);
+        }
+      }
+    } finally {
+      run.abort.abort();
+      await run.task;
+      clearRuntimeConfigSnapshot();
+    }
+  }
+  setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-preview-reset");
+  assert.deepEqual(flags, [4, 4, 4100, 4096], "reloaded previews: DM, community, silent poll, opted-in silent poll");
 }
 // A different destination on the same account must not inherit community 30.
 {

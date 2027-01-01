@@ -1373,10 +1373,12 @@ async function dispatchPreparedInbound(
   const lifecycle = { turnStop, stopTarget, diagnostic, reserved, baseAccount: account };
   try {
     const behavior = trigger.behavior;
-    const turnTransport = (behavior?.linkPreview ?? false) === account.linkPreview ? transport : {
+    // Only the launch snapshot can tell us the transport's original preview default.
+    const linkPreview = behavior?.linkPreview ?? false;
+    const turnTransport = cfg === launchCfg && linkPreview === account.linkPreview ? transport : {
       ...transport,
       send: (id: string, text: string, replyTo?: string, options?: Parameters<Transport["send"]>[3]) =>
-        transport.send(id, text, replyTo, { ...options, linkPreview: behavior?.linkPreview ?? false }),
+        transport.send(id, text, replyTo, { ...options, linkPreview }),
     };
     await dispatchInboundTurn(behavior ? { ...ctx, account: { ...account, ...behavior } } : ctx,
       message.thread ? threadDelivery(turnTransport, message) : turnTransport, message, log, route, trigger, transcriber, toolPresentation, {

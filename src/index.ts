@@ -1055,13 +1055,13 @@ async function sendOutboundPoll(ctx: any) {
   } catch (error) {
     throw new PlatformMessageNotDispatchedError((error as Error).message, { retryable: false, cause: undefined });
   }
-  const { transport, target, beforeSend, assertConnected } = await resolveOutboundTarget(ctx, false, true);
+  const { transport, target, account, beforeSend, assertConnected } = await resolveOutboundTarget(ctx, false, true);
   ctx.signal?.throwIfAborted();
   await beforeSend?.();
   ctx.signal?.throwIfAborted();
   ctx.assertDirectAdapterHandoff?.();
-  assertConnected();
-  const messageId = await transport.sendPoll(target, poll, ctx.signal, ctx.silent);
+  const current = assertConnected();
+  const messageId = await transport.sendPoll(target, poll, ctx.signal, ctx.silent, current?.linkPreview ?? account.linkPreview);
   return { channel, messageId, channelId: target };
 }
 
@@ -1205,6 +1205,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
             !acceptsChannel(current, target) || !acceptsCommunity(current, verifiedGuildId)) {
           throw new PlatformMessageNotDispatchedError("Fluxer community destination is no longer authorized", { retryable: false, cause: undefined });
         }
+        return current;
       }
     },
   };
