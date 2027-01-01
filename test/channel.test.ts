@@ -173,7 +173,11 @@ test("outbound link previews do not override automatic reply behavior or vice ve
     assert.equal(bot.linkPreview, linkPreview);
     assert.equal(inboundTrigger(message, bot, "44")?.behavior?.linkPreview, !linkPreview);
   }
-  assert.equal(resolveAccount(labConfig({ behavior: { messages: { linkPreview: false } } })).linkPreview, true);
+  const defaults = resolveAccount(labConfig({}));
+  assert.equal(defaults.linkPreview, false);
+  assert.equal(defaults.vetoLinkPreview, false);
+  assert.equal(resolveAccount(labConfig({ outbound: { linkPreview: false } })).vetoLinkPreview, true);
+  assert.equal(resolveAccount(labConfig({ behavior: { messages: { linkPreview: true } } })).linkPreview, false);
 });
 
 test("the legacy configuration key does not enable the renamed channel", () => {

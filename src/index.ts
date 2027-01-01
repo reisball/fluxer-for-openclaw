@@ -39,7 +39,7 @@ import { setupPlugin } from "./setup-plugin.ts";
 import { channel, displayName, targetPrefix } from "./identity.ts";
 import { createBotLoopGuard } from "./bot-loop.ts";
 import { assertNoDmReplyMarker, createDmReplyAuthority, dmSendDenied, type PrepareSend } from "./dm-reply-authority.ts";
-import { behaviorCommunity, behaviorOverrides, maySuppressCommunityPreview } from "./behavior.ts";
+import { behaviorCommunity, behaviorOverrides, mayOverrideCommunityPreview } from "./behavior.ts";
 import { establishedDms } from "./established-dms.ts";
 import { createApprovalReactions, supportsApprovalReactions } from "./approval-reactions.ts";
 import { fluxerApprovals } from "./approvals.ts";
@@ -922,11 +922,11 @@ function rejectMediaMention(key: unknown) {
 
 // Only outbound text needs preview metadata. Resolve it once per payload,
 // after authorization, using the destination rather than the calling turn.
-async function suppressTextPreview({ account, transport, target, verifiedGuildId: guildId, parentId }:
+async function textLinkPreview({ account, transport, target, verifiedGuildId: guildId, parentId }:
   Awaited<ReturnType<typeof resolveOutboundTarget>>) {
-  if (!account.linkPreview) return true;
+  if (account.vetoLinkPreview) return false;
   const config = account.behaviorConfig;
-  if (!guildId) return behaviorOverrides(config, { direct: true, channelId: target }).linkPreview === false;
+  if (!guildId) return behaviorOverrides(config, { direct: true, channelId: target }).linkPreview ?? account.linkPreview;
 
   const community = behaviorCommunity(config, guildId);
   const classify = config.channelTypes?.privateText?.behavior?.messages?.linkPreview !== undefined ||
@@ -935,7 +935,7 @@ async function suppressTextPreview({ account, transport, target, verifiedGuildId
   const metadata = classify || community?.channelTypes?.voice?.behavior?.messages?.linkPreview !== undefined ||
     Object.values(community?.categories ?? {}).some(scope => scope.behavior?.messages?.linkPreview !== undefined)
     ? await transport.resolveCommunityChannelMetadata?.(parentId ?? target, guildId, classify) : undefined;
-  return behaviorOverrides(config, { guildId, channelId: target, parentId, metadata }).linkPreview === false;
+  return behaviorOverrides(config, { guildId, channelId: target, parentId, metadata }).linkPreview ?? account.linkPreview;
 }
 
 async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof resolveOutboundTarget>>,
@@ -952,7 +952,7 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
     // Never replay a prepared ping. A new explicit send must prepare a new intent.
     mentionProofs.delete(key);
   }
-  const suppressPreview = await suppressTextPreview(outbound);
+  const linkPreview = await textLinkPreview(outbound);
   const assertMemberAccess = await proof?.verifyMember?.(outbound.verifiedGuildId);
   const send = async (text: string, replyId?: string) => {
     await beforeSend?.();
@@ -963,7 +963,7 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
     assertMemberAccess?.();
     const messageId = await transport.send(target, text, replyId, { signal: ctx.signal, silent: ctx.silent, mentionUsers: proof?.users,
       ...(assertMemberAccess ? { singleAttempt: true } : {}),
-      ...(suppressPreview ? { linkPreview: false } : {}) });
+      linkPreview });
     onPromptPart?.(messageId);
     return { channel, messageId, chatId: target };
   };
@@ -1249,9 +1249,9 @@ export default defineChannelPluginEntry({
       const payload = await run?.dmReplies?.prepareFinal(
         getRuntimeConfigSnapshot() ?? api.config, target, event.sessionKey, event.payload);
       if (payload) return { payload };
-      if (!run?.account.linkPreview || !isId(target) || run.dmReplies?.participant(target) ||
+      if (!run || run.account.vetoLinkPreview || !isId(target) || run.dmReplies?.participant(target) ||
           !event.payload.text?.trim() || event.payload.audioAsVoice || attachmentSources(event.payload).length ||
-          !maySuppressCommunityPreview(run.account.behaviorConfig, target)) return;
+          !mayOverrideCommunityPreview(run.account.behaviorConfig, target, run.account.linkPreview)) return;
       return { payload: copyReplyPayloadMetadata(event.payload, {
         ...event.payload, channelData: { ...event.payload.channelData, [routedFinal]: target },
       }) };

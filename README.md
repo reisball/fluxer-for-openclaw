@@ -32,7 +32,9 @@
 - **[Commands](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/commands.md)** — Start a new OpenClaw session, check its status or switch models. Use `/stop` to request an interruption in the current chat. [Reaction menus](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/commands.md#reaction-menus) are on by default in community channels and one-to-one DMs, but unavailable in threads.
 - **[Files and voice](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/media.md)** — Exchange files and voice notes with your agent. OpenClaw can transcribe incoming voice notes and turn your agent’s replies into speech.
 - **[Message history](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/messaging.md#read-messages)** — Ask your agent to read recent messages, look up a message by ID or search Fluxer’s index in the current community text channel or one-to-one DM.
-- **[Community tools](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/messaging.md)** — Ask your agent to mention people, react to messages, send stickers, manage pins or create and read polls. It can also look up channels, members, roles and bot permissions, or change the bot’s public status.
+- **[Community tools](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/messaging.md)** — Ask your agent to [mention someone by name](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/messaging.md#find-someone-to-mention), react to messages, send stickers, manage pins or create and read polls. It can also look up channels, members, roles and bot permissions, or change the bot’s public status.
+
+**Upgrading to 0.6.2?** [Name lookup](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/messaging.md#find-a-destination-by-name) is on by default. Review which channel names the bot can expose before upgrading. Only approved DM recipients are searchable. [Link previews](https://github.com/reisball/fluxer-for-openclaw/blob/main/docs/behavior.md#reply-links-and-quoted-text) are off by default.
 
 **Experimental features** (off by default)
 

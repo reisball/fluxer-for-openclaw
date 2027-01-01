@@ -44,9 +44,19 @@ function setup(t: any, discoveryStatus = 200) {
     resolve: (input: string, accountId = "a") => resolveNamedTarget({ cfg, accountId, input }) };
 }
 
-test("directory is off by default, per account and kind; explicit IDs bypass lookup", async t => {
-  const { ctx, account, calls, resolve } = setup(t);
+test("default directories resolve channels and approved DMs, not unlisted users", async t => {
+  const { account, calls, resolve } = setup(t);
   delete (account as any).directory;
+  assert.equal((await resolve("One/#general"))?.to, "10");
+  assert.equal((await resolve("@alice"))?.to, "user:45");
+  account.dm.outboundRecipients = [];
+  assert.equal(await resolve("@alice"), null);
+  assert.ok(!calls.includes("/users/46"));
+});
+
+test("directory can be disabled per account and kind; explicit IDs bypass lookup", async t => {
+  const { ctx, account, calls, resolve } = setup(t);
+  account.directory = { channels: false, dms: false };
   assert.deepEqual(await directory.listPeersLive(ctx), []);
   assert.deepEqual(await directory.listGroupsLive(ctx), []);
   assert.equal(await resolve("22"), null);

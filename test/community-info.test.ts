@@ -110,7 +110,7 @@ const person = (id: string, name: string) => ({ user: { id, username: name, glob
 test("exact member lookup reads through the empty page, verifies the ID and never returns a roster", async t => {
   const { run, responses, account, calls } = fixture(t);
   assert.equal(account.directory.members, true);
-  assert.equal(account.directory.dms, false);
+  assert.equal(account.directory.dms, true);
   responses[list] = [person("50", "herbert2"), person("60", "sender")];
   const next = list + "&after=60";
   const last = list + "&after=70";

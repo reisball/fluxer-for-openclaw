@@ -377,7 +377,8 @@ export function resolveAccount(cfg: any, _env = process.env, id = defaultAccount
     presence: raw?.presence as FluxerPresence | undefined,
     voiceCall: raw?.voiceCall as VoiceCallConfig | undefined,
     directory: {
-      channels: raw?.directory?.channels === true, dms: raw?.directory?.dms === true,
+      channels: raw?.directory?.channels === undefined || raw.directory.channels === true,
+      dms: raw?.directory?.dms === undefined || raw.directory.dms === true,
       members: raw?.directory?.members === undefined || raw.directory.members === true,
     },
     requireMention: base.requireMention ?? true,
@@ -396,7 +397,9 @@ export function resolveAccount(cfg: any, _env = process.env, id = defaultAccount
     liveVoiceOutput: base.liveVoiceOutput ?? "text",
     liveTranscriptStyle: transcriptStyle(base.liveTranscriptStyle),
     voiceTranscriptStyle: transcriptStyle(base.voiceTranscriptStyle),
-    linkPreview: raw?.outbound?.linkPreview ?? true,
+    linkPreview: raw?.outbound?.linkPreview ?? false,
+    // An explicit outbound veto wins over destination opt-ins. Omission does not.
+    vetoLinkPreview: raw?.outbound?.linkPreview === false,
     agentId: raw?.agentId,
     logLevel: levels.includes(raw?.logLevel) ? raw.logLevel : "info",
     token: typeof raw?.token === "string" ? raw.token.trim() : undefined,
@@ -1370,10 +1373,10 @@ async function dispatchPreparedInbound(
   const lifecycle = { turnStop, stopTarget, diagnostic, reserved, baseAccount: account };
   try {
     const behavior = trigger.behavior;
-    const turnTransport = (behavior?.linkPreview ?? true) === account.linkPreview ? transport : {
+    const turnTransport = (behavior?.linkPreview ?? false) === account.linkPreview ? transport : {
       ...transport,
       send: (id: string, text: string, replyTo?: string, options?: Parameters<Transport["send"]>[3]) =>
-        transport.send(id, text, replyTo, { ...options, linkPreview: behavior?.linkPreview ?? true }),
+        transport.send(id, text, replyTo, { ...options, linkPreview: behavior?.linkPreview ?? false }),
     };
     await dispatchInboundTurn(behavior ? { ...ctx, account: { ...account, ...behavior } } : ctx,
       message.thread ? threadDelivery(turnTransport, message) : turnTransport, message, log, route, trigger, transcriber, toolPresentation, {

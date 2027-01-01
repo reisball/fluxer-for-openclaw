@@ -7,6 +7,13 @@
 - You can now [answer an agent’s question](docs/reactions.md#agent-questions) by typing a message in the same DM or community channel, without using **Reply**. This works when you made the request and exactly one matching question accepts free text. Mention the bot if the channel requires it. To select an option by number, use a numbered reaction or **Reply** ([#379](https://github.com/reisball/fluxer-for-openclaw/issues/379)).
 - For interactive [agent questions](docs/reactions.md#agent-questions), you can see when the bot is waiting for you and when OpenClaw accepts your answer. If there is no matching progress card, the confirmation appears briefly on the question itself. A cancelled or expired question does not mean the whole task stopped ([#470](https://github.com/reisball/fluxer-for-openclaw/issues/470)).
 - Owners can [continue a text conversation in voice](docs/media.md#continue-a-text-session-in-voice) with `@Bot /join here` in the text channel or `@Bot /join from #development` in the configured voice room’s chat. You can also ask in plain language. To opt in, set `voiceCall.textSessionChannels` to the trusted text channel IDs for that bot. Ordinary joins still use a separate session. The invitation does not grant microphone access ([#466](https://github.com/reisball/fluxer-for-openclaw/issues/466)).
+- Ask the agent to [mention someone by name](docs/messaging.md#find-someone-to-mention) in a text channel of the current community. It checks exact usernames, display names and nicknames, ignoring case. A named mention needs one visible match, verified again before sending a single text post. Disable this per bot with `directory.members: false` ([#472](https://github.com/reisball/fluxer-for-openclaw/issues/472)).
+
+### Changed
+
+- **Before upgrading:** [Channel and approved DM name lookup](docs/messaging.md#find-a-destination-by-name) now default to on. The channel directory reflects the bot’s view, not the requester’s. OpenClaw can retain discovered names. Restrict the bot’s access or set `directory.channels` and `directory.dms` to `false` per account to keep both directories off. DM lookup never adds recipients to `dm.outboundRecipients` ([#478](https://github.com/reisball/fluxer-for-openclaw/issues/478)).
+- [Link previews](docs/behavior.md#reply-links-and-quoted-text) are now off by default in DMs and communities. Links stay clickable. To restore the old defaults, set `behavior.messages.linkPreview` and `outbound.linkPreview` to `true` on each bot. Keep any existing explicit overrides.
+- The [message tool](docs/messaging.md#read-messages) distinguishes history, single messages and polls more clearly. Reading without a mode still selects a poll. Voice controls distinguish a call from optional screen sharing ([#473](https://github.com/reisball/fluxer-for-openclaw/issues/473)).
 
 ### Compatibility
 
@@ -14,6 +21,7 @@
 
 ### Fixed
 
+- [Lookup and delivery errors](docs/messaging.md#find-a-destination-by-name) now distinguish confirmed plugin restrictions from Fluxer refusals. No match does not prove a destination is missing or reveal a hidden channel ([#475](https://github.com/reisball/fluxer-for-openclaw/issues/475)).
 - You can now [send a correction or ask a side question](docs/messaging.md#incoming-message-order) without waiting for the bot to finish its reply. OpenClaw decides whether a new message joins the current task or waits for another turn. With text commands, use `/steer` to guide the current task, `/btw` to ask a separate question, or `/followup` to request a later turn ([#456](https://github.com/reisball/fluxer-for-openclaw/issues/456)).
 - In community chats with [progress cards](docs/live-status-cards.md#progress-cards) enabled, the bot now tells you whether your message joined the current task or was queued for later. It skips this confirmation if a card or another reply already provides feedback ([#431](https://github.com/reisball/fluxer-for-openclaw/issues/431)).
 - When a queued follow-up asks a single-choice question in a DM, you can now answer with a numbered reaction. The bot tries to remove the question after you answer, including when you use an allowed free-text response ([#464](https://github.com/reisball/fluxer-for-openclaw/issues/464)).
