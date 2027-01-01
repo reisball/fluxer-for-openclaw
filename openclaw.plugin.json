@@ -530,7 +530,11 @@
                 "directory": {
                   "type": "object",
                   "additionalProperties": false,
-                  "properties": { "channels": {"type":"boolean","default":false}, "dms": {"type":"boolean","default":false} }
+                  "properties": {
+                    "channels": {"type":"boolean","default":false},
+                    "dms": {"type":"boolean","default":false},
+                    "members": {"type":"boolean","default":true,"description":"Resolve exact member names in visible community text channels. Does not grant send or DM access."}
+                  }
                 },
                 "outbound": {
                   "type": "object",

@@ -17,6 +17,7 @@ test("voice invitations require a unique same-community text room, equivalent vi
   const inspect = (name = "#dev") => inspectVoiceSession(policy, name, "99", async path => data.get(path));
   for (const name of ["#dev", "<#23>", "23"]) assert.equal(await inspect(name), "23");
   await assert.rejects(inspect("22"));
+  for (const wrong of ["#Dev", "#de", "Other/#dev"]) await assert.rejects(inspect(wrong));
   const overwrite = { id: "11", type: 0, allow: "0", deny: String(PermissionFlags.ViewChannel) };
   for (const rooms of [[text], [voice, text, { ...text, id: "24" }], [voice, { ...text, guild_id: "12" }],
     [voice, { ...text, permission_overwrites: [overwrite] }], [voice, { ...text, type: ChannelType.PublicThread }]]) {

@@ -2089,3 +2089,25 @@ test("meeting display names come only from the verified human member", async t =
   assert.deepEqual(names, ["Member", "Display"]);
   await transport.stop();
 });
+
+test("text and DM-open refusals identify Fluxer without naming a missing grant or retrying", async t => {
+  let status = 403;
+  const deny = async () => new Response("secret provider detail", { status });
+  const { calls, promise } = setup(t, { onOpenDm: deny, onSend: deny });
+  await nextTurn();
+  Socket.sockets[0].ready();
+  const transport = await promise;
+  const before = calls.length;
+  for (const request of [() => transport.openDirectConversation("601"), () => transport.send("20", "private")]) {
+    status = 403;
+    await assert.rejects(request(), (error: Error) => {
+      assert.match(error.message, /Fluxer denied.*403/);
+      assert.doesNotMatch(error.message, /secret|private|601|missing|test-token/);
+      return true;
+    });
+    status = 500;
+    await assert.rejects(request(), /unconfirmed$/);
+  }
+  assert.equal(calls.length, before + 4);
+  await transport.stop();
+});

@@ -64,9 +64,9 @@ field tells the plugin what to retrieve:
   guarantee another result.
 - `message`: One `messageId` (or `message_id`) as a decimal string, without
   pagination. A missing or inaccessible message returns an error.
-- No mode: In a community text channel, this retrieves
-  [poll results](#native-polls) by message ID. A failed poll lookup never
-  falls back to history.
+- `poll`: [Poll results](#native-polls) by `messageId` in a community text
+  channel only. Omitting the mode still selects a poll, never chat history.
+  A failed lookup does not switch modes.
 
 Each message includes message and author IDs, text and a `truncated` flag.
 Text is limited to 1,000 characters per history item or 4,000 for a single
@@ -166,7 +166,9 @@ the first line. Spaces separate the tags, and the last tag must be followed
 by a space or the end of the message. New messages omit `replyTo`. Quoted tags
 and code examples do not opt in. Role, mass and automatic reply pings stay
 disabled. This option is unavailable for DMs, media and text that requires
-multiple posts.
+multiple posts. If OpenClaw turns a prepared mention into an attachment
+(for example, through a `MEDIA:` line), Fluxer sends neither the file nor
+the caption.
 
 If OpenClaw forces Core delivery or requires queue persistence, it can skip
 plugin preparation and deliver the text without pinging. Prepared mentions
@@ -214,6 +216,27 @@ Enabling a directory also makes its names available to routed agents via
 `conversations_list`. OpenClaw can retain those labels in its conversation
 registry after you disable lookup. A “No match” result from `channels resolve`
 does not invalidate an explicit ID for sending.
+
+**If a lookup or send fails**, check which step failed:
+
+- A plugin restriction names the relevant setting when safe, for example
+  `directory.channels` for a disabled channel lookup or `access.channelIds`
+  for a locally blocked channel ID. Resolving a name does not authorize a send.
+- “No match” only covers allowed, writable channels or approved DM recipients.
+  A filtered or hidden destination looks like an absent one. An unavailable
+  directory is not a negative search result.
+- A Fluxer refusal (HTTP 403) identifies the denied operation: directory
+  request, DM opening or text post. It does not prove which permission is
+  missing. A directory request can fail before the target is identified.
+  HTTP 401 on an authenticated request indicates authentication failure.
+  Public instance discovery runs **before** authentication; its failure says
+  nothing about the bot token. Where available, use `permissions` in the
+  relevant channel to check the bot's effective rights.
+- If a DM opens but the participant cannot be verified, the message is not
+  sent. This does not establish a local restriction or a missing permission.
+- If channel access cannot be verified, the plugin does not say whether a hidden
+  channel exists. An unconfirmed write is not proof of rejection; check for
+  delivery before considering another send.
 
 **In your terminal**, list destinations without a query or use
 `channels resolve` for exact lookups. Quote names beginning with `#` in the
@@ -267,8 +290,9 @@ roles, the tool uses `action: "member-info"`, `channelId: "123456789"` and
   the send directory, it includes visible read-only channels and categories,
   applies the requester's visibility and sender filters, and stays within
   this community. A channel in the list is not necessarily a send target.
-- `member-info` requires a `userId`. It returns the member's ID, username,
-  optional nickname and assigned roles (IDs and names).
+- `member-info` with a `userId` returns the member's ID, username,
+  optional nickname and assigned roles (IDs and names). For a name instead
+  of an ID, see below.
 - `role-info` lists roles or selects one by `roleId`. It returns IDs and
   names, plus color, position, hoist, mentionable and managed flags when
   supplied. If roles share a name, specify the role ID.
@@ -278,6 +302,50 @@ roles, the tool uses `action: "member-info"`, `channelId: "123456789"` and
   server restrictions are separate. Missing evidence is reported as
   `unknown`; if visibility cannot be established, the lookup can be refused.
   Permission to create polls does not prove that the server supports them.
+
+### Find someone to mention
+
+“Tell Herbert in Workshop / #3d-print that the print is ready.” Ask from
+a text channel in Workshop. The agent can check an exact username (without
+`@`), display name or community nickname, ignoring case. The lookup is
+read-only and never opens a DM. It is enabled by default; set
+`directory.members: false` on an account to disable name lookup there.
+Numeric member checks and explicit ID mentions still work.
+
+1. For the current room, use its numeric `channelId`. For another text room
+   in this community, first identify it with `channel-list` (requires
+   `directory.channels: true`). Check the community and ask if the room is
+   ambiguous. Keep the current `channelId` and add the destination as
+   `fluxerMemberChannelId`. In the current room, for example, use
+   `action: "member-info"`, `channelId: "123456789"` and
+   `fluxerMemberName: "Herbert"` instead of `userId`.
+
+2. Only `matched` returns a member ID. For `ambiguous`, ask for a unique
+   name or ID. `no-visible-match` means no exact, visible match, not that
+   the person does not exist. A failed, incomplete or stale lookup is not
+   a negative result. Do not send on any of these outcomes.
+3. If asked to notify the member, use the same account, the returned
+   channel ID and the existing explicit mention format. Repeat the name
+   so the plugin checks the match again before posting. For example, if
+   the returned member ID is `234567890`:
+
+   ```json message
+   { "action": "send", "channel": "fluxer-for-openclaw", "target": "123456789", "message": "<@234567890> The print is ready.", "fluxerMentionUserIds": ["234567890"], "fluxerMemberName": "Herbert" }
+   ```
+
+Use an ordinary `message` send, not `run: true`, for named mentions.
+The name check requires plugin preparation. Core-only delivery paths (including
+required queue persistence) do not support named mentions: they can deliver
+plain text without verifying the name or notifying the member. Never retry
+a failed name check through such a path.
+
+The bot reads the community member list in pages without storing a directory
+or giving the agent the roster. Both requester and bot need access, and
+the matched member must be able to view the destination. The lookup uses
+ordinary member access, not moderator search. Only names Fluxer supplies
+can match. Verification and posting are separate API requests, not an
+atomic operation. Normal send and cross-context restrictions still apply;
+a successful lookup does not establish delivery or grant permission to DM.
 
 ## Send and receive community stickers
 
@@ -378,8 +446,9 @@ aggregate counts when visible. It omits hidden counts rather than treating
 them as zero. It never returns voter identities. Reminders are not scheduled
 automatically.
 
-The `message` tool uses `action: "read"` **without** `fluxerReadMode`, the
-current channel and the poll’s `messageId` (or `message_id`). Delegated reads
+Use `action: "read"` with `fluxerReadMode: "poll"`, the current `channelId`
+and the poll’s `messageId` (or `message_id`). Existing calls without a mode
+still read poll results. Delegated reads
 require an authorized inbound turn in the same Fluxer conversation and bot
 account. They run in the connected OpenClaw runtime, not a standalone CLI
 process. DMs, other channels and threads are not supported.
