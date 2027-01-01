@@ -186,7 +186,7 @@ the plugin after enabling calls to register the text commands.
 Only an authorized owner can use these Fluxer call controls. Use an unsandboxed session with host browser control allowed.
 Stay in the same chat and use the same bot account: only the session that
 started the call can control it. Mention the bot if required (for example,
-`@Bot /join`). The commands take no arguments, URLs or destination overrides.
+`@Bot /join`). Only opt-in text session invitations take arguments. No URLs or voice destination overrides.
 They run without model generation. The bot does not retry denied or
 unconfirmed actions through the agent.
 
@@ -198,6 +198,48 @@ unconfirmed actions through the agent.
 | `/leave` | The bot ends the call, including any active video. |
 
 **Call duration.** By default the plugin no longer ends calls after 30 minutes.
+#### Continue a text session in voice
+
+By default, voice uses a separate room session. To opt in, add
+`"textSessionChannels": ["222"]` under the account’s `voiceCall`, next to
+`channelId`. Use the IDs of trusted text channels, not session keys. Omit
+the list or set it to `[]` to disable invitations. Ordinary `/join` and
+automatic joins never import a text session.
+
+1. As an authorized owner, invite the bot from **either** side:
+   - In text channel 222: `@Bot /join here` or “Join our configured voice room and continue this conversation there.”
+   - In the configured voice room’s chat: `@Bot /join from #development` or “Join us and continue the conversation from #development.” Use a channel mention or numeric ID if names collide.
+2. Join the room and use [microphone consent](#start-a-conversation) as usual.
+   The invitation does not start listening. Existing auto-listen consent still applies.
+3. Speak, then continue typing back in 222. Agent turns use the same
+   OpenClaw session, not a copied transcript. Automatic replies and optional
+   transcript posts still target the voice room according to its output
+   settings. Ordinary messages in the room chat keep their separate history.
+4. Send `@Bot /leave` in the chat that invited the bot. To change the
+   source, leave first. Invitations never take over an active or automatic call.
+
+Natural-language invitations use the owner-only `fluxer_browser_share` tool
+with action `join` and `textSession` set to `here` or the requested text
+channel. Use Standard Voice for the most complete history. In Realtime
+Voice only turns the provider sends to the agent reach that history; direct
+provider conversation (including GPT-Live) is not synchronized.
+
+**Privacy:** Use a dedicated voice room with the same trusted audience as
+the text channel. Everyone in the room can hear replies, room chat can
+retain posts, and the text session will remember speech sent to the agent.
+This is not a private headset. Explicit tool sends remain separate actions.
+
+- Both channels must be in the same community, admitted by the same account
+  and bound to the same agent. Only regular text channels qualify, not DMs or threads.
+  View Channel and Read Message History permission overwrites must match.
+- Enable the microphone. The bot and all configured speakers must be able to
+  view both channels and read text history. Speakers must be allowed to send
+  in the source and pass both channels’ sender filters. The bot needs access
+  to channel, role and membership information for these checks.
+- A linked call ends on disconnect, when the last participant leaves, or when
+  LiveKit reports an unknown or unlisted participant. Do not rely on disconnect
+  timing for privacy: secure the room itself before inviting the bot.
+
 To set a limit, add `"maxDurationMinutes": 90` under the account’s `voiceCall`
 (next to `mediaOrigin`). Use 1–35,791 whole minutes (the range of a Node.js
 timer) or omit it for no call timer. Set it to 30 to keep the previous limit.
@@ -510,7 +552,7 @@ permission to use OpenClaw's `talk_voice` tool. The read-only `bidi` policy
 excludes this tool. The selection is scoped
 to this listening session. A switch opens a replacement provider session
 without rejoining the room or changing saved settings. Direct provider chat
-history may reset; the agent keeps the same room session. Check the active
+history may reset; the agent keeps the same room or invited session. Check the active
 voice with `@Bot /voice status`.
 
 #### Start a conversation
@@ -549,7 +591,7 @@ With manual consent, a lost microphone or failed provider connection requires
 that speaker to opt in again. A room disconnect ends all inputs.
 
 **What can speakers follow up on?** Everyone shares one OpenClaw agent
-session for the room. Each request uses the speaker’s identity, not the bot
+session for the room (or the explicitly invited text session). Each request uses the speaker’s identity, not the bot
 owner’s. What the agent knows depends on which turns reach it:
 
 - **Standard Voice (`stt-tts`):** Each speaker’s microphone is transcribed

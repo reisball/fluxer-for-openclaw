@@ -2,6 +2,7 @@ import { acceptsChannel, acceptsCommunity, configurationError, isId, type Accoun
 import type { Stream } from "./live-stream.ts";
 import type { Listen, Clip } from "./live-voice.ts";
 import { watchMeeting, type ReportGap } from "./meeting-audio.ts";
+import { voiceUserId } from "./live-voice.ts";
 import { watchAudience, type IsHuman } from "./share-audience.ts";
 import type { VoiceBehavior } from "./behavior.ts";
 import { randomUUID } from "node:crypto";
@@ -69,7 +70,7 @@ class UnmuteRefused extends Error {}
 type Phase = "join" | "connect" | "joined" | "loading" | "publish" | "announce" | "sharing" | "stop" | "leave" | "closed";
 
 // Own exactly one voice connection, never the account WebSocket or the process-wide RTC runtime.
-export function createCall(gateway: WebSocketManager, bot: string, config: ShareConfig, lifetime: AbortSignal,
+export function createCall(gateway: WebSocketManager, bot: string, config: ShareConfig & { linked?: import("./voice-session.ts").VoiceSession }, lifetime: AbortSignal,
   bridge: Bridge, authorized: Check, finished: (confirmed: boolean) => void, deadline = 15000,
   policy: VoiceBehavior = {}, isHuman: IsHuman = async () => undefined, onAlone?: () => void) {
   const { guildId, channelId } = config;
@@ -207,8 +208,23 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
       if (signal.aborted) await room.disconnect();
     });
     guard();
-    if ((config.screenShare && policy.stopShareWhenAlone !== false) || policy.leaveWhenAlone) {
-      unwatch = room.watchParticipants(audience.participants);
+    if (config.linked || (config.screenShare && policy.stopShareWhenAlone !== false) || policy.leaveWhenAlone) {
+      const trusted = new Set(speakers(config));
+      let occupied = false;
+      unwatch = room.watchParticipants(ids => {
+        if (!config.linked) return audience.participants(ids);
+        // A linked talk ends with its audience. Do not pass an invitation
+        // to the next occupants, an unknown identity, or an unlisted bot.
+        const users = [...ids].map(voiceUserId);
+        if ((occupied && !users.length) || users.some(id => !id || !trusted.has(id))) {
+          fail();
+          return;
+        }
+        occupied = users.length > 0;
+      });
+      // watchParticipants delivers the initial snapshot synchronously.
+      if (signal.aborted) unwatch();
+      guard();
     }
     phase = "joined";
     // Only the original join owns the deadline. Additional media borrow it.
@@ -380,6 +396,7 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
     }
   };
   const call = {
+    linked: config.linked,
     stream: speakers(config).some(id => id !== bot) ? openStream : undefined,
     async play(pcm: Buffer, consent: AbortSignal, policy?: import("./live-floor.ts").PlaybackPolicy) {
       check();

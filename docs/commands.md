@@ -37,6 +37,7 @@ This does **not** grant operator access. OpenClaw 2026.12.16 binds verified chan
 The Fluxer plugin adds four commands for authorized owners. Use the same bot and session for all four. They control the **configured voice channel**, which may not be the one you’re in.
 
 - `@Bot /join` brings the bot into the call muted. `@Bot /leave` ends the bot’s call and any active share.
+- With [text session invitations](media.md#continue-a-text-session-in-voice) enabled, use `@Bot /join here` from the text channel or `@Bot /join from #development` in the configured voice room’s chat.
 - `@Bot /share` brings the bot into the call if needed and shares a new, blank tab from OpenClaw’s managed browser. It does not show your desktop or an existing tab. Send the command without a URL or other argument.
 - `@Bot /unshare` stops the video but leaves the bot in the call.
 

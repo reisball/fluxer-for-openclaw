@@ -800,6 +800,12 @@
                     "communityId": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
                     "channelId": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
                     "autoJoin": { "type": "boolean", "default": false },
+                    "textSessionChannels": {
+                      "type": "array",
+                      "items": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
+                      "uniqueItems": true,
+                      "description": "Text channel IDs available for explicit voice invitations. Empty or omitted disables this. Use only with the same trusted audience."
+                    },
                     "transcription": {
                       "type": "object",
                       "additionalProperties": false,
@@ -2786,6 +2792,7 @@
         "accounts.*.voiceCall.transcriptionNotices.stop": { "label": "Announce transcription stop" },
         "accounts.*.voiceCall.transcriptionNotices.warnings": { "label": "Warn about missing meeting text" },
         "accounts.*.voiceCall.transcriptionNotices.onJoin": { "label": "Remind the room when a person joins" },
+        "accounts.*.voiceCall.textSessionChannels": { "label": "Text sessions for voice invitations", "help": "Allow /join here and /join from for these text channel IDs only. Choose channels with the same trusted audience as the voice room." },
         "accounts.*.voiceCall.enabled": { "label": "Enable voice calls", "help": "Enable one voice target for this account. This does not enable screen sharing or microphone input." },
         "accounts.*.voiceCall.maxDurationMinutes": { "label": "Maximum voice call duration (minutes)", "help": "Leave this unset for no call timer. Counts from the original join, including meetings and screen sharing." },
         "accounts.*.voiceCall.screenShare.enabled": { "label": "Allow screen sharing" },

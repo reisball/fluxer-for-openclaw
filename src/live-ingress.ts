@@ -13,7 +13,8 @@ import { callSettings, speakers, type ShareConfig } from "./share-call.ts";
 import { roomStream } from "./room-stream.ts";
 import { acceptsCommunitySender, isId, type Account } from "./channel.ts";
 
-export type LiveInput = {
+type Invitation = { linked?: import("./voice-session.ts").VoiceSession };
+export type LiveInput = Invitation & {
   signal: AbortSignal; startedAt: number; durationMs: number;
   play?: Play;
   admitted?(track: TrackRead): void;
@@ -22,7 +23,7 @@ export type LiveInput = {
   discard?(): void;
   take(): Buffer | undefined;
 };
-type Call = { signal: AbortSignal; listen: Listen; stream?: import("./live-stream.ts").Stream; play?: Play };
+type Call = Invitation & { signal: AbortSignal; listen: Listen; stream?: import("./live-stream.ts").Stream; play?: Play };
 
 type ConnectedCall = Call & { watchSpeakers(update: (ids: Iterable<string>) => void): void };
 export type SpeakerHooks = Set<(call: ConnectedCall) => void>;
@@ -189,7 +190,7 @@ function speakerIngress(transport: Transport, account: Account, current: () => A
         pending.set(id, { bytes: clip.bytes });
         // Keep only a key in the inbound queue, so revocation frees waiting audio.
         const live: LiveInput = {
-          signal, startedAt: clip.startedAt, durationMs: clip.durationMs,
+          linked: call.linked, signal, startedAt: clip.startedAt, durationMs: clip.durationMs,
           admitted: track => turns.admitted(id, track),
           watch: (scope, read, turn, decision) => turns.watch(scope,
             async (bytes, lifetime) => check() ? read(bytes, lifetime) : undefined, turn, decision),
@@ -224,6 +225,7 @@ function speakerIngress(transport: Transport, account: Account, current: () => A
           text: "", mentionedIds: [bot], voiceMessage: { live } });
       }, fail, options);
       const categoryId = lookup ? (await lookup)?.categoryId : undefined;
+      if (call.linked) await call.linked.verify();
       if (signal.aborted || !check()) return;
       const behavior = behaviorOverrides(current()?.behaviorConfig, {
         guildId, channelId, metadata: { kind: "voice", categoryId },
@@ -248,7 +250,7 @@ function speakerIngress(transport: Transport, account: Account, current: () => A
         };
         try {
           if (!realtime) throw new Error("Missing voice runtime");
-          const session = await realtime({ behavior, guildId, channelId, userId, agentId: settings.agentId,
+          const session = await realtime({ linked: call.linked, behavior, guildId, channelId, userId, agentId: settings.agentId,
             signal, account, failed: fail, stream: outputFor(call), post });
           if (signal.aborted || !check()) return;
           options.realtimeFrame = session.frame;
@@ -263,12 +265,14 @@ function speakerIngress(transport: Transport, account: Account, current: () => A
       if (!msg) {
         // Never feed automatic audio to a provider before the room can see
         // the notice. Revocation cancels the pending subscription as well.
-        await transport.send(channelId, `🎙️ Auto-listening to ${userId}. Mention me with /unlisten to stop.`,
+        const context = call.linked ? ` Continuing <#${call.linked.channelId}>.` : "";
+        await transport.send(channelId, `🎙️ Auto-listening to ${userId}.${context} Mention me with /unlisten to stop.`,
           undefined, { signal, singleAttempt: true });
         if (signal.aborted || !check()) return;
       }
       subscribe?.();
-      if (msg) void announce(`🎙️ Live microphone enabled in <#${channelId}>.`, msg.id, signal, categoryId).catch(warn);
+      if (msg) void announce(`🎙️ Live microphone enabled in <#${channelId}>.` +
+        (call.linked ? ` Continuing <#${call.linked.channelId}>.` : ""), msg.id, signal, categoryId).catch(warn);
     };
     void start().catch(fail);
   }

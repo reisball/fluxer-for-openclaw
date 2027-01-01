@@ -833,3 +833,32 @@ for (const style of ["quote", "embed", "text"] as const) {
     assert.equal(p.contexts[0].message.body, "[Fluxer voice message; untrusted transcript]\nOne.  Two.");
   });
 }
+
+test("invited speech uses the text history but only addresses the voice room; revocation blocks handoff", async () => {
+  for (const denied of [false, true]) {
+    const p = pipeline();
+    const sessionKey = p.route.sessionKey.replace(/-22$/, "-23");
+    const linked = { channelId: "23", sessionKey, check() {}, async verify() {
+      if (denied) throw new Error("revoked");
+    } };
+    const live = { linked, startedAt: 1, durationMs: 2000, signal: p.controller.signal, take: () => wav };
+    const send = () => dispatchInbound(p.ctx, p.transport, { ...voice, mentionedIds: ["44"], voiceMessage: { live } },
+      p.log, undefined, async () => ({ text: "continue here" }));
+    if (denied) await assert.rejects(send(), /revoked/);
+    else await send();
+    assert.equal(p.dispatched.length, denied ? 0 : 1);
+    if (!denied) {
+      assert.equal(p.dispatched[0].route.sessionKey, sessionKey);
+      assert.equal(p.contexts[0].route.routeSessionKey, sessionKey);
+      assert.equal(p.contexts[0].conversation.nativeChannelId, "22");
+      assert.equal(p.contexts[0].reply.to, "fluxer-for-openclaw:22");
+      if (process.env.OPENCLAW_SDK_ROOT) {
+        const { buildChannelInboundEventContext } = await import("openclaw/plugin-sdk/channel-inbound");
+        const resolved = await buildChannelInboundEventContext(p.contexts[0]);
+        assert.equal(resolved.SessionKey, sessionKey);
+        assert.equal(resolved.OriginatingTo, "fluxer-for-openclaw:channel:22");
+      }
+      assert.equal(p.contexts[0].sender.id, "33");
+    }
+  }
+});

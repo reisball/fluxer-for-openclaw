@@ -21,6 +21,7 @@ const name = "fluxer_browser_share";
 
 export type VoiceCallConfig = {
   autoJoin?: boolean;
+  textSessionChannels?: string[];
   transcription?: { showTranscript?: boolean; showSpeaker?: boolean; showTimestamp?: boolean };
   transcriptionNotices?: { start?: boolean; stop?: boolean; warnings?: boolean; onJoin?: boolean };
   enabled?: boolean;
@@ -55,30 +56,38 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
       const cfg = config();
       const ids: string[] = [];
       const sharing: string[] = [];
+      let invitations = false;
       for (const id of listAccountIds(cfg)) {
         if (ctx.messageChannel === channel && ctx.agentAccountId !== id) continue;
-        const settings = callSettings(resolveChannelAccount(cfg, id), agentId);
+        const account = resolveChannelAccount(cfg, id);
+        const settings = callSettings(account, agentId);
         if (!settings) continue;
         ids.push(id);
+        if (account.voiceCall?.textSessionChannels?.length) invitations = true;
         if (settings.screenShare) sharing.push(id);
       }
       if (!ids.length) return null;
       return {
         name, label: sharing.length ? "Fluxer browser share" : "Fluxer voice channel", ownerOnly: true,
         description: "Fluxer voice channel (Sprachkanal). On explicit owner request use join to enter silently, status to check or leave to disconnect." +
+          (invitations ? " For an explicit request to continue a conversation in voice, use join with textSession: here from the source text chat or a text channel ID, mention or #name from the configured voice chat. Never guess a source or substitute a different voice room." : "") +
           (sharing.length ? " Screen sharing accounts: " + sharing.join(", ") + ". Use start with url for the requested public page in a NEW managed host tab. Omit url only for a blank tab. For subsequent pages use browser navigate on the returned targetId, profile openclaw, host. Everyone in the call can see subsequent navigation. Never show private pages. Use stop to end video without leaving." : ""),
         parameters: {
           type: "object", additionalProperties: false, required: ["action"],
           properties: { action: { type: "string", enum: sharing.length ? ["join", "start", "status", "stop", "leave"] : ["join", "status", "leave"] },
             accountId: { type: "string", enum: ids },
             ...(sharing.length ? { url: { type: "string", description: "Start only: requested public HTTP(S) page to load before sharing." } } : {}),
+            ...(invitations ? { textSession: { type: "string", description: "Join only: here or the requested text channel (ID, mention or #name)." } } : {}),
             expectedDestination: { type: "string", description: "Internal command precondition. Omit for agent calls." } },
         } as AnyAgentTool["parameters"],
         async execute(_id: string, args: unknown, abort?: AbortSignal) {
           ctx.assertInvocationCurrent();
           abort?.throwIfAborted();
-          const { action, url, expectedDestination, accountId = ids.length === 1 ? ids[0] : undefined } =
-            args as { action?: string; url?: string; accountId?: string; expectedDestination?: string };
+          const { action, url, textSession, expectedDestination, accountId = ids.length === 1 ? ids[0] : undefined } =
+            args as { action?: string; url?: string; textSession?: string; accountId?: string; expectedDestination?: string };
+          if (textSession !== undefined && (!invitations || action !== "join" || typeof textSession !== "string")) {
+            throw new Error("Invalid text session invitation");
+          }
           if (url !== undefined) {
             const page = typeof url === "string" && URL.parse(url);
             if (action !== "start" || !page || !["http:", "https:"].includes(page.protocol) || page.username || page.password) {
@@ -122,6 +131,8 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
             abort?.throwIfAborted();
             current();
             if (info?.kind !== "voice" || lookup(accountId)?.share) throw new Error("Voice channel unavailable or busy");
+            const linked = textSession === undefined ? undefined :
+              await (await import("./voice-session.ts")).inviteVoiceSession(textSession, sessionKey, config, run.account, policy, transport);
             const { resolveGatewayPort } = await import("openclaw/plugin-sdk/gateway-config-runtime");
             const localPort = () => {
               const cfg = config();
@@ -133,6 +144,7 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
             const port = localPort();
             const checkEndpoint = () => {
               current();
+              linked?.check();
               if (localPort() !== port) throw new Error("Gateway endpoint changed");
             };
             ctx.assertInvocationCurrent();
@@ -142,7 +154,7 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
             const voice = behaviorOverrides(run.account.behaviorConfig, {
               guildId: policy.guildId, channelId: policy.channelId, metadata: info,
             }).voice;
-            const call = createCall(transport.voiceGateway(), transport.botId, policy, transport.signal,
+            const call = createCall(transport.voiceGateway(), transport.botId, { ...policy, linked }, transport.signal,
               bridge(port, sessionKey, hold, policy.video), checkEndpoint, confirmed => {
                 if (run.share?.call === call) run.share = undefined;
                 if (!confirmed) api.logger.warn("fluxer_voice_cleanup_unconfirmed");
@@ -152,7 +164,7 @@ export function registerBrowserShare(api: OpenClawPluginApi, lookup: (id: string
           const { call } = run.share;
           const state = await call.run(action, () => ctx.assertInvocationCurrent(), abort, url);
           if (action !== "stop") run.voiceConnected?.(call);
-          return result(state);
+          return result({ ...state, ...(call.linked && { textChannelId: call.linked.channelId }) });
         },
       };
     },
@@ -184,7 +196,11 @@ export function registerShareCommands(api: OpenClawPluginApi, invoke?: Invoke) {
         if (ctx.channel !== channel || !ctx.isAuthorizedSender || ctx.senderIsOwner !== true ||
             typeof assertOwnerCurrent !== "function" || !accountId || !sessionKey || !agentId ||
             ctx.config.commands?.text === false) return unavailable;
-        if (ctx.args?.trim()) return { text: "Usage: /" + command + " (no arguments)." };
+        const args = ctx.args?.trim();
+        const enabled = command === "join" && resolveChannelAccount(ctx.config, accountId).voiceCall?.textSessionChannels?.length;
+        const textSession = enabled && args ? (args === "here" ? args : /^from[ \t]+(<#[1-9][0-9]{0,19}>|[1-9][0-9]{0,19}|#[^\s/]+)$/i.exec(args)?.[1]) : undefined;
+        if (args && !textSession) return { text: enabled ? "Usage: /join, /join here or /join from #channel." :
+          "Usage: /" + command + " (no arguments)." };
         let edit: ((text: string) => Promise<void>) | undefined;
         const finish = async (result: { text: string }) => {
           if (!edit) return result;
@@ -214,14 +230,16 @@ export function registerShareCommands(api: OpenClawPluginApi, invoke?: Invoke) {
           }
           // Let the host build and authorize the same optional tool as for an agent turn.
           const reply = await dispatch("tools.invoke", { timeoutMs: 55000 }, {
-            name, sessionKey, agentId, args: { accountId, action, expectedDestination },
+            name, sessionKey, agentId, args: { accountId, action, expectedDestination, ...(textSession && { textSession }) },
           }, { scopes: ["operator.admin"], dispatchAuthority: { version: 2, kind: "source-bound", assertCurrent: assertOwnerCurrent } }) as {
-            ok?: boolean; output?: { details?: { accountId?: string; channelId?: string; phase?: string } };
+            ok?: boolean; output?: { details?: { accountId?: string; channelId?: string; textChannelId?: string; phase?: string } };
           };
           assertOwnerCurrent();
           const state = reply?.output?.details;
-          return finish(reply?.ok && state && state.accountId === accountId && state.channelId === policy.channelId && state.phase === phase
-            ? { text: confirmation.replace("ROOM", policy.channelId) } : unavailable);
+          if (!reply?.ok || !state || state.accountId !== accountId || state.channelId !== policy.channelId ||
+              state.phase !== phase || (textSession && !state.textChannelId)) return finish(unavailable);
+          const linked = textSession ? ` Continuing <#${state.textChannelId}> in voice. Microphone consent still applies.` : "";
+          return finish({ text: confirmation.replace("ROOM", policy.channelId) + linked });
         } catch { return finish(unavailable); }
       },
     });

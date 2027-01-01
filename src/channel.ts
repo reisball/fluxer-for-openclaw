@@ -712,6 +712,11 @@ async function resolveInboundRoute(
     log("warn", "agent_binding_missing_or_mismatched");
     return;
   }
+  const link = message.voiceMessage?.live?.linked;
+  if (link) {
+    link.check();
+    return { ...route, sessionKey: link.sessionKey };
+  }
   if (peer.kind !== "direct") return { ...route,
     sessionKey: await accountConversationSessionKey(cfg, account, route.agentId,
       message.thread ? threadPeerId(peer.id, message.thread) : peer.id),
@@ -1133,9 +1138,12 @@ export function createInboundQueue(
     if (message.scope === "direct" && !inboundSnapshotContext(ctx, sender.cfg, true)) return;
     // Never acquire a new target after admission. The original turn may have
     // finished (or never existed), even if work is running in this chat now.
+    // A linked microphone turn uses text history, not the room chat's key.
+    // The active handle still belongs to the physical room, never to the source chat.
+    const link = target?.message.voiceMessage?.live?.linked;
     const matches = target && currentTurn(message) === target &&
       target.message.channelId === message.channelId && target.message.scope === message.scope &&
-      sameRoute(target.route, route);
+      sameRoute(target.route, link ? { ...route, sessionKey: link.sessionKey } : route);
     const feedback = !matches ? "No matching active Fluxer request to stop here. Background work may still be running." :
       target.stop() ? "Stop requested." : "Stop already requested.";
     try {
@@ -1762,6 +1770,10 @@ async function dispatchInboundTurn(
     const holdFinalText = (live && output !== "text") || captionFinal && !command &&
       await shouldHoldFinalVoiceText({ ...ctx, cfg: sender.cfg }, route, ctxPayload.media);
     if (abortSignal.aborted) return;
+    if (live?.linked) {
+      await live.linked.verify();
+      if (abortSignal.aborted) return;
+    }
     // A media notice, transcript send, or SDK context build may have yielded
     // since the proof used to build ctxPayload. Check before granting reply authority.
     if (peer.kind === "direct" && (lifecycle?.reserved || message.voiceMessage || inbound) && !await admissionCurrent()) return;
@@ -1905,6 +1917,11 @@ async function dispatchInboundTurn(
           // sends already emit their own events; live playout isn't a post.
           ...(!live && { observeMessageSent: true }),
           deliver: async (payload: ReplyPayload, info?: { kind: string; adoptProgressDraft?: AdoptDraft }) => {
+            if (live?.linked) {
+              abortSignal.throwIfAborted();
+              await live.linked.verify();
+              abortSignal.throwIfAborted();
+            }
             handoffPending = false;
             if (abortSignal.aborted) return { visibleReplySent: false };
             if (payload.text?.includes("🧹") && await routineCompactionNotice(payload)) return { visibleReplySent: false };
