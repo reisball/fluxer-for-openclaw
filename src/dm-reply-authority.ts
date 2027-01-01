@@ -277,6 +277,7 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
         ...policyGuard(config, { target, senderId, agentId, sessionKey: coreSession, final: true }, () => {
           if (signal.aborted || activeFor(target)) throw dmSendDenied();
         }, resolve),
+        prepareQuestion: undefined,
         continuationReplyToId: undefined,
       };
     }
@@ -293,6 +294,7 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     };
     return {
       ...policyGuard(config, proof, assertProof, resolve),
+      prepareQuestion: proof.runId ? turn?.prepareQuestion : undefined,
       continuationReplyToId: proof.linkAll && replyToId ? () => proof.queuedAnchor : undefined,
     };
   }
