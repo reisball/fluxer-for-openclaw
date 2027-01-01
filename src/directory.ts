@@ -117,20 +117,22 @@ export function listSetupChannels(account: Account) {
 }
 
 async function readDirectory(account: Account, kind: Kind) {
-  let refusal: string | undefined;
+  let diagnostic: string | undefined;
   try {
     const request = createStatusReader(account.origin, account.token!);
     const signal = AbortSignal.timeout(15_000);
     const read: Read = async route => {
       const result = await request(route, signal);
-      if (result.status === 403) refusal = "Fluxer denied a directory request (HTTP 403).";
-      if (result.status === 401) refusal = "Fluxer rejected directory authentication (HTTP 401).";
+      // Discovery is public; no credentials or directory request have been sent yet.
+      if ("discovery" in result) diagnostic = `Public instance discovery failed (HTTP ${result.status}).`;
+      else if (result.status === 403) diagnostic = "Fluxer denied a directory request (HTTP 403).";
+      else if (result.status === 401) diagnostic = "Fluxer rejected directory authentication (HTTP 401).";
       if (result.status !== 200) unavailable();
       return result.data;
     };
     return kind === "user" ? await peers(read, account.outboundDmRecipients) : await groups(read, account);
   } catch {
-    if (refusal) throw new Error("Fluxer directory unavailable: " + refusal);
+    if (diagnostic) throw new Error("Fluxer directory unavailable: " + diagnostic);
     unavailable();
   }
 }

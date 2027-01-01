@@ -5,7 +5,7 @@ import { normalizeTarget } from "../src/channel.ts";
 import { directory, resolver, resolveNamedTarget } from "../src/directory.ts";
 import { nativeFixture } from "./fixtures/sdk-bindings.mjs";
 
-function setup(t: any) {
+function setup(t: any, discoveryStatus = 200) {
   const account = { enabled: true, origin: "https://a.example", token: "alpha",
     directory: { channels: true, dms: true }, dm: { outboundRecipients: ["45", "90", "45"] } };
   const b = { ...account, origin: "https://b.example", token: "beta", access: { communityIds: ["2"] }, dm: { outboundRecipients: ["46"] } };
@@ -33,6 +33,7 @@ function setup(t: any) {
     assert.equal(options.redirect, "error");
     if (path.startsWith("/.well-known/")) {
       assert.equal(new Headers(options.headers).has("authorization"), false);
+      if (discoveryStatus !== 200) return new Response("sensitive", { status: discoveryStatus });
       return Response.json({ endpoints: { api_public: origin + "/api", gateway: origin.replace("https:", "wss:") } });
     }
     assert.equal(new Headers(options.headers).get("authorization"), origin === account.origin ? "Bot alpha" : "Bot beta");
@@ -217,6 +218,18 @@ test("registered resolver explains disabled lookup and keeps hidden and absent t
     await assert.rejects(run("#general"), /Fluxer denied.*directory.*403/i);
     assert.ok(calls.every(path => !path.endsWith("/messages")));
   });
+
+for (const status of [401, 403]) {
+  test("public discovery HTTP " + status + " does not establish a directory or credential refusal", async t => {
+    const { calls, resolve } = setup(t, status);
+    await assert.rejects(resolve("@alice"), (error: Error) => {
+      assert.match(error.message, /directory unavailable.*instance discovery/i);
+      assert.doesNotMatch(error.message, /authentication|token|denied|sensitive|alice|alpha|example/i);
+      return true;
+    });
+    assert.deepEqual(calls, ["/.well-known/fluxer"]);
+  });
+}
 
 test("a directory refusal is not a no-match, and a malformed response is not a refusal", async t => {
   const { data, resolve } = setup(t);

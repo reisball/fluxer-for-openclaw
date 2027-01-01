@@ -1043,7 +1043,10 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
       beforeSend: async () => {
         await ctx.onPlatformSendDispatch?.();
         assertConnected();
-        if (!await transport!.isDirectConversation(channelId, recipient, ctx.signal)) throw denied();
+        if (!await transport!.isDirectConversation(channelId, recipient, ctx.signal)) {
+          throw new PlatformMessageNotDispatchedError("Fluxer DM participant could not be verified.",
+            { retryable: false, cause: undefined });
+        }
       },
     };
   }
@@ -1065,7 +1068,7 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
   if (!dm) {
     assertNoDmReplyMarker(ctx.payload);
     if (!thread && !acceptsChannel(account, target)) {
-      throw new Error("Fluxer plugin: target outside configured channel scope (access.channelIds).");
+      throw new Error("Fluxer target outside configured channel scope (plugin setting: access.channelIds).");
     }
   }
   // A reconnect can restore readiness, but cannot restore an in-flight community action.

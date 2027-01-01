@@ -226,8 +226,12 @@ does not invalidate an explicit ID for sending.
 - A Fluxer refusal (HTTP 403) identifies the denied operation: directory
   request, DM opening or text post. It does not prove which permission is
   missing. A directory request can fail before the target is identified.
-  HTTP 401 indicates authentication failure. Where available, use
-  `permissions` in the relevant channel to check the bot's effective rights.
+  HTTP 401 on an authenticated request indicates authentication failure.
+  Public instance discovery runs **before** authentication; its failure says
+  nothing about the bot token. Where available, use `permissions` in the
+  relevant channel to check the bot's effective rights.
+- If a DM opens but the participant cannot be verified, the message is not
+  sent. This does not establish a local restriction or a missing permission.
 - If channel access cannot be verified, the plugin does not say whether a hidden
   channel exists. An unconfirmed write is not proof of rejection; check for
   delivery before considering another send.
