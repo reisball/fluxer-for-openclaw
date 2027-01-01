@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import nodeTest, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import semver from "semver";
 import type { FluxerStreaming } from "../src/behavior.ts";
 import { createStatusCard } from "../src/status-card.ts";
 import { prepareMessageReactions } from "../src/message-reactions.ts";
@@ -123,13 +125,37 @@ test("failure edits serialize with progress, keep only confirmed edits and rejec
   }
 });
 
+test("hiding the last tool retracts its details and the card retires at completion", async t => {
+  const sdkEntry = import.meta.resolve("openclaw/plugin-sdk/channel-outbound");
+  const { version } = JSON.parse(await readFile(new URL("../../package.json", sdkEntry), "utf8"));
+  const tick = mockClock(t);
+  const card = fixture();
+  card.start();
+  card.tool("read", "running");
+  await setImmediate();
+  assert.match(card.operations[0].text!, /Read: running/);
+  card.tool("read", "running", { hideFromChannelProgress: true });
+  await setImmediate();
+  tick(1500);
+  await setImmediate();
+
+  // openclaw/openclaw#236303 keeps the work status through a silent handoff.
+  const keepWorking = semver.gte(version, "2027.1.1-beta.1");
+  assert.deepEqual(card.operations.map(o => o.method), ["POST", keepWorking ? "PATCH" : "DELETE"]);
+  if (keepWorking) assert.equal(card.operations[1].text, "Working");
+  await card.close();
+  assert.deepEqual(card.operations.filter(o => o.method === "DELETE").map(o => o.id), ["99"]);
+  assert.deepEqual(card.errors, []);
+});
+
 test("a confirmed failure notice retries a stale card deletion without deleting the notice", async () => {
   const opts: Parameters<typeof fixture>[0] = { fail: "delete" };
   const card = fixture(opts);
   card.start();
-  card.tool("read", "running");
+  // Resolving the only approval requests deletion even on SDKs that keep hidden tool cards.
+  card.options.onApprovalEvent({ phase: "requested", approvalId: "pending" });
   await setImmediate();
-  card.tool("read", "running", { hideFromChannelProgress: true });
+  card.options.onApprovalEvent({ phase: "resolved", approvalId: "pending" });
   await setImmediate();
   assert.deepEqual(card.errors, ["status_card_delete_failed"]);
 
