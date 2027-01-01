@@ -79,9 +79,65 @@ function permissionInfo(access: Access, operations: unknown) {
   };
 }
 
+function memberQuery(account: Account, params: Row) {
+  if (params.fluxerMemberName === undefined && params.fluxerMemberChannelId === undefined) return;
+  if (!account.directory.members) throw new Error("Fluxer plugin: member name lookup is disabled (directory.members).");
+  const { fluxerMemberName: name, fluxerMemberChannelId: destination } = params;
+  if (typeof name !== "string" || !name.trim() || name.length > 128 || params.userId !== undefined ||
+      (destination !== undefined && !isId(destination))) {
+    throw new Error("Use one exact Fluxer member name instead of userId, and a numeric destination channel ID if needed.");
+  }
+  return { name: name.trim().normalize().toLowerCase(), destination };
+}
+
+// The indexed moderation search requires elevated privileges. Use the bot's
+// guild membership instead. Keep only a potential match, never cache a roster.
+// https://docs.fluxer.com/http-api/guild-members/
+async function findMember(guildId: string, room: Row, guild: Row, name: string,
+  read: (path: string) => Promise<unknown>) {
+  const scope = { guildId, channelId: room.id };
+  const noMatch = { ...scope, status: "no-visible-match" };
+  const match = (raw: unknown) => {
+    const member = record(raw);
+    const user = record(member?.user);
+    if (!member || !user || !isId(user.id) || typeof user.username !== "string" || !user.username.trim() ||
+        (member.guild_id != null && member.guild_id !== guildId) ||
+        (user.global_name != null && typeof user.global_name !== "string") ||
+        (member.nick != null && typeof member.nick !== "string")) unavailable();
+    const matches = [user.username, user.global_name, member.nick].some(value =>
+      typeof value === "string" && value.trim().normalize().toLowerCase() === name);
+    if (!matches) return { id: user.id, visible: false };
+    const access = channelPermissions(guildId, user.id, guild, member)?.(room);
+    if (!access) unavailable();
+    return { id: user.id, visible: access.permissions.has(PermissionFlags.ViewChannel) };
+  };
+
+  let after: string | undefined;
+  let found: string | undefined;
+  for (;;) {
+    const path = Routes.guildMembers(guildId) + "?limit=1000" + (after ? "&after=" + after : "");
+    const page = await read(path);
+    if (!Array.isArray(page) || page.length > 1000) unavailable();
+    if (!page.length) break;
+    for (const raw of page) {
+      const row = match(raw);
+      if (after && BigInt(row.id) <= BigInt(after)) unavailable();
+      after = row.id;
+      if (!row.visible) continue;
+      if (found) return { ...scope, status: "ambiguous", clarification: "Ask for a unique name or user ID. Do not send." };
+      found = row.id;
+    }
+  }
+  if (!found) return noMatch;
+  // The list and the single-member endpoint can disagree during a rename or leave.
+  const fresh = match(await read(Routes.guildMember(guildId, found)));
+  if (fresh.id !== found || !fresh.visible) unavailable();
+  return { ...scope, status: "matched", member: { id: found } };
+}
+
 // The caller verifies the current text channel and binds delegated turns to
 // their account, sender and agent. Only a trusted direct operator omits senderId.
-export async function readCommunityInfo(request: Request): Promise<object> {
+export async function readCommunityInfo(request: Request) {
   const { action, account, channelId, guildId, senderId, params } = request;
   const accepted = (id: string) => acceptsChannel(account, id) &&
     (senderId === undefined || acceptsCommunitySender(account, id, senderId));
@@ -92,7 +148,8 @@ export async function readCommunityInfo(request: Request): Promise<object> {
   }
   const { userId } = params;
   const roleId = action === "role-info" ? params.roleId : undefined;
-  if (action === "member-info" && !isId(userId)) throw new Error("A Fluxer member userId is required");
+  const query = action === "member-info" ? memberQuery(account, params) : undefined;
+  if (action === "member-info" && !query && !isId(userId)) throw new Error("A Fluxer member userId is required");
   if (roleId !== undefined && !isId(roleId)) throw new Error("Invalid Fluxer roleId");
 
   const deadline = AbortSignal.timeout(15_000);
@@ -102,6 +159,10 @@ export async function readCommunityInfo(request: Request): Promise<object> {
     const response = await reader(path, signal).catch(unavailable);
     if (signal.aborted) unavailable();
     if (optional && (response.status === 403 || response.status === 404)) return;
+    if (query && path.startsWith(Routes.guildMembers(guildId) + "?") &&
+        (response.status === 401 || response.status === 403)) {
+      throw new Error(`Fluxer denied member lookup (HTTP ${response.status}). No member could be verified.`);
+    }
     if (response.status !== 200) unavailable();
     return response.data;
   }
@@ -150,6 +211,19 @@ export async function readCommunityInfo(request: Request): Promise<object> {
   if (action === "permissions") return { guildId, channelId, ...permissionInfo(access, guild.disabled_operations) };
   if (!access) unavailable();
 
+  if (query) {
+    const destination = query.destination ?? channelId;
+    if (!accepted(destination)) unavailable();
+    const other = destination !== channelId;
+    if (other && !account.directory.channels) {
+      throw new Error("Fluxer plugin: looking up members in another room requires directory.channels.");
+    }
+    const target = other ? record(await read(Routes.channel(destination))) : room;
+    if (target?.id !== destination || target.guild_id !== guildId || target.type !== ChannelType.GuildText ||
+        !visible(target)) unavailable();
+    return findMember(guildId, target, guild, query.name, read);
+  }
+
   if (action === "channel-info") {
     const id = room.parent_id;
     let parent: Row | undefined;
@@ -161,8 +235,7 @@ export async function readCommunityInfo(request: Request): Promise<object> {
     return { guildId, channel: channelInfo(room, parent) };
   }
 
-  // Fluxer's single-member and role lookups require guild membership, not
-  // member-list enumeration. Never resolve a name or fetch a global user.
+  // Numeric ID lookups do not need a member list or a global user lookup.
   if (!Array.isArray(guild.roles)) unavailable();
   const roles = guild.roles.map(roleInfo);
   const byId = new Map(roles.map(role => [role.id, role]));

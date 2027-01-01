@@ -103,7 +103,7 @@ test("access rules accept empty filters and preserve exact ID and size limits", 
 test("directory, explicit sends and attachment budgets belong to each account, not behavior", sdk, async () => {
   const { validateJsonSchemaValue } = await import("openclaw/plugin-sdk/json-schema-runtime");
   const accepts = (value: unknown) => validateJsonSchemaValue({ schema, value }).ok;
-  const settings = { directory: { channels: true, dms: false }, outbound: { linkPreview: false },
+  const settings = { directory: { channels: true, dms: false, members: false }, outbound: { linkPreview: false },
     attachments: { inbound: { maxCount: 50 }, outbound: { maxFileBytes: 500000000, maxTotalBytes: 500000000,
       preparationTimeoutSeconds: 1, uploadBaseTimeoutSeconds: 30, assumedUploadBitsPerSecond: 2000000 },
     voice: { loadTimeoutSeconds: 2147483 } } };
@@ -112,7 +112,7 @@ test("directory, explicit sends and attachment budgets belong to each account, n
     assert.ok(!accepts({ [key]: value }));
     assert.ok(!accepts(account({ behavior: { [key]: value } })));
   }
-  for (const invalid of [{ directory: { dms: 1 } }, { outbound: { linkPreview: "true" } },
+  for (const invalid of [{ directory: { dms: 1 } }, { directory: { members: "true" } }, { outbound: { linkPreview: "true" } },
     { attachments: { inbound: { maxCount: 51 } } }, { attachments: { outbound: { maxFileBytes: 500000001 } } },
     { attachments: { voice: { loadTimeoutSeconds: 0 } } }, { attachments: { voice: { loadTimeoutSeconds: 2147484 } } }]) {
     assert.ok(!accepts(account(invalid)), JSON.stringify(invalid));

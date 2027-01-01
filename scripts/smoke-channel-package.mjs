@@ -72,6 +72,9 @@ const gateway = "wss://fluxer.invalid/ws";
 const dmChannelId = "120";
 const dmRequests = [];
 const posts = [];
+const namedPosts = [];
+let namedMember = { user: { id: "71", username: "hprint", global_name: "Herbert" }, roles: [] };
+let rejectNamed = false;
 const confirmedPosts = new Map();
 const deletes = [];
 const edits = [];
@@ -274,6 +277,12 @@ globalThis.fetch = async (url, init) => {
       return Response.json({ id: "30", owner_id: "80", roles: [
         { id: "30", name: "@everyone", permissions: "3072" }, { id: "31", name: "Editors", permissions: "64" },
       ] });
+    case origin + "/api/v1/guilds/30/members?limit=1000":
+      return Response.json([namedMember]);
+    case origin + "/api/v1/guilds/30/members?limit=1000&after=71":
+      return Response.json([]);
+    case origin + "/api/v1/guilds/30/members/71":
+      return Response.json(namedMember);
     case origin + "/api/v1/guilds/30/members/@me":
     case origin + "/api/v1/guilds/30/members/99":
     case origin + "/api/v1/guilds/30/members/40": {
@@ -343,6 +352,11 @@ globalThis.fetch = async (url, init) => {
       const request = new Request(url, { ...init, signal: undefined });
       const multipart = request.headers.get("content-type")?.startsWith("multipart/form-data");
       const body = multipart ? await request.formData() : await request.text();
+      if (!multipart && JSON.parse(body).content === "<@71> Print ready") {
+        namedPosts.push(JSON.parse(body));
+        if (rejectNamed) return new Response(null, { status: 403 });
+        return Response.json({ id: "8101", channel_id: "20" });
+      }
       posts.push(body);
       traffic.push(`POST ${100 + n}`);
       if (failVoice && multipart) throw new Error("Lost create response");
@@ -648,6 +662,26 @@ async function checkNativePins(ctxPayload, toolContext) {
     assert.equal((await invoke("role-info", { roleId: "31" })).role.name, "Editors");
     assert.deepEqual((await invoke("member-info", { userId: "40" })).member.roles, [{ id: "31", name: "Editors" }]);
     assert.equal((await invoke("permissions")).permissions.sendMessages, "allowed");
+    const before = namedPosts.length;
+    const match = await invoke("member-info", { fluxerMemberName: "Herbert" });
+    assert.deepEqual(match, { guildId: "30", channelId: "20", status: "matched", member: { id: "71" } });
+    assert.equal(namedPosts.length, before);
+    const send = () => run({ cfg, ...source, actionOrigin: "message-tool", messageActionTurnCapability: token,
+      action: "send", defaultAccountId: "primary", params: { channel, target: match.channelId,
+        message: "<@71> Print ready", fluxerMemberName: "Herbert", fluxerMentionUserIds: [match.member.id] } });
+    await send();
+    assert.equal(namedPosts.length, before + 1);
+    assert.deepEqual(namedPosts.at(-1).allowed_mentions, { parse: [], users: ["71"], replied_user: false });
+    const original = namedMember;
+    try {
+      namedMember = { user: { id: "71", username: "renamed" }, roles: [] };
+      await assert.rejects(send(), /match changed/);
+      assert.equal(namedPosts.length, before + 1);
+      namedMember = original;
+      rejectNamed = true;
+      await assert.rejects(send(), /Fluxer denied the message .*403/);
+      assert.equal(namedPosts.length, before + 2);
+    } finally { namedMember = original; rejectNamed = false; }
     await assert.rejects(invoke("set-presence", { status: "idle" }), /requires an owner/);
     const ownerConfig = { ...cfg, commands: { ...cfg.commands, ownerAllowFrom: [source.requesterSenderId] } };
     onChannelLookup = () => setRuntimeConfigSnapshot({

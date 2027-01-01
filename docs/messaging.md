@@ -288,8 +288,9 @@ roles, the tool uses `action: "member-info"`, `channelId: "123456789"` and
   the send directory, it includes visible read-only channels and categories,
   applies the requester's visibility and sender filters, and stays within
   this community. A channel in the list is not necessarily a send target.
-- `member-info` requires a `userId`. It returns the member's ID, username,
-  optional nickname and assigned roles (IDs and names).
+- `member-info` with a `userId` returns the member's ID, username,
+  optional nickname and assigned roles (IDs and names). For a name instead
+  of an ID, see below.
 - `role-info` lists roles or selects one by `roleId`. It returns IDs and
   names, plus color, position, hoist, mentionable and managed flags when
   supplied. If roles share a name, specify the role ID.
@@ -299,6 +300,44 @@ roles, the tool uses `action: "member-info"`, `channelId: "123456789"` and
   server restrictions are separate. Missing evidence is reported as
   `unknown`; if visibility cannot be established, the lookup can be refused.
   Permission to create polls does not prove that the server supports them.
+
+### Find someone to mention
+
+“Tell Herbert in Workshop / #3d-print that the print is ready.” Ask from
+a text channel in Workshop. The agent can check an exact username (without
+`@`), display name or community nickname, ignoring case. The lookup is
+read-only and never opens a DM. It is enabled by default; set
+`directory.members: false` on an account to disable name lookup there.
+Numeric member checks and explicit ID mentions still work.
+
+1. For the current room, use its numeric `channelId`. For another text room
+   in this community, first identify it with `channel-list` (requires
+   `directory.channels: true`). Check the community and ask if the room is
+   ambiguous. Keep the current `channelId` and add the destination as
+   `fluxerMemberChannelId`. In the current room, for example, use
+   `action: "member-info"`, `channelId: "123456789"` and
+   `fluxerMemberName: "Herbert"` instead of `userId`.
+
+2. Only `matched` returns a member ID. For `ambiguous`, ask for a unique
+   name or ID. `no-visible-match` means no exact, visible match, not that
+   the person does not exist. A failed, incomplete or stale lookup is not
+   a negative result. Do not send on any of these outcomes.
+3. If asked to notify the member, use the same account, the returned
+   channel ID and the existing explicit mention format. Repeat the name
+   so the plugin checks the match again before posting. For example, if
+   the returned member ID is `234567890`:
+
+   ```json message
+   { "action": "send", "channel": "fluxer-for-openclaw", "target": "123456789", "message": "<@234567890> The print is ready.", "fluxerMentionUserIds": ["234567890"], "fluxerMemberName": "Herbert" }
+   ```
+
+The bot reads the community member list in pages without storing a directory
+or giving the agent the roster. Both requester and bot need access, and
+the matched member must be able to view the destination. The lookup uses
+ordinary member access, not moderator search. Only names Fluxer supplies
+can match. Verification and posting are separate API requests, not an
+atomic operation. Normal send and cross-context restrictions still apply;
+a successful lookup does not establish delivery or grant permission to DM.
 
 ## Send and receive community stickers
 
