@@ -84,6 +84,7 @@ function initiatedChannel(accountId, target) {
 }
 const unexpected = [];
 const acknowledgements = [];
+const questionReceipts = [];
 const deletedQuestions = [];
 let alphaBotId = "90";
 let dmLookupFailure;
@@ -258,6 +259,12 @@ globalThis.fetch = async (url, init) => {
     return Response.json(initiatedChannel(accountId, channelsByPeer[recipient_id]));
   }
   const deleted = /^\/api\/v1\/channels\/22\/messages\/(\d+)$/.exec(pathname);
+  if (init.method === "PATCH" && accountId === "solo" && deleted) {
+    const id = pathname.split("/").at(-1);
+    const { content } = await new Response(init.body).json();
+    questionReceipts.push([id, content]);
+    return Response.json({ id, channel_id: "22" });
+  }
   if (accountId === "solo" && deleted && init.method === "DELETE") {
     deletedQuestions.push(deleted[1]);
     return new Response(null, { status: 204 });
@@ -1175,6 +1182,7 @@ for (const { session, binding, base, expected } of [
                     socket.message(scenario === "text" ? "801" : "802", 1, "40", false, "22", "Something else");
                   }
                   await waitFor(() => deletedQuestions.includes(sent.messageId));
+                  assert.deepEqual(questionReceipts.filter(([id]) => id === sent.messageId), [[sent.messageId, "✅ Answer received."]]);
                   assert.deepEqual(answers, [[id, { channelId: channel, accountId: "solo", senderId: "40" },
                     tap ? "Second" : "Something else", true]]);
                   const receipt = { id, status: "answered", answers: { answers: { choice: [answers[0][2]] } } };

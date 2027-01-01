@@ -9,7 +9,7 @@ import { leaveNotice } from "./leave-notice.ts";
 import { InboundDiagnostic, type FailureFields } from "./inbound-diagnostics.ts";
 import { createDeliveryObservations } from "./delivery-observations.ts";
 import { prepareMessageReactions } from "./message-reactions.ts";
-import type { createQuestionReactions, QuestionTurn } from "./question-reactions.ts";
+import { questionFeedback, type createQuestionReactions, type QuestionTurn } from "./question-reactions.ts";
 import { behaviorCommunity, behaviorOverrides, mergeBehavior, type BehaviorConfig, type ChannelMetadata, type TranscriptStyle } from "./behavior.ts";
 import { untilAborted } from "./abortable-wait.ts";
 import { randomUUID } from "node:crypto";
@@ -2101,13 +2101,8 @@ async function dispatchInboundTurn(
                   // final part anchors replies; all confirmed parts are prompts.
                   await questions.deliver(payload, {
                     ...questionTurn,
-                    onAnswered() {
-                      for (const id of new Set(postIds)) {
-                        if (isId(id) && !transport.signal.aborted) {
-                          void transport.deleteMessage(message.channelId, id).catch(() => log("warn", "question_cleanup_failed"));
-                        }
-                      }
-                    },
+                    onWaiting: card?.waitForAnswer,
+                    ...questionFeedback(transport, message.channelId, postIds, event => log("warn", event)),
                   }, async text => {
                     await sendPlainText(text);
                     return postIds.at(-1);
