@@ -10,6 +10,7 @@
 
 - You can now [send a correction or ask a side question](docs/messaging.md#incoming-message-order) without waiting for the bot to finish its reply. OpenClaw decides whether a new message joins the current task or waits for another turn. With text commands, use `/steer` to guide the current task, `/btw` to ask a separate question, or `/followup` to request a later turn ([#456](https://github.com/reisball/fluxer-for-openclaw/issues/456)).
 - In community chats with [progress cards](docs/live-status-cards.md#progress-cards) enabled, the bot now tells you whether your message joined the current task or was queued for later. It skips this confirmation if a card or another reply already provides feedback ([#431](https://github.com/reisball/fluxer-for-openclaw/issues/431)).
+- When a queued follow-up asks a single-choice question in a DM, you can now answer with a numbered reaction. The bot removes the question after you answer, including when you use an allowed free-text response ([#464](https://github.com/reisball/fluxer-for-openclaw/issues/464)).
 
 ### Known Issues
 

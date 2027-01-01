@@ -12,7 +12,7 @@ type QuestionTarget = Pick<FluxerMessage, "channelId" | "guildId" | "scope"> & {
 type AnswerResult = "dispatch" | void;
 type Choice = { optionValue: string; senderId: string; standalone?: boolean } | { text: string };
 
-type Turn = {
+export type QuestionTurn = {
   cfg: OpenClawConfig;
   accountId: string;
   senderId: string | undefined;
@@ -77,7 +77,7 @@ export function createQuestionReactions(engine: ReactionEngine, runtimeVersion: 
     return source;
   }
 
-  async function deliver(payload: ReplyPayload, turn: Turn, send: (text: string) => Promise<string | undefined>) {
+  async function deliver(payload: ReplyPayload, turn: QuestionTurn, send: (text: string) => Promise<string | undefined>) {
     const { questionGatewayRuntime: sdk } = await import("openclaw/plugin-sdk/question-gateway-runtime");
     const questionId = sdk.readAskUserQuestionId(payload) ?? "";
     if (!/^ask_[a-f0-9]{32}$/.test(questionId) || !current() || turn.signal.aborted) return;
