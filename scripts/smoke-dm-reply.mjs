@@ -291,7 +291,7 @@ globalThis.fetch = async (url, init) => {
     if (target === "27") return Response.json({ id: target, type: 0, guild_id: "30", parent_id: "80" });
     if (target === "28") return Response.json({ id: target, type: 2, guild_id: "30" });
     if (target === "22" && dmLookupFailure) return dmLookupFailure(init.signal);
-    if (target === "24" && onInitiatedLookup) return Response.json(onInitiatedLookup());
+    if (target === "24" && onInitiatedLookup) return onInitiatedLookup();
     return Response.json(target === "22" ? dmChannel : initiatedChannel(accountId, target) ?? { id: target, type: target === "23" ? 3 : 0, guild_id: "30" });
   }
   assert.equal(init.method, "POST");
@@ -1331,13 +1331,25 @@ try {
   const n = opens.length;
   await assert.rejects(plugin.outbound.sendText({ ...testSend, assertDirectAdapterHandoff() { throw Error("Host denied"); } }));
   assert.equal(opens.length, n);
-  onInitiatedLookup = () => ({ id: "24", type: 1, recipients: [{ id: "42" }] });
-  await assert.rejects(plugin.outbound.sendText(testSend), { retryable: false });
+  for (const response of [
+    () => new Response("sensitive", { status: 403 }),
+    () => new Response(null, { status: 404 }),
+    () => Response.json({ id: "24", type: 1, recipients: [{ id: "42" }] }),
+  ]) {
+    onInitiatedLookup = response;
+    const before = opens.length;
+    await assert.rejects(plugin.outbound.sendText(testSend), {
+      name: "PlatformMessageNotDispatchedError", retryable: false,
+      message: "Fluxer DM participant could not be verified.",
+    });
+    assert.equal(opens.length, before + 1);
+    assert.equal(posts.length, count + 4);
+  }
   onInitiatedLookup = () => {
     const changed = structuredClone(initiationCfg);
     changed.channels[channel].accounts.alpha.dm.outboundRecipients = [];
     setRuntimeConfigSnapshot(changed);
-    return initiatedChannel("alpha", "24");
+    return Response.json(initiatedChannel("alpha", "24"));
   };
   await assert.rejects(plugin.outbound.sendText(testSend), { retryable: false });
   onInitiatedLookup = undefined;
