@@ -106,7 +106,7 @@ const routedFinal = "fluxerRoutedFinal";
 const mentionIntent = "fluxerMentionIntent";
 const mentionProofs = new Map<string, {
   users: string[]; text: string; to: string; account: string;
-  verifyMember?: (guildId?: string) => Promise<void>;
+  verifyMember?: (guildId?: string) => Promise<() => void>;
 }>();
 const searchSchema = {
   actions: ["search"] as const,
@@ -231,21 +231,24 @@ async function lookupCommunityInfo(ctx: ChannelMessageActionContext, action: Inf
       [params.channelId, params.to, params.target].some(id => id != null && normalizeTarget(id) !== target)) {
     throw new Error("Fluxer lookup must use the authorized channel and community");
   }
-  if (ctx.dryRun) return { dryRun: true };
+  if (ctx.dryRun) return { result: { dryRun: true }, assertAccess: assertCurrent };
   // A list or parent category may cover more than the current channel.
   const current = () => resolveChannelAccount(getRuntimeConfigSnapshot() ?? ctx.cfg, account.accountId);
   const scope = current();
   const result = await readCommunityInfo({ action, account: scope, botId: transport.botId, channelId: target, guildId, senderId,
     params, signal: ctx.abortSignal });
-  assertCurrent();
-  const latest = current();
-  if (latest.directory.channels !== scope.directory.channels ||
-      (params.fluxerMemberName !== undefined && latest.directory.members !== scope.directory.members) ||
-      !isDeepStrictEqual(latest.channelIds, scope.channelIds) ||
-      !isDeepStrictEqual(latest.channelAllowFrom, scope.channelAllowFrom)) {
-    throw new Error("Fluxer lookup access changed");
-  }
-  return result;
+  const assertAccess = () => {
+    assertCurrent();
+    const latest = current();
+    if (latest.directory.channels !== scope.directory.channels ||
+        (params.fluxerMemberName !== undefined && latest.directory.members !== scope.directory.members) ||
+        !isDeepStrictEqual(latest.channelIds, scope.channelIds) ||
+        !isDeepStrictEqual(latest.channelAllowFrom, scope.channelAllowFrom)) {
+      throw new Error("Fluxer lookup access changed");
+    }
+  };
+  assertAccess();
+  return { result, assertAccess };
 }
 
 // Re-use the same visibility gates and live lookup when consuming a named
@@ -260,13 +263,14 @@ function namedMention(ctx: ChannelMessageActionContext, to: string, users: strin
     if (!guildId || (ctx.params.guildId != null && ctx.params.guildId !== guildId)) {
       throw new Error("Fluxer mention requires the matching community");
     }
-    const result = await lookupCommunityInfo({ ...ctx, action: "member-info", params: {
+    const { result, assertAccess } = await lookupCommunityInfo({ ...ctx, action: "member-info", params: {
       channelId: source, guildId, fluxerMemberChannelId: to, fluxerMemberName: name,
     } }, "member-info");
     if (!("status" in result) || result.status !== "matched" || !("member" in result) ||
         record(result.member)?.id !== users[0]) {
       throw new Error("Fluxer member match changed or is ambiguous. Ask for clarification before sending.");
     }
+    return assertAccess;
   };
 }
 
@@ -784,7 +788,7 @@ export const plugin = {
         if (ctx.action === "search" || ctx.action === "read") return conversationReadAction(ctx);
         if (ctx.action === "set-presence") return presenceAction(ctx);
         const infoAction = infoActions.find(name => name === ctx.action);
-        if (infoAction) return jsonResult(await lookupCommunityInfo(ctx, infoAction));
+        if (infoAction) return jsonResult((await lookupCommunityInfo(ctx, infoAction)).result);
         if (ctx.action === "list-pins" || ctx.action === "pin" || ctx.action === "unpin") return handlePinAction(ctx);
         if (ctx.action === "poll") return handlePollAction(ctx);
         const mutation = parseMessageMutation(ctx);
@@ -938,13 +942,16 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
     mentionProofs.delete(key);
   }
   const suppressPreview = await suppressTextPreview(outbound);
-  await proof?.verifyMember?.(outbound.verifiedGuildId);
+  const assertMemberAccess = await proof?.verifyMember?.(outbound.verifiedGuildId);
   const send = async (text: string, replyId?: string) => {
     await beforeSend?.();
     ctx.assertDirectAdapterHandoff?.();
     ctx.signal?.throwIfAborted();
     assertConnected();
+    // Dispatch can yield while the account or the requester's access changes.
+    assertMemberAccess?.();
     const messageId = await transport.send(target, text, replyId, { signal: ctx.signal, silent: ctx.silent, mentionUsers: proof?.users,
+      ...(assertMemberAccess ? { singleAttempt: true } : {}),
       ...(suppressPreview ? { linkPreview: false } : {}) });
     onPromptPart?.(messageId);
     return { channel, messageId, chatId: target };

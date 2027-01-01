@@ -73,6 +73,7 @@ const dmChannelId = "120";
 const dmRequests = [];
 const posts = [];
 const namedPosts = [];
+const namedStreams = [];
 let namedMember = { user: { id: "71", username: "hprint", global_name: "Herbert" }, roles: [] };
 let rejectNamed = false;
 const confirmedPosts = new Map();
@@ -354,6 +355,7 @@ globalThis.fetch = async (url, init) => {
       const body = multipart ? await request.formData() : await request.text();
       if (!multipart && JSON.parse(body).content === "<@71> Print ready") {
         namedPosts.push(JSON.parse(body));
+        namedStreams.push(init.body instanceof ReadableStream);
         if (rejectNamed) return new Response(null, { status: 403 });
         return Response.json({ id: "8101", channel_id: "20" });
       }
@@ -666,9 +668,10 @@ async function checkNativePins(ctxPayload, toolContext) {
     const match = await invoke("member-info", { fluxerMemberName: "Herbert" });
     assert.deepEqual(match, { guildId: "30", channelId: "20", status: "matched", member: { id: "71" } });
     assert.equal(namedPosts.length, before);
+    const namedParams = { channel, target: match.channelId, message: "<@71> Print ready",
+      fluxerMemberName: "Herbert", fluxerMentionUserIds: [match.member.id] };
     const send = () => run({ cfg, ...source, actionOrigin: "message-tool", messageActionTurnCapability: token,
-      action: "send", defaultAccountId: "primary", params: { channel, target: match.channelId,
-        message: "<@71> Print ready", fluxerMemberName: "Herbert", fluxerMentionUserIds: [match.member.id] } });
+      action: "send", defaultAccountId: "primary", params: { ...namedParams } });
     await send();
     assert.equal(namedPosts.length, before + 1);
     assert.deepEqual(namedPosts.at(-1).allowed_mentions, { parse: [], users: ["71"], replied_user: false });
@@ -682,6 +685,22 @@ async function checkNativePins(ctxPayload, toolContext) {
       await assert.rejects(send(), /Fluxer denied the message .*403/);
       assert.equal(namedPosts.length, before + 2);
     } finally { namedMember = original; rejectNamed = false; }
+    const restricted = structuredClone(cfg);
+    restricted.channels[channel].accounts.primary.access.channelIds = ["21"];
+    const to = match.channelId;
+    const payload = await plugin.actions.prepareSendPayload({ to, payload: { text: namedParams.message },
+      ctx: { cfg, ...source, action: "send", accountId: "primary", params: namedParams } });
+    let dispatched = false;
+    try {
+      await assert.rejects(plugin.outbound.sendPayload({ cfg, accountId: "primary", to, payload,
+        onPlatformSendDispatch: async () => {
+          dispatched = true;
+          setRuntimeConfigSnapshot(restricted);
+        } }), /access changed|no longer authorized|outside configured|unavailable or not visible/);
+      assert.equal(dispatched, true);
+      assert.equal(namedPosts.length, before + 2);
+    } finally { clearRuntimeConfigSnapshot(); }
+    assert.deepEqual(namedStreams.slice(before), [true, true], "no replayable JSON body for named sends");
     await assert.rejects(invoke("set-presence", { status: "idle" }), /requires an owner/);
     const ownerConfig = { ...cfg, commands: { ...cfg.commands, ownerAllowFrom: [source.requesterSenderId] } };
     onChannelLookup = () => setRuntimeConfigSnapshot({

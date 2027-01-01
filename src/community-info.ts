@@ -93,7 +93,7 @@ function memberQuery(account: Account, params: Row) {
 // The indexed moderation search requires elevated privileges. Use the bot's
 // guild membership instead. Keep only a potential match, never cache a roster.
 // https://docs.fluxer.com/http-api/guild-members/
-async function findMember(guildId: string, room: Row, guild: Row, name: string,
+async function findMember(guildId: string, room: Row, guild: Row, name: string, viewers: Pick<Request, "botId" | "senderId">, source: Row,
   read: (path: string) => Promise<unknown>) {
   const scope = { guildId, channelId: room.id };
   const noMatch = { ...scope, status: "no-visible-match" };
@@ -104,6 +104,13 @@ async function findMember(guildId: string, room: Row, guild: Row, name: string,
         (member.guild_id != null && member.guild_id !== guildId) ||
         (user.global_name != null && typeof user.global_name !== "string") ||
         (member.nick != null && typeof member.nick !== "string")) unavailable();
+    // A later roster page may already reflect a role removal that the
+    // individual membership lookup did not see. Never ignore that evidence.
+    if (user.id === viewers.botId || user.id === viewers.senderId) {
+      const current = channelPermissions(guildId, user.id, guild, member);
+      if (!current?.(source)?.permissions.has(PermissionFlags.ViewChannel) ||
+          (source !== room && !current(room)?.permissions.has(PermissionFlags.ViewChannel))) unavailable();
+    }
     const matches = [user.username, user.global_name, member.nick].some(value =>
       typeof value === "string" && value.trim().normalize().toLowerCase() === name);
     if (!matches) return { id: user.id, visible: false };
@@ -221,7 +228,7 @@ export async function readCommunityInfo(request: Request) {
     const target = other ? record(await read(Routes.channel(destination))) : room;
     if (target?.id !== destination || target.guild_id !== guildId || target.type !== ChannelType.GuildText ||
         !visible(target)) unavailable();
-    return findMember(guildId, target, guild, query.name, read);
+    return findMember(guildId, target, guild, query.name, request, room, read);
   }
 
   if (action === "channel-info") {

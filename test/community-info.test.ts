@@ -131,6 +131,27 @@ test("exact member lookup reads through the empty page, verifies the ID and neve
   assert.deepEqual(await run("member-info", lookup), miss);
 });
 
+test("later roster data cannot contradict the caller or bot's view of either room", async t => {
+  const { run, responses } = fixture(t);
+  const candidate = person("70", "Herbert");
+  responses[member("70")] = candidate;
+  responses[list + "&after=70"] = [];
+  for (const id of ["60", "50"]) {
+    responses[member(id === "60" ? id : "@me")].roles = ["11"];
+    responses[list] = [person(id, "lost-role"), candidate];
+    for (const channelId of ["20", "21"]) {
+      responses[target] = room("20");
+      responses["/channels/21"] = room("21");
+      responses["/channels/" + channelId] = room(channelId, {
+        permission_overwrites: [rule("10", 0n, P.ViewChannel), rule("11", P.ViewChannel),
+          { id: id === "60" ? "50" : "60", type: 1, allow: String(P.ViewChannel), deny: "0" },
+          { id: "70", type: 1, allow: String(P.ViewChannel), deny: "0" }],
+      });
+      await assert.rejects(run("member-info", { ...lookup, fluxerMemberChannelId: "21" }), denied);
+    }
+  }
+});
+
 test("member lookup: ambiguity across pages, no guessing on incomplete, refused or stale data", async t => {
   const { run, responses, calls } = fixture(t);
   responses[list] = [person("70", "Herbert")];

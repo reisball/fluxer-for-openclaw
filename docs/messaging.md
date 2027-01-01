@@ -331,6 +331,12 @@ Numeric member checks and explicit ID mentions still work.
    { "action": "send", "channel": "fluxer-for-openclaw", "target": "123456789", "message": "<@234567890> The print is ready.", "fluxerMentionUserIds": ["234567890"], "fluxerMemberName": "Herbert" }
    ```
 
+Use an ordinary `message` send, not `run: true`, for named mentions.
+The name check requires plugin preparation. Core-only delivery paths (including
+required queue persistence) do not support named mentions: they can deliver
+plain text without verifying the name or notifying the member. Never retry
+a failed name check through such a path.
+
 The bot reads the community member list in pages without storing a directory
 or giving the agent the roster. Both requester and bot need access, and
 the matched member must be able to view the destination. The lookup uses
