@@ -71,7 +71,17 @@ It checks repository links, heading anchors, JSON examples and configuration fie
 [Daily OpenClaw compatibility](.github/workflows/sdk-daily.yml) can also be started manually.
 Each SDK job records the resolved version in its summary. Use those versions to reproduce failures
 and refresh the [fixed matrix](.github/workflows/verify.yml) and [shared stable pin](.github/workflows/sdk.yml).
-A passing beta does not extend the package's peer range.
+A passing beta does not extend the package's peer range. The 2027.1.1 line is
+admitted from beta.1 through later betas and release candidates of that version;
+check the workflow summary for the exact build tested.
+
+#### Progress card cleanup
+
+Starting with [OpenClaw 2027.1.1-beta.1](https://github.com/openclaw/openclaw/pull/236303),
+hiding the last tool can leave the Working label visible until completion. Earlier
+SDKs delete the card immediately. The [card tests](test/status-card.test.ts)
+check both behaviors and use a resolved approval to exercise failed deletion
+and retry across SDK versions.
 
 #### Final voice delivery checks
 
