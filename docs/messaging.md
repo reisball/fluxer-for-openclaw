@@ -166,7 +166,9 @@ the first line. Spaces separate the tags, and the last tag must be followed
 by a space or the end of the message. New messages omit `replyTo`. Quoted tags
 and code examples do not opt in. Role, mass and automatic reply pings stay
 disabled. This option is unavailable for DMs, media and text that requires
-multiple posts.
+multiple posts. If OpenClaw turns a prepared mention into an attachment
+(for example, through a `MEDIA:` line), Fluxer sends neither the file nor
+the caption.
 
 If OpenClaw forces Core delivery or requires queue persistence, it can skip
 plugin preparation and deliver the text without pinging. Prepared mentions

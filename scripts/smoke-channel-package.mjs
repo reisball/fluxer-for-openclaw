@@ -670,8 +670,8 @@ async function checkNativePins(ctxPayload, toolContext) {
     assert.equal(namedPosts.length, before);
     const namedParams = { channel, target: match.channelId, message: "<@71> Print ready",
       fluxerMemberName: "Herbert", fluxerMentionUserIds: [match.member.id] };
-    const send = () => run({ cfg, ...source, actionOrigin: "message-tool", messageActionTurnCapability: token,
-      action: "send", defaultAccountId: "primary", params: { ...namedParams } });
+    const send = (message = namedParams.message) => run({ cfg, ...source, actionOrigin: "message-tool", messageActionTurnCapability: token,
+      action: "send", defaultAccountId: "primary", params: { ...namedParams, message } });
     await send();
     assert.equal(namedPosts.length, before + 1);
     assert.deepEqual(namedPosts.at(-1).allowed_mentions, { parse: [], users: ["71"], replied_user: false });
@@ -679,6 +679,10 @@ async function checkNativePins(ctxPayload, toolContext) {
     try {
       namedMember = { user: { id: "71", username: "renamed" }, roles: [] };
       await assert.rejects(send(), /match changed/);
+      // The SDK can extract a file after preparing an otherwise text-only ping.
+      const beforeMedia = posts.length;
+      await assert.rejects(send(`${namedParams.message}\nMEDIA:${autoPng}`), /one community text message|match changed/);
+      assert.equal(posts.length, beforeMedia, "no attachment or fallback text for a stale named mention");
       assert.equal(namedPosts.length, before + 1);
       namedMember = original;
       rejectNamed = true;
@@ -690,6 +694,16 @@ async function checkNativePins(ctxPayload, toolContext) {
     const to = match.channelId;
     const payload = await plugin.actions.prepareSendPayload({ to, payload: { text: namedParams.message },
       ctx: { cfg, ...source, action: "send", accountId: "primary", params: namedParams } });
+    const beforeUpload = posts.length;
+    for (const mediaSend of [plugin.outbound.sendPayload, plugin.outbound.sendMedia]) {
+      const prepared = await plugin.actions.prepareSendPayload({ to, payload: { text: namedParams.message },
+        ctx: { cfg, ...source, action: "send", accountId: "primary", params: namedParams } });
+      const base = { cfg, accountId: "primary", to, text: namedParams.message };
+      await assert.rejects(mediaSend({ ...base, mediaUrl: autoPng, payload: { ...prepared, mediaUrl: autoPng } }),
+        /one community text message/);
+      await assert.rejects(plugin.outbound.sendPayload({ ...base, payload: prepared }), /Invalid Fluxer mention intent/);
+    }
+    assert.equal(posts.length, beforeUpload, "a transformed mention must not upload, even for a current match");
     let dispatched = false;
     try {
       await assert.rejects(plugin.outbound.sendPayload({ cfg, accountId: "primary", to, payload,

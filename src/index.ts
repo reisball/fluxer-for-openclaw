@@ -849,6 +849,7 @@ export const plugin = {
     },
     async sendMedia(ctx: any) {
       assertNoDmReplyMarker(ctx.payload);
+      rejectMediaMention(ctx.payload?.channelData?.[mentionIntent]);
       return plugin.outbound.sendPayload({
         ...ctx, payload: { text: ctx.text, mediaUrl: ctx.mediaUrl },
       });
@@ -858,6 +859,7 @@ export const plugin = {
         const payload = ctx.payload;
         const voice = payload.audioAsVoice === true;
         const sources = voice ? [] : attachmentSources(payload);
+        if (voice || sources.length) rejectMediaMention(payload.channelData?.[mentionIntent]);
         const outbound = await resolveOutboundTarget(ctx);
         if (!voice && !sources.length) {
           const live = accountRuns.get(ctx.accountId ?? defaultAccountId(ctx.cfg));
@@ -908,6 +910,15 @@ export const plugin = {
     },
   },
 };
+
+// OpenClaw can extract media from the text after prepareSendPayload.
+// Never drop the pending mention check by switching to an upload.
+function rejectMediaMention(key: unknown) {
+  if (key === undefined) return;
+  if (typeof key === "string") mentionProofs.delete(key);
+  throw new PlatformMessageNotDispatchedError("Fluxer mentions require one community text message",
+    { retryable: false, cause: undefined });
+}
 
 // Only outbound text needs preview metadata. Resolve it once per payload,
 // after authorization, using the destination rather than the calling turn.
