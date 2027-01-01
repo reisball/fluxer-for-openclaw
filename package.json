@@ -41,7 +41,7 @@
     "eslint": "10.17.0",
     "github-slugger": "2.0.0",
     "globals": "17.15.0",
-    "marked": "18.4.2",
+    "marked": "18.4.4",
     "semver": "7.8.6",
     "typescript": "6.0.3",
     "typescript-eslint": "8.76.0"
