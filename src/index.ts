@@ -13,7 +13,7 @@ import { registerBrowserShare, type ActiveShare } from "./share-tool.ts";
 import { meetingRoster, watchesRoom, type Roster } from "./meeting-occupancy.ts";
 import { conversationCall, fluxerMeetings, type Meeting } from "./meeting-transcripts.ts";
 import { createReactionEngine, type ReactionEngine } from "./reaction-engine.ts";
-import { createQuestionReactions } from "./question-reactions.ts";
+import { createQuestionReactions, questionFeedback } from "./question-reactions.ts";
 import { parsePresenceAction } from "./presence.ts";
 import { readInput, readMessages } from "./message-read.ts";
 import { searchInput, searchMessages } from "./message-search.ts";
@@ -818,11 +818,9 @@ export const plugin = {
             if (source && turn) {
               const ids: string[] = [];
               let result: Awaited<ReturnType<typeof sendOutboundText>> | undefined;
-              await live.questions.deliver(source.payload, { ...turn, onAnswered() {
-                for (const id of ids) {
-                  void outbound.transport.deleteMessage(outbound.target, id).catch(() => live.log("warn", "question_cleanup_failed"));
-                }
-              } }, async text => {
+              await live.questions.deliver(source.payload, {
+                ...turn, ...questionFeedback(outbound.transport, outbound.target, ids, event => live.log("warn", event)),
+              }, async text => {
                 result = await sendOutboundText({ ...ctx, text }, outbound, id => ids.push(id));
                 return ids.at(-1);
               });

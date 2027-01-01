@@ -37,6 +37,70 @@ test("Fluxer ask_user", { skip: !root && !process.env.OPENCLAW_SDK_ROOT, timeout
     senderIsBot: false, text: "Which color?", mentionedIds: [] };
   const event = { channelId: "20", messageId: "101", guildId: "30", userId: "40", emoji: "2️⃣" };
   const options = ["Red", "Green", "Blue"].map(label => ({ label, description: label + " paint" }));
+  for (const [line, expected] of [
+    ["Expired", "⌛ Question expired."], ["Cancelled", "🚫 Question cancelled."],
+    ["Answered: private answer", "✅ Question answered."], ["Unknown answer", "Question closed here."],
+  ]) await t.test("only the exact terminal prompt changes: " + line, async t => {
+    const signal = new AbortController().signal;
+    const engine = createReactionEngine({ signal, botId: "99", async setOwnReaction() {} });
+    const questions = createQuestionReactions(engine, () => version, () => true);
+    let finalize!: (line: string) => void;
+    const closed: string[] = [];
+    const states: string[] = [];
+    t.mock.method(sdk, "registerChannelDelivery", (p: any) => { finalize = p.finalize; });
+    const questionId = "ask_" + "d".repeat(32);
+    await questions.deliver({ text: "Which?", channelData: { askUser: { questionId } } },
+      { cfg, message: msg, accountId: "lab", senderId: "40", sessionKey, signal, authorize: async () => true,
+        onWaiting: () => { states.push("waiting"); return label => { states.push(label); return true; }; },
+        onClosed: label => closed.push(label), onAnswered: () => assert.fail("not a local receipt") },
+      async () => "101");
+    assert.deepEqual(states, ["waiting"]);
+    finalize(line);
+    finalize("Cancelled");
+    assert.deepEqual(states, ["waiting", expected]);
+    assert.deepEqual(closed, [expected]);
+    assert.equal(questions.reply({ ...msg, referenceId: "101" }, "1"), undefined);
+  });
+
+  for (const order of ["finalizer first", "receipt first", "cancelled"]) await t.test("one outcome: " + order, async t => {
+    const signal = new AbortController().signal;
+    const engine = createReactionEngine({ signal, botId: "99", async setOwnReaction() {} });
+    const questions = createQuestionReactions(engine, () => version, () => true);
+    let finalize!: (line: string) => void;
+    const updates: string[] = [];
+    const resolve = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    t.mock.method(sdk, "registerChannelDelivery", (p: any) => { finalize = p.finalize; });
+    t.mock.method(sdk, "resolveOption", async () => {
+      started.resolve();
+      await resolve.promise;
+      return { status: order === "cancelled" ? "already-terminal" : "answered" };
+    });
+    const questionId = "ask_" + "f".repeat(32);
+    const buttons = ["A", "B"].map(label => ({
+      label, action: { type: "question" as const, questionId, optionValue: label },
+    }));
+    await questions.deliver({
+      channelData: { askUser: { questionId } },
+      presentation: { blocks: [{ type: "text", text: "Which?" }, { type: "buttons", buttons }] },
+    }, { cfg, message: msg, accountId: "lab", senderId: "40", sessionKey, signal, authorize: async () => true,
+      onWaiting: () => label => { updates.push(label); return true; },
+      onClosed: label => updates.push("edit: " + label),
+      onAnswered: onCard => updates.push("cleanup: " + onCard),
+    }, async () => "101");
+    const tap = engine.react(event);
+    await started.promise;
+    if (order === "finalizer first") finalize("Answered: private answer");
+    assert.deepEqual(updates, []);
+    if (order === "cancelled") finalize("Cancelled");
+    resolve.resolve();
+    await tap;
+    finalize("Answered: private answer");
+    await engine.react(event);
+    assert.deepEqual(updates, order === "cancelled"
+      ? ["🚫 Question cancelled.", "edit: 🚫 Question cancelled."] : ["✅ Answer received", "cleanup: true"]);
+  });
+
   await t.test("a denied click can retry, a terminal question cannot", async t => {
     const signal = new AbortController().signal;
     const added: string[] = [];

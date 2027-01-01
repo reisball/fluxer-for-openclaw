@@ -3,13 +3,14 @@ import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/account-core";
 import { channel } from "./identity.ts";
 import { isId } from "./channel.ts";
-import type { FluxerMessage } from "./transport.ts";
+import type { FluxerMessage, Transport } from "./transport.ts";
 import type { ReactionEngine } from "./reaction-engine.ts";
 
 type QuestionTarget = Pick<FluxerMessage, "channelId" | "guildId" | "scope"> & { senderId?: string };
 
 // Only an unsubmitted standalone message may continue as ordinary input.
 type AnswerResult = "dispatch" | void;
+type DisplayReceipt = boolean | Promise<boolean>;
 type Choice = { optionValue: string; senderId: string; standalone?: boolean } | { text: string };
 
 export type QuestionTurn = {
@@ -21,8 +22,40 @@ export type QuestionTurn = {
   sessionKey: string;
   signal: AbortSignal;
   authorize(): Promise<boolean>;
-  onAnswered?(): void;
+  onWaiting?(): ((label: string) => DisplayReceipt) | undefined;
+  onClosed?(label: string): void;
+  onAnswered?(onCard: DisplayReceipt): void;
 };
+
+// Only edit the bot's own interaction target, never copy the SDK status
+// line (it can include answer labels). Use the same receipts for routed
+// questions and direct delivery, including multi-part prompt cleanup.
+export function questionFeedback(transport: Transport, target: string, ids: string[],
+  warn: (event: "question_cleanup_failed" | "question_feedback_failed") => void) {
+  async function edit(label: string) {
+    const id = ids.at(-1);
+    if (!isId(id) || transport.signal.aborted) return false;
+    try {
+      await transport.editText(target, id, label);
+      return true;
+    } catch { warn("question_feedback_failed"); return false; }
+  }
+  function remove() {
+    if (transport.signal.aborted) return;
+    for (const id of new Set(ids)) {
+      if (isId(id)) void transport.deleteMessage(target, id).catch(() => warn("question_cleanup_failed"));
+    }
+  }
+  return {
+    onClosed(label: string) { void edit(label); },
+    async onAnswered(onCard: DisplayReceipt) {
+      // With no visible card, briefly turn the prompt itself into the
+      // receipt. Do not delay the resolver, the agent or its final answer.
+      if (!await onCard && await edit("✅ Answer received.")) setTimeout(remove, 2000).unref();
+      else remove();
+    },
+  };
+}
 
 // The native caller contract first shipped in 2026.12.6-beta.3.
 // Never retry a rejected native resolution with the older operator contract.
@@ -114,7 +147,33 @@ export function createQuestionReactions(engine: ReactionEngine, runtimeVersion: 
         if (pending.get(message)?.close === close) pending.delete(message);
       },
     });
-    function close() { slot?.release(); }
+    let finishCard: ReturnType<NonNullable<QuestionTurn["onWaiting"]>>;
+    let delivered = false;
+    let finished = false;
+    function close() {
+      // Dispatch teardown alone says nothing about the remote question.
+      // Keep the registered SDK finalizer available for its actual outcome.
+      if (signal.aborted) finalize();
+      else slot?.release();
+    }
+    function finalize(line?: string) {
+      slot?.release();
+      if (!delivered || finished) return;
+      const label = line === "Cancelled" ? "🚫 Question cancelled."
+        : line === "Expired" ? "⌛ Question expired."
+        : line === "Answered" || line?.startsWith("Answered: ") ? "✅ Question answered."
+        : "Question closed here.";
+      // The exact delivery can finalize before its local resolution
+      // returns. Let a confirmed local answer own cleanup in either order.
+      const markClosed = () => {
+        if (finished || !current()) return;
+        finished = true;
+        finishCard?.(label);
+        turn.onClosed?.(label);
+      };
+      if (resolving && line !== "Cancelled" && line !== "Expired") void resolving.then(markClosed, markClosed);
+      else markClosed();
+    }
     if (!slot) return;
     signal.addEventListener("abort", close, { once: true });
     const active = () => slot.active() && current() && !signal.aborted;
@@ -122,8 +181,10 @@ export function createQuestionReactions(engine: ReactionEngine, runtimeVersion: 
     // The SDK finalizer also runs on expiry and may precede the answer
     // receipt. Only a successful local resolution owns prompt cleanup.
     function answered() {
-      close();
-      if (current() && !signal.aborted) turn.onAnswered?.();
+      slot?.release();
+      if (finished || !current() || signal.aborted) return;
+      finished = true;
+      turn.onAnswered?.(finishCard?.("✅ Answer received") ?? false);
     }
     let resolving: Promise<AnswerResult> | undefined;
     function answer(choice: Choice) {
@@ -155,7 +216,7 @@ export function createQuestionReactions(engine: ReactionEngine, runtimeVersion: 
         ? sdk.resolveOption({ ...params, senderId })
         : sdk.resolveOption(native));
       if (result.status === "answered") answered();
-      else if (result.status === "already-terminal") close();
+      else if (result.status === "already-terminal") finalize();
       else if (result.status === "denied" && choice.standalone && active()) return "dispatch";
     }
 
@@ -171,10 +232,13 @@ export function createQuestionReactions(engine: ReactionEngine, runtimeVersion: 
 
     try {
       const messageId = await send(text);
-      if (!isId(messageId) || !active()) return;
-      sdk.registerChannelDelivery({ questionId, deliveryId: [channel, accountId, channelId, messageId].join(":"), finalize: close });
+      if (!isId(messageId)) return;
+      delivered = true;
+      if (!active()) return;
+      sdk.registerChannelDelivery({ questionId, deliveryId: [channel, accountId, channelId, messageId].join(":"), finalize });
       if (!active()) return;
       pending.get(message)?.close();
+      finishCard = turn.onWaiting?.();
       pending.set(message, {
         close,
         matches: input => !!requester && input.senderId === message.senderId && input.channelId === channelId &&

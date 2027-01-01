@@ -2389,3 +2389,61 @@ test("a source observation cannot clear a queued, adopted or answer preview draf
     assert.deepEqual(card.operations.map(o => o.method), ["POST", "DELETE"], scope);
   }
 });
+
+test("question feedback stays on its own working card until new work starts", async t => {
+  const tick = mockClock(t);
+  const card = fixture();
+  const flush = async () => { await setImmediate(); tick(2000); await setImmediate(); };
+  card.start();
+  card.tool("read", "running");
+  await flush();
+  const finish = card.waitForAnswer()!;
+  await flush();
+  const last = () => card.operations.at(-1)?.text ?? "";
+  assert.match(last(), /Waiting for an answer/);
+  assert.doesNotMatch(last(), /Working/);
+  card.tool("read", "completed");
+  await flush();
+  assert.match(last(), /Waiting for an answer/);
+  assert.equal(await finish("✅ Answer received"), true);
+  await flush();
+  assert.match(last(), /Answer received/);
+  assert.doesNotMatch(last(), /Working/);
+  card.tool("edit", "running");
+  await flush();
+  assert.match(last(), /Working/);
+  assert.doesNotMatch(last(), /Waiting for an answer|Answer received/);
+  const old = card.waitForAnswer()!;
+  const next = card.waitForAnswer()!;
+  assert.equal(old("Question closed"), false);
+  await flush();
+  assert.match(last(), /Waiting for an answer/);
+  assert.equal(card.operations.filter(o => o.method === "POST").length, 1);
+  await card.close();
+  assert.equal(next("Question closed"), false);
+  assert.equal(card.operations.at(-1)?.method, "DELETE");
+});
+
+test("questions never create an extra card or edit a queued replacement", async t => {
+  const tick = mockClock(t);
+  const card = fixture();
+  card.start();
+  const finish = card.waitForAnswer()!;
+  tick(2000);
+  await setImmediate();
+  assert.deepEqual(card.operations, []);
+  await card.options.onQueuedFollowupAdmitted();
+  assert.equal(finish("Question expired"), false);
+  await card.close();
+});
+
+test("an unconfirmed edit cannot stand in for the answer receipt", async t => {
+  mockClock(t);
+  const card = fixture({ fail: "edit" });
+  card.start();
+  card.tool("read", "running");
+  await setImmediate();
+  const finish = card.waitForAnswer()!;
+  assert.equal(await finish("✅ Answer received"), false);
+  await card.close();
+});

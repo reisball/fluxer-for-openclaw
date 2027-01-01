@@ -38,6 +38,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   let delegation = "";
   let planTitle = "";
   let latest = "";
+  let question: { label: string; waiting: boolean } | undefined;
   let answering = false;
   let backgroundBody: { prefix: string; content: string } | undefined;
   let unconfirmedAnswer: string | undefined;
@@ -60,6 +61,11 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     return icon + time + " · " + text;
   }
 
+  function activityTitle() {
+    return list?.title ?? sdk.formatChannelProgressDraftText({
+      entry: { streaming: { mode: "progress", progress } }, seed: target, lines: [],
+    });
+  }
   // Freeze only confirmed content. The compositor may already have newer
   // rows pending when the host pauses. Match its seeded title, not a literal
   // "Working" or the first paragraph (which can be activity with label off).
@@ -67,9 +73,7 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
     const prefix = lastSent.match(/^Model: [^\n]+\n(?!\n)/u)?.[0] ?? "";
     let content = lastSent.slice(prefix.length);
     if (params.clock) content = content.replace(/^(?:⏳ )?(?:\d+:)?\d\d:\d\d(?: · |\n\n)/u, "");
-    const title = list?.title ?? sdk.formatChannelProgressDraftText({
-      entry: { streaming: { mode: "progress", progress } }, seed: target, lines: [],
-    });
+    const title = question?.label ?? activityTitle();
     if (title && content.startsWith(title + "\n\n")) content = content.slice(title.length + 2);
     return { prefix, content };
   }
@@ -150,8 +154,11 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   }
 
   function renderBody(text: string, budget: number) {
-    if (!list) return withClock(text);
-    return list.render(withClock(list.title).trimEnd(), text, budget);
+    if (list) return list.render(withClock(question?.label ?? list.title).trimEnd(), text, budget);
+    if (!question) return withClock(text);
+    const title = activityTitle();
+    const body = title && (text === title || text.startsWith(title + "\n")) ? text.slice(title.length).trimStart() : text;
+    return withClock([question.label, body].filter(Boolean).join("\n\n"));
   }
 
   // Several notes can change while the native body stays the same. Only
@@ -280,6 +287,35 @@ export function createProgressDraft(sdk: ProgressSdk, params: SummaryOptions & {
   transport.signal.addEventListener("abort", stop, { once: true });
   return {
     enqueue,
+    // Override the heading, not the SDK activity rows. A question alone
+    // must not start a card or turn an answer preview back into progress.
+    waitForAnswer() {
+      if (answering || ended || retained || unavailable()) return;
+      const owner = { label: "⏳ Waiting for an answer", waiting: true };
+      question = owner;
+      if (hasActivity()) publish(latest);
+      return (label: string) => {
+        if (question !== owner || answering || ended || retained || unavailable()) return false;
+        if (!messageId || !hasActivity()) {
+          question = undefined;
+          if (hasActivity()) publish(latest);
+          return false;
+        }
+        question = { label, waiting: false };
+        publish(latest);
+        // A scheduled update can be superseded or fail. Only retire the
+        // prompt without its own receipt after a confirmed card edit.
+        return events.then(async () => {
+          await draft.loop.flush();
+          return !!messageId && lastSent.includes(label);
+        }).catch(() => false);
+      };
+    },
+    resumeWork() {
+      if (!question || question.waiting) return;
+      question = undefined;
+      if (hasActivity()) publish(latest);
+    },
     plan({ steps, explanation, explanationFormat, source, phase }: Parameters<NonNullable<GetReplyOptions["onPlanUpdate"]>>[0]) {
       return enqueue(async current => {
         // OpenClaw projects progress_card as an unformatted N/M complete

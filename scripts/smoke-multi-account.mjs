@@ -77,6 +77,7 @@ const lookups = [];
 const posts = [];
 const reactions = [];
 const questionEmoji = [];
+const questionReceipts = [];
 const deletedQuestions = [];
 const acknowledgements = [];
 let rateLimitChannelLookup = false;
@@ -159,6 +160,12 @@ globalThis.fetch = async (url, init) => {
   if (ack && ack[1] === "20" && Number(ack[2]) > 1000 && init.method === "PUT") {
     questionEmoji.push([accountId, ack[2], decodeURIComponent(ack[3])]);
     return new Response(null, { status: 204 });
+  }
+  if (init.method === "PATCH" && accountId === "beta" && /^\/api\/v1\/channels\/20\/messages\/\d+$/.test(pathname)) {
+    const id = pathname.split("/").at(-1);
+    const { content } = await new Response(init.body).json();
+    questionReceipts.push([id, content]);
+    return Response.json({ id, channel_id: "20" });
   }
   if (init.method === "DELETE" && /^\/api\/v1\/channels\/20\/messages\/\d+$/.test(pathname)) {
     deletedQuestions.push(pathname.split("/").at(-1));
@@ -1001,6 +1008,7 @@ try {
                 if (interactive) {
                   await waitFor(() => deletedQuestions.length > previous, "Question cleanup");
                   assert.deepEqual(deletedQuestions.slice(previous), [sent.messageId]);
+                  assert.deepEqual(questionReceipts.filter(([id]) => id === sent.messageId), [[sent.messageId, "✅ Answer received."]]);
                   assert.deepEqual(answers.slice(previous), [{ caller: { channelId: channel, accountId: "beta", senderId: "40" },
                     option: mode === "event reply" ? "Update the draft (Recommended)" : "Only describe the changes", authorized: true }]);
                   assert.ok(!dispatched.has("702"));
@@ -1010,6 +1018,12 @@ try {
                   else await sleep(0);
                   assert.equal(answers.length, previous);
                   if (mode === "reset") close("expired");
+                  if (mode === "cancelled" || mode === "expired") {
+                    const receipts = () => questionReceipts.filter(([id]) => id === sent.messageId);
+                    await waitFor(() => receipts().length > 0, "Question closure");
+                    assert.deepEqual(receipts(), [[sent.messageId, mode === "cancelled" ? "🚫 Question cancelled." : "⌛ Question expired."]]);
+                    assert.ok(!deletedQuestions.includes(sent.messageId));
+                  }
                 }
               } },
             });

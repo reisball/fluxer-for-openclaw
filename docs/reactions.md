@@ -20,7 +20,11 @@ The bot adds numbered reactions in a community channel or one-to-one DM when you
 
 **Other answers.** For multiple questions or multiple selections, only the original sender can use **Reply** to submit text through the plugin. This requires OpenClaw to identify that sender. The plugin ignores selections after expiry, cancellation or a session reset.
 
-**After you answer.** Once OpenClaw accepts a numbered selection or a reply through this bot, the bot tries to delete its question, including all confirmed parts of a long prompt. Your reply, other messages and the agent’s answer stay in the chat. Expiry, cancellation or an answer outside this interaction does not trigger deletion. If deletion fails, the question can remain visible, but the bot does not submit your answer again.
+**Do I need to answer?** Follow the instructions on the open question. If the question belongs to an active progress card, its heading says **Waiting for an answer**. Other updates on that card do not settle the question. A queued message or typing indicator is not an answer receipt.
+
+**After you answer.** **Answer received** means OpenClaw accepted an answer through this bot, not that it interpreted it as consent, resumed work or completed the task. Look for the receipt on the card or, without a matching visible card, briefly on the question itself. The bot then tries to remove all parts of the accepted prompt. Your reply and the agent's answer stay in the chat. A failed edit or deletion never resubmits an answer.
+
+**Closed questions.** A cancelled or expired question no longer takes answers. This does not mean the whole task stopped. **Question answered** can also mean someone answered elsewhere. **Question closed here** means the interaction ended without a more specific result. The bot tries to replace the instructions on the last part of the prompt with that status, without quoting the answer. It does not delete the prompt based on a closure notice alone.
 
 **Approvals are separate.** Numbered reactions cannot approve a request. [Command menus](commands.md#reaction-menus) and [approval requests](approvals.md#respond-to-a-request) have their own permission checks.
 
