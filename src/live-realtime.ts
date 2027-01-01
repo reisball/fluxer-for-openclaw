@@ -15,6 +15,7 @@ type Host = {
   run(input: any): Promise<{ payloads?: { text?: string }[]; meta?: { yielded?: boolean; yieldAcknowledgment?: string } }>;
 };
 type Start = {
+  linked?: import("./voice-session.ts").VoiceSession;
   account: Account; behavior: Behavior; guildId: string; channelId: string; userId: string;
   agentId: string; signal: AbortSignal; stream?: Stream; failed(): void;
   post(text: string, transcript: boolean): void;
@@ -37,6 +38,10 @@ export function realtimeStart(host: Host, providers?: unknown[]): RealtimeStart 
       const resolved = resolveAgentRoute({ cfg, channel, accountId: account.accountId,
         peer: { kind: "channel", id: channelId }, guildId });
       if (!acceptsAgentBinding(account, resolved) || resolved.agentId !== agentId) throw new Error("Unbound voice room");
+      if (input.linked) {
+        await input.linked.verify();
+        return input.linked.sessionKey;
+      }
       return accountConversationSessionKey(cfg, account, agentId, channelId);
     };
     const cfg = host.config();
@@ -56,6 +61,10 @@ export function realtimeStart(host: Host, providers?: unknown[]): RealtimeStart 
         extraSystemPrompt: "Reply briefly for spoken playback in a shared voice channel. Return plain text; do not send or synthesize the reply yourself.",
       }).catch(() => undefined);
       abortSignal.throwIfAborted();
+      if (input.linked) {
+        try { await input.linked.verify(); } catch { input.failed(); throw new Error("Voice invitation expired"); }
+        abortSignal.throwIfAborted();
+      }
       if (!result) return { text: "I couldn't reach the agent. Please try again." };
       if (result.meta?.yielded) {
         return { text: result.meta.yieldAcknowledgment?.trim() || "I'm working on that in the background." };

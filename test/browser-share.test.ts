@@ -70,7 +70,7 @@ function fixture(t: TestContext, speech = false) {
         },
         watchParticipants(cb) {
           state.update = cb;
-          cb(state.participants);
+          cb(state.participants.values());
           return () => { state.detached = true; };
         },
         async disconnect() { events.push("disconnect"); },
@@ -91,8 +91,8 @@ function fixture(t: TestContext, speech = false) {
       };
     },
   };
-  function create(voice = {}, resolve = async (id: string) => id !== "77") {
-    const call = createCall(gateway, "99", policy, lifetime.signal, bridge,
+  function create(voice = {}, resolve = async (id: string) => id !== "77", settings = policy) {
+    const call = createCall(gateway, "99", settings, lifetime.signal, bridge,
       () => assert.ok(state.valid), finished.resolve, 500, voice, resolve);
     t.after(async () => { state.hold = false; await call.leave(); });
     return call;
@@ -523,6 +523,26 @@ test("last human stops video after ten seconds, not the call; rejoin cancels, bo
 });
 
 for (const leaveWhenAlone of [false, true]) {
+  test("linked call keeps " + (leaveWhenAlone ? "voice" : "video") + " with a listed human present", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    const f = fixture(t);
+    const settings = { ...policy, liveSpeakerId: "44", linked: {
+      channelId: "23", sessionKey: "text", check: noop, async verify() {},
+    } };
+    const call = f.create({ leaveWhenAlone }, undefined, settings);
+    await call.run("join", noop);
+    if (!leaveWhenAlone) await call.run("start", noop);
+    await setImmediate();
+    t.mock.timers.tick(15000);
+    await setImmediate();
+    assert.equal(call.status().phase, leaveWhenAlone ? "joined" : "sharing");
+    f.state.update([]);
+    assert.ok(call.signal.aborted);
+    assert.ok(await f.done);
+  });
+}
+
+for (const leaveWhenAlone of [false, true]) {
   test("brief human rejoin resets the full grace before " + (leaveWhenAlone ? "leaving" : "stopping"), async t => {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
     const f = fixture(t);
@@ -868,4 +888,61 @@ test("call duration is optional and fits a positive whole-minute Node timer", { 
   assert.ok(accepts({}));
   for (const maxDurationMinutes of [1, 90, 35791]) assert.ok(accepts({ maxDurationMinutes }));
   for (const maxDurationMinutes of [0, -1, 1.5, 35792, "30"]) assert.ok(!accepts({ maxDurationMinutes }));
+});
+
+test("owner invitations bind both directions to the same account text session, never retarget an active call", { skip: !sdk }, async t => {
+  const { registerBrowserShare, registerShareCommands } = await import("../src/share-tool.ts");
+  const { accountConversationSessionKey } = await import("../src/channel.ts");
+  const f = fixture(t);
+  t.after(() => f.lifetime.abort());
+  const account = { ...voiceAccount(), voiceCall: { ...voiceCall, textSessionChannels: ["23"],
+    microphone: { enabled: true, allowFrom: ["44"] } } };
+  const config = { channels: { [channel]: { accounts: { demo: account } } },
+    bindings: [{ agentId: "demo", match: { channel, accountId: "demo" } }] };
+  const run: any = { ready: true, account: resolveChannelAccount(config, "demo"), transport: {
+    signal: f.lifetime.signal, botId: "99", voiceGateway: () => f.gateway,
+    async resolveCommunityChannelMetadata() { return { kind: "voice" }; },
+    async voiceSessionSource(_policy, source) { return ["#dev", "<#23>", "23"].includes(source) ? "23" : "24"; },
+  } };
+  let factory;
+  let join;
+  registerBrowserShare({ config, registerCommand() {}, registerTool(tool) { factory = tool; } }, () => run, () => f.bridge);
+  const ctx = { channel, config, accountId: "demo", agentId: "demo", senderIsOwner: true,
+    messageChannel: channel, agentAccountId: "demo", isAuthorizedSender: true, assertOwnerCurrent: noop, assertInvocationCurrent: noop };
+  const key = (id: string) => accountConversationSessionKey(config, run.account, "demo", id);
+  const text = await key("23"), room = await key("22");
+  const tool = sessionKey => factory.create({ ...ctx, sessionKey });
+  registerShareCommands({ config, registerCommand(def) { if (def.name === "join") join = def.handler; } },
+    async (_method, _options, input) => ({ ok: true, output: await tool(input.sessionKey).execute("id", input.args) }));
+  for (const [sessionKey, args] of [[text, "from #dev"], [room, "here"], [await key("24"), "here"],
+    [room, "from #foreign"], ["agent:demo:main", "from #dev"], [text, "here #other"]]) {
+    assert.match((await join({ ...ctx, sessionKey, args })).text, /unavailable|Usage/);
+  }
+  assert.deepEqual(f.events, []);
+  for (const [sessionKey, args] of [[text, "here"], [room, "from #dev"], [room, "from <#23>"]]) {
+    assert.match((await join({ ...ctx, sessionKey, args })).text, /Continuing <#23>/);
+    assert.equal(run.share.sessionKey, sessionKey);
+    assert.equal(run.share.call.linked.sessionKey, text);
+    await assert.rejects(tool(sessionKey).execute("id", { action: "join", textSession: "here" }));
+    await assert.rejects(tool(sessionKey === text ? room : text).execute("id", { action: "leave" }));
+    await tool(sessionKey).execute("id", { action: "leave" });
+    assert.equal(run.share, undefined);
+  }
+  for (const participants of [[], ["user_44_pc", "user_55_pc"], ["unknown"]]) {
+    await tool(room).execute("id", { action: "join", textSession: "23" });
+    const call = run.share.call;
+    f.state.update(participants);
+    assert.ok(call.signal.aborted);
+    await call.leave();
+  }
+  await tool(text).execute("id", { action: "join" });
+  assert.equal(run.share.call.linked, undefined);
+  await tool(text).execute("id", { action: "leave" });
+  await tool(text).execute("id", { action: "join", textSession: "here" });
+  const active = run.share.call;
+  account.voiceCall.textSessionChannels = [];
+  assert.throws(active.linked.check, /Cannot continue/);
+  await active.leave();
+  assert.equal(tool(text).parameters.properties.textSession, undefined);
+  await assert.rejects(tool(text).execute("id", { action: "join", textSession: "here" }));
 });

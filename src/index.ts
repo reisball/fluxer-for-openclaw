@@ -352,6 +352,9 @@ function voiceHints(account: Account) {
   const hints = [
     `- Use fluxer_browser_share for voice channel control only on explicit owner request. Only agent ${call.agentId} and the originating session may control the call. Joining is silent.`,
   ];
+  if (account.voiceCall?.textSessionChannels?.length) {
+    hints.push(`- Only on explicit owner request: continue the current text session in voice via join with textSession="here". From the chat of voice room ${call.channelId}, use the requested source text channel ID or #name instead. Never substitute another room or imply microphone consent.`);
+  }
   if (call.screenShare) {
     hints.push("- Screen sharing: for a requested public page pass url to fluxer_browser_share start to load it before streaming. Without url this opens a new blank browser tab. Everyone in the call can see subsequent navigation. Never share private content. Stopping the stream does not leave the call.");
   }
