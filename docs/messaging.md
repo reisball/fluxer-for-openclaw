@@ -215,6 +215,23 @@ Enabling a directory also makes its names available to routed agents via
 registry after you disable lookup. A “No match” result from `channels resolve`
 does not invalidate an explicit ID for sending.
 
+**If a lookup or send fails**, check which step failed:
+
+- A plugin restriction names the relevant setting when safe, for example
+  `directory.channels` for a disabled channel lookup or `access.channelIds`
+  for a locally blocked channel ID. Resolving a name does not authorize a send.
+- “No match” only covers allowed, writable channels or approved DM recipients.
+  A filtered or hidden destination looks like an absent one. An unavailable
+  directory is not a negative search result.
+- A Fluxer refusal (HTTP 403) identifies the denied operation: directory
+  request, DM opening or text post. It does not prove which permission is
+  missing. A directory request can fail before the target is identified.
+  HTTP 401 indicates authentication failure. Where available, use
+  `permissions` in the relevant channel to check the bot's effective rights.
+- If channel access cannot be verified, the plugin does not say whether a hidden
+  channel exists. An unconfirmed write is not proof of rejection; check for
+  delivery before considering another send.
+
 **In your terminal**, list destinations without a query or use
 `channels resolve` for exact lookups. Quote names beginning with `#` in the
 shell:

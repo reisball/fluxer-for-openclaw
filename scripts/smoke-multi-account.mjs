@@ -201,6 +201,7 @@ globalThis.fetch = async (url, init) => {
   const fields = JSON.parse(form ? form.get("payload_json") : init.body instanceof ReadableStream ? await new Response(init.body).text() : init.body);
   const file = form?.get("files[0]");
   posts.push({ accountId, target, fields, bytes: file ? Buffer.from(await file.arrayBuffer()) : undefined });
+  if (fields.content === "Refused text fixture") return Response.json({ detail: "private" }, { status: 403 });
   if (fields.sticker_ids && stickerStatus !== 200) return Response.json({ detail: "private" }, { status: stickerStatus });
   return Response.json({ id: String(1000 + posts.length), channel_id: target, poll: fields.poll });
 };
@@ -810,6 +811,14 @@ try {
             assert.ok(message.parameters.properties[key], "Missing message tool field " + key);
           }
           const params = { action: "send", channel, target: channel + ":20" };
+          const beforeDiagnostic = posts.length;
+          for (const [target, expected] of [["#absent", /No match.*writable/], ["@someone", /plugin.*directory\.dms/]]) {
+            await assert.rejects(message.execute("fixture-name-miss", { ...params, target, message: "Not sent" }), expected);
+          }
+          assert.equal(posts.length, beforeDiagnostic);
+          await assert.rejects(message.execute("fixture-refusal", { ...params, target: "#general", message: "Refused text fixture" }),
+            /Fluxer denied the message .*403/);
+          assert.equal(posts.length, beforeDiagnostic + 1, "A rejected text must not be replayed");
           await message.execute("fixture-named-channel", { ...params, target: "#general", message: "By name" });
           assert.deepEqual([posts.at(-1).accountId, posts.at(-1).target, posts.at(-1).fields.content],
             ["beta", "20", "By name"]);

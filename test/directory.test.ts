@@ -174,3 +174,76 @@ test("host cross-context display never reads the live directory or exposes names
     activate((await bind("registry-empty", "createEmptyPluginRegistry"))(), "fluxer-empty");
   }
 });
+
+test("configured directory restrictions are distinct from a miss and require no HTTP lookup", async t => {
+  const { ctx, account, calls } = setup(t);
+  account.directory = { channels: false, dms: false };
+  for (const [kind, input, option] of [["user", "@alice", "directory.dms"], ["group", "#general", "directory.channels"]] as const) {
+    const [item] = await resolver.resolveTargets({ ...ctx, kind, inputs: [input] });
+    assert.equal(item.resolved, false);
+    assert.ok(item.note?.includes(option));
+    assert.match(item.note!, /plugin.*disabled/i);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("registered resolver explains disabled lookup and keeps hidden and absent targets indistinguishable",
+  { skip: !process.env.OPENCLAW_SDK_ROOT }, async t => {
+    const { plugin } = await import("../src/index.ts");
+    const bind = await nativeFixture(process.env.OPENCLAW_SDK_ROOT);
+    const resolve = await bind("target-resolver", "resolveChannelTarget");
+    const { ctx, account, calls, first, data } = setup(t);
+    const run = (input: string) => resolve({ ...ctx, channel, plugin, input });
+    account.directory = { channels: false, dms: false };
+    await assert.rejects(run("#general"), /plugin.*disabled.*directory\.channels/i);
+    await assert.rejects(run("@alice"), /plugin.*disabled.*directory\.dms/i);
+    assert.equal((await run("10")).target.to, "10");
+    assert.deepEqual(calls, []);
+    account.directory = { channels: true, dms: true };
+    first.permission_overwrites = [{ type: 1, id: "90", allow: "0", deny: "2048" }];
+    const miss = async (input: string) => {
+      const [item] = await resolver.resolveTargets({ ...ctx, inputs: [input], kind: "group" });
+      assert.match(item.note!, /no match.*writable/i);
+      await assert.rejects(run(input), { message: item.note });
+      return item.note;
+    };
+    const absent = await miss("One/#absent");
+    assert.equal(await miss("One/#general"), absent);
+    Object.assign(account, { access: { channelIds: ["10"] } });
+    assert.equal(await miss("Two/#general"), absent);
+    assert.doesNotMatch(absent!, /One|Two|general|absent|10|20|alpha|beta/);
+    await assert.rejects(run("@unknown"), /no match.*approved DM/i);
+    delete data["/guilds/1/channels"];
+    await assert.rejects(run("#general"), /Fluxer denied.*directory.*403/i);
+    assert.ok(calls.every(path => !path.endsWith("/messages")));
+  });
+
+test("a directory refusal is not a no-match, and a malformed response is not a refusal", async t => {
+  const { data, resolve } = setup(t);
+  delete data["/users/45"];
+  await assert.rejects(resolve("@alice"), (error: Error) => {
+    assert.match(error.message, /Fluxer denied.*directory.*403/i);
+    assert.doesNotMatch(error.message, /sensitive|alice|45|alpha|example/);
+    return true;
+  });
+  data["/users/45"] = { id: "46", username: "secret" };
+  await assert.rejects(resolve("@alice"), (error: Error) => {
+    assert.match(error.message, /directory unavailable/);
+    assert.doesNotMatch(error.message, /403|denied|secret|46/);
+    return true;
+  });
+});
+
+test("no DM recipients and local ID restrictions name the plugin gate without probing Fluxer",
+  { skip: !process.env.OPENCLAW_SDK_ROOT }, async t => {
+    const { plugin } = await import("../src/index.ts");
+    const { account, ctx, calls } = setup(t);
+    account.dm.outboundRecipients = [];
+    Object.assign(account, { access: { channelIds: ["10"] } });
+    await assert.rejects(plugin.messaging.targetResolver.resolveTarget({ ...ctx, input: "@alice" }), /plugin.*dm\.outboundRecipients/);
+    await assert.rejects(plugin.outbound.sendText({ ...ctx, to: "user:45", text: "private" }), {
+      name: "PlatformMessageNotDispatchedError", retryable: false, message: /plugin.*dm\.outboundRecipients/,
+    });
+    await assert.rejects(plugin.outbound.sendText({ ...ctx, to: "20", text: "private" }), /plugin.*access\.channelIds/);
+    assert.deepEqual(calls, []);
+  });

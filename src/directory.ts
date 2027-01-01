@@ -92,13 +92,23 @@ async function groups(read: Read, account: Account): Promise<Entry[]> {
   }
 }
 
-async function entries(ctx: Context, kind: Kind): Promise<Entry[]> {
+async function entries(ctx: Context, kind: Kind): Promise<{ items: Entry[]; miss?: string }> {
   const ids = listAccountIds(ctx.cfg);
   const account = resolveChannelAccount(ctx.cfg, ctx.accountId ?? (ids.length === 1 ? ids[0] : undefined));
-  if (!account.enabled || configurationError(account)) return [];
-  if (kind === "user" ? !account.directory.dms || !account.outboundDmRecipients.length
-    : !account.directory.channels) return [];
-  return readDirectory(account, kind);
+  if (!account.enabled || configurationError(account)) return { items: [] };
+  const key = kind === "user" ? "dms" : "channels";
+  if (!account.directory[key]) {
+    return { items: [], miss: `Fluxer plugin: name lookup is disabled (directory.${key}).` };
+  }
+  if (kind === "user" && !account.outboundDmRecipients.length) {
+    return { items: [], miss: "Fluxer plugin: DM lookup requires approved recipients (dm.outboundRecipients)." };
+  }
+  // Directory resolution has no requester identity. A filtered match must
+  // be indistinguishable from an absent name, even for qualified handles.
+  const miss = kind === "user"
+    ? "No match among approved DM recipients. Check the exact username or recipient access."
+    : "No match among allowed, writable channels. Check the name, plugin scope and bot permissions.";
+  return { items: await readDirectory(account, kind), miss };
 }
 
 // A setup-time read does not opt the account into runtime directory lookups.
@@ -107,16 +117,20 @@ export function listSetupChannels(account: Account) {
 }
 
 async function readDirectory(account: Account, kind: Kind) {
+  let refusal: string | undefined;
   try {
     const request = createStatusReader(account.origin, account.token!);
     const signal = AbortSignal.timeout(15_000);
     const read: Read = async route => {
       const result = await request(route, signal);
+      if (result.status === 403) refusal = "Fluxer denied a directory request (HTTP 403).";
+      if (result.status === 401) refusal = "Fluxer rejected directory authentication (HTTP 401).";
       if (result.status !== 200) unavailable();
       return result.data;
     };
     return kind === "user" ? await peers(read, account.outboundDmRecipients) : await groups(read, account);
   } catch {
+    if (refusal) throw new Error("Fluxer directory unavailable: " + refusal);
     unavailable();
   }
 }
@@ -127,8 +141,8 @@ function list(kind: Kind) {
     // resolveTarget. Only expose unfiltered listings here. Name lookups use
     // the uncached resolver below, including on a cached directory miss.
     if (ctx.query != null) return [];
-    const all = await entries(ctx, kind);
-    return all.slice(0, ctx.limit ?? all.length);
+    const { items } = await entries(ctx, kind);
+    return items.slice(0, ctx.limit ?? items.length);
   };
 }
 // Plain listings also feed cross-context send markers. Those must never
@@ -155,28 +169,40 @@ function matches(all: Entry[], input: string) {
 
 export const resolver = {
   async resolveTargets(ctx: Context & { inputs: string[]; kind: Kind }) {
-    const all = await entries(ctx, ctx.kind);
+    const { items: all, miss } = await entries(ctx, ctx.kind);
     return ctx.inputs.map(input => {
       const raw = native(input);
       const id = ctx.kind === "user" && isId(raw) ? "user:" + raw : normalizeTarget(input.trim());
       const prefix = ctx.kind === "user" ? "@" : "#";
       const found = id ? all.filter(entry => entry.id === id)
         : matches(all, raw.startsWith(prefix) || raw.includes("/#") ? raw : prefix + raw);
-      if (found.length !== 1) return { input, resolved: false, note: found.length ? "Ambiguous; use an ID" : "No match" };
+      if (found.length !== 1) return { input, resolved: false, note: found.length ? "Ambiguous; use an ID" : miss ?? "No match" };
       return { input, resolved: true, id: found[0].id, name: found[0].name };
     });
   },
 };
 
-export async function resolveNamedTarget(ctx: Context & { input: string; preferredKind?: string }) {
+type NamedTarget = Context & { input: string; preferredKind?: string };
+
+// OpenClaw replaces null with its generic unknown-target error. Only claim
+// recognized names here; the poll adapter still validates all aliases itself.
+export function resolveMessageTarget(ctx: NamedTarget) {
+  return resolveNamedTarget(ctx, { explainMiss: true });
+}
+
+export async function resolveNamedTarget(ctx: NamedTarget, options?: { explainMiss: boolean }) {
   const input = native(ctx.input);
   if (normalizeTarget(ctx.input) || !input) return null;
   const user = input.startsWith("@");
   if (!user && !input.startsWith("#") && !input.includes("/#")) return null;
   if (ctx.preferredKind && (ctx.preferredKind === "user") !== user) return null;
   const kind = user ? "user" : "group";
-  const found = matches(await entries(ctx, kind), input);
+  const { items, miss } = await entries(ctx, kind);
+  const found = matches(items, input);
   if (found.length > 1) throw new Error("Ambiguous Fluxer destination; specify a community or an explicit ID");
-  if (!found.length) return null;
+  if (!found.length) {
+    if (miss && options?.explainMiss) throw new Error(miss);
+    return null;
+  }
   return { to: found[0].id, kind, display: found[0].handle, source: "directory" as const };
 }

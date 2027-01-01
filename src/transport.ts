@@ -665,12 +665,17 @@ export async function createTransport({
         ...(replyToId === undefined ? {} : { message_reference: { channel_id: channelId, message_id: replyToId } }),
       };
     }
+    function writeDiagnostic(status: number, code: string, operation: string) {
+      if (status === 401) return code + ": Fluxer rejected bot authentication (HTTP 401).";
+      if (status === 403) return code + ": Fluxer denied " + operation + " (HTTP 403). Check bot permissions and destination restrictions.";
+      return code;
+    }
     function checkWriteRejection(status: number, message: string) {
       if (status === 429) throw tagFailure(new SendRejectedError("fluxer_rate_limited"), "rate_limited");
       if (status >= 400 && status < 500 && status !== 408) throw tagFailure(new SendRejectedError(message), rejectionReason(status));
     }
-    function confirmedId(result: Awaited<ReturnType<typeof request>>) {
-      checkWriteRejection(result.status, "fluxer_send_unconfirmed");
+    function confirmedId(result: Awaited<ReturnType<typeof request>>, rejection = "fluxer_send_unconfirmed") {
+      checkWriteRejection(result.status, rejection);
       const messageId = record(result.data)?.id;
       if (!snowflake(messageId)) throw tagFailure(new TransportError("fluxer_send_unconfirmed"), rejectionReason(result.status));
       return messageId;
@@ -886,7 +891,8 @@ export async function createTransport({
         if (result.status === 429) throw tagFailure(new TransportError("fluxer_rate_limited"), "rate_limited");
         const channel = record(result.data);
         if (result.status !== 200 || !channel || !directId(channel.id) || !matchesDirectPeer(channel, recipientId)) {
-          throw tagFailure(new TransportError("fluxer_dm_open_unconfirmed"), rejectionReason(result.status));
+          const message = writeDiagnostic(result.status, "fluxer_dm_open_unconfirmed", "opening the DM");
+          throw tagFailure(new TransportError(message), rejectionReason(result.status));
         }
         return channel.id;
       },
@@ -938,8 +944,9 @@ export async function createTransport({
           }),
           flags: (options?.transcriptEmbed || (options?.linkPreview ?? linkPreview) ? 0 : MessageFlags.SuppressEmbeds) | (options?.silent ? MessageFlags.SuppressNotifications : 0),
         };
-        return confirmedId(await post(Routes.channelMessages(channelId), 10_000,
-          options?.singleAttempt ? oneShotJson(payload) : payload, options?.signal));
+        const result = await post(Routes.channelMessages(channelId), 10_000,
+          options?.singleAttempt ? oneShotJson(payload) : payload, options?.signal);
+        return confirmedId(result, writeDiagnostic(result.status, "fluxer_send_unconfirmed", "the message"));
       },
       async listPins(channelId, { limit, before }, signal) {
         requireActive();

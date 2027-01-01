@@ -18,7 +18,7 @@ import { parsePresenceAction } from "./presence.ts";
 import { readInput, readMessages } from "./message-read.ts";
 import { searchInput, searchMessages } from "./message-search.ts";
 import { readCommunityInfo } from "./community-info.ts";
-import { directory, resolver, resolveNamedTarget } from "./directory.ts";
+import { directory, resolver, resolveMessageTarget, resolveNamedTarget } from "./directory.ts";
 import { validatePoll } from "./transport.ts";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -466,7 +466,7 @@ export const plugin = {
   messaging: {
     normalizeTarget,
     targetResolver: {
-      resolveTarget: resolveNamedTarget,
+      resolveTarget: resolveMessageTarget,
       looksLikeId: (to: string) => !!normalizeTarget(to),
       hint: `${targetPrefix}<channel-id> or user:<user-id>; if enabled: #channel, community/#channel or @username`,
     },
@@ -1013,7 +1013,10 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
   if (target.startsWith("user:")) {
     assertNoDmReplyMarker(ctx.payload);
     const recipient = target.slice(5);
-    const denied = () => new PlatformMessageNotDispatchedError("Fluxer DM initiation is not authorized for this account and recipient", { retryable: false, cause: undefined });
+    const denied = () => new PlatformMessageNotDispatchedError(
+      "Fluxer plugin: DM initiation is not authorized in this context. Check the account and dm.outboundRecipients.",
+      { retryable: false, cause: undefined },
+    );
     if (!allowInitiation || !account.outboundDmRecipients.includes(recipient) ||
         ctx.replyToId != null || ctx.threadId != null) throw denied();
     const assertConnected = () => {
@@ -1061,7 +1064,9 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
   if (dm && ctx.payload?.channelData?.[mentionIntent]) throw new Error("Fluxer mentions require a community channel");
   if (!dm) {
     assertNoDmReplyMarker(ctx.payload);
-    if (!thread && !acceptsChannel(account, target)) throw new Error("Fluxer target outside configured channel");
+    if (!thread && !acceptsChannel(account, target)) {
+      throw new Error("Fluxer plugin: target outside configured channel scope (access.channelIds).");
+    }
   }
   // A reconnect can restore readiness, but cannot restore an in-flight community action.
   const readinessGeneration = live?.readinessGeneration;
@@ -1102,7 +1107,8 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
       throw dmSendDenied();
     }
     if (destination?.kind !== "community" || !acceptsCommunity(account, destination.guildId)) {
-      throw new Error("Fluxer target is not an accessible allowed community channel");
+      throw new Error("Fluxer target is not an accessible allowed community channel. " +
+        "Could not verify visibility, channel type or plugin community access.");
     }
     verifiedGuildId = destination.guildId;
   }
