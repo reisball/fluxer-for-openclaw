@@ -64,9 +64,9 @@ field tells the plugin what to retrieve:
   guarantee another result.
 - `message`: One `messageId` (or `message_id`) as a decimal string, without
   pagination. A missing or inaccessible message returns an error.
-- No mode: In a community text channel, this retrieves
-  [poll results](#native-polls) by message ID. A failed poll lookup never
-  falls back to history.
+- `poll`: [Poll results](#native-polls) by `messageId` in a community text
+  channel only. Omitting the mode still selects a poll, never chat history.
+  A failed lookup does not switch modes.
 
 Each message includes message and author IDs, text and a `truncated` flag.
 Text is limited to 1,000 characters per history item or 4,000 for a single
@@ -378,8 +378,9 @@ aggregate counts when visible. It omits hidden counts rather than treating
 them as zero. It never returns voter identities. Reminders are not scheduled
 automatically.
 
-The `message` tool uses `action: "read"` **without** `fluxerReadMode`, the
-current channel and the poll’s `messageId` (or `message_id`). Delegated reads
+Use `action: "read"` with `fluxerReadMode: "poll"`, the current `channelId`
+and the poll’s `messageId` (or `message_id`). Existing calls without a mode
+still read poll results. Delegated reads
 require an authorized inbound turn in the same Fluxer conversation and bot
 account. They run in the connected OpenClaw runtime, not a standalone CLI
 process. DMs, other channels and threads are not supported.

@@ -553,7 +553,12 @@ try {
       } } } };
       // The resolver is account-scoped, not chat-scoped. Check both policies in the same config.
       for (const [accountId, chatType] of [["beta", "channel"], ["alpha", "direct"]]) {
-        const actions = plugin.actions.describeMessageTool({ cfg: dmConfig, accountId, chatType }).actions;
+        const { actions, schema } = plugin.actions.describeMessageTool({ cfg: dmConfig, accountId, chatType });
+        const mode = schema.find(part => part.actions.includes("read")).properties.fluxerReadMode;
+        assert.deepEqual(mode.enum, chatType === "direct" ? ["history", "message"] : ["history", "message", "poll"]);
+        assert.match(mode.description, /channelId.*history.*before.*message.*messageId/);
+        if (chatType === "direct") assert.doesNotMatch(mode.description, /poll/i);
+        else assert.match(mode.description, /poll.*messageId/);
         assert.ok(actions.includes("search") && actions.includes("read"));
         const lines = resolvePrompt({ cfg: dmConfig, channel, accountId }).messageToolHints ?? [];
         const guidance = (...terms) => assert.ok(lines.some(line => terms.every(term => term.test(line))),

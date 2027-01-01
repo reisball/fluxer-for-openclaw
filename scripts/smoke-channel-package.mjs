@@ -750,6 +750,10 @@ try {
     ]) await assert.rejects(readPoll(overrides), denied);
     const pollResult = await readPoll({ params: { target: "20", message_id: "501" } });
     assert.deepEqual(pollResult.details.poll.counts, [{ answerId: 1, count: 2 }]);
+    const explicitPoll = { channelId: "20", fluxerReadMode: "poll", messageId: "501" };
+    assert.deepEqual((await readPoll({ params: explicitPoll })).details, pollResult.details);
+    await assert.rejects(readPoll({ params: { ...explicitPoll, channelId: "21" } }), denied);
+    await assert.rejects(readPoll({ params: { ...explicitPoll, messageId: undefined } }), /poll message ID/);
     for (const revoke of [
       changed => { changed.channels[channel].accounts.primary.access.channelAllowFrom = { "20": ["42"] }; },
       changed => { changed.bindings = []; },
