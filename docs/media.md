@@ -198,6 +198,14 @@ unconfirmed actions through the agent.
 | `/leave` | The bot ends the call, including any active video. |
 
 **Call duration.** By default the plugin no longer ends calls after 30 minutes.
+To set a limit, add `"maxDurationMinutes": 90` under the account’s `voiceCall`
+(next to `mediaOrigin`). Use 1–35,791 whole minutes (the range of a Node.js
+timer) or omit it for no call timer. Set it to 30 to keep the previous limit.
+Time starts when the bot joins. Starting or stopping video, microphone input
+or a meeting on that call does not reset the clock. At the deadline the bot
+leaves, ending all media and any attached meeting. To avoid losing unfinished
+speech, stop transcription before the deadline.
+
 #### Continue a text session in voice
 
 By default, voice uses a separate room session. To opt in, add
@@ -224,6 +232,12 @@ channel. Use Standard Voice for the most complete history. In Realtime
 Voice only turns the provider sends to the agent reach that history; direct
 provider conversation (including GPT-Live) is not synchronized.
 
+Finish any active text request before switching to speech. OpenClaw can
+steer an active turn rather than starting a new one with a new reply target.
+For questions from linked speech, reply directly to the prompt in the room
+chat; plain room messages use the room session. For approvals, use the
+displayed approval commands rather than relying on reactions.
+
 **Privacy:** Use a dedicated voice room with the same trusted audience as
 the text channel. Everyone in the room can hear replies, room chat can
 retain posts, and the text session will remember speech sent to the agent.
@@ -239,14 +253,6 @@ This is not a private headset. Explicit tool sends remain separate actions.
 - A linked call ends on disconnect, when the last participant leaves, or when
   LiveKit reports an unknown or unlisted participant. Do not rely on disconnect
   timing for privacy: secure the room itself before inviting the bot.
-
-To set a limit, add `"maxDurationMinutes": 90` under the account’s `voiceCall`
-(next to `mediaOrigin`). Use 1–35,791 whole minutes (the range of a Node.js
-timer) or omit it for no call timer. Set it to 30 to keep the previous limit.
-Time starts when the bot joins. Starting or stopping video, microphone input
-or a meeting on that call does not reset the clock. At the deadline the bot
-leaves, ending all media and any attached meeting. To avoid losing unfinished
-speech, stop transcription before the deadline.
 
 #### When the last person leaves
 

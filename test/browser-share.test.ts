@@ -70,7 +70,7 @@ function fixture(t: TestContext, speech = false) {
         },
         watchParticipants(cb) {
           state.update = cb;
-          cb(state.participants);
+          cb(state.participants.values());
           return () => { state.detached = true; };
         },
         async disconnect() { events.push("disconnect"); },
@@ -91,8 +91,8 @@ function fixture(t: TestContext, speech = false) {
       };
     },
   };
-  function create(voice = {}, resolve = async (id: string) => id !== "77") {
-    const call = createCall(gateway, "99", policy, lifetime.signal, bridge,
+  function create(voice = {}, resolve = async (id: string) => id !== "77", settings = policy) {
+    const call = createCall(gateway, "99", settings, lifetime.signal, bridge,
       () => assert.ok(state.valid), finished.resolve, 500, voice, resolve);
     t.after(async () => { state.hold = false; await call.leave(); });
     return call;
@@ -521,6 +521,26 @@ test("last human stops video after ten seconds, not the call; rejoin cancels, bo
   assert.equal(await call.leave(), true);
   assert.ok(f.state.detached);
 });
+
+for (const leaveWhenAlone of [false, true]) {
+  test("linked call keeps " + (leaveWhenAlone ? "voice" : "video") + " with a listed human present", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    const f = fixture(t);
+    const settings = { ...policy, liveSpeakerId: "44", linked: {
+      channelId: "23", sessionKey: "text", check: noop, async verify() {},
+    } };
+    const call = f.create({ leaveWhenAlone }, undefined, settings);
+    await call.run("join", noop);
+    if (!leaveWhenAlone) await call.run("start", noop);
+    await setImmediate();
+    t.mock.timers.tick(15000);
+    await setImmediate();
+    assert.equal(call.status().phase, leaveWhenAlone ? "joined" : "sharing");
+    f.state.update([]);
+    assert.ok(call.signal.aborted);
+    assert.ok(await f.done);
+  });
+}
 
 for (const leaveWhenAlone of [false, true]) {
   test("brief human rejoin resets the full grace before " + (leaveWhenAlone ? "leaving" : "stopping"), async t => {

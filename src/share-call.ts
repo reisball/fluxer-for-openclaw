@@ -215,12 +215,14 @@ export function createCall(gateway: WebSocketManager, bot: string, config: Share
         if (!config.linked) return audience.participants(ids);
         // A linked talk ends with its audience. Do not pass an invitation
         // to the next occupants, an unknown identity, or an unlisted bot.
-        const users = [...ids].map(voiceUserId);
+        const snapshot = [...ids];
+        const users = snapshot.map(voiceUserId);
         if ((occupied && !users.length) || users.some(id => !id || !trusted.has(id))) {
           fail();
           return;
         }
         occupied = users.length > 0;
+        audience.participants(snapshot);
       });
       // watchParticipants delivers the initial snapshot synchronously.
       if (signal.aborted) unwatch();
