@@ -919,6 +919,38 @@ test("a deferred follow-up owns its scope and /stop from actual run start until 
   assert.equal(anchors.size, 0);
 });
 
+for (const overlap of [true, false]) {
+  test("queued DM question closes with the follow-up, " + (overlap ? "overlapping" : "after") + " dispatch", async () => {
+    const { ctx, transport, deps } = harness({ channels: channelsFor({ ...lab, dm: { policy: "open", allowFrom: ["*"] } }) });
+    const direct = { ...message, scope: "direct" as const, guildId: undefined, text: "later", mentionedIds: [] };
+    const pending = new Set<FluxerMessage>();
+    deps.questions = {
+      standalone: () => undefined, reply: () => undefined,
+      close: input => { pending.delete(input); },
+    } as NonNullable<FluxerCommandIngress["questions"]>;
+    let start!: () => void;
+    let finish!: () => void;
+    Object.assign(ctx.channelRuntime.inbound, { ingress: { resolveStable: async () => ({ ingress: { admission: "dispatch" } }) } });
+    ctx.channelRuntime.inbound.dispatch = async ({ replyOptions }: any) => {
+      replyOptions.turnAdoptionLifecycle.onDeferred();
+      start = () => {
+        finish = replyOptions.queuedDeliveryCorrelations[0].begin();
+        replyOptions.onPreparedAgentRunStart({ runId: "next" });
+        pending.add(direct);
+      };
+      if (overlap) start();
+      return { dispatchResult: { deferredToActiveRun: "followup" } } as any;
+    };
+    const enqueue = createInboundQueue(ctx, transport, log, () => false, undefined, undefined, deps);
+    enqueue(direct);
+    await new Promise(resolve => setImmediate(resolve));
+    if (!overlap) start();
+    assert.equal(pending.has(direct), true, "still answering the queued question");
+    finish();
+    assert.equal(pending.has(direct), false, "no pending question after settlement without a finalizer");
+  });
+}
+
 test("queued admission releases the source scope after delivery, including a dropped input", async () => {
   const { ctx, transport, deps } = harness();
   const inputs: any[] = [];

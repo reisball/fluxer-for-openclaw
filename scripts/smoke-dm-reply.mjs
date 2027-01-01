@@ -1135,7 +1135,11 @@ for (const { session, binding, base, expected } of [
           const { questionGatewayRuntime: questions } = await sdk("question-gateway-runtime");
           const { resolveOption } = questions;
           try {
-            for (const mode of ["tap", "text"]) {
+            for (const scenario of ["tap", "text", "tap-reloaded", "text-reloaded"]) {
+              // An unrelated reload before prompt delivery must not leave the
+              // question pinned to the configuration from inbound admission.
+              if (scenario === "tap-reloaded") setRuntimeConfigSnapshot({ ...soloCfg, logging: { level: "warn" } });
+              const tap = scenario.startsWith("tap");
               const answers = [];
               const waiting = Promise.withResolvers();
               questions.resolveOption = async params => {
@@ -1163,21 +1167,22 @@ for (const { session, binding, base, expected } of [
                   await waitFor(() => reactions().length >= 2);
                   assert.deepEqual(reactions().map(row => row[4]), ["1️⃣", "2️⃣"]);
                   const socket = sockets.get("solo");
-                  if (mode === "tap") {
-                    for (const [index, user] of ["41", "40"].entries()) socket.frame({ op: 0, t: "MESSAGE_REACTION_ADD", s: 200 + index,
+                  if (tap) {
+                    const seq = scenario === "tap" ? 200 : 210;
+                    for (const [index, user] of ["41", "40"].entries()) socket.frame({ op: 0, t: "MESSAGE_REACTION_ADD", s: seq + index,
                       d: { message_id: sent.messageId, channel_id: "22", user_id: user, emoji: { name: user === "40" ? "2️⃣" : "1️⃣" } } });
                   } else {
-                    socket.message("801", 1, "40", false, "22", "Something else");
+                    socket.message(scenario === "text" ? "801" : "802", 1, "40", false, "22", "Something else");
                   }
                   await waitFor(() => deletedQuestions.includes(sent.messageId));
                   assert.deepEqual(answers, [[id, { channelId: channel, accountId: "solo", senderId: "40" },
-                    mode === "tap" ? "Second" : "Something else", true]]);
+                    tap ? "Second" : "Something else", true]]);
                   const receipt = { id, status: "answered", answers: { answers: { choice: [answers[0][2]] } } };
                   resolved(receipt);
                   waiting.resolve(receipt);
                 } },
               });
-              await tool.execute("dm-question-" + mode, { questions: [{ id: "choice", header: "Next step",
+              await tool.execute("dm-question-" + scenario, { questions: [{ id: "choice", header: "Next step",
                 question: "Which option?", options: [{ label: "First" }, { label: "Second" }] }] });
             }
           } finally {
@@ -1185,6 +1190,7 @@ for (const { session, binding, base, expected } of [
           }
         } finally {
           for (const settle of finish) settle?.({ completed: true, visibleReplySent: true });
+          setRuntimeConfigSnapshot(soloCfg);
         }
       }
     } else if (finalRouting && session.dmScope === "per-peer") {

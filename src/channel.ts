@@ -1457,15 +1457,15 @@ async function dispatchInboundTurn(
   }
   // Reloads and pairing-store revocation can happen independently while a
   // download runs. Never reuse a pre-download DM admission for handoff.
-  const admissionCurrent = async () => {
+  const admissionCurrent = async (context = ctx, assertCurrent = assertCommandCurrent) => {
     if (abortSignal.aborted) return false;
-    assertCommandCurrent();
+    assertCurrent();
     if (peer.kind !== "direct") return true;
     // The SDK pairing read has no signal parameter. Stop waiting on it,
     // and prevent a late result from triggering any further participant I/O.
     let refreshed: Awaited<ReturnType<typeof prepareDirectIngress>>;
     try {
-      refreshed = await untilAborted(abortSignal, () => prepareDirectIngress(ctx, transport, message, log,
+      refreshed = await untilAborted(abortSignal, () => prepareDirectIngress(context, transport, message, log,
         { issuePairingChallenge: false, abortSignal }));
     } catch (error) {
       if (abortSignal.aborted) return false;
@@ -1473,8 +1473,8 @@ async function dispatchInboundTurn(
     }
     if (!refreshed || abortSignal.aborted || refreshed.route.agentId !== route.agentId ||
         refreshed.route.sessionKey !== route.sessionKey) return false;
-    assertCommandCurrent();
-    channelIngress = refreshed.channelIngress;
+    assertCurrent();
+    if (context === ctx) channelIngress = refreshed.channelIngress;
     return true;
   };
   // The provider accepts one recording per account. Serialize just this stage,
@@ -1711,9 +1711,9 @@ async function dispatchInboundTurn(
     if (nativeStopAtHandoff()) return;
     // The question belongs to this admitted human turn. Recheck the same
     // route and session generation before the Gateway commits an answer.
-    const prepareQuestionTurn = async () => {
+    const prepareQuestionTurn = async (context = ctx, assertCurrent = assertCommandCurrent) => {
       if (!route.sessionKey || (ctxPayload.SessionKey && ctxPayload.SessionKey !== route.sessionKey)) return;
-      const read = () => readFluxerCommandSession(ctx, route, deps?.readSession);
+      const read = () => readFluxerCommandSession(context, route, deps?.readSession);
       const entry = await read().catch(() => {
         log("warn", "question_session_unavailable");
         return undefined;
@@ -1721,18 +1721,18 @@ async function dispatchInboundTurn(
       if (!entry?.sessionId) return;
       const { sessionId, lifecycleRevision } = entry;
       return {
-        cfg: sender.cfg, accountId, senderId: sender.id, sessionKey: route.sessionKey, message, signal: abortSignal,
+        cfg: context.cfg, accountId, senderId: sender.id, sessionKey: route.sessionKey, message, signal: abortSignal,
         resolveParticipant: peer.kind === "channel" && !message.publicThread && !message.thread && !live
           ? questionParticipants(sender.cfg, account, transport, message.channelId, message.guildId) : undefined,
         async authorize() {
-          if (!await admissionCurrent()) return false;
-          if (resolveChannelAccount(sender.cfg, accountId).token !== account.token) return false;
+          if (!await admissionCurrent(context, assertCurrent)) return false;
+          if (resolveChannelAccount(context.cfg, accountId).token !== account.token) return false;
           if (peer.kind === "channel") {
             const live = await resolveInboundRoute(ctx, peer, message, log);
             if (live?.sessionKey !== route.sessionKey || live.agentId !== route.agentId) return false;
           }
           const latest = await read();
-          assertCommandCurrent();
+          assertCurrent();
           return latest?.sessionId === sessionId && latest.lifecycleRevision === lifecycleRevision;
         },
       };
@@ -1852,6 +1852,7 @@ async function dispatchInboundTurn(
     if (lifecycle) lifecycle.stopTarget = undefined;
     let phase: "dispatch" | "queued" | "draining" | "closed" = "dispatch";
     const endScope = () => {
+      deps?.questions?.close(message);
       target?.release();
       endDispatch?.();
       endDispatch = undefined;
@@ -1871,7 +1872,16 @@ async function dispatchInboundTurn(
       const admitted: AdmittedFluxerTurn = {
         target: message.channelId, anchor: message.id, senderId: message.senderId, senderIsBot: message.senderIsBot,
         requesterId: sender.id, agentId: route.agentId, sessionKey: route.sessionKey,
-        prepareQuestion: peer.kind === "direct" && !expected && !message.senderIsBot ? prepareQuestionTurn : undefined,
+        prepareQuestion: peer.kind === "direct" && !expected && !message.senderIsBot ? async () => {
+          // A routed follow-up can start after a reload. Pin its question to
+          // the delivery snapshot, without changing the original requester.
+          const current = inboundSnapshotContext(ctx, deps?.readConfig?.() ?? ctx.cfg);
+          if (!current || abortSignal.aborted) return;
+          if (current === ctx) return prepareQuestionTurn();
+          const author = await prepareInboundSender(current, message.senderId, deps, false, current.cfg);
+          if (author?.id !== sender.id) return;
+          return prepareQuestionTurn(current, author.assertCurrent);
+        } : undefined,
       };
       const admit = lifecycle && (peer.kind === "direct" ? deps?.onAdmittedDmDispatch : deps?.onAdmittedCommunityDispatch);
       const beginDispatch = () => {
@@ -2319,7 +2329,6 @@ async function dispatchInboundTurn(
     } finally {
       // Idle queue entries hold neither an abort target nor tool authority.
       finishDispatch();
-      deps?.questions?.close(message);
       reactions?.finish(abortSignal.aborted ? "aborted" : reactionResult);
       unwatch?.();
       abortSignal.removeEventListener("abort", stopTyping);
