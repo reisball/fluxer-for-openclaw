@@ -385,3 +385,36 @@ test("category lookup pins the current connection and cannot subscribe after rev
     } finally { ctrl.abort(); }
   }
 });
+
+test("the call invitation travels only on consented microphone clips, not the next call", async () => {
+  const account = liveAccount();
+  const ctrl = new AbortController();
+  const inputs: FluxerMessage[] = [];
+  const linked = { channelId: "23", sessionKey: "text", check() {}, async verify() {} };
+  let sink: (c: Clip) => void = assert.fail;
+  const call = { signal: ctrl.signal, listen: (_id: string, _: AbortSignal, emit: typeof sink) => { sink = emit; } };
+  let current = { ...call, linked } as typeof call & { linked?: typeof linked };
+  const notices: string[] = [];
+  const bot = { signal: ctrl.signal, botId: "44", send: async (_room: string, text: string) => {
+    notices.push(text);
+    return "500";
+  } } as any;
+  const receive = liveIngress(bot, account, () => account, () => current, m => inputs.push(m), assert.fail)!;
+  const request = (id: string, cmd: string) => receive({ id, guildId: "11", channelId: "22", senderId: "33",
+    senderIsBot: false, text: "<@44> /" + cmd, mentionedIds: ["44"] });
+  try {
+    assert.equal(sink, assert.fail);
+    for (const id of ["1", "3"]) {
+      request(id, "listen");
+      await tick();
+      sink({ bytes: Buffer.from("audio"), startedAt: 1, durationMs: 200 });
+      const clip = inputs.at(-1)!;
+      assert.equal(clip.channelId, "22");
+      assert.equal(clip.voiceMessage?.live?.linked, id === "1" ? linked : undefined);
+      assert.equal(notices.at(-1)?.includes("<#23>"), id === "1");
+      request(String(Number(id) + 1), "unlisten");
+      assert.ok(clip.voiceMessage?.live?.signal.aborted);
+      current = call;
+    }
+  } finally { ctrl.abort(); }
+});

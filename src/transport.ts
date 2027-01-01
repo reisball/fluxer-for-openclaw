@@ -87,6 +87,7 @@ export interface Transport {
   greetingRead?(guildId: string, resource: "guild" | "member" | "channels", signal: AbortSignal): Promise<unknown>;
   voiceHuman?(guildId: string, userId: string, signal: AbortSignal, display?: (name: string) => void): Promise<boolean | undefined>;
   setPresence(value: FluxerPresence | undefined): void;
+  voiceSessionSource?(policy: import("./share-call.ts").ShareConfig, source: string): Promise<string>;
   voiceGateway?(): WebSocketManager;
   readonly signal: AbortSignal;
   botId: string;
@@ -682,9 +683,9 @@ export async function createTransport({
         throw new TransportError("fluxer_message_text_invalid");
       }
     }
-    // Retry a transient thread GET once inside the original deadline. Never
+    // Retry a transient community GET once inside the original deadline. Never
     // replay a provider write or rely on stale permissions after a failure.
-    function threadReader() {
+    function communityReader() {
       const active = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]);
       return async (path: string) => {
         let response = await request(api + path, active, token);
@@ -831,17 +832,22 @@ export async function createTransport({
           return { kind: "community", guildId: channel.guild_id };
         }
       },
+      async voiceSessionSource(policy, source) {
+        requireActive();
+        const { inspectVoiceSession } = await import("./voice-session.ts");
+        return inspectVoiceSession(policy, source, id, communityReader());
+      },
       async inspectOutboundThread(target) {
         const { inspectPublicThread } = await import("./threads.ts");
-        return inspectPublicThread(target, id, threadReader()).catch(() => undefined);
+        return inspectPublicThread(target, id, communityReader()).catch(() => undefined);
       },
       async inspectThread(message) {
         const { inspectThread } = await import("./threads.ts");
-        return inspectThread(message, id, threadReader()).catch(() => undefined);
+        return inspectThread(message, id, communityReader()).catch(() => undefined);
       },
       async threadStarter(message, account) {
         const { readThreadStarter } = await import("./threads.ts");
-        return readThreadStarter(message, account, id, threadReader()).catch(() => undefined);
+        return readThreadStarter(message, account, id, communityReader()).catch(() => undefined);
       },
       async resolveCommunityChannelMetadata(channelId, guildId, classifyText) {
         if (lifetime.signal.aborted || !snowflake(channelId) || !snowflake(guildId)) return;

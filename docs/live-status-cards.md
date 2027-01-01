@@ -67,6 +67,8 @@ Use `streaming.preview.chunk` to tune block updates. The default targets for `mi
 
 ## Progress cards
 
+For [agent questions](reactions.md#agent-questions), an existing progress card can show **Waiting for an answer** and then **Answer received**. The second label confirms an answer, not the end of the task. A new tool start on that run can restore the activity heading. A question does not create another card or replace a partial answer.
+
 If you ask your agent to work through several steps, the bot can show your agent’s plan, tool activity and notes in one temporary message. The plugin updates this card as OpenClaw reports progress. The answer arrives separately.
 
 To enable these cards, set `behavior.streaming.mode` to `progress` on your Fluxer bot:

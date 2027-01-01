@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import nodeTest, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import semver from "semver";
 import type { FluxerStreaming } from "../src/behavior.ts";
 import { createStatusCard } from "../src/status-card.ts";
 import { prepareMessageReactions } from "../src/message-reactions.ts";
@@ -123,13 +125,37 @@ test("failure edits serialize with progress, keep only confirmed edits and rejec
   }
 });
 
+test("hiding the last tool retracts its details and the card retires at completion", async t => {
+  const sdkEntry = import.meta.resolve("openclaw/plugin-sdk/channel-outbound");
+  const { version } = JSON.parse(await readFile(new URL("../../package.json", sdkEntry), "utf8"));
+  const tick = mockClock(t);
+  const card = fixture();
+  card.start();
+  card.tool("read", "running");
+  await setImmediate();
+  assert.match(card.operations[0].text!, /Read: running/);
+  card.tool("read", "running", { hideFromChannelProgress: true });
+  await setImmediate();
+  tick(1500);
+  await setImmediate();
+
+  // openclaw/openclaw#236303 keeps the work status through a silent handoff.
+  const keepWorking = semver.gte(version, "2027.1.1-beta.1");
+  assert.deepEqual(card.operations.map(o => o.method), ["POST", keepWorking ? "PATCH" : "DELETE"]);
+  if (keepWorking) assert.equal(card.operations[1].text, "Working");
+  await card.close();
+  assert.deepEqual(card.operations.filter(o => o.method === "DELETE").map(o => o.id), ["99"]);
+  assert.deepEqual(card.errors, []);
+});
+
 test("a confirmed failure notice retries a stale card deletion without deleting the notice", async () => {
   const opts: Parameters<typeof fixture>[0] = { fail: "delete" };
   const card = fixture(opts);
   card.start();
-  card.tool("read", "running");
+  // Resolving the only approval requests deletion even on SDKs that keep hidden tool cards.
+  card.options.onApprovalEvent({ phase: "requested", approvalId: "pending" });
   await setImmediate();
-  card.tool("read", "running", { hideFromChannelProgress: true });
+  card.options.onApprovalEvent({ phase: "resolved", approvalId: "pending" });
   await setImmediate();
   assert.deepEqual(card.errors, ["status_card_delete_failed"]);
 
@@ -2362,4 +2388,62 @@ test("a source observation cannot clear a queued, adopted or answer preview draf
     }
     assert.deepEqual(card.operations.map(o => o.method), ["POST", "DELETE"], scope);
   }
+});
+
+test("question feedback stays on its own working card until new work starts", async t => {
+  const tick = mockClock(t);
+  const card = fixture();
+  const flush = async () => { await setImmediate(); tick(2000); await setImmediate(); };
+  card.start();
+  card.tool("read", "running");
+  await flush();
+  const finish = card.waitForAnswer()!;
+  await flush();
+  const last = () => card.operations.at(-1)?.text ?? "";
+  assert.match(last(), /Waiting for an answer/);
+  assert.doesNotMatch(last(), /Working/);
+  card.tool("read", "completed");
+  await flush();
+  assert.match(last(), /Waiting for an answer/);
+  assert.equal(await finish("✅ Answer received"), true);
+  await flush();
+  assert.match(last(), /Answer received/);
+  assert.doesNotMatch(last(), /Working/);
+  card.tool("edit", "running");
+  await flush();
+  assert.match(last(), /Working/);
+  assert.doesNotMatch(last(), /Waiting for an answer|Answer received/);
+  const old = card.waitForAnswer()!;
+  const next = card.waitForAnswer()!;
+  assert.equal(old("Question closed"), false);
+  await flush();
+  assert.match(last(), /Waiting for an answer/);
+  assert.equal(card.operations.filter(o => o.method === "POST").length, 1);
+  await card.close();
+  assert.equal(next("Question closed"), false);
+  assert.equal(card.operations.at(-1)?.method, "DELETE");
+});
+
+test("questions never create an extra card or edit a queued replacement", async t => {
+  const tick = mockClock(t);
+  const card = fixture();
+  card.start();
+  const finish = card.waitForAnswer()!;
+  tick(2000);
+  await setImmediate();
+  assert.deepEqual(card.operations, []);
+  await card.options.onQueuedFollowupAdmitted();
+  assert.equal(finish("Question expired"), false);
+  await card.close();
+});
+
+test("an unconfirmed edit cannot stand in for the answer receipt", async t => {
+  mockClock(t);
+  const card = fixture({ fail: "edit" });
+  card.start();
+  card.tool("read", "running");
+  await setImmediate();
+  const finish = card.waitForAnswer()!;
+  assert.equal(await finish("✅ Answer received"), false);
+  await card.close();
 });

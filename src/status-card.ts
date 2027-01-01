@@ -274,6 +274,9 @@ export function createStatusCard(params: SummaryOptions & {
       if (item.suppressChannelProgress || (itemId && hidden.has(itemId))) return false;
       if (eligible && current.list && item.kind === "preamble") return current.list.preamble(item);
       if (item.kind === "tool" && id) {
+        // An answer receipt is not a resume event. Only new work on this
+        // run can restore the activity title, not a late tool completion.
+        if (item.phase === "start") current.resumeWork();
         const name = queued ? item.name : summary.observe(id, item);
         if (!showDetails) return false;
         const prepared = { ...item, itemId, name: name ?? item.name };
@@ -319,6 +322,12 @@ export function createStatusCard(params: SummaryOptions & {
 
   return {
     options, approval,
+    waitForAnswer() {
+      if (mode !== "progress" || !active() || queued) return;
+      const owner = current;
+      const finish = owner.waitForAnswer();
+      return finish && ((label: string) => active() && current === owner && finish(label));
+    },
     get terminalOutcome() { return terminalOutcome; },
     get visible() { return current.visible; },
     retireProgress() {

@@ -46,7 +46,8 @@ test("realtime: only an admitted speaker may opt in; revoke while connecting pre
   ctrl.abort();
 });
 
-for (const mode of ["agent-proxy", "bidi"] as const) test("native SDK media and routing: " + mode, async t => {
+for (const invited of [false, true])
+for (const mode of ["agent-proxy", "bidi"] as const) test("native SDK media and routing: " + mode + (invited ? " invited" : ""), async t => {
   try { import.meta.resolve("openclaw/plugin-sdk/routing"); }
   catch { return t.skip("Requires the OpenClaw peer SDK"); }
   const cfg: any = { agents: { list: [{ id: "demo" }] }, bindings: [{ agentId: "demo", match: {
@@ -59,7 +60,8 @@ for (const mode of ["agent-proxy", "bidi"] as const) test("native SDK media and 
     events.push(input.message);
     assert.equal(input.runContext.senderId, "33");
     assert.equal(input.messageChannel, channel);
-    assert.match(input.sessionKey, /demo-22$/);
+    assert.match(input.sessionKey, invited ? /demo-23$/ : /demo-22$/);
+    assert.equal(input.runContext.groupId, "22");
     assert.equal(input.deliver, false);
     return { payloads: [{ text: "answer" }] };
   } }, [{ id: "fixture", isConfiguredAsync: async () => true, createBridge(opts: any) {
@@ -77,6 +79,7 @@ for (const mode of ["agent-proxy", "bidi"] as const) test("native SDK media and 
   const ctrl = new AbortController();
   t.after(() => ctrl.abort());
   const input = { account, channelId: "22", guildId: "11", userId: "33", agentId: "demo",
+    linked: invited ? { channelId: "23", sessionKey: "agent:demo:fluxer-for-openclaw:channel:demo-23", check() {}, async verify() {} } : undefined,
     behavior: { liveVoiceMode: mode, showLiveTranscript: true, liveSpeakerVoice: "local", liveVoiceOutput: "both" as const },
     signal: ctrl.signal, failed() { events.push("failed"); ctrl.abort(); },
     post(text: string) { events.push(text); },

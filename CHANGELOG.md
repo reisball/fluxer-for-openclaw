@@ -5,12 +5,18 @@
 ### Added
 
 - You can now [answer an agent’s question](docs/reactions.md#agent-questions) by typing a message in the same DM or community channel, without using **Reply**. This works when you made the request and exactly one matching question accepts free text. Mention the bot if the channel requires it. To select an option by number, use a numbered reaction or **Reply** ([#379](https://github.com/reisball/fluxer-for-openclaw/issues/379)).
+- For interactive [agent questions](docs/reactions.md#agent-questions), you can see when the bot is waiting for you and when OpenClaw accepts your answer. If there is no matching progress card, the confirmation appears briefly on the question itself. A cancelled or expired question does not mean the whole task stopped ([#470](https://github.com/reisball/fluxer-for-openclaw/issues/470)).
+- Owners can [continue a text conversation in voice](docs/media.md#continue-a-text-session-in-voice) with `@Bot /join here` in the text channel or `@Bot /join from #development` in the configured voice room’s chat. You can also ask in plain language. To opt in, set `voiceCall.textSessionChannels` to the trusted text channel IDs for that bot. Ordinary joins still use a separate session. The invitation does not grant microphone access ([#466](https://github.com/reisball/fluxer-for-openclaw/issues/466)).
+
+### Compatibility
+
+- The package now accepts OpenClaw 2027.1.1 prereleases starting with `2027.1.1-beta.1`, including later betas and release candidates of that version ([#468](https://github.com/reisball/fluxer-for-openclaw/issues/468)).
 
 ### Fixed
 
 - You can now [send a correction or ask a side question](docs/messaging.md#incoming-message-order) without waiting for the bot to finish its reply. OpenClaw decides whether a new message joins the current task or waits for another turn. With text commands, use `/steer` to guide the current task, `/btw` to ask a separate question, or `/followup` to request a later turn ([#456](https://github.com/reisball/fluxer-for-openclaw/issues/456)).
 - In community chats with [progress cards](docs/live-status-cards.md#progress-cards) enabled, the bot now tells you whether your message joined the current task or was queued for later. It skips this confirmation if a card or another reply already provides feedback ([#431](https://github.com/reisball/fluxer-for-openclaw/issues/431)).
-- When a queued follow-up asks a single-choice question in a DM, you can now answer with a numbered reaction. The bot removes the question after you answer, including when you use an allowed free-text response ([#464](https://github.com/reisball/fluxer-for-openclaw/issues/464)).
+- When a queued follow-up asks a single-choice question in a DM, you can now answer with a numbered reaction. The bot tries to remove the question after you answer, including when you use an allowed free-text response ([#464](https://github.com/reisball/fluxer-for-openclaw/issues/464)).
 
 ### Known Issues
 
