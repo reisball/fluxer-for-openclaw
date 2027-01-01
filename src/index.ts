@@ -804,12 +804,14 @@ export const plugin = {
         const outbound = await resolveOutboundTarget(ctx);
         if (!voice && !sources.length) {
           const live = accountRuns.get(ctx.accountId ?? defaultAccountId(ctx.cfg));
-          if (live?.questions && live.transport === outbound.transport && outbound.verifiedGuildId && !outbound.parentId &&
+          const { verifiedGuildId, dm } = outbound;
+          if (live?.questions && live.transport === outbound.transport && (dm?.prepareQuestion || verifiedGuildId) && !outbound.parentId &&
               ctx.accountId && ctx.sessionKey && ctx.assertDirectAdapterHandoff && payload.channelData?.fluxerQuestionRoute) {
             const source = await live.questions.claimRoute(payload, outbound.target, ctx.sessionKey);
             const signal = ctx.signal ? AbortSignal.any([ctx.signal, outbound.transport.signal]) : outbound.transport.signal;
-            const turn = source && await live.questionTurn?.(outbound.target, outbound.verifiedGuildId,
-              source.senderId, source.sessionKey, signal).catch(() => { live.log("warn", "question_session_unavailable"); });
+            const turn = source && await (verifiedGuildId
+              ? live.questionTurn?.(outbound.target, verifiedGuildId, source.senderId, source.sessionKey, signal)
+              : dm?.prepareQuestion?.())?.catch(() => { live.log("warn", "question_session_unavailable"); });
             if (source && turn) {
               const ids: string[] = [];
               let result: Awaited<ReturnType<typeof sendOutboundText>> | undefined;
@@ -1159,9 +1161,10 @@ export default defineChannelPluginEntry({
         if ("messageId" in ctx && ctx.messageId) return; // Local dispatcher owns delivery.
         const senderId = "senderId" in ctx ? ctx.senderId : undefined;
         if (senderId !== undefined && typeof senderId !== "string") return;
-        const payload = run?.dmReplies?.prepareRunReply(target, event.sessionKey, event.runId, senderId, event.payload)
-          ?? (event.kind === "tool" && event.payload.channelData?.askUser && isId(target)
-            ? await run?.questions?.prepareRoute(event.payload, target, event.sessionKey, senderId) : undefined);
+        // A routed question needs both the DM send proof and its original controls.
+        const dm = run?.dmReplies?.prepareRunReply(target, event.sessionKey, event.runId, senderId, event.payload);
+        const payload = (event.kind === "tool" && event.payload.channelData?.askUser && isId(target)
+          ? await run?.questions?.prepareRoute(dm ?? event.payload, target, event.sessionKey, senderId) : undefined) ?? dm;
         return payload ? { payload } : undefined;
       }
       const payload = await run?.dmReplies?.prepareFinal(

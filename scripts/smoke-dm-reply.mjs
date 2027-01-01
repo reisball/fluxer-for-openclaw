@@ -84,6 +84,7 @@ function initiatedChannel(accountId, target) {
 }
 const unexpected = [];
 const acknowledgements = [];
+const deletedQuestions = [];
 let alphaBotId = "90";
 let dmLookupFailure;
 let dmChannel = { id: "22", type: 1, recipients: [{ id: "40" }] };
@@ -255,6 +256,11 @@ globalThis.fetch = async (url, init) => {
     assert.equal(accountId, "alpha");
     assert.ok(Object.hasOwn(channelsByPeer, recipient_id));
     return Response.json(initiatedChannel(accountId, channelsByPeer[recipient_id]));
+  }
+  const deleted = /^\/api\/v1\/channels\/22\/messages\/(\d+)$/.exec(pathname);
+  if (accountId === "solo" && deleted && init.method === "DELETE") {
+    deletedQuestions.push(deleted[1]);
+    return new Response(null, { status: 204 });
   }
   const ack = /^\/api\/v1\/channels\/(\d+)\/messages\/(\d+)\/reactions\/([^/]+)\/@me$/.exec(pathname);
   if (ack) {
@@ -1120,6 +1126,63 @@ for (const { session, binding, base, expected } of [
           const sent = await send({});
           assert.ok(sent.delivered, sent.error);
           assert.deepEqual(postsSince(before), [["solo", "22", prompt.text, undefined]]);
+
+          // Exercise the real prompt, route renderer and adapter. The Gateway
+          // and Fluxer are local fixtures, including the accepted-answer receipt.
+          const createAskUserTool = await bind("ask-user-tool", "createAskUserTool");
+          const requested = await bind("question-channel-runtime", "handleQuestionChannelRequested");
+          const resolved = await bind("question-channel-runtime", "handleQuestionChannelResolved");
+          const { questionGatewayRuntime: questions } = await sdk("question-gateway-runtime");
+          const { resolveOption } = questions;
+          try {
+            for (const mode of ["tap", "text"]) {
+              const answers = [];
+              const waiting = Promise.withResolvers();
+              questions.resolveOption = async params => {
+                answers.push([params.questionId, params.caller, params.optionValue, await params.authorize()]);
+                return { status: "answered" };
+              };
+              const tool = createAskUserTool({ sessionKey: inboundKey, agentId: "fixture", runId,
+                async gatewayCall(method, _options, p) {
+                  if (method === "question.request") {
+                    requested(p, { schedule() { return { cancel() {} }; } });
+                    return p;
+                  }
+                  if (method === "question.waitAnswer") return waiting.promise;
+                  if (method === "question.resolve") return {};
+                  assert.fail(method);
+                },
+                questionPrompt: { messageChannel: channel, async send(payload) {
+                  const start = posts.length;
+                  const sent = await send({ payload });
+                  assert.ok(sent.delivered, sent.error);
+                  assert.equal(posts.length, start + 1);
+                  assert.match(posts.at(-1).fields.content, /Tap 1️⃣ 2️⃣ below or type your answer here/);
+                  const id = payload.channelData.askUser.questionId;
+                  const reactions = () => acknowledgements.filter(row => row[2] === sent.messageId && row[3] === "PUT");
+                  await waitFor(() => reactions().length >= 2);
+                  assert.deepEqual(reactions().map(row => row[4]), ["1️⃣", "2️⃣"]);
+                  const socket = sockets.get("solo");
+                  if (mode === "tap") {
+                    for (const [index, user] of ["41", "40"].entries()) socket.frame({ op: 0, t: "MESSAGE_REACTION_ADD", s: 200 + index,
+                      d: { message_id: sent.messageId, channel_id: "22", user_id: user, emoji: { name: user === "40" ? "2️⃣" : "1️⃣" } } });
+                  } else {
+                    socket.message("801", 1, "40", false, "22", "Something else");
+                  }
+                  await waitFor(() => deletedQuestions.includes(sent.messageId));
+                  assert.deepEqual(answers, [[id, { channelId: channel, accountId: "solo", senderId: "40" },
+                    mode === "tap" ? "Second" : "Something else", true]]);
+                  const receipt = { id, status: "answered", answers: { answers: { choice: [answers[0][2]] } } };
+                  resolved(receipt);
+                  waiting.resolve(receipt);
+                } },
+              });
+              await tool.execute("dm-question-" + mode, { questions: [{ id: "choice", header: "Next step",
+                question: "Which option?", options: [{ label: "First" }, { label: "Second" }] }] });
+            }
+          } finally {
+            questions.resolveOption = resolveOption;
+          }
         } finally {
           for (const settle of finish) settle?.({ completed: true, visibleReplySent: true });
         }

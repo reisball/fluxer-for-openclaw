@@ -9,7 +9,7 @@ import { leaveNotice } from "./leave-notice.ts";
 import { InboundDiagnostic, type FailureFields } from "./inbound-diagnostics.ts";
 import { createDeliveryObservations } from "./delivery-observations.ts";
 import { prepareMessageReactions } from "./message-reactions.ts";
-import type { createQuestionReactions } from "./question-reactions.ts";
+import type { createQuestionReactions, QuestionTurn } from "./question-reactions.ts";
 import { behaviorCommunity, behaviorOverrides, mergeBehavior, type BehaviorConfig, type ChannelMetadata, type TranscriptStyle } from "./behavior.ts";
 import { untilAborted } from "./abortable-wait.ts";
 import { randomUUID } from "node:crypto";
@@ -72,6 +72,7 @@ export type FluxerMenuRequest = {
 };
 export type AdmittedFluxerTurn = {
   runId?: string;
+  prepareQuestion?: () => Promise<QuestionTurn | undefined>;
   target: string; anchor: string; senderId: string; senderIsBot: boolean; requesterId: string;
   agentId: string; sessionKey: string;
 };
@@ -1870,6 +1871,7 @@ async function dispatchInboundTurn(
       const admitted: AdmittedFluxerTurn = {
         target: message.channelId, anchor: message.id, senderId: message.senderId, senderIsBot: message.senderIsBot,
         requesterId: sender.id, agentId: route.agentId, sessionKey: route.sessionKey,
+        prepareQuestion: peer.kind === "direct" && !expected && !message.senderIsBot ? prepareQuestionTurn : undefined,
       };
       const admit = lifecycle && (peer.kind === "direct" ? deps?.onAdmittedDmDispatch : deps?.onAdmittedCommunityDispatch);
       const beginDispatch = () => {
