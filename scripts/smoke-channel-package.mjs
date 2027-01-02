@@ -73,6 +73,9 @@ const dmChannelId = "120";
 const dmRequests = [];
 const posts = [];
 const namedPosts = [];
+const otherPosts = [];
+const otherRoom = { id: "22", guild_id: "32", type: 0, name: "project", permission_overwrites: [] };
+const otherMember = { user: { id: "72", username: "otherprint" }, roles: [], nick: "Herbert" };
 const namedStreams = [];
 let namedMember = { user: { id: "71", username: "hprint", global_name: "Herbert" }, roles: [] };
 let rejectNamed = false;
@@ -274,6 +277,30 @@ globalThis.fetch = async (url, init) => {
       return Response.json({ url: gateway, shards: 1 });
     case origin + "/api/v1/users/@me":
       return Response.json({ id: "99", bot: true, username: "bot" });
+    case origin + "/api/v1/users/@me/guilds?limit=200":
+      return Response.json([{ id: "30", name: "Lab", permissions: "3072" }, { id: "32", name: "Workshop", permissions: "3072" }]);
+    case origin + "/api/v1/users/@me/guilds?limit=200&after=32":
+      return Response.json([]);
+    case origin + "/api/v1/guilds/32":
+      return Response.json({ id: "32", owner_id: "80", roles: [{ id: "32", name: "@everyone", permissions: "3072" }] });
+    case origin + "/api/v1/guilds/32/channels":
+      return Response.json([otherRoom]);
+    case origin + "/api/v1/channels/22":
+      return Response.json(otherRoom);
+    case origin + "/api/v1/guilds/32/members/@me":
+    case origin + "/api/v1/guilds/32/members/99":
+    case origin + "/api/v1/guilds/32/members/40":
+      return Response.json({ user: { id: url.endsWith("/40") ? "40" : "99" }, roles: [] });
+    case origin + "/api/v1/guilds/32/members?limit=1000":
+      return Response.json([otherMember]);
+    case origin + "/api/v1/guilds/32/members?limit=1000&after=72":
+      return Response.json([]);
+    case origin + "/api/v1/guilds/32/members/72":
+      return Response.json(otherMember);
+    case origin + "/api/v1/channels/22/messages":
+      assert.equal(init.method, "POST");
+      otherPosts.push(await new Request(url, { ...init, signal: undefined }).json());
+      return Response.json({ id: "8102", channel_id: "22", mentions: [{ id: "72" }] });
     case origin + "/api/v1/guilds/30":
       return Response.json({ id: "30", owner_id: "80", roles: [
         { id: "30", name: "@everyone", permissions: "3072" }, { id: "31", name: "Editors", permissions: "64" },
@@ -715,6 +742,39 @@ async function checkNativePins(ctxPayload, toolContext) {
       assert.equal(namedPosts.length, before + 2);
     } finally { clearRuntimeConfigSnapshot(); }
     assert.deepEqual(namedStreams.slice(before), [true, true], "no replayable JSON body for named sends");
+    // Two communities with the same channel and member names. Keep the
+    // source turn in Lab; the local Herbert (71) must never be selected.
+    const cross = structuredClone(cfg);
+    cross.channels[channel].accounts.primary.access.communityIds.push("32");
+    cross.channels[channel].accounts.primary.access.channelIds.push("22");
+    const destination = "Workshop/#project";
+    const notify = (target, params = {}, cfg = cross) => run({ cfg, ...source, actionOrigin: "message-tool",
+      messageActionTurnCapability: token, action: "send", defaultAccountId: "primary",
+      params: { channel, target, message: "Print ready", fluxerMemberName: "Herbert", ...params } });
+    const start = otherPosts.length;
+    await notify(destination);
+    assert.equal(otherPosts.length, start + 1);
+    assert.equal(otherPosts.at(-1).content, "<@72> [from 20] Print ready");
+    assert.deepEqual(otherPosts.at(-1).allowed_mentions, { parse: [], users: ["72"], replied_user: false });
+    const remote = await invoke("member-info", { fluxerMemberName: "Herbert", fluxerMemberChannelId: destination }, false, cross);
+    assert.deepEqual(remote, { guildId: "32", channelId: "22", status: "matched", member: { id: "72" } });
+    await assert.rejects(notify("#project"), /ambiguous/i);
+    await assert.rejects(notify(destination, { fluxerMemberName: "hprint" }), /visible match/);
+    const policy = crossContext => ({ ...cross, tools: { message: { crossContext } } });
+    await assert.rejects(notify(destination, {}, policy({ allowWithinProvider: false })), /context/i);
+    // Without a host prefix, the legacy leading tag reaches ID revalidation.
+    await assert.rejects(notify(destination, { message: "<@71> Print ready", fluxerMentionUserIds: ["71"] },
+      policy({ marker: { enabled: false } })), /match changed/);
+    for (const change of [{ toolContext: { ...toolContext, currentThreadTs: "900" } },
+      { requesterAccountId: "another" }]) {
+      const prepared = await plugin.actions.prepareSendPayload({ to: "22", payload: { text: "Ready" },
+        ctx: { cfg: cross, ...source, ...change, accountId: "primary", action: "send", params: { fluxerMemberName: "Herbert" } } });
+      await assert.rejects(plugin.outbound.sendPayload({ cfg: cross, accountId: "primary", to: "22", payload: prepared }),
+        /requires an authorized community text channel/);
+    }
+    await assert.rejects(notify("22", {}, cfg), /outside configured channel scope/);
+    assert.equal(otherPosts.length, start + 1);
+    assert.equal(namedPosts.length, before + 2);
     await assert.rejects(invoke("set-presence", { status: "idle" }), /requires an owner/);
     const ownerConfig = { ...cfg, commands: { ...cfg.commands, ownerAllowFrom: [source.requesterSenderId] } };
     onChannelLookup = () => setRuntimeConfigSnapshot({

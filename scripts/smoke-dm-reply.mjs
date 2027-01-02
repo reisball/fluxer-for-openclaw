@@ -447,6 +447,38 @@ function postsSince(count) {
   return posts.slice(count).map(p => [p.accountId, p.target, p.fields.content, p.fields.message_reference?.message_id]);
 }
 let dmContext;
+async function checkNamedSendFromDm(tool) {
+  const prior = globalThis.fetch;
+  const notifications = [];
+  globalThis.fetch = async (url, init) => {
+    const { pathname, searchParams, origin: host } = new URL(url);
+    assert.equal(host, origin);
+    const recipient = { user: { id: "72", username: "herbert" }, roles: [] };
+    switch (pathname) {
+      case "/api/v1/users/@me": return Response.json({ id: "90", bot: true });
+      case "/api/v1/channels/20": return Response.json({ id: "20", type: 0, guild_id: "30", permission_overwrites: [] });
+      case "/api/v1/guilds/30": return Response.json({ id: "30", owner_id: "88", roles: [{ id: "30", permissions: "3072" }] });
+      case "/api/v1/guilds/30/members/@me": return Response.json({ user: { id: "90" }, roles: [] });
+      case "/api/v1/guilds/30/members/40": return Response.json({ user: { id: "40" }, roles: [] });
+      case "/api/v1/guilds/30/members": return Response.json(searchParams.has("after") ? [] : [recipient]);
+      case "/api/v1/guilds/30/members/72": return Response.json(recipient);
+      case "/api/v1/channels/20/messages":
+        assert.equal(init.method, "POST");
+        notifications.push(await new Request(url, { ...init, signal: undefined }).json());
+        return Response.json({ id: "8103", channel_id: "20" });
+      default: return prior(url, init);
+    }
+  };
+  try {
+    assert.ok(tool.parameters.properties.fluxerMemberName);
+    await tool.execute("named-from-dm", { action: "send", channel, target: "20",
+      message: "Ready", fluxerMemberName: "Herbert" });
+    assert.equal(notifications.length, 1);
+    assert.match(notifications[0].content, /^<@72> .*Ready$/);
+    assert.deepEqual(notifications[0].allowed_mentions, { parse: [], users: ["72"], replied_user: false });
+  } finally { globalThis.fetch = prior; }
+}
+
 async function checkDm(input, options) {
   dmContext = input.ctxPayload;
   assert.equal(options?.queuedOriginReply, undefined, "DM off has no queued target");
@@ -493,6 +525,7 @@ async function checkDm(input, options) {
     assert.ok(!JSON.stringify(nativeText).includes("fluxerCurrentDmReply"), "never expose the capability key to the model");
     assert.ok(!JSON.stringify(nativeText).includes(replay.payload.channelData.fluxerCurrentDmReply),
       "never expose the capability value to the model");
+    await checkNamedSendFromDm(message);
     const routeInput = {
       cfg, channel, plugin: nativePlugin, accountId: "alpha", agentId: "fixture",
       target: send.target, currentSessionKey: p.SessionKey,
