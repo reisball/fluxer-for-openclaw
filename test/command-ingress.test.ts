@@ -11,7 +11,7 @@ import {
 } from "../src/channel.ts";
 import type { FluxerCommandIngress } from "../src/channel.ts";
 import type { FluxerMessage, FluxerReaction, Transport } from "../src/transport.ts";
-import { channel, requestedRoom } from "../src/identity.ts";
+import { channel } from "../src/identity.ts";
 
 const lab = {
   enabled: true, origin: "https://first.invalid", token: "synthetic-fluxer-token", agentId: "example",
@@ -1936,34 +1936,3 @@ test("a retained waiting card and its independent continuation are not local /st
   assert.equal(inputs[1].replyOptions.abortSignal.aborted, true);
   assert.deepEqual(replies.at(-1), ["105", "Stop requested."]);
 });
-
-for (const [first, next, disposition, sender, expected] of [
-  ["Lab/#project", "Workshop/#project", "steer", "33", "Workshop/#project"],
-  ["here", "Workshop/#project", "steer", "33", "Workshop/#project"],
-  ["Lab/#project", "Workshop/#project", "followup", "33", "Lab/#project"],
-  ["Lab/#project", "Workshop/#project", "steer", "34", false],
-  ["Lab/#project", "One/#project or Two/#project", "steer", "33", false],
-  ["Lab/#project", "at noon", "steer", "33", "Lab/#project"],
-] as const) {
-  test(`room correction: ${first} → ${next} via ${disposition} from ${sender}`, async t => {
-    const { ctx, transport, deps } = harness();
-    const hold = Promise.withResolvers<void>();
-    t.after(() => hold.resolve());
-    const turns: Parameters<NonNullable<FluxerCommandIngress["onAdmittedCommunityDispatch"]>>[0][] = [];
-    deps.onAdmittedCommunityDispatch = turn => { turns.push(turn); return () => {}; };
-    let calls = 0;
-    ctx.channelRuntime.inbound.dispatch = async (input: any) => {
-      await input.replyOptions.turnAdoptionLifecycle.onAdopted();
-      if (++calls === 1) await hold.promise;
-      else return { dispatchResult: { deferredToActiveRun: disposition } } as any;
-    };
-    const enqueue = createInboundQueue(ctx, transport, log, () => false, undefined, undefined, deps);
-    enqueue({ ...message, text: "<@44> Tell Herbert " + first });
-    enqueue({ ...message, id: "102", senderId: sender, text: "<@44> Sorry, I meant " + next });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(calls, 2);
-    assert.deepEqual(turns.map(turn => turn.anchor), ["101"]);
-    const input = turns[0].roomRequest;
-    assert.equal(input && requestedRoom(input), expected && expected.toLowerCase());
-  });
-}

@@ -3,7 +3,7 @@ import {
   acceptsChannel, acceptsCommunity, configurationError, isId, listAccountIds,
   normalizeTarget, resolveChannelAccount, type Account,
 } from "./channel.ts";
-import { channelNameFromHandle, requestedRoom, targetPrefix } from "./identity.ts";
+import { channelNameFromHandle, targetPrefix } from "./identity.ts";
 import { orderedOverwrites } from "./channel-permissions.ts";
 import { createStatusReader, permissionBits } from "./transport.ts";
 
@@ -66,7 +66,7 @@ function writable(guild: Row, member: Row, channel: Row) {
   return (bits & required) === required;
 }
 
-async function groups(read: Read, account: Account, names?: string[]): Promise<Entry[]> {
+async function groups(read: Read, account: Account): Promise<Entry[]> {
   const result: Entry[] = [];
   let after: string | undefined;
   for (;;) {
@@ -75,7 +75,6 @@ async function groups(read: Read, account: Account, names?: string[]): Promise<E
       const id = guild.id;
       if (!isId(id) || (after && BigInt(id) <= BigInt(after))) unavailable();
       after = id;
-      if (names && typeof guild.name === "string") names.push(guild.name);
       if (!acceptsCommunity(account, id)) continue;
       const disabled = guild.disabled_operations ?? 0;
       if (typeof disabled !== "number") unavailable();
@@ -93,7 +92,7 @@ async function groups(read: Read, account: Account, names?: string[]): Promise<E
   }
 }
 
-async function entries(ctx: Context, kind: Kind, names?: string[]): Promise<{ items: Entry[]; miss?: string }> {
+async function entries(ctx: Context, kind: Kind): Promise<{ items: Entry[]; miss?: string }> {
   const ids = listAccountIds(ctx.cfg);
   const account = resolveChannelAccount(ctx.cfg, ctx.accountId ?? (ids.length === 1 ? ids[0] : undefined));
   if (!account.enabled || configurationError(account)) return { items: [] };
@@ -109,7 +108,7 @@ async function entries(ctx: Context, kind: Kind, names?: string[]): Promise<{ it
   const miss = kind === "user"
     ? "No match among approved DM recipients. Check the exact username or recipient access."
     : "No match among allowed, writable channels. Check the name, plugin scope and bot permissions.";
-  return { items: await readDirectory(account, kind, names), miss };
+  return { items: await readDirectory(account, kind), miss };
 }
 
 // A setup-time read does not opt the account into runtime directory lookups.
@@ -117,7 +116,7 @@ export function listSetupChannels(account: Account) {
   return readDirectory(account, "group");
 }
 
-async function readDirectory(account: Account, kind: Kind, names?: string[]) {
+async function readDirectory(account: Account, kind: Kind) {
   let diagnostic: string | undefined;
   try {
     const request = createStatusReader(account.origin, account.token!);
@@ -131,7 +130,7 @@ async function readDirectory(account: Account, kind: Kind, names?: string[]) {
       if (result.status !== 200) unavailable();
       return result.data;
     };
-    return kind === "user" ? await peers(read, account.outboundDmRecipients) : await groups(read, account, names);
+    return kind === "user" ? await peers(read, account.outboundDmRecipients) : await groups(read, account);
   } catch {
     if (diagnostic) throw new Error("Fluxer directory unavailable: " + diagnostic);
     unavailable();
@@ -168,17 +167,6 @@ function matches(all: Entry[], input: string) {
   // Handles already include the @username or the full Community/#channel.
   return all.filter(({ name, handle, kind }) => handle.toLowerCase() === key ||
     (kind === "group" && short !== undefined && name.toLowerCase() === short));
-}
-
-// Use one snapshot for both the name boundary and exact, writable handle.
-export async function resolveRequestedRoom(ctx: Context, body: string) {
-  const names: string[] = [];
-  const { items, miss } = await entries(ctx, "group", names);
-  if (!items.length && miss) throw new Error(miss);
-  const handle = requestedRoom(body, names);
-  if (!handle) return;
-  const found = items.filter(item => item.handle.toLowerCase() === handle);
-  return found.length === 1 ? found[0].id : undefined;
 }
 
 export const resolver = {

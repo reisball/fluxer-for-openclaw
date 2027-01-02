@@ -18,7 +18,7 @@ import { parsePresenceAction } from "./presence.ts";
 import { readInput, readMessages } from "./message-read.ts";
 import { searchInput, searchMessages } from "./message-search.ts";
 import { readCommunityInfo } from "./community-info.ts";
-import { directory, resolver, resolveMessageTarget, resolveNamedTarget, resolveRequestedRoom } from "./directory.ts";
+import { directory, resolver, resolveMessageTarget, resolveNamedTarget } from "./directory.ts";
 import { validatePoll } from "./transport.ts";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -106,7 +106,6 @@ const routedFinal = "fluxerRoutedFinal";
 const mentionIntent = "fluxerMentionIntent";
 const mentionProofs = new Map<string, {
   users: string[]; text: string; to: string; account: string;
-  assertRoom?: () => void;
   verifyMember?: (guildId?: string) => Promise<{ id: string; assertAccess: () => void }>;
 }>();
 const searchSchema = {
@@ -222,31 +221,12 @@ async function authorizedCommunityTarget(ctx: ChannelMessageActionContext, useCu
   return { target, transport, assertCurrent, guildId: verifiedGuildId, senderId, account: sourceAccount, admitted };
 }
 
-// Only constrain the current request. The room is not a grant, and a
-// conflicting action must never be silently retargeted to a different room.
-async function checkRequestedRoom(ctx: ChannelMessageActionContext, selected: unknown, turn?: CommunityTurn) {
-  if (!turn) return;
-  const input = turn.roomRequest;
-  const conflict = () => new Error("Fluxer requested destination mismatch. Use the user's exact Community/#channel " +
-    "as send target with fluxerMemberName, or as fluxerMemberChannelId for member-info. If unclear, ask before sending.");
-  const assertRoom = () => {
-    if (turn.roomRequest !== input) throw conflict();
-  };
-  if (input === undefined) return assertRoom;
-  if (!input || ctx.toolContext?.currentMessageId !== turn.anchor || ctx.agentId !== turn.agentId ||
-      ctx.requesterSenderId !== turn.requesterId || ctx.requesterAccountId !== ctx.accountId) throw conflict();
-  const room = await resolveRequestedRoom({ cfg: getRuntimeConfigSnapshot() ?? ctx.cfg, accountId: ctx.accountId }, input);
-  assertRoom();
-  if (!room || room !== selected) throw conflict();
-  return assertRoom;
-}
-
 const infoActions = ["channel-info", "channel-list", "member-info", "role-info", "permissions"] as const;
 type InfoAction = typeof infoActions[number];
 
 async function lookupCommunityInfo(ctx: ChannelMessageActionContext, action: InfoAction) {
   const { params } = ctx;
-  const { target, transport, assertCurrent, guildId, senderId, account, admitted } = await authorizedCommunityTarget(ctx, true);
+  const { target, transport, assertCurrent, guildId, senderId, account } = await authorizedCommunityTarget(ctx, true);
   assertCurrent();
   if ((params.guildId != null && params.guildId !== guildId) ||
       [params.channelId, params.to, params.target].some(id => id != null && normalizeTarget(id) !== target)) {
@@ -265,13 +245,10 @@ async function lookupCommunityInfo(ctx: ChannelMessageActionContext, action: Inf
     if (!room) throw new Error("Use a Fluxer Community/#channel or channel ID for member lookup.");
     query = { ...params, fluxerMemberChannelId: room.to };
   }
-  const assertRoom = action === "member-info"
-    ? await checkRequestedRoom(ctx, query.fluxerMemberChannelId ?? target, admitted) : undefined;
   const result = await readCommunityInfo({ action, account: scope, botId: transport.botId, channelId: target, guildId, senderId,
     params: query, signal: ctx.abortSignal });
   const assertAccess = () => {
     assertCurrent();
-    assertRoom?.();
     const latest = current();
     if (latest.directory.channels !== scope.directory.channels ||
         (params.fluxerMemberName !== undefined && latest.directory.members !== scope.directory.members) ||
@@ -884,22 +861,8 @@ export const plugin = {
         const users = ids === undefined ? [] : explicitMentionUsers(input.payload.text, ids);
         const key = randomUUID();
         const to = normalizeTarget(input.to);
-        if (!to) throw new Error("Cannot prepare Fluxer mention");
-        // Community name sends pass through member-info at dispatch. DM
-        // origins and the legacy ID-only path do not, so check those here.
-        const ctx = input.ctx;
-        let assertRoom;
-        const source = normalizeTarget(ctx.toolContext?.currentChannelId);
-        if (source && ctx.toolContext?.currentChannelProvider === channel) {
-          const run = accountRuns.get(ctx.requesterAccountId ?? ctx.accountId ?? defaultAccountId(ctx.cfg));
-          if (ctx.toolContext.currentChatType === "direct") {
-            assertRoom = await checkRequestedRoom(ctx, to, run?.dmReplies?.activeFor(source, ctx.toolContext.currentMessageId));
-          } else if (ctx.params.fluxerMemberName === undefined) {
-            assertRoom = await checkRequestedRoom(ctx, to, run?.communityTurns.get(source));
-          }
-        }
-        if (mentionProofs.size >= 256) throw new Error("Cannot prepare Fluxer mention");
-        mentionProofs.set(key, { users, assertRoom, text: input.payload.text, to,
+        if (!to || mentionProofs.size >= 256) throw new Error("Cannot prepare Fluxer mention");
+        mentionProofs.set(key, { users, text: input.payload.text, to,
           account: input.ctx.accountId ?? defaultAccountId(input.ctx.cfg), verifyMember: namedMention(input.ctx, to, users) });
         setTimeout(() => mentionProofs.delete(key), 30_000).unref();
         return copyReplyPayloadMetadata(input.payload, {
@@ -1043,7 +1006,6 @@ async function sendOutboundText(ctx: any, outbound: Awaited<ReturnType<typeof re
     assertConnected();
     // Dispatch can yield while the account or the requester's access changes.
     member?.assertAccess();
-    proof?.assertRoom?.();
     const messageId = await transport.send(target, text, replyId, { signal: ctx.signal, silent: ctx.silent, mentionUsers,
       ...(member ? { singleAttempt: true } : {}),
       linkPreview });

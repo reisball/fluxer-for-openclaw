@@ -67,10 +67,7 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     };
   }
 
-  const activeFor = (target: string, anchor?: string | number) => {
-    const exact = typeof anchor === "string" ? active.get(anchor) : undefined;
-    return exact?.target === target ? exact : [...active.values()].find(turn => turn.target === target);
-  };
+  const activeFor = (target: string) => [...active.values()].find(turn => turn.target === target);
   const prepareSendPayload: PrepareSend = async ({ ctx, to, payload, replyToId, threadId }) => {
     const target = normalizeTarget(to);
     if (!target) return;
@@ -359,6 +356,6 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     const turn = activeFor(target);
     return !!turn && !turn.senderIsBot && turn.sessionKey === sessionKey && !signal.aborted;
   }
-  return { beginTurn, activeFor, searchGuard, hasApprovalTurn, participant: (target: string) => activeFor(target)?.senderId ?? established.participant(target),
+  return { beginTurn, searchGuard, hasApprovalTurn, participant: (target: string) => activeFor(target)?.senderId ?? established.participant(target),
     prepareQueued, prepareRunReply, prepareFinal, prepareSystemApproval, prepareApproval, prepareApprovalResult, prepareSendPayload, resolveSend };
 }

@@ -317,18 +317,6 @@ single visible match in **Workshop**, not for a namesake in the source chat.
 { "action": "send", "channel": "fluxer-for-openclaw", "target": "Workshop/#3d-print", "message": "The print is ready.", "fluxerMemberName": "Herbert" }
 ```
 
-- **Pin the room in the request:** For example, “Tell Herbert in
-  Workshop/#3d-print that the print is ready.” Write one literal
-  `Community/#channel`. For names with spaces, prefer `"Old Workshop/#project"`
-  or `"Old Workshop"/#project`. Without quotes, the longest community name
-  known to the bot wins. During the active Fluxer turn, member lookups and
-  explicit user mentions (even by ID) must agree with the live directory.
-  This requires `directory.channels` when the request specifies a handle.
-  A confirmed correction from the same requester can replace the handle
-  before dispatch; a queued follow-up cannot. Conflicting destinations
-  require clarification. Nothing is silently redirected or recalled.
-  This check does not infer a destination from prose, carry it into later
-  turns or constrain ordinary replies.
 - **Send by name:** Use one short text without manual tags or attachments.
   Name lookup is on by default. Set `directory.members: false` to opt out.
   Looking in another room also needs `directory.channels`. A DM request
