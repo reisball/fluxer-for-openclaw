@@ -6,13 +6,15 @@ In 0.6.0, if an operator starts a meeting after an owner uses `/leave` and that 
 
 ## Background work may continue after `/stop`
 
-The plugin sends a stop signal only to the request active in the current conversation when you sent `/stop`. A [stop acknowledgement](commands.md#stopping-a-request) does not confirm that all work has ended. Separate background jobs can still finish and trigger another reply. Check the original job before starting it again.
+The plugin sends a stop signal only to the request active in the current conversation when you sent `/stop`. A [stop acknowledgement](commands.md#stopping-a-request) does not confirm that all work has ended. Separate background jobs can still finish and trigger another reply. Check the job with the tool that started it before trying again.
 
 [Track background cancellation in #421](https://github.com/reisball/fluxer-for-openclaw/issues/421)
 
 ## A follow-up message gets no immediate acknowledgement
 
-In 0.6.1 and earlier, you may see neither a new working card nor a confirmation when OpenClaw accepts your message during background work. Check the original task before repeating a request that could run twice. See [handoff feedback](messaging.md#incoming-message-order) and [#431](https://github.com/reisball/fluxer-for-openclaw/issues/431).
+In 0.6.2, [handoff feedback](messaging.md#incoming-message-order) is available in community channels with progress cards enabled. The bot can confirm that a message joined the current task or was queued for later. It does not open a second card or send a separate confirmation if you already have visible feedback. This confirmation is not a completion notice.
+
+In DMs, other display modes and older versions, you may get no immediate confirmation. Check the original task before repeating a request that could run twice. See [#431](https://github.com/reisball/fluxer-for-openclaw/issues/431) and [OpenClaw #236413](https://github.com/openclaw/openclaw/issues/236413).
 
 ## A question never appears after a subagent finishes
 
@@ -24,17 +26,17 @@ In an isolated test with OpenClaw 2026.12.21 and the Fluxer for OpenClaw 0.5.9 c
 
 ## A typed answer starts another request
 
-For a custom answer to an [agent question](reactions.md#agent-questions), use **Reply** on the question itself. A separate message can wait in the queue and reach the agent later as a new request. Only the original sender can submit a custom answer, and OpenClaw must identify that sender. If the question lets you select a single option, try a numbered reaction instead.
+In 0.6.1 and earlier, a separate message can reach the agent as a new request instead of answering its question. In 0.6.2, the original requester can [answer directly](reactions.md#agent-questions) when exactly one matching question accepts free text. If several questions are open, use **Reply** on the intended question. To choose a numbered option, use a reaction or **Reply** rather than sending the number on its own.
 
-[Track free-text answers in #379](https://github.com/reisball/fluxer-for-openclaw/issues/379)
+Use one answer method at a time. If someone reacts while you use **Reply**, the bot may miss your reply. Check whether the question is still open before trying again.
 
-## A result is missing after work resumes in a DM
+[Free-text answers in #379](https://github.com/reisball/fluxer-for-openclaw/issues/379) · [Scope of the change in #463](https://github.com/reisball/fluxer-for-openclaw/pull/463)
 
-With version 0.5.7 on OpenClaw 2026.12.21, the bot could finish a task but fail to send the result after a pause. Version 0.5.9 addresses the case where OpenClaw identifies the [same DM and current session](direct-messages.md#return-to-an-existing-dm) without a new incoming message. In two [live tests of the 0.5.9 candidate](https://github.com/reisball/fluxer-for-openclaw/pull/436) on OpenClaw 2026.12.23, the bot resumed after a background process and after a subagent finished. In each test, the bot sent the result exactly once in the original DM without another message from the user. A [waiting card](#a-progress-card-still-says-waiting-after-background-work-finishes) can remain visible even after the result arrives.
+## An existing chat may not recognize updated tools
 
-If the result is missing, ask for the status in the original DM rather than starting the task again.
+After a plugin update, an existing OpenClaw session can still offer the previous version of the message tool. For example, the agent may be unable to list channels (`channel-list`) or select the [poll read mode](messaging.md#native-polls) even when the bot has permission. A failed lookup alone does not mean the channel is missing.
 
-[Track resumed DM replies in #434](https://github.com/reisball/fluxer-for-openclaw/issues/434)
+With plugin 0.6.2 and OpenClaw 2026.12.27, the same [channel and member lookup](messaging.md#find-someone-to-mention) worked after [`/new`](commands.md). This starts a **fresh conversation** in the same channel. Save any context you need first, then repeat the lookup. No permission change is needed to refresh the tool definitions.
 
 ## Native Codex may omit Fluxer tool guidance
 

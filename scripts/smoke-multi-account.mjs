@@ -37,11 +37,12 @@ const gateway = "wss://multi.fluxer.invalid/ws";
 const guildId = "30";
 const alpha = {
   enabled: true, origin, token: "fixture-alpha-token", access: { communityIds: [guildId, "31"] },
-  behavior: { requireMention: false, reactions: { acknowledgement: { scope: "group-all", emoji: "🌌" } } },
+  directory: { channels: false },
+  behavior: { requireMention: false, messages: { linkPreview: true }, reactions: { acknowledgement: { scope: "group-all", emoji: "🌌" } } },
 };
 const beta = {
   enabled: true, origin, token: "fixture-beta-token", agentId: "fixture",
-  directory: { channels: true }, outbound: { linkPreview: false },
+  directory: { dms: false }, outbound: { linkPreview: false },
   access: { communityIds: [guildId], channelAllowFrom: { "20": ["40"] } },
   behavior: { requireMention: true, messages: { replyToMode: "off", linkPreview: false } },
   attachments: { voice: { loadTimeoutSeconds: 46 } },

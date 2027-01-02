@@ -30,7 +30,7 @@ Only `privateText` is available at account level. A community can set [all three
 | --- | --- | --- |
 | `greetings.communityJoin.enabled` | `false` | [Community join greetings](#community-join-greetings) (shared, account and community only) |
 | `requireMention` | `true` | [Humans in communities](access-control.md#when-a-mention-is-required) |
-| `messages.replyToMode`, `messages.linkPreview`, `messages.includeReplyContext` | Unset, `true`, `false` | [Replies and previews](#reply-links-and-quoted-text) |
+| `messages.replyToMode`, `messages.linkPreview`, `messages.includeReplyContext` | Unset, `false`, `false` | [Replies and previews](#reply-links-and-quoted-text) |
 | `reactions.acknowledgement.emoji`, `reactions.acknowledgement.scope`, `reactions.status.enabled` | OpenClaw message settings | [Automatic reactions](reactions.md#automatic-reactions) |
 | `streaming.mode`, `streaming.toolProgressMessages` | `off`, automatic | [Live previews and progress](live-status-cards.md) |
 | `statusCard` | Plan and appended summary on when applicable; other details opt-in | [Card layout](live-status-cards.md#fluxer-options) |
@@ -196,7 +196,7 @@ If a final text reply stops between chunks, the plugin reports the confirmed mes
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
-| `linkPreview` | `true` | Allow Fluxer to preview links in ordinary outgoing text. Set to `false` to suppress previews while keeping links. This includes [explicit text sends](#what-behavior-settings-do-not-change) to this destination. |
+| `linkPreview` | `false` | Links stay clickable without a preview. Set to `true` to allow previews for ordinary automatic replies. This includes [explicit text sends](#what-behavior-settings-do-not-change) to this destination. |
 | `replyToMode` | Unset | Link automatic text chunks and initial file or voice posts, leaving media caption continuations unlinked. Choose `off` for no links, `first` for the first successful automatic post per turn, or `all` for every automatic post including continuations. A narrower scope can change an explicit mode, but cannot restore the unset default. |
 | `includeReplyContext` | `false` | Give the agent up to 2,000 characters of validated same-channel quoted text as untrusted context. Only text already supplied by Fluxer is eligible. The plugin never fetches the original or includes quoted attachments. |
 
@@ -233,7 +233,7 @@ When you post in a community, the bot can follow different rules in public text 
 - **Access.** Keys under `communities`, `categories` and `channels` never admit a community, channel or sender. `requireMention: false` only removes the human mention requirement after [account access checks](access-control.md). For example, a channel override cannot bypass `access.channelIds`.
 - **Routing.** [Bindings](accounts.md#binding-precedence) tell OpenClaw which agent to use. Behavior has no agent setting.
 - **Outbound controls.** Text sent with `message`, scheduled text and background text sent through the outbound adapter use the sending bot’s settings for the verified **destination**, not the calling conversation. DMs use the DM hierarchy. If optional channel metadata is unavailable, the plugin skips unknown types and categories but keeps known bot, community and channel settings. A failed authorization check still blocks delivery.
-- **Account-wide opt-out.** `accounts.<bot>.outbound.linkPreview: false` disables previews on that outbound path even when a channel opts in. Leave it unset (default `true`) for destination rules alone. A value of `true` does not force previews. Ordinary automatic replies use behavior alone. Polls still use only the outbound switch. Media handling is unchanged.
+- **Account-wide opt-out.** `accounts.<bot>.outbound.linkPreview: false` disables previews on that outbound path even when a channel opts in. Leave it unset to follow destination rules, with previews off by default. Set it to `true` to enable outbound previews where no destination rule applies and allow poll previews. Ordinary automatic replies use behavior alone. Polls still use only the outbound switch. Media handling is unchanged.
 
 ## Example project community
 

@@ -96,7 +96,10 @@ try {
   });
   assert.deepEqual(messages.properties.linkPreview, { type: "boolean" });
   assert.deepEqual(messages.properties.includeReplyContext, { type: "boolean" });
-  assert.deepEqual(fields.outbound.properties.linkPreview, { type: "boolean", default: true });
+  assert.deepEqual(fields.outbound.properties.linkPreview, { type: "boolean", default: false });
+  for (const key of ["channels", "dms", "members"]) {
+    assert.equal(fields.directory.properties[key].default, true, "directory." + key);
+  }
   const transcriptStyle = { type: "string", enum: ["embed", "quote", "text"] };
   assert.deepEqual(voiceNote.properties, {
     transcriptStyle, showTranscript: { type: "boolean" }, transcriptReply: { type: "boolean" },

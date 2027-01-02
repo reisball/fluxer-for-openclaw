@@ -106,7 +106,7 @@ export interface Transport {
   }>;
   setPinned(channelId: string, messageId: string, pinned: boolean, signal?: AbortSignal): Promise<void>;
   readPoll(channelId: string, messageId: string, signal?: AbortSignal): Promise<object>;
-  sendPoll(channelId: string, poll: { question: string; content?: string; options: string[]; maxSelections?: number; durationHours?: number }, signal?: AbortSignal, silent?: boolean): Promise<string>;
+  sendPoll(channelId: string, poll: { question: string; content?: string; options: string[]; maxSelections?: number; durationHours?: number }, signal?: AbortSignal, silent?: boolean, preview?: boolean): Promise<string>;
   sendStickers(channelId: string, ids: string[], signal?: AbortSignal): Promise<string>;
   setOwnReaction(channelId: string, messageId: string, emoji: string, remove: boolean, signal?: AbortSignal): Promise<void>;
   editText(channelId: string, messageId: string, text: string, signal?: AbortSignal): Promise<void>;
@@ -1011,11 +1011,11 @@ export async function createTransport({
           ...(counts === undefined ? {} : { counts }),
         };
       },
-      async sendPoll(channelId, poll, signal, silent) {
+      async sendPoll(channelId, poll, signal, silent, preview = linkPreview) {
         const envelope = messageEnvelope(channelId);
         validatePoll(poll);
         signal?.throwIfAborted();
-        const flags = (linkPreview ? 0 : MessageFlags.SuppressEmbeds) | (silent ? MessageFlags.SuppressNotifications : 0);
+        const flags = (preview ? 0 : MessageFlags.SuppressEmbeds) | (silent ? MessageFlags.SuppressNotifications : 0);
         const body = oneShotJson({ ...envelope, ...(flags ? { flags } : {}), ...(poll.content ? { content: poll.content } : {}), poll: {
           question: { text: poll.question },
           answers: poll.options.map(text => ({ poll_media: { text } })),

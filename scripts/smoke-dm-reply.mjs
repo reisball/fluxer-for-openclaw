@@ -305,7 +305,7 @@ globalThis.fetch = async (url, init) => {
   const fields = form ? JSON.parse(form.get("payload_json")) : await new Response(init.body).json();
   const file = form?.get("files[0]");
   posts.push({ accountId, target, fields, bytes: file ? Buffer.from(await file.arrayBuffer()) : undefined });
-  return Response.json({ id: String(1000 + posts.length), channel_id: target });
+  return Response.json({ id: String(1000 + posts.length), channel_id: target, poll: fields.poll });
 };
 globalThis.fetch.mock = {};
 
@@ -1359,6 +1359,7 @@ try {
   sockets.get("beta").message(firstMessageId, 1, "90", true, firstPost.target, firstPost.fields.content);
   await waitFor(() => done);
   assert.deepEqual(postsSince(count + 4), [["beta", "24", "Automatic DM reply", firstMessageId]]);
+  assert.equal(posts.at(-1).fields.flags & 4, 4, "automatic DM replies suppress link previews by default");
   assert.deepEqual(unexpected, []);
 } finally {
   sender.abort.abort();
@@ -1381,7 +1382,7 @@ for (const [index, [base, override]] of [
     "20": { behavior: { messages: { replyToMode: override } } },
   } } };
   if (index === 0) {
-    config.channels[channel].accounts.beta.behavior = { requireMention: false };
+    config.channels[channel].accounts.beta.behavior = { requireMention: false, messages: { linkPreview: true } };
     account.access.channelIds.push("26", "27", "28");
     account.communities = { "30": {
       behavior: { messages: { linkPreview: false } },
@@ -1475,7 +1476,7 @@ for (const [index, [base, override]] of [
         });
         const count = posts.length;
         await send("Implicit");
-        assert.equal(posts.at(-1).fields.flags & 4, index === 0 ? 4 : 0, "tool sends inherit community and channel previews");
+        assert.equal(posts.at(-1).fields.flags & 4, index === 1 ? 0 : 4, "tool sends inherit community and channel previews");
         assert.deepEqual(postsSince(count), [["alpha", "20", "Implicit", anchor === id && expected !== "off" ? id : undefined]]);
         assert.equal(p.ReplyToMode, expected);
         if (anchor === id && (expected === "first" || expected === "all")) {
@@ -1499,7 +1500,7 @@ for (const [index, [base, override]] of [
       author: { id: "40" }, content: "Hello in channel", mentions: [],
     } });
     await waitFor(() => done);
-    assert.equal(posts.at(-1).fields.flags & 4, index === 0 ? 4 : 0, "automatic reply follows the same scope");
+    assert.equal(posts.at(-1).fields.flags & 4, index === 1 ? 0 : 4, "automatic reply follows the same scope");
     if (index === 0) {
       const text = "Visit https://example.org/";
       const post = async (accountId, target, expectedFlag, cfg = config) => {
@@ -1509,7 +1510,11 @@ for (const [index, [base, override]] of [
           [accountId, target, text, expectedFlag]);
       };
       await post("alpha", "20", 4);
-      await post("alpha", "26", 0); // Same session, different community.
+      await post("alpha", "26", 4); // Same session, different community, default off.
+      const optIn = structuredClone(config);
+      optIn.channels[channel].accounts.alpha.outbound = { linkPreview: true };
+      await post("alpha", "26", 0, optIn);
+      await post("alpha", "20", 4, optIn);
       await post("alpha", "27", 0); // Category opt-in.
       await post("alpha", "28", 0); // Voice chat opt-in.
       await post("beta", "20", 0); // Same destination, different bot.
@@ -1552,7 +1557,7 @@ for (const [index, [base, override]] of [
         assertCurrent() {}, beforeDeliver: async () => {} });
       assert.equal(reply.delivered, true, reply.error);
       assert.equal(posts.at(-1).fields.content, text);
-      assert.equal(posts.at(-1).fields.flags & 4, index === 0 ? 4 : 0, "background final respects community and channel previews");
+      assert.equal(posts.at(-1).fields.flags & 4, index === 1 ? 0 : 4, "background final respects community and channel previews");
       const count = posts.length;
       const [longPlan] = createStructuredOutboundPayloadPlan([{ text: "https://example.org/" + "x".repeat(4200), replyToId: id }]);
       const split = await routePreparedReply({ cfg: config, channel, accountId: "alpha", agentId: "fixture",
@@ -1560,7 +1565,7 @@ for (const [index, [base, override]] of [
         assertCurrent() {}, beforeDeliver: async () => {} });
       assert.equal(split.delivered, true, split.error);
       assert.deepEqual(postsSince(count).map(p => p[3]), [id, id], "explicit reply links survive splitting");
-      assert.deepEqual(posts.slice(count).map(p => p.fields.flags & 4), index === 0 ? [4, 4] : [0, 0]);
+      assert.deepEqual(posts.slice(count).map(p => p.fields.flags & 4), index === 1 ? [0, 0] : [4, 4]);
       if (index === 0) {
         for (const replyToMode of ["first", "all"]) {
           const start = posts.length;
@@ -1585,11 +1590,54 @@ for (const [index, [base, override]] of [
     setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-community-reset");
   }
 }
+// A config snapshot can change before the gateway replaces the transport.
+// Removing the outbound opt-in must not revive the startup preview default.
+{
+  const fresh = structuredClone(cfg);
+  fresh.channels[channel].accounts.alpha.behavior.messages.linkPreview = false;
+  const startup = structuredClone(fresh);
+  startup.channels[channel].accounts.alpha.outbound = { linkPreview: true };
+  const flags = [];
+  setActivePluginRegistry(registry, "fluxer-preview-reload");
+  for (const [id, direct] of [["4011", true], ["4012", false]]) {
+    setRuntimeConfigSnapshot(startup);
+    done = false;
+    const run = start("alpha", startup, async () => {}, id);
+    try {
+      await waitFor(run.connected);
+      setRuntimeConfigSnapshot(fresh);
+      const socket = sockets.get("alpha");
+      if (direct) socket.message(id, 1);
+      else socket.frame({ op: 0, t: "MESSAGE_CREATE", s: Number(id), d: {
+        id, guild_id: "30", channel_id: "20", channel_type: 0, type: 0,
+        author: { id: "40" }, content: "Hello after reload", mentions: [],
+      } });
+      await waitFor(() => done);
+      assert.equal(posts.at(-1).fields.content, "Automatic DM reply");
+      flags.push(posts.at(-1).fields.flags & 4);
+      if (!direct) {
+        for (const config of [fresh, startup]) {
+          setRuntimeConfigSnapshot(config);
+          await plugin.outbound.sendPoll({ cfg: config, accountId: "alpha", to: "20", silent: true,
+            poll: { question: "When?", options: ["Now", "Later"] }, content: "Visit https://example.org/" });
+          flags.push(posts.at(-1).fields.flags);
+        }
+      }
+    } finally {
+      run.abort.abort();
+      await run.task;
+      clearRuntimeConfigSnapshot();
+    }
+  }
+  setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-preview-reset");
+  assert.deepEqual(flags, [4, 4, 4100, 4096], "reloaded previews: DM, community, silent poll, opted-in silent poll");
+}
 // A different destination on the same account must not inherit community 30.
 {
   const config = structuredClone(cfg);
   const account = config.channels[channel].accounts.alpha;
   account.access.channelIds.push("26");
+  account.behavior.messages = { linkPreview: true };
   account.communities = { "30": { behavior: { messages: { linkPreview: false } } } };
   setActivePluginRegistry(registry, "fluxer-community-scope");
   setRuntimeConfigSnapshot(config);

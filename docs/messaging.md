@@ -176,19 +176,21 @@ are single-use and expire after 30 seconds or a restart.
 
 ## Find a destination by name
 
-With directory lookup enabled, you can ask your agent to post to `#general`
+By default, you can ask your agent to post to `#general`
 or send a DM to `@alice`. The plugin looks up the name in Fluxer using the
 sending bot’s account.
 
-**Account configuration.** Enable `directory.channels` for community channel
-names and `directory.dms` for approved DM recipients on each sending account.
-Both default to `false`. Merge this fragment into the channel configuration:
+**Account configuration.** Both `directory.channels` and `directory.dms`
+default to `true` since 0.6.2. Set either to `false` to disable that lookup.
+Review the bot’s visible channels before upgrading. For example, to disable
+channel discovery but allow lookup of one approved DM recipient, merge this
+fragment into the channel configuration:
 
 ```json
 {
   "accounts": {
     "lab": {
-      "directory": { "channels": true, "dms": true },
+      "directory": { "channels": false, "dms": true },
       "dm": { "outboundRecipients": ["345678901234567891"] }
     }
   }
@@ -199,7 +201,7 @@ Both default to `false`. Merge this fragment into the channel configuration:
   community text channels the bot can see and write to within its configured
   community and channel filters. **This is the bot’s view, not yours.**
   OpenClaw does not pass a sender ID to the directory. Narrow the account’s
-  `access.channelIds` before enabling lookup if private names should not be
+  `access.channelIds` or turn off channel lookup if private names should not be
   discoverable. Without filters, any community that adds the bot can supply
   the only matching name, including after a rename. Restrict lookup to trusted
   IDs in `access.communityIds` or `access.channelIds`. Community names are not
@@ -212,7 +214,7 @@ Both default to `false`. Merge this fragment into the channel configuration:
   Usernames can change or collide. Check the recipient ID, especially for
   sensitive messages.
 
-Enabling a directory also makes its names available to routed agents via
+An enabled directory also makes its names available to routed agents via
 `conversations_list`. OpenClaw can retain those labels in its conversation
 registry after you disable lookup. A “No match” result from `channels resolve`
 does not invalidate an explicit ID for sending.
