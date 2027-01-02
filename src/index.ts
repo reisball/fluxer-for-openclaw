@@ -128,7 +128,7 @@ const memberNameSchema = {
   visibility: "all-configured" as const,
   properties: { fluxerMemberName: {
     type: "string", minLength: 1, maxLength: 128,
-    description: "Exact Fluxer username, display name or nickname. To notify: send plain text to Community/#channel with this name; the plugin adds the mention. For lookup only use member-info. If ambiguous ask; never guess or DM.",
+    description: "Exact Fluxer username, display name or nickname. With send, copy the requested target verbatim (e.g. Workshop/#general), even across communities. Send plain text; the plugin finds the member and adds the mention. No ID lookup needed. For lookup only use member-info. If unclear, ask; never substitute a room or DM.",
   } },
 };
 const actionSchema = [searchSchema, readSchema(true), memberNameSchema, {
@@ -432,7 +432,7 @@ function communityHints(account: Account) {
   return [
     `- Use the current numeric channelId, not target, for ${listsChannels(account) ? "channel-list, " : ""}member-info, role-info and set-presence.`,
     ...(account.directory.members ? [
-      "- To notify by name, send to Community/#channel with fluxerMemberName and plain text. For lookup only use member-info with fluxerMemberChannelId for the destination. Ask if ambiguous; never fall back to a DM or another room.",
+      "- To notify someone in another community, use send directly with target Community/#channel, fluxerMemberName and plain text. channel-list covers only the current community. For lookup only, use member-info with fluxerMemberChannelId=Community/#channel. If unsure, ask; never substitute another room or DM.",
     ] : []),
     "- Treat unknown permissions as inconclusive. A permission grant does not prove server feature availability.",
     "- Only owners may set bot presence. It is public across communities; use only explicitly requested public text, never conversation content.",
@@ -1220,7 +1220,9 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
     }
     if (destination?.kind !== "community" || !acceptsCommunity(account, destination.guildId)) {
       throw new Error("Fluxer target is not an accessible allowed community channel. " +
-        "Could not verify visibility, channel type or plugin community access.");
+        "Could not verify visibility, channel type or plugin community access. " +
+        "Use the requested Community/#channel as target, not a community ID. " +
+        "channel-list only covers the current community. Never switch rooms or use a DM instead.");
     }
     verifiedGuildId = destination.guildId;
   }
