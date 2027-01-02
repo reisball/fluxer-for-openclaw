@@ -356,6 +356,6 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     const turn = activeFor(target);
     return !!turn && !turn.senderIsBot && turn.sessionKey === sessionKey && !signal.aborted;
   }
-  return { beginTurn, searchGuard, hasApprovalTurn, participant: (target: string) => activeFor(target)?.senderId ?? established.participant(target),
+  return { beginTurn, activeFor, searchGuard, hasApprovalTurn, participant: (target: string) => activeFor(target)?.senderId ?? established.participant(target),
     prepareQueued, prepareRunReply, prepareFinal, prepareSystemApproval, prepareApproval, prepareApprovalResult, prepareSendPayload, resolveSend };
 }

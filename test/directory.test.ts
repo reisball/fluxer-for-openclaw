@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { channel } from "../src/identity.ts";
+import { channel, requestedRoom } from "../src/identity.ts";
 import { normalizeTarget } from "../src/channel.ts";
 import { directory, resolver, resolveNamedTarget } from "../src/directory.ts";
 import { nativeFixture } from "./fixtures/sdk-bindings.mjs";
@@ -270,3 +270,14 @@ test("no DM recipients and local ID restrictions name the plugin gate without pr
     await assert.rejects(plugin.outbound.sendText({ ...ctx, to: "20", text: "private" }), /plugin.*access\.channelIds/);
     assert.deepEqual(calls, []);
   });
+
+test("only explicit room handles constrain a turn; never choose between two destinations", () => {
+  assert.equal(requestedRoom("Tell Herbert in Workshop/#project: Print ready."), "workshop/#project");
+  assert.equal(requestedRoom("Schreib ihm in „Workshop/#project“."), "workshop/#project");
+  assert.equal(requestedRoom("In Workshop / #project, please."), "workshop/#project");
+  assert.equal(requestedRoom('Is Herbert in "The Workshop/#project"?'), "the workshop/#project");
+  assert.equal(requestedRoom("Workshop/#project and WORKSHOP/#Project."), "workshop/#project");
+  assert.equal(requestedRoom("Lab/#project or Workshop/#project?"), false);
+  assert.equal(requestedRoom("Just #project; see https://example.org/#project"), undefined);
+  assert.equal(requestedRoom("Tell Herbert here"), undefined);
+});

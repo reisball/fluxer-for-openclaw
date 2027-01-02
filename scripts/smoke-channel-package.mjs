@@ -505,7 +505,7 @@ const started = plugin.gateway.startAccount({
       },
       async dispatch(params) {
         const { delivery, ctxPayload, replyOptions } = params;
-        if (["492", "493"].includes(ctxPayload.MessageSid)) {
+        if (["492", "493", "494"].includes(ctxPayload.MessageSid)) {
           await runPollReadFixture(ctxPayload);
           return { queuedFinal: false, counts: {} };
         }
@@ -686,6 +686,31 @@ async function checkNativePins(ctxPayload, toolContext) {
       messageActionTurnCapability: token, action, defaultAccountId: "primary",
       params: { channel, ...(["channel-list", "member-info", "role-info", "set-presence"].includes(action)
         ? { channelId: "20" } : { target: "20" }), ...params } })).toolResult.details;
+    const cross = structuredClone(cfg);
+    cross.channels[channel].accounts.primary.access.communityIds.push("32");
+    cross.channels[channel].accounts.primary.access.channelIds.push("22");
+    const destination = "Workshop/#project";
+    const notify = (target, params = {}, cfg = cross) => run({ cfg, ...source, actionOrigin: "message-tool",
+      messageActionTurnCapability: token, action: "send", defaultAccountId: "primary",
+      params: { channel, target, message: "Print ready", fluxerMemberName: "Herbert", ...params } });
+    if (ctxPayload.MessageSid === "494") {
+      // The requester supplied a qualified handle. Even valid source IDs
+      // (including the legacy ID-only ping) must not override that request.
+      const counts = () => [posts.length, namedPosts.length, otherPosts.length];
+      const initial = counts();
+      await assert.rejects(notify("20", { fluxerMemberName: undefined, channelId: "20",
+        message: "<@71> Print ready", fluxerMentionUserIds: ["71"] }), /requested destination/);
+      await assert.rejects(notify("20"), /requested destination/);
+      await assert.rejects(invoke("member-info", { fluxerMemberName: "Herbert" }, false, cross), /requested destination/);
+      await assert.rejects(invoke("member-info", { userId: "71" }, false, cross), /requested destination/);
+      assert.deepEqual(counts(), initial);
+      const found = await invoke("member-info", { fluxerMemberName: "Herbert", fluxerMemberChannelId: destination }, false, cross);
+      assert.equal(found.member.id, "72");
+      await notify(destination);
+      assert.deepEqual(counts(), [initial[0], initial[1], initial[2] + 1]);
+      assert.deepEqual(otherPosts.at(-1).allowed_mentions.users, ["72"]);
+      return;
+    }
     assert.equal((await invoke("channel-info")).channel.name, "project");
     assert.deepEqual((await invoke("channel-list")).channels.map(room => room.id), ["20"]);
     assert.equal((await invoke("role-info", { roleId: "31" })).role.name, "Editors");
@@ -744,13 +769,6 @@ async function checkNativePins(ctxPayload, toolContext) {
     assert.deepEqual(namedStreams.slice(before), [true, true], "no replayable JSON body for named sends");
     // Two communities with the same channel and member names. Keep the
     // source turn in Lab; the local Herbert (71) must never be selected.
-    const cross = structuredClone(cfg);
-    cross.channels[channel].accounts.primary.access.communityIds.push("32");
-    cross.channels[channel].accounts.primary.access.channelIds.push("22");
-    const destination = "Workshop/#project";
-    const notify = (target, params = {}, cfg = cross) => run({ cfg, ...source, actionOrigin: "message-tool",
-      messageActionTurnCapability: token, action: "send", defaultAccountId: "primary",
-      params: { channel, target, message: "Print ready", fluxerMemberName: "Herbert", ...params } });
     const start = otherPosts.length;
     await notify(destination);
     assert.equal(otherPosts.length, start + 1);
@@ -920,13 +938,20 @@ try {
       } finally { setActivePluginRegistry(createEmptyPluginRegistry(), "fluxer-fixture"); }
     }
   }
-  for (const [id, author] of [["492", { id: "40" }], ["493", { id: "41", bot: true }]]) {
+  for (const [id, author] of [["494", { id: "40" }], ["492", { id: "40" }], ["493", { id: "41", bot: true }]]) {
     const checked = Promise.withResolvers();
     runPollReadFixture = async ctxPayload => {
-      try { await checkPollReads(ctxPayload); checked.resolve(); }
+      try {
+        if (id === "494") {
+          await checkNativePins(ctxPayload, { currentChannelProvider: channel, currentChatType: "channel",
+            currentChannelId: ctxPayload.NativeChannelId, currentMessagingTarget: ctxPayload.OriginatingTo,
+            currentMessageId: ctxPayload.MessageSid });
+        } else await checkPollReads(ctxPayload);
+        checked.resolve();
+      }
       catch (error) { checked.reject(error); }
     };
-    socket.message(id, { author });
+    socket.message(id, { author, ...(id === "494" ? { content: "Tell Herbert in Workshop/#project: Print ready" } : {}) });
     await Promise.race([checked.promise, sleep(15000, undefined, { ref: false }).then(() => assert.fail("Community action turn did not dispatch"))]);
   }
   const deniedOutsideTurn = /Fluxer poll read requires/;

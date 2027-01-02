@@ -30,7 +30,7 @@ import { OutboundAttachmentError } from "./outbound-attachment-error.ts";
 import { createStatusCard } from "./status-card.ts";
 import type { AdoptDraft } from "./progress-draft.ts";
 import { type ConfirmedFinalReply, type StatusToolPresentation } from "./status-summary.ts";
-import { channel, targetPrefix, accountId, isNamedAccountId } from "./identity.ts";
+import { channel, targetPrefix, accountId, isNamedAccountId, requestedRoom } from "./identity.ts";
 import { validPresence, type FluxerPresence } from "./presence.ts";
 import { configurationProblems as errors } from "./account-errors.ts";
 
@@ -71,6 +71,7 @@ export type FluxerMenuRequest = {
   assertAuthorizedCurrent: () => void;
 };
 export type AdmittedFluxerTurn = {
+  requestedRoom?: string | false;
   runId?: string;
   prepareQuestion?: () => Promise<QuestionTurn | undefined>;
   target: string; anchor: string; senderId: string; senderIsBot: boolean; requesterId: string;
@@ -1890,6 +1891,7 @@ async function dispatchInboundTurn(
       // Core supplies the producing run, including for a later follow-up.
       // Keep that identity on the admitted message, not in a second run registry.
       const admitted: AdmittedFluxerTurn = {
+        requestedRoom: requestedRoom(body),
         target: message.channelId, anchor: message.id, senderId: message.senderId, senderIsBot: message.senderIsBot,
         requesterId: sender.id, agentId: route.agentId, sessionKey: route.sessionKey,
         prepareQuestion: peer.kind === "direct" && !expected && !message.senderIsBot ? async () => {
