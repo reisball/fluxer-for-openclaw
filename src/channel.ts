@@ -71,7 +71,9 @@ export type FluxerMenuRequest = {
   assertAuthorizedCurrent: () => void;
 };
 export type AdmittedFluxerTurn = {
-  requestedRoom?: string | false;
+  // Keep the literal input only for the active turn. Word boundaries of
+  // unquoted community names are resolved against the live directory.
+  roomRequest?: string | false;
   runId?: string;
   prepareQuestion?: () => Promise<QuestionTurn | undefined>;
   target: string; anchor: string; senderId: string; senderIsBot: boolean; requesterId: string;
@@ -894,6 +896,7 @@ type Admission = Parameters<typeof import("openclaw/plugin-sdk/channel-outbound"
 
 type StopTarget = {
   claim(): void; owns(): boolean; release(): void;
+  bindRequest(turn: AdmittedFluxerTurn): () => void;
   watchCard(visible: () => boolean): void;
   hasVisibleCard(): boolean;
 };
@@ -924,7 +927,7 @@ export function createInboundQueue(
 ) {
   // Only an active turn from this bot and native conversation is a stop target.
   // Explicit DM scopes or identity links can still share a session key.
-  type ActiveTurn = { message: FluxerMessage; route: CommandRoute; stop: () => boolean; cardVisible?: () => boolean };
+  type ActiveTurn = { request?: AdmittedFluxerTurn; message: FluxerMessage; route: CommandRoute; stop: () => boolean; cardVisible?: () => boolean };
   // These are stop handles, not scheduled work. An earlier run can finish
   // while the next input is still downloading media for this conversation.
   const active = new Map<string, ActiveTurn[]>();
@@ -968,6 +971,19 @@ export function createInboundQueue(
         return {
           claim: () => active.set(key, [current, ...others()]),
           owns: () => currentTurn(message) === current,
+          bindRequest(request) {
+            current.request = request;
+            const owner = currentTurn(message);
+            // Only a confirmed steer may change the existing request, never
+            // a queued follow-up or a later run in the same conversation.
+            return () => {
+              if (!owner?.request || owner === current || currentTurn(message) !== owner ||
+                  !sameRoute(owner.route, route) || request.roomRequest === undefined) return;
+              const original = owner.request;
+              original.roomRequest = !request.senderIsBot && original.senderId === request.senderId &&
+                original.requesterId === request.requesterId ? request.roomRequest : false;
+            };
+          },
           // Visibility only suppresses redundant feedback; it never grants ownership.
           watchCard(visible) { current.cardVisible = visible; },
           hasVisibleCard: () => active.get(key)?.some(turn => turn.cardVisible?.()) ?? false,
@@ -1891,7 +1907,7 @@ async function dispatchInboundTurn(
       // Core supplies the producing run, including for a later follow-up.
       // Keep that identity on the admitted message, not in a second run registry.
       const admitted: AdmittedFluxerTurn = {
-        requestedRoom: requestedRoom(body),
+        roomRequest: requestedRoom(body) === undefined ? undefined : body,
         target: message.channelId, anchor: message.id, senderId: message.senderId, senderIsBot: message.senderIsBot,
         requesterId: sender.id, agentId: route.agentId, sessionKey: route.sessionKey,
         prepareQuestion: peer.kind === "direct" && !expected && !message.senderIsBot ? async () => {
@@ -1905,6 +1921,7 @@ async function dispatchInboundTurn(
           return prepareQuestionTurn(current, author.assertCurrent);
         } : undefined,
       };
+      const applySteer = target?.bindRequest(admitted);
       const admit = lifecycle && (peer.kind === "direct" ? deps?.onAdmittedDmDispatch : deps?.onAdmittedCommunityDispatch);
       const beginDispatch = () => {
         endDispatch ??= admit?.(admitted);
@@ -2288,6 +2305,7 @@ async function dispatchInboundTurn(
       const receipt = result?.settledReceipt;
       // Core confirms the disposition, not which run owns the receiving card.
       const handoff = result?.deferredToActiveRun;
+      if (handoff === "steer" && !result.sendPolicyDenied) applySteer?.();
       if ((handoff === "steer" || handoff === "followup") && card && mode === "progress" &&
           peer.kind === "channel" && !live && !expected && message.senderIsBot === false &&
           !result.sendPolicyDenied && !result.observedReplyDelivery && !result.noVisibleReplyFallbackDelivered &&

@@ -67,7 +67,10 @@ export function createDmReplyAuthority(account: Account, signal: AbortSignal, re
     };
   }
 
-  const activeFor = (target: string) => [...active.values()].find(turn => turn.target === target);
+  const activeFor = (target: string, anchor?: string | number) => {
+    const exact = typeof anchor === "string" ? active.get(anchor) : undefined;
+    return exact?.target === target ? exact : [...active.values()].find(turn => turn.target === target);
+  };
   const prepareSendPayload: PrepareSend = async ({ ctx, to, payload, replyToId, threadId }) => {
     const target = normalizeTarget(to);
     if (!target) return;

@@ -319,13 +319,16 @@ single visible match in **Workshop**, not for a namesake in the source chat.
 
 - **Pin the room in the request:** For example, “Tell Herbert in
   Workshop/#3d-print that the print is ready.” Write one literal
-  `Community/#channel` (quote the whole handle with double quotes if the
-  community contains spaces). During that active Fluxer turn, member lookups
-  and explicit user mentions, including ID-only pings, must agree with the
-  live directory result. A mismatch or multiple different handles stops the
-  action; the plugin never silently redirects it. This is not a general
-  natural-language check: it does not infer a destination from prose, carry
-  it into later turns or constrain ordinary replies.
+  `Community/#channel`. For names with spaces, prefer `"Old Workshop/#project"`
+  or `"Old Workshop"/#project`. Without quotes, the longest community name
+  known to the bot wins. During the active Fluxer turn, member lookups and
+  explicit user mentions (even by ID) must agree with the live directory.
+  This requires `directory.channels` when the request specifies a handle.
+  A confirmed correction from the same requester can replace the handle
+  before dispatch; a queued follow-up cannot. Conflicting destinations
+  require clarification. Nothing is silently redirected or recalled.
+  This check does not infer a destination from prose, carry it into later
+  turns or constrain ordinary replies.
 - **Send by name:** Use one short text without manual tags or attachments.
   Name lookup is on by default. Set `directory.members: false` to opt out.
   Looking in another room also needs `directory.channels`. A DM request

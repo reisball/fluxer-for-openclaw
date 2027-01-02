@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { channel, requestedRoom } from "../src/identity.ts";
 import { normalizeTarget } from "../src/channel.ts";
-import { directory, resolver, resolveNamedTarget } from "../src/directory.ts";
+import { directory, resolver, resolveNamedTarget, resolveRequestedRoom } from "../src/directory.ts";
 import { nativeFixture } from "./fixtures/sdk-bindings.mjs";
 
 function setup(t: any, discoveryStatus = 200) {
@@ -280,4 +280,29 @@ test("only explicit room handles constrain a turn; never choose between two dest
   assert.equal(requestedRoom("Lab/#project or Workshop/#project?"), false);
   assert.equal(requestedRoom("Just #project; see https://example.org/#project"), undefined);
   assert.equal(requestedRoom("Tell Herbert here"), undefined);
+});
+
+test("literal multi-word room handles never select the shorter community", () => {
+  const guilds = ["Old Workshop", "Workshop"];
+  assert.equal(requestedRoom("Tell Herbert in Old Workshop/#project", guilds), "old workshop/#project");
+  assert.equal(requestedRoom('Tell Herbert in "Old Workshop"/#project', guilds), "old workshop/#project");
+  assert.equal(requestedRoom("Sag es „Old Workshop“/#project.", guilds), "old workshop/#project");
+  assert.equal(requestedRoom("Old Workshop/#project or Workshop/#project", guilds), false);
+  assert.equal(requestedRoom("Tell Herbert in Workshop/#project", guilds), "workshop/#project");
+});
+
+test("pin the full community even if only its suffix has a writable channel", async t => {
+  const { ctx, guild, data, first, account } = setup(t);
+  guild.name = "Old Workshop";
+  data["/users/@me/guilds?limit=200"][1].name = "Workshop";
+  const request = "Tell Herbert in Old Workshop/#general.";
+  assert.equal(await resolveRequestedRoom(ctx, request), "10");
+  assert.equal(await resolveRequestedRoom(ctx, 'In "Old Workshop"/#general'), "10");
+  assert.equal(await resolveRequestedRoom(ctx, "In Workshop/#general"), "20");
+  first.name = "other";
+  assert.equal(await resolveRequestedRoom(ctx, request), undefined);
+  Object.assign(account, { access: { communityIds: ["2"] } });
+  assert.equal(await resolveRequestedRoom(ctx, request), undefined);
+  account.directory.channels = false;
+  await assert.rejects(resolveRequestedRoom(ctx, request), /directory.channels/);
 });
