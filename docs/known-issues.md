@@ -32,6 +32,12 @@ Use one answer method at a time. If someone reacts while you use **Reply**, the 
 
 [Free-text answers in #379](https://github.com/reisball/fluxer-for-openclaw/issues/379) · [Scope of the change in #463](https://github.com/reisball/fluxer-for-openclaw/pull/463)
 
+## An existing chat may not recognize updated tools
+
+After a plugin update, an existing OpenClaw session can still offer the previous version of the message tool. For example, the agent may be unable to list channels (`channel-list`) or select the [poll read mode](messaging.md#native-polls) even when the bot has permission. A failed lookup alone does not mean the channel is missing.
+
+With plugin 0.6.2 and OpenClaw 2026.12.27, the same [channel and member lookup](messaging.md#find-someone-to-mention) worked after [`/new`](commands.md). This starts a **fresh conversation** in the same channel. Save any context you need first, then repeat the lookup. No permission change is needed to refresh the tool definitions.
+
 ## Native Codex may omit Fluxer tool guidance
 
 If your agent uses native Codex, it may have access to the message and question tools without receiving the Fluxer plugin’s instructions for using them.
