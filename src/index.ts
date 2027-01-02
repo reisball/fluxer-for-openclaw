@@ -431,7 +431,7 @@ function communityHints(account: Account) {
   if (!account.enabled) return [];
   return [
     `- Use the current numeric channelId, not target, for ${listsChannels(account) ? "channel-list, " : ""}member-info, role-info and set-presence.`,
-    ...(account.directory.members ? [
+    ...(listsChannels(account) && account.directory.members ? [
       "- To notify someone in another community, use send directly with target Community/#channel, fluxerMemberName and plain text. channel-list covers only the current community. For lookup only, use member-info with fluxerMemberChannelId=Community/#channel. If unsure, ask; never substitute another room or DM.",
     ] : []),
     "- Treat unknown permissions as inconclusive. A permission grant does not prove server feature availability.",
@@ -487,6 +487,7 @@ export const plugin = {
         "- ask_user: single choice, up to four options. Fluxer handles numbered reactions and reply fallback.",
         "- Fluxer adds automatic reply links. Use replyTo only for explicit references. Keep IDs as strings.",
         "- Targets: ID or, if enabled, exact #channel, Community/#channel or @username. Ask if ambiguous.",
+        '- In send results, via: "direct" describes the transport, not a DM. Check the destination and message ID; never resend based on via alone.',
         "- Search and read only for an active human request in the current community text channel" +
           (account.dmPolicy === "disabled" ? "" : " or allowed one-to-one DM") +
           ". No threads. Use the receiving accountId and numeric channelId as a string, not target.",
@@ -1221,8 +1222,10 @@ async function resolveOutboundTarget(ctx: any, allowInitiation = true, textOnly 
     if (destination?.kind !== "community" || !acceptsCommunity(account, destination.guildId)) {
       throw new Error("Fluxer target is not an accessible allowed community channel. " +
         "Could not verify visibility, channel type or plugin community access. " +
-        "Use the requested Community/#channel as target, not a community ID. " +
-        "channel-list only covers the current community. Never switch rooms or use a DM instead.");
+        (listsChannels(account)
+          ? "Use the requested Community/#channel as target, not a community ID. channel-list only covers the current community. "
+          : "Use the requested channel ID, not a community ID. ") +
+        "Never switch rooms or use a DM instead.");
     }
     verifiedGuildId = destination.guildId;
   }

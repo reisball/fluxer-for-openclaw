@@ -322,6 +322,9 @@ single visible match in **Workshop**, not for a namesake in the source chat.
   Looking in another room also needs `directory.channels`. A DM request
   needs an active verified human turn; it never opens a DM to the member.
   A thread is not a supported origin or destination for named mentions.
+- **Check the result:** In a send result, `via: "direct"` describes the
+  delivery path, not whether the destination was a DM. Check the destination
+  and message ID before reporting success. Do not resend based on `via` alone.
 - **Look up only:** From a community text channel, use
   `action: "member-info"`, the current `channelId` and
   `fluxerMemberName: "Herbert"` instead of `userId`. For another destination,
