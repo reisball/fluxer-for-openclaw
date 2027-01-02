@@ -166,7 +166,7 @@ export async function readCommunityInfo(request: Request) {
     const response = await reader(path, signal).catch(unavailable);
     if (signal.aborted) unavailable();
     if (optional && (response.status === 403 || response.status === 404)) return;
-    if (query && path.startsWith(Routes.guildMembers(guildId) + "?") &&
+    if (query && path.includes("/members?limit=") &&
         (response.status === 401 || response.status === 403)) {
       throw new Error(`Fluxer denied member lookup (HTTP ${response.status}). No member could be verified.`);
     }
@@ -176,16 +176,20 @@ export async function readCommunityInfo(request: Request) {
 
   const bot = record(await read(Routes.currentUser()));
   if (!isId(bot?.id) || bot.id !== request.botId || bot.bot !== true) unavailable();
-  const guild = record(await read(Routes.guild(guildId)));
-  if (guild?.id !== guildId) unavailable();
-  if (guild.roles === undefined) guild.roles = await read(Routes.guildRoles(guildId));
-  const self = record(await read(Routes.guildMemberMe(guildId)));
-  if (!self || record(self.user)?.id !== bot.id || (self.guild_id != null && self.guild_id !== guildId)) unavailable();
-  const requester = senderId === undefined ? self : await read(Routes.guildMember(guildId, senderId));
-  const botAccess = channelPermissions(guildId, bot.id, guild, self);
-  const requesterAccess = senderId === undefined ? botAccess : channelPermissions(guildId, senderId, guild, requester);
-  const visible = (room: Row) => botAccess?.(room)?.permissions.has(PermissionFlags.ViewChannel) &&
-    requesterAccess?.(room)?.permissions.has(PermissionFlags.ViewChannel);
+  async function accessFor(guildId: string) {
+    const guild = record(await read(Routes.guild(guildId)));
+    if (guild?.id !== guildId) unavailable();
+    if (guild.roles === undefined) guild.roles = await read(Routes.guildRoles(guildId));
+    const self = record(await read(Routes.guildMemberMe(guildId)));
+    if (!self || record(self.user)?.id !== request.botId || (self.guild_id != null && self.guild_id !== guildId)) unavailable();
+    const requester = senderId === undefined ? self : await read(Routes.guildMember(guildId, senderId));
+    const botAccess = channelPermissions(guildId, request.botId, guild, self);
+    const requesterAccess = senderId === undefined ? botAccess : channelPermissions(guildId, senderId, guild, requester);
+    const visible = (room: Row) => botAccess?.(room)?.permissions.has(PermissionFlags.ViewChannel) &&
+      requesterAccess?.(room)?.permissions.has(PermissionFlags.ViewChannel);
+    return { guild, self, requester, botAccess, requesterAccess, visible };
+  }
+  const { guild, self, requester, botAccess, requesterAccess, visible } = await accessFor(guildId);
 
   if (action === "channel-list") {
     const rows = await read(Routes.guildChannels(guildId));
@@ -226,8 +230,16 @@ export async function readCommunityInfo(request: Request) {
       throw new Error("Fluxer plugin: looking up members in another room requires directory.channels.");
     }
     const target = other ? record(await read(Routes.channel(destination))) : room;
-    if (target?.id !== destination || target.guild_id !== guildId || target.type !== ChannelType.GuildText ||
-        !visible(target)) unavailable();
+    if (target?.id !== destination || target.type !== ChannelType.GuildText ||
+        !isId(target.guild_id) || !acceptsCommunity(account, target.guild_id)) unavailable();
+    if (target.guild_id !== guildId) {
+      // Room overwrites and roles are guild-local. Never evaluate the source
+      // room with a destination membership (even for the same requester).
+      const remote = await accessFor(target.guild_id);
+      if (!remote.visible(target)) unavailable();
+      return findMember(target.guild_id, target, remote.guild, query.name, request, target, read);
+    }
+    if (!visible(target)) unavailable();
     return findMember(guildId, target, guild, query.name, request, room, read);
   }
 

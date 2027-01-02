@@ -210,6 +210,52 @@ test("member lookup is scoped to the requester, account, visible destination and
     { guildId: "10", channelId: "21", status: "matched", member: { id: "80" } });
 });
 
+test("cross-community member lookup verifies both rooms with their own roles and never falls back", async t => {
+  const { run, responses, calls, account } = fixture(t);
+  const remote = "/guilds/90";
+  const roster = remote + "/members?limit=1000";
+  const general = room("21", { guild_id: "90", name: "general" });
+  responses["/channels/21"] = general;
+  responses[remote] = { id: "90", owner_id: "99", roles: [role("90", "@everyone", P.ViewChannel)] };
+  responses[remote + "/members/@me"] = person("50", "bot");
+  responses[remote + "/members/60"] = person("60", "sender");
+  const remoteMember = { ...person("80", "printer"), nick: "Herbert" };
+  responses[member("70")] = person("70", "Herbert");
+  responses[list] = [responses[member("70")]];
+  responses[roster] = [];
+  const find = () => run("member-info", { ...lookup, fluxerMemberChannelId: "21" });
+  const result = { guildId: "90", channelId: "21" };
+  assert.deepEqual(await find(), { ...result, status: "no-visible-match" });
+  responses[roster] = [remoteMember];
+  responses[roster + "&after=80"] = [];
+  responses[remote + "/members/80"] = remoteMember;
+  assert.deepEqual(await find(), { ...result, status: "matched", member: { id: "80" } });
+  responses[roster + "&after=80"] = [person("81", "Herbert")];
+  assert.equal((await find()).status, "ambiguous");
+  responses[roster + "&after=80"] = [];
+  responses["/channels/21"] = { ...general, permission_overwrites: [{ ...rule("80", 0n, P.ViewChannel), type: 1 }] };
+  assert.deepEqual(await find(), { ...result, status: "no-visible-match" });
+  responses["/channels/21"] = general;
+  responses[roster] = 403;
+  await assert.rejects(find(), /Fluxer denied member lookup .*403/);
+  assert.ok(!calls.includes(list));
+  calls.length = 0;
+  for (const id of ["50", "60"]) {
+    responses["/channels/21"] = { ...general, permission_overwrites: [rule(id, 0n, P.ViewChannel)] };
+    await assert.rejects(find(), denied);
+    responses["/channels/21"] = general;
+    responses[target] = hidden("20", id);
+    await assert.rejects(find(), denied);
+    responses[target] = room("20");
+  }
+  account.guildIds = ["10"];
+  await assert.rejects(find(), denied);
+  account.guildIds = undefined;
+  responses[remote + "/members/60"] = 404;
+  await assert.rejects(find(), denied);
+  assert.ok(!calls.includes(roster));
+});
+
 test("the same name in two communities resolves independently on the same account", async t => {
   const { run, responses } = fixture(t);
   for (const [guildId, channelId, id] of [["10", "20", "71"], ["11", "21", "72"], ["10", "20", "71"]]) {

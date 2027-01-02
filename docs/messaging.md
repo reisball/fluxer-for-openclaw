@@ -307,33 +307,42 @@ roles, the tool uses `action: "member-info"`, `channelId: "123456789"` and
 
 ### Find someone to mention
 
-“Tell Herbert in Workshop / #3d-print that the print is ready.” Ask from
-a text channel in Workshop. The agent can check an exact username (without
-`@`), display name or community nickname, ignoring case. The lookup is
-read-only and never opens a DM. It is enabled by default; set
-`directory.members: false` on an account to disable name lookup there.
-Numeric member checks and explicit ID mentions still work.
+“Tell Herbert in Workshop / #3d-print that the print is ready.” You can
+ask from a different community or an authorized one-to-one DM. The agent
+can send plain text and an exact username (without `@`), display name or
+community nickname, ignoring case. The plugin adds the mention for the
+single visible match in **Workshop**, not for a namesake in the source chat.
 
-1. For the current room, use its numeric `channelId`. For another text room
-   in this community, first identify it with `channel-list` (requires
-   `directory.channels: true`). Check the community and ask if the room is
-   ambiguous. Keep the current `channelId` and add the destination as
-   `fluxerMemberChannelId`. In the current room, for example, use
-   `action: "member-info"`, `channelId: "123456789"` and
-   `fluxerMemberName: "Herbert"` instead of `userId`.
+```json message
+{ "action": "send", "channel": "fluxer-for-openclaw", "target": "Workshop/#3d-print", "message": "The print is ready.", "fluxerMemberName": "Herbert" }
+```
 
-2. Only `matched` returns a member ID. For `ambiguous`, ask for a unique
-   name or ID. `no-visible-match` means no exact, visible match, not that
-   the person does not exist. A failed, incomplete or stale lookup is not
-   a negative result. Do not send on any of these outcomes.
-3. If asked to notify the member, use the same account, the returned
-   channel ID and the existing explicit mention format. Repeat the name
-   so the plugin checks the match again before posting. For example, if
-   the returned member ID is `234567890`:
+- **Send by name:** Use one short text without manual tags or attachments.
+  Name lookup is on by default. Set `directory.members: false` to opt out.
+  Looking in another room also needs `directory.channels`. A DM request
+  needs an active verified human turn; it never opens a DM to the member.
+  A thread is not a supported origin or destination for named mentions.
+- **Check the result:** In a send result, `via: "direct"` describes the
+  delivery path, not whether the destination was a DM. Check the destination
+  and message ID before reporting success. Do not resend based on `via` alone.
+- **Look up only:** From a community text channel, use
+  `action: "member-info"`, the current `channelId` and
+  `fluxerMemberName: "Herbert"` instead of `userId`. For another destination,
+  add `fluxerMemberChannelId: "Workshop/#3d-print"` or its numeric ID.
+  The source remains the current channel. No message is sent.
+- **Clarify before sending:** Ask which community, room or person if unclear.
+  Only `matched` returns a member ID. For `ambiguous`, ask for a unique
+  name or ID. `no-visible-match` is not proof of absence. Do not retry
+  against another room or DM when a lookup fails.
+- **Known IDs:** Existing explicit mentions still work. For a previously
+  selected match, repeat the name with the original ID and leading tag to
+  check that exact pairing again. The tag must still lead the delivered
+  text; use the plain name form for a new request across rooms where
+  OpenClaw adds a source prefix.
 
-   ```json message
-   { "action": "send", "channel": "fluxer-for-openclaw", "target": "123456789", "message": "<@234567890> The print is ready.", "fluxerMentionUserIds": ["234567890"], "fluxerMemberName": "Herbert" }
-   ```
+  ```json message
+  { "action": "send", "channel": "fluxer-for-openclaw", "target": "123456789", "message": "<@234567890> The print is ready.", "fluxerMentionUserIds": ["234567890"], "fluxerMemberName": "Herbert" }
+  ```
 
 Use an ordinary `message` send, not `run: true`, for named mentions.
 The name check requires plugin preparation. Core-only delivery paths (including

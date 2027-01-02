@@ -535,6 +535,9 @@ try {
       assert.match(hints, /Only owners may set bot presence.*public across communities.*never conversation content/);
       const alphaHints = hintsFor(channel, cfg, "alpha");
       assert.doesNotMatch(alphaHints, /channel-list/);
+      assert.match(hints, /target Community\/#channel, fluxerMemberName/);
+      assert.doesNotMatch(alphaHints, /fluxerMemberChannelId|target Community\/#channel, fluxerMemberName/);
+      assert.match(hints, /via: "direct".*transport.*not.*DM/);
       assert.match(alphaHints, /channelId, not target.*member-info, role-info/);
       assert.match(hints, /Markdown.*tables/);
       assert.match(hints, /ask_user.*four options.*numbered reactions.*reply fallback/);
