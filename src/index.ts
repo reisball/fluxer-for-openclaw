@@ -128,7 +128,7 @@ const memberNameSchema = {
   visibility: "all-configured" as const,
   properties: { fluxerMemberName: {
     type: "string", minLength: 1, maxLength: 128,
-    description: "Exact Fluxer username, display name or nickname. With send, copy the requested target verbatim (e.g. Workshop/#general), even across communities. Send plain text; the plugin finds the member and adds the mention. No ID lookup needed. For lookup only use member-info. If unclear, ask; never substitute a room or DM.",
+    description: "Person only: exact Fluxer username, display name or nickname (e.g. Herbert). With send, the plugin resolves this name in the destination and adds the mention. No ID lookup needed.",
   } },
 };
 const actionSchema = [searchSchema, readSchema(true), memberNameSchema, {
@@ -432,7 +432,8 @@ function communityHints(account: Account) {
   return [
     `- Use the current numeric channelId, not target, for ${listsChannels(account) ? "channel-list, " : ""}member-info, role-info and set-presence.`,
     ...(listsChannels(account) && account.directory.members ? [
-      "- To notify someone in another community, use send directly with target Community/#channel, fluxerMemberName and plain text. channel-list covers only the current community. For lookup only, use member-info with fluxerMemberChannelId=Community/#channel. If unsure, ask; never substitute another room or DM.",
+      "- When asked to notify a person by name, send directly: target Community/#channel, fluxerMemberName for the person, message for plain text. Do not look up an ID first. Example: {\"action\":\"send\",\"channel\":\"fluxer-for-openclaw\",\"target\":\"Workshop/#general\",\"fluxerMemberName\":\"Herbert\",\"message\":\"Your print is ready.\"}",
+      "- For lookup only, use member-info with fluxerMemberChannelId=Community/#channel. channel-list covers only the current community. If unsure, ask; never substitute another room or DM.",
     ] : []),
     "- Treat unknown permissions as inconclusive. A permission grant does not prove server feature availability.",
     "- Only owners may set bot presence. It is public across communities; use only explicitly requested public text, never conversation content.",
